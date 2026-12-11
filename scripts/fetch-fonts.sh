@@ -3,7 +3,7 @@
 # They are free to use, but each has its maker's own terms: keep them out of git and do not pass
 # the package on.
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 mkdir -p fonts
 while read -r repo file; do
     [ -s "fonts/$file" ] && continue

@@ -339,7 +339,7 @@ mod font_tests {
 mod downloaded_fonts {
     use super::*;
 
-    /// Only checks something after `fetch-fonts.sh` has run.
+    /// Only checks something after `scripts/fetch-fonts.sh` has run.
     #[test]
     fn every_downloaded_font_draws_korean() {
         let dirs = [Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fonts")];

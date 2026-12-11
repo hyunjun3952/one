@@ -7,5 +7,5 @@ if [ -n "$(git status --porcelain)" ]; then
     echo "pre-push: uncommitted changes, so the checks would not test what is being pushed" >&2
     exit 1
 fi
-./check.sh
+scripts/check.sh
 cargo test --release -p one -- --ignored

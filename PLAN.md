@@ -206,7 +206,7 @@ struct Clip { media: MediaId, start: Time, source_in: Time, duration: Time, effe
 
 폴더(bin)는 M2로, 팬은 M3로 옮겼다. 렌더와 오디오는 별도 크레이트로 나누지 않았다. 믹서는 내보내기가 함께 쓰므로 `media`에, 화면 셰이더는 `app`에 있다.
 
-개발 규칙: 변경은 실패하는 테스트부터 쓴다(TDD). `./check.sh`(format, lint, 테스트)를 통과해야 한다. 사용자에게 보이는 변화는 `CHANGELOG.md`에 적는다.
+개발 규칙: 변경은 실패하는 테스트부터 쓴다(TDD). `scripts/check.sh`(format, lint, 테스트)를 통과해야 한다. 사용자에게 보이는 변화는 `CHANGELOG.md`에 적는다.
 
 ### M2. 편집 속도
 확인 기준: 동생이 단축키만으로 30분 분량을 컷 편집한다.

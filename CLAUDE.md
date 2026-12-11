@@ -7,25 +7,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```sh
-./check.sh                       # fmt check, clippy -D warnings, all tests
+scripts/check.sh                       # fmt check, clippy -D warnings, all tests
 git config core.hooksPath .husky # once per clone (plain git hooks, no Node)
 cargo fmt --all
 cargo test -p one-core           # one crate (packages: one-core, one-media, one)
 cargo test -p one-core ripple    # tests whose name matches
 cargo test -p one-media --test export
 cargo test --release -p one -- --ignored --nocapture   # timing checks: cut playback, audio clock
-./bench.sh                       # every timing measurement in release; compare with an earlier run
+scripts/bench.sh                       # every timing measurement in release; compare with an earlier run
 cargo run --release -- clip.mkv                        # opens the app and imports the files
 ONE_DATA_DIR=/tmp/x cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
-./fetch-fonts.sh                 # fonts into fonts/ (not in git), checked against fonts.sha256
-./package-windows.sh             # dist/one-<version>-windows.zip (runs check.sh first)
+scripts/fetch-fonts.sh                 # fonts into fonts/ (not in git), checked against fonts.sha256
+scripts/package-windows.sh             # dist/one-<version>-windows.zip (runs scripts/check.sh first)
 ```
 
 - The build needs FFmpeg 9 development libraries. The `one-media` tests also need the `ffmpeg` command and an NVIDIA GPU (they use NVENC).
 - Always set `ONE_DATA_DIR` when running the app for a check. Without it the app opens and autosaves the real project.
-- Cross-building for Windows needs `mingw-w64-gcc`, the `x86_64-pc-windows-gnu` target and a shared win64 FFmpeg build in `ffmpeg-win/`. The required `BINDGEN_EXTRA_CLANG_ARGS` are in `package-windows.sh`; use the same environment to run clippy for the Windows target.
+- Cross-building for Windows needs `mingw-w64-gcc`, the `x86_64-pc-windows-gnu` target and a shared win64 FFmpeg build in `ffmpeg-win/`. The required `BINDGEN_EXTRA_CLANG_ARGS` are in `scripts/package-windows.sh`; use the same environment to run clippy for the Windows target.
 
-Hooks in `.husky/`: `pre-commit` runs `check.sh`; `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `check.sh` plus the timing checks.
+Hooks in `.husky/`: `pre-commit` runs `scripts/check.sh`; `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/check.sh` plus the timing checks.
 
 ## Architecture
 
@@ -65,8 +65,8 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 ## Rules from the user
 
 - Write the failing test before the change (TDD).
-- `./check.sh` must pass.
-- Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `package-windows.sh` fails when the changelog has no section for it.
+- `scripts/check.sh` must pass.
+- Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `scripts/package-windows.sh` fails when the changelog has no section for it.
 - Mark a known limit left in the code with a `shortcut:` comment that says when to upgrade it.
 
 ## Testing the UI

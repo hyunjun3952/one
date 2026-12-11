@@ -3,8 +3,8 @@
 # Needs: mingw-w64-gcc, rustup target x86_64-pc-windows-gnu, and a shared win64 FFmpeg 9.x
 # build (https://github.com/BtbN/FFmpeg-Builds, lgpl-shared) unpacked in ffmpeg-win/.
 set -e
-cd "$(dirname "$0")"
-./check.sh
+cd "$(dirname "$0")/.."
+scripts/check.sh
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
 ffmpeg=$(echo "$PWD"/ffmpeg-win/ffmpeg-*)
@@ -16,7 +16,7 @@ out=dist/one-$version
 rm -rf "$out" "$out-windows.zip"
 mkdir -p "$out"
 cp target/x86_64-pc-windows-gnu/release/one.exe "$ffmpeg"/bin/*.dll CHANGELOG.md packaging/READ-ME.txt "$out"
-./fetch-fonts.sh
+scripts/fetch-fonts.sh
 cp -r fonts "$out"/fonts
 cp "$ffmpeg"/LICENSE.txt "$out"/FFMPEG-LICENSE.txt
 (cd dist && zip -qr "one-$version-windows.zip" "one-$version")

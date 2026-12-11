@@ -1,4 +1,4 @@
-//! The targets of PLAN.md section 3 that can be measured without a window. Run with `./bench.sh`.
+//! The targets of PLAN.md section 3 that can be measured without a window. Run with `scripts/bench.sh`.
 //! Needs the ffmpeg command and an NVIDIA GPU. The sources are synthetic, which decodes more easily than a
 //! real recording: compare runs of this with each other, not with other editors.
 use one_core::{Project, SECOND, Time};
@@ -43,7 +43,7 @@ fn reading(src: &Path, frames: impl Iterator<Item = i64>) -> f64 {
 }
 
 #[test]
-#[ignore = "timing; run ./bench.sh"]
+#[ignore = "timing; run scripts/bench.sh"]
 fn targets() {
     one_media::init().unwrap();
     let dir = std::env::temp_dir().join(format!("one-bench-{}", std::process::id()));
