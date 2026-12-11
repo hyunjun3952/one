@@ -1,5 +1,7 @@
 use super::*;
-use one_core::Transform;
+use crate::{Grader, Item};
+use one_core::{Blend, Look, Mask, Transform};
+use std::sync::Arc;
 
 fn flat(size: (u32, u32), y: u8, bt709: bool) -> Frame {
     let mut nv12 = blank(size.0, size.1, false);
@@ -10,6 +12,7 @@ fn flat(size: (u32, u32), y: u8, bt709: bool) -> Frame {
         bt709,
         full_range: false,
         turn: 0,
+        alpha: None,
     }
 }
 
@@ -109,4 +112,100 @@ fn opacity_blends_with_what_is_below() {
     // Fading in over nothing starts from black.
     let out = canvas.compose(&[(&above, full, 0.0)]).unwrap();
     assert_eq!(luma_at(&out, 10, 10), 16);
+}
+
+fn picture(frame: Frame, opacity: f32, blend: Blend) -> Item {
+    Item::Picture {
+        frame: Arc::new(frame),
+        transform: Transform::default(),
+        opacity,
+        blend,
+    }
+}
+
+fn composed(items: &[Item], transparent: bool) -> (frame::Video, Option<Vec<u8>>) {
+    let mut canvas = Canvas::new((64, 32), true, false);
+    canvas
+        .compose_items(items, &mut Grader::default(), transparent)
+        .unwrap()
+}
+
+/// White, with the right half see-through.
+fn half_clear() -> Frame {
+    let mut f = flat((64, 32), 235, true);
+    f.alpha = Some((0..64 * 32).map(|i| if i % 64 < 32 { 255 } else { 0 }).collect());
+    f
+}
+
+#[test]
+fn a_see_through_pixel_shows_what_is_below() {
+    let below = picture(flat((64, 32), 40, true), 1.0, Blend::Normal);
+    let (out, _) = composed(&[below, picture(half_clear(), 1.0, Blend::Normal)], false);
+    assert_eq!((luma_at(&out, 10, 10), luma_at(&out, 50, 10)), (235, 40));
+}
+
+#[test]
+fn a_transparent_canvas_keeps_colour_and_coverage_apart() {
+    let (out, cover) = composed(&[picture(half_clear(), 0.5, Blend::Normal)], true);
+    let cover = cover.unwrap();
+    assert!((cover[10 * 64 + 10] as i32 - 128).abs() <= 1 && cover[10 * 64 + 50] == 0);
+    // The colour is that of the picture, not darkened by being half over black.
+    assert!((luma_at(&out, 10, 10) as i32 - 235).abs() <= 2);
+}
+
+#[test]
+fn blend_modes_mix_with_the_picture_below() {
+    // 16 is black and 235 white: halves of the way are 125 and 126.
+    let run = |top, blend| {
+        let below = picture(flat((64, 32), 126, true), 1.0, Blend::Normal);
+        let (out, _) = composed(&[below, picture(flat((64, 32), top, true), 1.0, blend)], false);
+        luma_at(&out, 10, 10) as i32
+    };
+    for (top, blend, want) in [
+        (16, Blend::Multiply, 16),
+        (235, Blend::Multiply, 126),
+        (16, Blend::Screen, 126),
+        (235, Blend::Screen, 235),
+        (16, Blend::Add, 126),
+        (235, Blend::Add, 235),
+        (126, Blend::Overlay, 126),
+    ] {
+        let got = run(top, blend);
+        assert!((got - want).abs() <= 2, "{blend:?} {top}: {got}");
+    }
+}
+
+#[test]
+fn an_adjustment_changes_everything_below_it_but_not_above() {
+    let look = Look {
+        exposure: 1.0,
+        mask: Some(Mask {
+            area: [0.0, 0.0, 0.5, 0.0],
+            ..Mask::default()
+        }),
+        ..Look::default()
+    };
+    let adjust = Item::Adjust {
+        look: Box::new(look),
+        opacity: 1.0,
+        slot: 1,
+    };
+    let below = picture(flat((64, 32), 80, true), 1.0, Blend::Normal);
+    let (out, _) = composed(&[below, adjust], false);
+    assert!(luma_at(&out, 10, 10) > 95, "{}", luma_at(&out, 10, 10));
+    assert_eq!(luma_at(&out, 50, 10), 80, "outside the mask");
+}
+
+/// Lying exactly on the canvas takes a shortcut: it must draw what the sampling does.
+#[test]
+fn a_see_through_picture_over_the_whole_canvas_is_drawn_like_a_moved_one() {
+    let mut f = flat((64, 32), 200, true);
+    f.alpha = Some((0..64 * 32).map(|i| (i % 64 * 4) as u8).collect());
+    let below = || picture(flat((64, 32), 40, true), 1.0, Blend::Normal);
+    let (quick, _) = composed(&[below(), picture(f, 0.8, Blend::Normal)], false);
+    for x in [0, 1, 20, 63] {
+        let weight = (x * 4) as f32 / 255.0 * 0.8;
+        let want = (40.0 + 160.0 * weight).round() as i32;
+        assert!((luma_at(&quick, x, 5) as i32 - want).abs() <= 1, "{x}");
+    }
 }

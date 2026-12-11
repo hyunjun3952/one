@@ -1,4 +1,4 @@
-use crate::{Clip, Media, Project, Time, Track, TrackKind, Transform, VideoInfo};
+use crate::{Clip, Generated, Media, Project, Time, Track, TrackKind, Transform, VideoInfo};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
@@ -21,6 +21,7 @@ impl Project {
             video,
             audio_streams,
             bin: String::new(),
+            generated: None,
         });
         id
     }
@@ -28,12 +29,13 @@ impl Project {
     /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
     pub fn append(&mut self, media: u32) -> Option<u32> {
         let m = self.media(media)?.clone();
-        if !self
+        let filmed = self
             .tracks
             .iter()
-            .any(|t| t.kind == TrackKind::Video && !t.clips.is_empty())
-            && let Some(v) = &m.video
-        {
+            .filter(|t| t.kind == TrackKind::Video)
+            .flat_map(|t| &t.clips)
+            .any(|c| self.media(c.media).is_some_and(|m| m.generated.is_none()));
+        if !filmed && let Some(v) = &m.video {
             // The first picture on the timeline decides the output format.
             self.rate = v.rate;
             self.size = (v.width & !1, v.height & !1);
@@ -109,6 +111,7 @@ impl Project {
             let length = t - left.start;
             right.fade_in = 0;
             right.transition = None;
+            right.enter = Default::default();
             right.cut_start(length);
             right.id = take();
             right.group = match new_groups.iter().find(|(old, _)| *old == left.group) {
@@ -124,6 +127,9 @@ impl Project {
             track.clips.insert(i + 1, right);
         }
         self.next_id = next_id;
+        if !new_groups.is_empty() {
+            self.separate_titles();
+        }
         !new_groups.is_empty()
     }
 
@@ -331,8 +337,23 @@ impl Project {
         }
     }
 
-    /// Points a media entry at another file, which must have everything the clips use.
+    /// Points a media entry at another file, which must have everything the clips use, nested ones
+    /// included. Refused, it changes nothing.
     pub fn relink(
+        &mut self,
+        media: u32,
+        path: PathBuf,
+        duration: Time,
+        video: Option<VideoInfo>,
+        audio_streams: u32,
+    ) -> Result<()> {
+        let mut relinked = self.clone();
+        relinked.point_at(media, path, duration, video, audio_streams)?;
+        *self = relinked;
+        Ok(())
+    }
+
+    fn point_at(
         &mut self,
         media: u32,
         path: PathBuf,
@@ -353,7 +374,12 @@ impl Project {
             }
         }
         if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
-            (m.path, m.duration, m.video, m.audio_streams) = (path, duration, video, audio_streams);
+            (m.path, m.duration, m.video, m.audio_streams) = (path.clone(), duration, video.clone(), audio_streams);
+        }
+        for m in &mut self.media {
+            if let Some(Generated::Sequence(inner)) = &mut m.generated {
+                inner.point_at(media, path.clone(), duration, video.clone(), audio_streams)?;
+            }
         }
         Ok(())
     }
@@ -361,10 +387,13 @@ impl Project {
     /// Media whose file name contains `query`, ignoring case. An empty query matches everything.
     pub fn search_media<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Media> {
         let query = query.trim().to_lowercase();
-        self.media.iter().filter(move |m| {
-            m.path
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
-        })
+        self.media
+            .iter()
+            .filter(move |m| m.generated.is_none())
+            .filter(move |m| {
+                m.path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
+            })
     }
 }

@@ -1,7 +1,7 @@
 //! The timeline widget: ruler, tracks, clips, and the mouse gestures on them.
 use crate::editor::Editor;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use one_core::{Edge, SECOND, Time, TrackKind};
+use one_core::{Edge, Generated, SECOND, Time, TrackKind};
 use std::collections::HashMap;
 
 pub const HEADER: f32 = 64.0;
@@ -526,7 +526,12 @@ impl Timeline {
                     }
                 }
                 if let Some(m) = editor.project.media(c.media).filter(|_| rect.width() > 40.0) {
-                    let name = m.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = match &m.generated {
+                        None => m.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                        Some(Generated::Title(t)) => format!("제목: {}", t.text.lines().next().unwrap_or_default()),
+                        Some(Generated::Adjustment) => "조정 레이어".to_owned(),
+                        Some(Generated::Sequence(_)) => "중첩".to_owned(),
+                    };
                     text(
                         &body.with_clip_rect(rect.intersect(body.clip_rect())),
                         pos2(rect.left().max(area.left() + HEADER) + 4.0, rect.top() + 9.0),

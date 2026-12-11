@@ -1,5 +1,6 @@
 use super::*;
 use crate::compose::blank;
+use one_core::{Key, Mask};
 
 /// A BT.709 limited grey with this luma code.
 fn grey(size: (u32, u32), y: u8) -> Arc<Frame> {
@@ -11,6 +12,7 @@ fn grey(size: (u32, u32), y: u8) -> Arc<Frame> {
         bt709: true,
         full_range: false,
         turn: 0,
+        alpha: None,
     })
 }
 
@@ -172,4 +174,78 @@ fn blur_and_mosaic_stay_inside_their_area_and_sharpen_steepens_edges() {
         },
     );
     assert!(luma(&sharp, 31, 16) < 40 && luma(&sharp, 32, 16) > 200);
+}
+
+#[test]
+fn green_screen_is_cut_out_and_other_colours_stay() {
+    let mut f = grey((64, 32), 100);
+    // Right half the key colour.
+    let green = crate::compose::from_rgb([0.0, 177.0 / 255.0, 64.0 / 255.0], true, false);
+    {
+        let nv12 = &mut Arc::get_mut(&mut f).unwrap().nv12;
+        let stride = nv12.stride(1);
+        for row in nv12.data_mut(1).chunks_mut(stride) {
+            for p in row[32..64].chunks_mut(2) {
+                (p[0], p[1]) = (green[1] as u8, green[2] as u8);
+            }
+        }
+    }
+    let out = run(
+        &f,
+        Look {
+            key: Some(Key::default()),
+            ..Look::default()
+        },
+    );
+    let alpha = out.alpha.as_ref().unwrap();
+    assert_eq!((alpha[16 * 64 + 10], alpha[16 * 64 + 50]), (255, 0));
+}
+
+#[test]
+fn a_mask_shows_its_shape_and_can_be_turned_inside_out() {
+    let f = grey((64, 32), 100);
+    let alpha = |mask| {
+        let look = Look {
+            mask: Some(mask),
+            ..Look::default()
+        };
+        let out = run(&f, look);
+        let a = out.alpha.as_ref().unwrap();
+        [a[16 * 64 + 32], a[64 + 1], a[8 * 64 + 17]]
+    };
+    let mask = Mask::default();
+    assert_eq!(alpha(mask), [255, 0, 255]);
+    // The corner of the rectangle is outside the ellipse.
+    assert_eq!(alpha(Mask { ellipse: true, ..mask }), [255, 0, 0]);
+    assert_eq!(alpha(Mask { invert: true, ..mask }), [0, 255, 0]);
+    let soft = alpha(Mask { feather: 0.25, ..mask });
+    assert!(soft[2] > 0 && soft[2] < 255, "{soft:?}");
+}
+
+#[test]
+fn wheels_and_curves_move_their_part_of_the_range() {
+    let moved =
+        |look: Look| [30u8, 125, 220].map(|y| luma(&run(&grey((8, 8), y), look.clone()), 2, 2) as i32 - y as i32);
+    let lift = moved(Look {
+        lift: [0.5; 3],
+        ..Look::default()
+    });
+    assert!(lift[0] > lift[2] && lift[0] > 10, "{lift:?}");
+    let gain = moved(Look {
+        gain: [0.5; 3],
+        ..Look::default()
+    });
+    assert!(gain[2] >= 10 && gain[0] < 10, "{gain:?}");
+    let gamma = moved(Look {
+        gamma: [0.5; 3],
+        ..Look::default()
+    });
+    assert!(gamma[1] > gamma[0] && gamma[1] > gamma[2], "{gamma:?}");
+    let mut curves = [[0.0; 5]; 4];
+    curves[0][2] = 0.2;
+    let curve = moved(Look {
+        curves,
+        ..Look::default()
+    });
+    assert!(curve[1] > 25 && curve[0].abs() < 10 && curve[2].abs() < 10, "{curve:?}");
 }

@@ -2,8 +2,8 @@
 use anyhow::{Context as _, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
-use one_core::{Clip, Look, Project, SECOND, Time, Transform};
-use one_media::{Cursor, Frame, Grader, Mixer};
+use one_core::{Clip, Media, Project, SECOND, Time, Transform};
+use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -219,6 +219,9 @@ const AHEAD: Time = 2 * SECOND;
 /// A decoder and the file it reads, or None if preparing it failed.
 type Prepared = (PathBuf, Option<Cursor>);
 
+/// A canvas with the size and colours it was made for.
+type Flat = ((u32, u32), (bool, bool), Canvas);
+
 struct Worker {
     /// Decoders by file, most recently used last.
     pool: Vec<(PathBuf, Cursor)>,
@@ -228,16 +231,52 @@ struct Worker {
     /// Time of the last request, to notice going back.
     last: Time,
     preparation: Option<JoinHandle<()>>,
-    /// Keeps the processed picture, so a still frame is not computed twice.
-    grader: Grader,
+    /// Decoders the last picture used, the last ones of the pool.
+    showing: usize,
+    /// Keeps processed pictures, so a still frame is not computed twice.
+    renderer: Renderer,
+    /// For pictures that need the CPU to be put together, with the size and colours it is for.
+    canvas: Option<Flat>,
 }
 
-/// The file to decode for a clip, and whether it is a proxy.
-fn file_of(r: &Request, clip: &Clip) -> Option<(PathBuf, bool)> {
-    match r.proxies.get(&clip.media) {
-        Some(proxy) => Some((proxy.clone(), true)),
-        None => Some((r.project.media(clip.media)?.path.clone(), false)),
+/// The file to decode for a media, and whether it is a proxy.
+fn file(r: &Request, media: &Media) -> (PathBuf, bool) {
+    match r.proxies.get(&media.id) {
+        Some(proxy) => (proxy.clone(), true),
+        None => (media.path.clone(), false),
     }
+}
+
+/// The file behind a clip, if it is one.
+// shortcut: the decoders inside a nested sequence are not prepared ahead of its cuts.
+fn file_of(r: &Request, clip: &Clip) -> Option<(PathBuf, bool)> {
+    let media = r.project.media(clip.media)?;
+    media.generated.is_none().then(|| file(r, media))
+}
+
+/// One picture of a file. The last `taken` decoders already serve other layers of this picture.
+fn decode(
+    pool: &mut Vec<(PathBuf, Cursor)>,
+    path: PathBuf,
+    proxy: bool,
+    source: Time,
+    taken: usize,
+) -> Result<Arc<Frame>> {
+    let idle = pool.len() - taken;
+    // The decoder that reaches `source` soonest without seeking, else any of this file.
+    let found = (0..idle)
+        .filter(|&i| pool[i].0 == path && pool[i].1.is_near(source))
+        .min_by_key(|&i| (source - pool[i].1.position()).abs())
+        .or_else(|| (0..idle).find(|&i| pool[i].0 == path));
+    let entry = match found {
+        Some(i) => pool.remove(i),
+        None => {
+            let cursor = open(&path, proxy)?;
+            (path, cursor)
+        }
+    };
+    pool.push(entry);
+    pool.last_mut().unwrap().1.frame_at(source)
 }
 
 fn open(path: &Path, proxy: bool) -> Result<Cursor> {
@@ -256,7 +295,9 @@ impl Worker {
             preparing: None,
             last: 0,
             preparation: None,
-            grader: Grader::default(),
+            showing: 0,
+            renderer: Renderer::default(),
+            canvas: None,
         }
     }
 
@@ -269,7 +310,6 @@ impl Worker {
                 self.pool.extend(cursor.map(|c| (path, c)));
             }
             let layers = self.picture(&request, &errors);
-            let shown = layers.len();
             *out.lock().unwrap() = layers;
             ctx.request_repaint();
             // Going back, or stopping, leaves the prepared decoder behind: the cut needs one again.
@@ -281,7 +321,7 @@ impl Worker {
                 self.prepare(&request);
             }
             // Each NVDEC session holds video memory.
-            while self.pool.len() > (shown + 2).max(4) {
+            while self.pool.len() > (self.showing + 2).max(4) {
                 self.pool.remove(0);
             }
         }
@@ -290,53 +330,70 @@ impl Worker {
         }
     }
 
-    /// One layer. The last `taken` decoders already serve other layers of this picture.
-    fn decode(&mut self, path: PathBuf, proxy: bool, source: Time, taken: usize) -> Result<Arc<Frame>> {
-        let idle = self.pool.len() - taken;
-        // The decoder that reaches `source` soonest without seeking, else any of this file.
-        let found = (0..idle)
-            .filter(|&i| self.pool[i].0 == path && self.pool[i].1.is_near(source))
-            .min_by_key(|&i| (source - self.pool[i].1.position()).abs())
-            .or_else(|| (0..idle).find(|&i| self.pool[i].0 == path));
-        let entry = match found {
-            Some(i) => self.pool.remove(i),
-            None => {
-                let cursor = open(&path, proxy)?;
-                (path, cursor)
-            }
-        };
-        self.pool.push(entry);
-        self.pool.last_mut().unwrap().1.frame_at(source)
-    }
-
     /// A layer that cannot be read is left out and reported; the others still show.
     fn picture(&mut self, r: &Request, errors: &Errors) -> Layers {
-        let mut layers = Layers::new();
-        for layer in r.project.layers(r.t) {
-            let Some((path, proxy)) = file_of(r, layer.clip) else {
-                continue;
-            };
-            match self.decode(path, proxy, layer.source, layers.len()) {
+        let mut taken = 0;
+        let pool = &mut self.pool;
+        let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
+            let (path, proxy) = file(r, media);
+            Ok(match decode(pool, path, proxy, source, taken) {
                 Ok(frame) => {
-                    let frame = self.look(layers.len(), frame, layer.look, errors);
-                    layers.push((frame, layer.transform, layer.opacity));
+                    taken += 1;
+                    Some(frame)
                 }
-                Err(e) => *errors.lock().unwrap() = Some(format!("영상을 읽을 수 없습니다: {e:#}")),
-            }
+                Err(e) => {
+                    *errors.lock().unwrap() = Some(format!("영상을 읽을 수 없습니다: {e:#}"));
+                    None
+                }
+            })
+        });
+        self.showing = taken;
+        if let Some(problem) = self.renderer.problems.pop() {
+            self.renderer.problems.clear();
+            *errors.lock().unwrap() = Some(format!("색 보정을 적용할 수 없습니다: {problem}"));
         }
-        layers
+        let shown = items.and_then(|items| match plain(&items) {
+            Some(layers) => Ok(layers),
+            None => self.flatten(r, &items),
+        });
+        shown.unwrap_or_else(|e| {
+            *errors.lock().unwrap() = Some(format!("화면을 그릴 수 없습니다: {e:#}"));
+            Layers::new()
+        })
     }
 
-    /// An unreadable LUT is reported, and the rest of the look still shows. The export refuses instead.
-    fn look(&mut self, slot: usize, frame: Arc<Frame>, look: &Look, errors: &Errors) -> Arc<Frame> {
-        self.grader.apply(slot, &frame, look).unwrap_or_else(|e| {
-            *errors.lock().unwrap() = Some(format!("색 보정을 적용할 수 없습니다: {e:#}"));
-            let rest = Look {
-                lut: None,
-                ..look.clone()
-            };
-            self.grader.apply(slot, &frame, &rest).unwrap_or(frame)
-        })
+    /// Titles, keying, blend modes and adjustments need the pixels below: draw as the export does.
+    // shortcut: on the CPU at full size, which may drop frames while playing; draw at preview size
+    // if it does on the target PC.
+    fn flatten(&mut self, r: &Request, items: &[Item]) -> Result<Layers> {
+        let size = r.project.size;
+        let colours = items
+            .iter()
+            .find_map(|i| match i {
+                Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
+                Item::Adjust { .. } => None,
+            })
+            .unwrap_or((size.1 >= 720, false));
+        if self.canvas.as_ref().is_none_or(|c| (c.0, c.1) != (size, colours)) {
+            self.canvas = Some((size, colours, Canvas::new(size, colours.0, colours.1)));
+        }
+        let canvas = &mut self.canvas.as_mut().unwrap().2;
+        let frame = Frame {
+            // The time of the bottom picture, which tells how far playback is behind.
+            pts: items
+                .iter()
+                .find_map(|i| match i {
+                    Item::Picture { frame, .. } => Some(frame.pts),
+                    Item::Adjust { .. } => None,
+                })
+                .unwrap_or(r.t),
+            nv12: self.renderer.compose(canvas, items)?,
+            bt709: colours.0,
+            full_range: colours.1,
+            turn: 0,
+            alpha: None,
+        };
+        Ok(vec![(Arc::new(frame), Transform::default(), 1.0)])
     }
 
     /// Seeking at a cut would stall playback, so a second decoder gets there first.
@@ -350,7 +407,13 @@ impl Worker {
         let Some(at) = next else { return };
         let now = r.project.layers(r.t);
         // The first layer after the cut that no decoder showing now simply plays into.
-        let Some(layer) = r.project.layers(at).into_iter().find(|next| {
+        // Titles and the like need no decoder.
+        let files = r
+            .project
+            .layers(at)
+            .into_iter()
+            .filter(|l| file_of(r, l.clip).is_some());
+        let Some(layer) = files.into_iter().find(|next| {
             !now.iter().any(|n| {
                 let played = n.source + (at - r.t) * n.clip.speed as Time / 100;
                 n.clip.media == next.clip.media && (next.source - played).abs() < SECOND / 10
@@ -368,7 +431,7 @@ impl Worker {
         };
         self.preparing = Some((clip.id, source));
         // Reuse an idle decoder of this file, never one showing now (they are last).
-        let idle = self.pool.len().saturating_sub(now.len());
+        let idle = self.pool.len().saturating_sub(self.showing);
         let spare = (0..idle)
             .find(|&i| self.pool[i].0 == path)
             .map(|i| self.pool.remove(i).1);
@@ -458,6 +521,24 @@ mod tests {
         assert!(again <= 3, "the picture stalled the second time");
         std::fs::remove_file(path).unwrap();
         assert!(worst <= 3, "the picture stalled");
+    }
+
+    /// No file is decoded here: a title is drawn, and goes to the screen as one finished picture.
+    #[test]
+    fn a_title_reaches_the_preview_composed() {
+        let mut project = Project::default();
+        project.size = (320, 180);
+        project.add_title(0, SECOND, Default::default()).unwrap();
+        let preview = Preview::new(egui::Context::default(), Default::default());
+        preview.request(Arc::new(project), Default::default(), 0, false);
+        let end = Instant::now() + Duration::from_secs(5);
+        while preview.layers().is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let layers = preview.layers();
+        assert_eq!(layers.len(), 1);
+        assert!(layers[0].0.alpha.is_none());
+        assert!(layers[0].0.nv12.data(0).iter().any(|&y| y > 200), "white letters");
     }
 
     #[test]

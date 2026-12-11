@@ -263,6 +263,7 @@ fn the_cost_of_a_full_grade_at_1080p() {
         for _ in 0..RUNS {
             // A new frame every time, as in playback.
             let copy = Arc::new(one_media::Frame {
+                alpha: None,
                 pts: 0,
                 nv12: frame.nv12.clone(),
                 bt709: frame.bt709,

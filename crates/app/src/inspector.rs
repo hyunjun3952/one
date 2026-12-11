@@ -1,7 +1,7 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
-use one_core::{Ease, Look, Project, SECOND, Time, TrackKind, Transition, TransitionKind};
+use one_core::{Ease, Generated, Look, Project, SECOND, Time, TrackKind, Transition, TransitionKind};
 use one_media::Lut;
 use std::path::PathBuf;
 
@@ -19,8 +19,15 @@ impl App {
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.subtitle_controls(ui);
+            self.title_controls(ui);
+            // An adjustment layer has no picture of its own to move, only a look.
+            if self.selected_adjustment() {
+                self.look_controls(ui);
+                return;
+            }
             self.speed_controls(ui);
             self.picture_controls(ui);
+            self.layer_controls(ui);
             self.transition_controls(ui);
             self.look_controls(ui);
             self.sound_controls(ui);
@@ -28,7 +35,7 @@ impl App {
     }
 
     /// Ends the undo step once a control is let go.
-    fn settle(&mut self, responses: &[egui::Response]) {
+    pub(crate) fn settle(&mut self, responses: &[egui::Response]) {
         if responses.iter().any(finished) {
             self.editor.finish_gesture();
         }
@@ -38,7 +45,12 @@ impl App {
         let Some(clip) = self.selected_clip().and_then(|id| self.editor.project.clip(id)) else {
             return;
         };
-        let (group, speed) = (clip.group, clip.speed);
+        let (group, speed, ramp) = (clip.group, clip.speed, clip.ramp);
+        // A still picture has no speed.
+        let media = self.editor.project.media(clip.media);
+        if media.is_some_and(|m| matches!(m.generated, Some(Generated::Title(_)))) {
+            return;
+        }
         let (mut percent, mut freeze, mut reverse) =
             (if speed == 0 { 100 } else { speed.abs() }, speed == 0, speed < 0);
         ui.heading("속도");
@@ -46,6 +58,16 @@ impl App {
         let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
             | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생 (소리 없음)"))
                 .changed();
+        if let Some(end) = ramp
+            && !toggled
+        {
+            return self.ramp_controls(ui, group, speed, end, value, percent);
+        }
+        if !freeze && !reverse && ui.button("점점 빠르게/느리게").clicked() {
+            self.editor.edit(|p| {
+                p.set_ramp(group, percent, (percent * 2).min(800));
+            });
+        }
         let wanted = match (freeze, reverse) {
             (true, _) => 0,
             (false, true) => -percent,
@@ -64,8 +86,38 @@ impl App {
         ui.separator();
     }
 
+    /// The start speed is the value above; this adds the speed at the end.
+    fn ramp_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: u32,
+        from: i32,
+        end: i32,
+        start: egui::Response,
+        percent: i32,
+    ) {
+        let mut to = end;
+        let last = ui.add(
+            egui::DragValue::new(&mut to)
+                .range(10..=800)
+                .prefix("끝 속도 ")
+                .suffix("%"),
+        );
+        if ui.button("일정한 속도로").clicked() {
+            self.editor.edit(|p| {
+                p.set_speed(group, from);
+            });
+        } else if start.changed() || last.changed() {
+            self.adjust(|p| {
+                p.set_ramp(group, percent, to);
+            });
+        }
+        self.settle(&[start, last]);
+        ui.separator();
+    }
+
     /// The selected clip if it is of this kind, else the first one of it linked to the selection.
-    fn linked(&self, kind: TrackKind) -> Option<(u32, usize)> {
+    pub(crate) fn linked(&self, kind: TrackKind) -> Option<(u32, usize)> {
         let group = self.selected_group()?;
         let of_kind = self.editor.project.tracks.iter().filter(|t| t.kind == kind);
         let clips: Vec<(u32, usize)> = of_kind
@@ -197,6 +249,7 @@ impl App {
             slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
             slider(ui, r, &mut look.temperature, -1.0..=1.0, "색온도", 100.0);
             slider(ui, r, &mut look.tint, -1.0..=1.0, "색조", 100.0);
+            self.grading_controls(ui, r, &mut look);
             ui.horizontal(|ui| {
                 if ui.button("LUT 고르기").clicked()
                     && let Some(file) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
@@ -219,6 +272,9 @@ impl App {
                     ui.colored_label(egui::Color32::LIGHT_RED, format!("{name} 파일이 없습니다"));
                 }
             }
+        });
+        ui.collapsing("크로마키·마스크", |ui| {
+            self.cut_out_controls(ui, &mut responses, &mut look);
         });
         ui.collapsing("필터", |ui| {
             let r = &mut responses;
@@ -289,7 +345,7 @@ impl App {
 const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
 
 /// A slider showing `value` times `scale`.
-fn slider(
+pub(crate) fn slider(
     ui: &mut egui::Ui,
     responses: &mut Vec<egui::Response>,
     value: &mut f32,

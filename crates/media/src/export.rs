@@ -1,16 +1,15 @@
 //! Writes the timeline as an MP4 for YouTube with NVENC.
-use crate::{Canvas, Cursor, Frame, Grader, Loudness, Mixer, Subtitles};
+use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
     Dictionary, Packet, Rational, codec, color, encoder, format, frame, util::channel_layout::ChannelLayout,
     util::format::Pixel,
 };
 use ffmpeg_next as ff;
-use one_core::{Project, SECOND, Time, Transform};
+use one_core::{Generated, Project, SECOND, Time};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 const AUDIO_RATE: u32 = 48_000;
 
@@ -67,13 +66,8 @@ pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64
     ensure!(to > from, "the timeline is empty");
     refuse_source(project, &settings.path)?;
     // Leaving a missing recording out would produce a video that looks finished and is not.
-    for m in &project.media {
-        if project
-            .clips()
-            .any(|c| c.media == m.id && c.start < to && c.end() > from)
-        {
-            ensure!(m.path.exists(), "{} is missing", m.path.display());
-        }
+    for path in needed(project, from, to) {
+        ensure!(path.exists(), "{} is missing", path.display());
     }
     let mut part = settings.path.as_os_str().to_owned();
     part.push(".part");
@@ -89,9 +83,9 @@ pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64
 /// Writing over a source would destroy the original recording.
 pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
     if let Ok(target) = target.canonicalize() {
-        for m in &project.media {
+        for path in project.files() {
             ensure!(
-                m.path.canonicalize().ok() != Some(target.clone()),
+                path.canonicalize().ok() != Some(target.clone()),
                 "{} is a source file",
                 target.display()
             );
@@ -100,47 +94,51 @@ pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The decoders of the timeline's pictures, by clip track so that two layers of one file do not fight.
+/// The decoders of the timeline's pictures, by layer so that two layers of one file do not fight.
 #[derive(Default)]
 pub(crate) struct Picture {
-    cursors: HashMap<(usize, u32), Cursor>,
+    cursors: HashMap<(usize, PathBuf), Cursor>,
     subtitles: Subtitles,
-    grader: Grader,
+    renderer: Renderer,
 }
 
 impl Picture {
-    /// The layers showing at output frame `n`, bottom first, with their looks applied.
-    fn layers(&mut self, project: &Project, n: i64) -> Result<Vec<(Arc<Frame>, Transform, f32)>> {
-        let mut layers = Vec::new();
-        let showing = project.layers(project.rate.frame_time(n));
+    /// What shows at output frame `n`, bottom first.
+    fn items(&mut self, project: &Project, n: i64) -> Result<Vec<Item>> {
+        let mut used = Vec::new();
+        let cursors = &mut self.cursors;
+        let items = self
+            .renderer
+            .items(project, project.rate.frame_time(n), &mut |slot, media, source| {
+                let key = (slot, media.path.clone());
+                used.push(key.clone());
+                let cursor = match cursors.entry(key) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(Cursor::open(&media.path)?),
+                };
+                Ok(Some(cursor.frame_at(source)?))
+            })?;
         // A decoder holds video memory: keep only those of the clips showing.
-        let used: Vec<_> = showing.iter().enumerate().map(|(d, l)| (d, l.clip.media)).collect();
         self.cursors.retain(|key, _| used.contains(key));
-        for (depth, layer) in showing.into_iter().enumerate() {
-            let media = project.media(layer.clip.media).context("clip without media")?;
-            let cursor = match self.cursors.entry((depth, layer.clip.media)) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(Cursor::open(&media.path)?),
-            };
-            let frame = cursor.frame_at(layer.source)?;
-            let frame = self.grader.apply(depth, &frame, layer.look)?;
-            layers.push((frame, layer.transform, layer.opacity));
+        // An export that silently lacks an effect would look finished and is not.
+        if let Some(problem) = self.renderer.problems.pop() {
+            bail!("{problem}");
         }
-        Ok(layers)
+        Ok(items)
     }
 
     /// Matrix and range of the output: those of the bottom picture at frame `n`.
     pub(crate) fn colour(&mut self, project: &Project, n: i64) -> Result<(bool, bool)> {
-        let layers = self.layers(project, n)?;
-        Ok(layers
-            .first()
-            .map_or((project.size.1 >= 720, false), |(f, ..)| (f.bt709, f.full_range)))
+        let bottom = self.items(project, n)?.into_iter().find_map(|i| match i {
+            Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
+            Item::Adjust { .. } => None,
+        });
+        Ok(bottom.unwrap_or((project.size.1 >= 720, false)))
     }
 
     pub(crate) fn at(&mut self, project: &Project, n: i64, canvas: &mut Canvas) -> Result<frame::Video> {
-        let layers = self.layers(project, n)?;
-        let layers: Vec<_> = layers.iter().map(|(f, t, o)| (f.as_ref(), *t, *o)).collect();
-        let mut out = canvas.compose(&layers)?;
+        let items = self.items(project, n)?;
+        let mut out = self.renderer.compose(canvas, &items)?;
         if let Some(cue) = project.subtitle_at(project.rate.frame_time(n)) {
             let size = (out.width(), out.height());
             if let Some(bitmap) = self.subtitles.bitmap(&cue.text, &project.style, size)? {
@@ -149,6 +147,19 @@ impl Picture {
         }
         Ok(out)
     }
+}
+
+/// The files that `from .. to` of the timeline reads.
+fn needed(project: &Project, from: Time, to: Time) -> Vec<&Path> {
+    let mut files = Vec::new();
+    for c in project.clips().filter(|c| c.start < to && c.end() > from) {
+        match project.media(c.media).map(|m| (&m.generated, &m.path)) {
+            Some((None, path)) => files.push(path.as_path()),
+            Some((Some(Generated::Sequence(inner)), _)) => files.extend(inner.files()),
+            _ => {}
+        }
+    }
+    files
 }
 
 /// The gain that brings the mix to `target`, and the mixer that applies it.

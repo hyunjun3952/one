@@ -36,6 +36,76 @@ pub struct Keyframe {
     pub ease: Ease,
 }
 
+/// How a picture appears over the first moment of its clip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Anim {
+    #[default]
+    None,
+    Fade,
+    /// Comes up from a little below.
+    Rise,
+    /// Grows into place.
+    Pop,
+    /// Uncovered from the left, like writing.
+    Reveal,
+}
+
+/// How a picture mixes with those below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Add,
+}
+
+/// Makes one colour see-through: green screen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Key {
+    pub color: [u8; 3],
+    /// How far from the colour is still removed, 0 .. 1.
+    pub tolerance: f32,
+    /// Width of the half see-through edge, 0 .. 1.
+    pub softness: f32,
+}
+
+impl Default for Key {
+    fn default() -> Self {
+        Self {
+            color: [0, 177, 64],
+            tolerance: 0.3,
+            softness: 0.1,
+        }
+    }
+}
+
+/// Shows only a part of the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mask {
+    pub ellipse: bool,
+    /// Fraction of the picture outside the shape: left, top, right, bottom.
+    pub area: [f32; 4],
+    /// Width of the soft edge as a fraction of the shorter side.
+    pub feather: f32,
+    /// Hides the inside instead.
+    pub invert: bool,
+}
+
+impl Default for Mask {
+    fn default() -> Self {
+        Self {
+            ellipse: false,
+            area: [0.25; 4],
+            feather: 0.0,
+            invert: false,
+        }
+    }
+}
+
 /// Colour and filters. The default leaves the picture untouched.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -51,6 +121,14 @@ pub struct Look {
     pub tint: f32,
     /// A `.cube` file.
     pub lut: Option<PathBuf>,
+    /// Colour wheels, red green blue, -1 .. 1: shadows, midtones, highlights.
+    pub lift: [f32; 3],
+    pub gamma: [f32; 3],
+    pub gain: [f32; 3],
+    /// All, red, green, blue: how far the curve is moved at 0, 25, 50, 75 and 100 %, -1 .. 1.
+    pub curves: [[f32; 5]; 4],
+    pub key: Option<Key>,
+    pub mask: Option<Mask>,
     /// 0 .. 1, like the other two.
     pub blur: f32,
     pub mosaic: f32,
@@ -68,6 +146,21 @@ pub(crate) fn clamp_sides(sides: [f32; 4]) -> [f32; 4] {
 }
 
 impl Look {
+    /// How far a curve moves `v`: a smooth line through its five offsets (Catmull-Rom).
+    pub fn bend(points: &[f32; 5], v: f32) -> f32 {
+        let x = v.clamp(0.0, 1.0) * 4.0;
+        let i = (x as usize).min(3);
+        let t = x - i as f32;
+        let at = |i: isize| points[i.clamp(0, 4) as usize];
+        let (a, b, c, d) = (
+            at(i as isize - 1),
+            at(i as isize),
+            at(i as isize + 1),
+            at(i as isize + 2),
+        );
+        b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+    }
+
     pub fn clamped(self) -> Self {
         let or = |v: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { 0.0 };
         Self {
@@ -77,6 +170,20 @@ impl Look {
             temperature: or(self.temperature, -1.0, 1.0),
             tint: or(self.tint, -1.0, 1.0),
             lut: self.lut,
+            lift: self.lift.map(|v| or(v, -1.0, 1.0)),
+            gamma: self.gamma.map(|v| or(v, -1.0, 1.0)),
+            gain: self.gain.map(|v| or(v, -1.0, 1.0)),
+            curves: self.curves.map(|c| c.map(|v| or(v, -1.0, 1.0))),
+            key: self.key.map(|k| Key {
+                tolerance: or(k.tolerance, 0.0, 1.0),
+                softness: or(k.softness, 0.0, 1.0),
+                ..k
+            }),
+            mask: self.mask.map(|m| Mask {
+                area: clamp_sides(m.area),
+                feather: or(m.feather, 0.0, 0.5),
+                ..m
+            }),
             blur: or(self.blur, 0.0, 1.0),
             mosaic: or(self.mosaic, 0.0, 1.0),
             sharpen: or(self.sharpen, 0.0, 1.0),
@@ -124,6 +231,9 @@ impl Clip {
             fade_out: 0,
             transform: Transform::default(),
             speed: normal_speed(),
+            ramp: None,
+            enter: Anim::None,
+            blend: Blend::Normal,
             transition: None,
             keys: Vec::new(),
             look: Look::default(),
@@ -132,12 +242,38 @@ impl Clip {
 
     /// How much of the source the clip shows, starting at `source_in`. Nothing when frozen.
     pub fn source_len(&self) -> Time {
-        scaled(self.duration, self.speed.saturating_abs(), 100)
+        match self.ramp {
+            Some(end) => scaled(self.duration, self.speed + end, 200),
+            None => scaled(self.duration, self.speed.saturating_abs(), 100),
+        }
+    }
+
+    /// The speed `offset` after the clip's start, rounded down so that a cut never needs more source.
+    pub fn speed_at(&self, offset: Time) -> i32 {
+        match self.ramp {
+            Some(end) if self.duration > 0 => {
+                let along = offset.clamp(0, self.duration) as i128;
+                (self.speed as i128 + ((end - self.speed) as i128 * along).div_euclid(self.duration as i128)) as i32
+            }
+            _ => self.speed,
+        }
     }
 
     /// The source time showing `offset` after the clip's start. Offsets outside the clip use the source
     /// around it, which is what a transition plays.
     pub fn source_at(&self, offset: Time) -> Time {
+        if let Some(end) = self.ramp {
+            let inside = offset.clamp(0, self.duration);
+            // The area under the speed line, then straight on at the speed of the nearer end.
+            let gained = (inside as i128 * inside as i128 * (end - self.speed) as i128
+                / (200 * self.duration.max(1) as i128)) as Time;
+            let beyond = if offset < 0 {
+                scaled(offset, self.speed, 100)
+            } else {
+                scaled(offset - inside, end, 100)
+            };
+            return (self.source_in + scaled(inside, self.speed, 100) + gained + beyond).max(0);
+        }
         let along = scaled(offset, self.speed.saturating_abs(), 100);
         match self.speed.signum() {
             1 => self.source_in.saturating_add(along).max(0),
@@ -154,7 +290,9 @@ impl Clip {
 
     /// Removes `delta` from the start; negative extends it.
     pub(crate) fn cut_start(&mut self, delta: Time) {
-        if self.speed > 0 {
+        if self.ramp.is_some() {
+            (self.source_in, self.speed) = (self.source_at(delta), self.speed_at(delta));
+        } else if self.speed > 0 {
             self.source_in = (self.source_in + scaled(delta, self.speed, 100)).max(0);
         }
         self.start += delta;
@@ -170,6 +308,9 @@ impl Clip {
         if self.speed < 0 {
             self.source_in = (self.source_in + scaled(delta, -self.speed, 100)).max(0);
         }
+        if self.ramp.is_some() {
+            self.ramp = Some(self.speed_at(self.duration - delta));
+        }
         self.duration -= delta;
         self.fit_ramps();
     }
@@ -184,7 +325,12 @@ impl Clip {
     }
 
     /// How far the start can move earlier before the source runs out.
+    // shortcut: a ramped clip can be trimmed shorter but not longer, because its speed line has no
+    // agreed continuation; set the speed again after lengthening if this gets in the way.
     pub(crate) fn head_room(&self, source: Time) -> Time {
+        if self.ramp.is_some() {
+            return 0;
+        }
         match self.speed.signum() {
             1 => scaled(self.source_in, 100, self.speed).max(0),
             -1 => scaled(source - self.source_in - self.source_len(), 100, -self.speed).max(0),
@@ -194,6 +340,9 @@ impl Clip {
 
     /// How far the end can move later before the source runs out.
     pub(crate) fn tail_room(&self, source: Time) -> Time {
+        if self.ramp.is_some() {
+            return 0;
+        }
         match self.speed.signum() {
             1 => scaled(source - self.source_in - self.source_len(), 100, self.speed).max(0),
             -1 => scaled(self.source_in, 100, -self.speed).max(0),
@@ -240,6 +389,32 @@ pub struct Layer<'a> {
     pub transform: Transform,
     pub opacity: f32,
     pub look: &'a Look,
+    pub blend: Blend,
+}
+
+/// How long an entrance takes.
+const ENTRANCE: Time = crate::SECOND / 2;
+
+/// The entrance of a clip, `offset` after its start.
+fn enter(anim: Anim, offset: Time, mut transform: Transform, mut opacity: f32) -> (Transform, f32) {
+    let length = if anim == Anim::Reveal { ENTRANCE * 2 } else { ENTRANCE };
+    let u = ramp(offset, length);
+    if anim == Anim::None || u >= 1.0 {
+        return (transform, opacity);
+    }
+    // Quick at first, settling at the end.
+    let eased = 1.0 - (1.0 - u) * (1.0 - u);
+    match anim {
+        Anim::None => {}
+        Anim::Fade => opacity *= u,
+        Anim::Rise => (transform.y, opacity) = (transform.y + 0.08 * (1.0 - eased), opacity * u),
+        Anim::Pop => (transform.scale, opacity) = (transform.scale * (0.6 + 0.4 * eased), opacity * u),
+        Anim::Reveal => {
+            let [left, _, right, _] = transform.crop;
+            transform.crop[2] = 1.0 - (left + (1.0 - left - right) * u);
+        }
+    }
+    (transform, opacity)
 }
 
 impl Project {
@@ -255,7 +430,8 @@ impl Project {
                 -1 => (clip.source_at(offset) - half).max(clip.source_in),
                 _ => clip.source_in + half,
             };
-            (source, clip.transform_at(offset), opacity)
+            let (transform, opacity) = enter(clip.enter, offset, clip.transform_at(offset), opacity);
+            (source, transform, opacity)
         };
         let mut layers = Vec::new();
         let mut push = |clip, (source, transform, opacity)| {
@@ -266,6 +442,7 @@ impl Project {
                 transform,
                 opacity,
                 look: &clip.look,
+                blend: clip.blend,
             });
         };
         for track in self.tracks.iter().filter(|tr| tr.kind == TrackKind::Video && !tr.muted) {
@@ -313,6 +490,18 @@ impl Project {
     pub fn set_look(&mut self, clip: u32, look: Look) {
         if let Some(c) = self.clip_mut(clip) {
             c.look = look.clamped();
+        }
+    }
+
+    pub fn set_blend(&mut self, clip: u32, blend: Blend) {
+        if let Some(c) = self.clip_mut(clip) {
+            c.blend = blend;
+        }
+    }
+
+    pub fn set_enter(&mut self, clip: u32, anim: Anim) {
+        if let Some(c) = self.clip_mut(clip) {
+            c.enter = anim;
         }
     }
 
@@ -394,10 +583,21 @@ impl Project {
     /// it on every track, one that shrinks pulls it up as far as is safe, like a ripple delete. Subtitles and
     /// markers over a picture whose speed changes keep their place in it.
     pub fn set_speed(&mut self, group: u32, percent: i32) -> bool {
-        let speed = clamp_speed(percent);
+        self.retime(group, clamp_speed(percent), None)
+    }
+
+    /// Like `set_speed`, with the speed changing evenly from `from` percent to `to` percent.
+    pub fn set_ramp(&mut self, group: u32, from: i32, to: i32) -> bool {
+        let (from, to) = (from.clamp(10, 800), to.clamp(10, 800));
+        self.retime(group, from, (from != to).then_some(to))
+    }
+
+    fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {
+        // The speed that takes the same time over the same source.
+        let mean = ramp.map_or(speed.abs(), |end| (speed + end) / 2);
         let mut starts: Vec<Time> = self
             .group(group)
-            .filter(|c| c.speed != speed)
+            .filter(|c| (c.speed, c.ramp) != (speed, ramp))
             .map(|c| c.start)
             .collect();
         // Latest first, so that moving what follows one member does not move the members still to go.
@@ -409,7 +609,7 @@ impl Project {
         for &start in &starts {
             let sources: Vec<(u32, Time)> = self
                 .group(group)
-                .filter(|c| c.start == start && c.speed != speed)
+                .filter(|c| c.start == start && (c.speed, c.ramp) != (speed, ramp))
                 .map(|c| (c.id, self.source_length(c.media)))
                 .collect();
             let (mut first_end, mut last_end, mut grow) = (Time::MAX, 0, Time::MIN);
@@ -423,11 +623,11 @@ impl Project {
                         c.source_in += (span - frame).max(0);
                     }
                 } else if c.speed == 0 {
-                    c.duration = old.min(whole(scaled(source - c.source_in, 100, speed.abs())));
+                    c.duration = old.min(whole(scaled(source - c.source_in, 100, mean)));
                 } else {
-                    c.duration = whole(scaled(span, 100, speed.abs()));
+                    c.duration = whole(scaled(span, 100, mean));
                 }
-                c.speed = speed;
+                (c.speed, c.ramp) = (speed, ramp);
                 // Keyframes follow the content.
                 for k in &mut c.keys {
                     k.at = (k.at as i128 * c.duration as i128 / old as i128) as Time;

@@ -1,0 +1,297 @@
+//! Media that is not a file: titles, adjustment layers and nested sequences.
+use crate::{Clip, Media, Project, SubtitleStyle, Time, TrackKind, VideoInfo};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Generated {
+    Title(Title),
+    /// Its look applies to everything below it.
+    Adjustment,
+    /// A timeline of its own, used as one clip.
+    Sequence(Box<Project>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Title {
+    pub text: String,
+    pub style: SubtitleStyle,
+}
+
+impl Default for Title {
+    fn default() -> Self {
+        Self::templates()[0].1.clone()
+    }
+}
+
+impl Title {
+    /// Ready-made looks. `style.bottom` places the bottom of the text.
+    pub fn templates() -> [(&'static str, Self); 4] {
+        let title = |text: &str, size, bottom, background, color| Self {
+            text: text.to_owned(),
+            style: SubtitleStyle {
+                size,
+                bottom,
+                background,
+                color,
+                ..SubtitleStyle::default()
+            },
+        };
+        [
+            ("큰 제목", title("제목", 0.16, 0.6, 0.0, [255, 255, 255])),
+            ("강조", title("강조", 0.12, 0.55, 0.0, [255, 225, 60])),
+            ("하단 이름표", title("이름", 0.07, 0.82, 0.7, [255, 255, 255])),
+            ("작은 설명", title("설명", 0.05, 0.12, 0.5, [255, 255, 255])),
+        ]
+    }
+}
+
+impl Project {
+    pub fn title(&self, media: u32) -> Option<&Title> {
+        match &self.media(media)?.generated {
+            Some(Generated::Title(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn sequence(&self, media: u32) -> Option<&Project> {
+        match &self.media(media)?.generated {
+            Some(Generated::Sequence(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn set_title(&mut self, media: u32, mut title: Title) {
+        title.style = title.style.clamped();
+        while title.text.len() > 10_000 {
+            title.text.pop();
+        }
+        if let Some(m) = self.media.iter_mut().find(|m| m.id == media)
+            && matches!(m.generated, Some(Generated::Title(_)))
+        {
+            m.generated = Some(Generated::Title(title));
+        }
+    }
+
+    /// Every file the project reads, nested sequences included.
+    pub fn files(&self) -> Vec<&Path> {
+        let mut files = Vec::new();
+        for m in &self.media {
+            match &m.generated {
+                None => files.push(m.path.as_path()),
+                Some(Generated::Sequence(inner)) => files.extend(inner.files()),
+                Some(_) => {}
+            }
+        }
+        files.sort_unstable();
+        files.dedup();
+        files
+    }
+
+    fn add_generated(&mut self, generated: Generated, audio_streams: u32) -> u32 {
+        let id = self.id();
+        let video = Some(VideoInfo {
+            width: self.size.0,
+            height: self.size.1,
+            rate: self.rate,
+        });
+        let length = match &generated {
+            Generated::Sequence(inner) => inner.duration(),
+            _ => 0,
+        };
+        self.media.push(Media {
+            id,
+            path: Default::default(),
+            duration: length,
+            video,
+            audio_streams,
+            bin: String::new(),
+            generated: Some(generated),
+        });
+        id
+    }
+
+    /// The lowest video track free over `from .. to` with nothing above it there.
+    fn track_above(&mut self, from: Time, to: Time) -> usize {
+        let video = self.tracks_of(TrackKind::Video);
+        let first_free = video
+            .iter()
+            .rposition(|&i| !self.free(i, from, to, 0))
+            .map_or(0, |n| n + 1);
+        video
+            .get(first_free..)
+            .and_then(|above| above.iter().copied().find(|&i| !self.tracks[i].muted))
+            .unwrap_or_else(|| self.new_track(TrackKind::Video))
+    }
+
+    /// A still picture of any length on top of what is there. Returns the clip.
+    fn put_on_top(&mut self, generated: Generated, at: Time, duration: Time) -> Option<u32> {
+        let start = self.rate.snap(at.max(0));
+        let duration = self.rate.snap(duration).max(self.rate.frame_time(1));
+        let media = self.add_generated(generated, 0);
+        let (id, group) = (self.id(), self.id());
+        let mut clip = Clip::new(id, media, 0, group, start, duration);
+        // Frozen: there is no source to run out of, so either edge stretches without limit.
+        clip.speed = 0;
+        let track = self.track_above(start, start + duration);
+        self.insert(track, clip);
+        Some(id)
+    }
+
+    pub fn add_title(&mut self, at: Time, duration: Time, title: Title) -> Option<u32> {
+        self.put_on_top(Generated::Title(title), at, duration)
+    }
+
+    pub fn add_adjustment(&mut self, at: Time, duration: Time) -> Option<u32> {
+        self.put_on_top(Generated::Adjustment, at, duration)
+    }
+
+    /// Gives every title clip its own text again, after a cut made two of one.
+    pub(crate) fn separate_titles(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let again: Vec<(u32, u32)> = self
+            .clips()
+            .filter(|c| self.title(c.media).is_some() && !seen.insert(c.media))
+            .map(|c| (c.id, c.media))
+            .collect();
+        for (clip, media) in again {
+            let title = self.title(media).unwrap().clone();
+            let copy = self.add_generated(Generated::Title(title), 0);
+            self.clip_mut(clip).unwrap().media = copy;
+        }
+    }
+
+    /// Moves the groups of these clips into a sequence of their own and puts one clip of it in their
+    /// place. Returns its group.
+    pub fn nest(&mut self, clips: &[u32]) -> Option<u32> {
+        let groups: Vec<u32> = clips.iter().filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let picked = |c: &Clip| groups.contains(&c.group);
+        let from = self.clips().filter(|c| picked(c)).map(|c| c.start).min()?;
+        let to = self.clips().filter(|c| picked(c)).map(Clip::end).max()?;
+        let used: Vec<u32> = self.clips().filter(|c| picked(c)).map(|c| c.media).collect();
+        let mut inner = Project {
+            media: self.media.iter().filter(|m| used.contains(&m.id)).cloned().collect(),
+            tracks: Vec::new(),
+            markers: Vec::new(),
+            subtitles: Vec::new(),
+            ..self.clone()
+        };
+        let (mut video, mut sounds) = (None, 0);
+        for i in 0..self.tracks.len() {
+            let mut track = self.tracks[i].clone();
+            track.clips.retain(|c| picked(c));
+            if track.clips.is_empty() {
+                continue;
+            }
+            track.muted = self.tracks[i].muted;
+            for c in &mut track.clips {
+                c.start -= from;
+            }
+            match track.kind {
+                TrackKind::Video => video = video.or(Some(i)),
+                TrackKind::Audio => sounds += 1,
+            }
+            inner.tracks.push(track);
+            self.tracks[i].clips.retain(|c| !groups.contains(&c.group));
+        }
+        let duration = to - from;
+        let media = self.add_generated(Generated::Sequence(Box::new(inner)), (sounds > 0) as u32);
+        let group = self.id();
+        if let Some(lowest) = video {
+            let track = if self.free(lowest, from, to, group) {
+                lowest
+            } else {
+                self.track_above(from, to)
+            };
+            let id = self.id();
+            self.insert(track, Clip::new(id, media, 0, group, from, duration));
+        }
+        if sounds > 0 {
+            // Its sound is already mixed inside: a track without settings of its own.
+            let track = self
+                .tracks_of(TrackKind::Audio)
+                .into_iter()
+                .find(|&i| {
+                    let t = &self.tracks[i];
+                    !t.muted && t.mix == Default::default() && self.free(i, from, to, group)
+                })
+                .unwrap_or_else(|| self.new_track(TrackKind::Audio));
+            let id = self.id();
+            self.insert(track, Clip::new(id, media, 0, group, from, duration));
+        }
+        Some(group)
+    }
+
+    /// Puts the clips of a nested sequence back where its clip is, as far as that clip was trimmed.
+    /// The clip's own transform, look and sound settings are lost. Not for a changed speed.
+    pub fn unnest(&mut self, group: u32) -> bool {
+        let outer: Vec<(Clip, TrackKind, usize)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, t)| t.clips.iter().map(move |c| (c.clone(), t.kind, i)))
+            .filter(|(c, ..)| c.group == group && self.sequence(c.media).is_some())
+            .collect();
+        if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != 100 || c.ramp.is_some()) {
+            return false;
+        }
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !outer.iter().any(|o| o.0.id == c.id));
+        }
+        let mut groups = HashMap::new();
+        let mut medias = HashMap::new();
+        let mut used = Vec::new();
+        for (clip, kind, home) in outer {
+            let mut inner = self.sequence(clip.media).unwrap().clone();
+            let (from, to) = (clip.source_in, clip.source_in + clip.duration);
+            inner.split_at(from, None);
+            inner.split_at(to, None);
+            let mut next = Some(home);
+            for track in inner.tracks.iter().filter(|t| t.kind == kind) {
+                let kept: Vec<&Clip> = track
+                    .clips
+                    .iter()
+                    .filter(|c| c.start >= from && c.end() <= to)
+                    .collect();
+                if kept.is_empty() {
+                    continue;
+                }
+                let shift = clip.start - from;
+                let span =
+                    |i: &usize, p: &Project| kept.iter().all(|c| p.free(*i, c.start + shift, c.end() + shift, 0));
+                let index = self
+                    .tracks_of(kind)
+                    .into_iter()
+                    .find(|i| next.is_some_and(|n| *i >= n) && span(i, self))
+                    .unwrap_or_else(|| self.new_track(kind));
+                next = Some(index + 1);
+                if kind == TrackKind::Audio && self.tracks[index].clips.is_empty() {
+                    self.tracks[index].mix = track.mix;
+                }
+                self.tracks[index].muted |= track.muted;
+                for c in kept {
+                    let mut c = c.clone();
+                    c.start += shift;
+                    c.id = self.id();
+                    c.group = *groups.entry(c.group).or_insert_with(|| self.id());
+                    // Files keep their ids from before; anything made up gets a new one.
+                    let m = inner.media(c.media).unwrap().clone();
+                    if m.generated.is_some() || self.media(m.id).is_none() {
+                        c.media = *medias.entry(m.id).or_insert_with(|| {
+                            let id = self.id();
+                            self.media.push(Media { id, ..m.clone() });
+                            id
+                        });
+                    }
+                    self.insert(index, c);
+                }
+            }
+            used.push(clip.media);
+        }
+        // Drop the sequence once nothing refers to it any more.
+        let left: Vec<u32> = self.clips().map(|c| c.media).collect();
+        self.media.retain(|m| !used.contains(&m.id) || left.contains(&m.id));
+        true
+    }
+}

@@ -5,7 +5,7 @@ use crate::compose::{byte, from_rgb, parallel_rows, to_rgb, turned, weights};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{frame, util::format::Pixel};
 use ffmpeg_next as ff;
-use one_core::Look;
+use one_core::{Key, Look, Mask};
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,11 @@ fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
         let mut c: [f32; 3] = std::array::from_fn(|i| (rgb[i] * gain[i] - 0.5) * (1.0 + look.contrast) + 0.5);
         let grey = kr * c[0] + (1.0 - kr - kb) * c[1] + kb * c[2];
         c = c.map(|v| (grey + (v - grey) * (1.0 + look.saturation)).clamp(0.0, 1.0));
+        c = std::array::from_fn(|i| wheel(look, i, c[i]));
+        c = std::array::from_fn(|i| {
+            let all = (c[i] + Look::bend(&look.curves[0], c[i])).clamp(0.0, 1.0);
+            (all + Look::bend(&look.curves[i + 1], all)).clamp(0.0, 1.0)
+        });
         lut.map_or(c, |lut| lut.map(c))
     };
     let code = |i: usize| i as f32 * CELL;
@@ -148,6 +153,64 @@ fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
         [y, cb, cr, 0.0]
     };
     Baked((0..GRID * GRID * GRID).map(point).collect())
+}
+
+/// Lift moves the shadows most, gain the highlights, gamma the middle.
+fn wheel(look: &Look, i: usize, v: f32) -> f32 {
+    let v = v * (1.0 + 0.5 * look.gain[i]) + 0.25 * look.lift[i] * (1.0 - v);
+    v.clamp(0.0, 1.0).powf(1.0 / (1.0 + 0.5 * look.gamma[i]))
+}
+
+/// Opacity of every luma pixel after keying and masking.
+// shortcut: the key does not take the green cast off the edges; desaturate near the key colour if
+// footage shows a rim.
+fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
+    let (w, h) = (source.nv12.width() as usize, source.nv12.height() as usize);
+    let mut alpha = source.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
+    let key = key.map(|k| {
+        let rgb = k.color.map(|v| v as f32 / 255.0);
+        let [_, cb, cr] = from_rgb(rgb, source.bt709, source.full_range);
+        (cb, cr, k.tolerance, k.softness.max(0.001))
+    });
+    let (chroma, stride) = (source.nv12.data(1), source.nv12.stride(1));
+    // The mask is given on the upright picture.
+    let (uw, uh) = if source.turn % 2 == 1 { (h, w) } else { (w, h) };
+    let side = uw.min(uh) as f32;
+    parallel_rows(&mut alpha, w, |first, rows| {
+        for (j, line) in rows.chunks_mut(w).enumerate() {
+            let y = first + j;
+            for (x, a) in line.iter_mut().enumerate() {
+                let mut keep = 1.0;
+                if let Some((kcb, kcr, tolerance, softness)) = key {
+                    let at = y / 2 * stride + x / 2 * 2;
+                    let (cb, cr) = (chroma[at] as f32 - kcb, chroma[at + 1] as f32 - kcr);
+                    keep = ((cb.hypot(cr) / 112.0 - tolerance) / softness).clamp(0.0, 1.0);
+                }
+                if let Some(m) = mask {
+                    let decoded = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                    let [u, v] = turned(decoded, (4 - source.turn % 4) % 4);
+                    let [l, t, r, b] = m.area;
+                    // Distance inside the shape in pixels, negative outside.
+                    let inside = if m.ellipse {
+                        let (rx, ry) = ((1.0 - l - r) / 2.0, (1.0 - t - b) / 2.0);
+                        let (dx, dy) = ((u - l - rx) / rx, (v - t - ry) / ry);
+                        (1.0 - dx.hypot(dy)) * (rx * uw as f32).min(ry * uh as f32)
+                    } else {
+                        let across = (u - l).min(1.0 - r - u) * uw as f32;
+                        across.min((v - t).min(1.0 - b - v) * uh as f32)
+                    };
+                    let shown = if m.feather > 0.0 {
+                        (inside / (m.feather * side) + 0.5).clamp(0.0, 1.0)
+                    } else {
+                        (inside >= 0.0) as u8 as f32
+                    };
+                    keep *= if m.invert { 1.0 - shown } else { shown };
+                }
+                *a = byte(*a as f32 * keep);
+            }
+        }
+    });
+    alpha
 }
 
 /// The cell of a code value and how far into it.
@@ -379,7 +442,13 @@ fn grade(source: &Frame, look: &Look, table: Option<&Baked>) -> Frame {
         colour(&mut nv12, table);
     }
     filters(&mut nv12, source.turn, look);
+    let alpha = if look.key.is_some() || look.mask.is_some() {
+        Some(cut_out(source, look.key, look.mask))
+    } else {
+        source.alpha.clone()
+    };
     Frame {
+        alpha,
         pts: source.pts,
         nv12,
         bt709: source.bt709,
@@ -396,7 +465,13 @@ fn coloured(look: &Look) -> bool {
         look.temperature,
         look.tint,
     ];
-    look.lut.is_some() || values.iter().any(|&v| v != 0.0)
+    let wheels = look.lift.iter().chain(&look.gamma).chain(&look.gain);
+    look.lut.is_some()
+        || values
+            .iter()
+            .chain(wheels)
+            .chain(look.curves.iter().flatten())
+            .any(|&v| v != 0.0)
 }
 
 type Loaded = Result<Arc<Lut>, String>;
@@ -460,6 +535,8 @@ impl Grader {
                 mosaic: 0.0,
                 sharpen: 0.0,
                 area: [0.0; 4],
+                key: None,
+                mask: None,
                 ..look.clone()
             };
             let fresh = self.tables.get(&slot).is_some_and(|t| {

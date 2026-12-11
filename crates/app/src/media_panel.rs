@@ -102,7 +102,7 @@ impl App {
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
         let mut new = false;
-        for m in &self.editor.project.media {
+        for m in self.editor.project.media.iter().filter(|m| m.generated.is_none()) {
             if !self.analyzed.insert((m.id, m.path.clone())) {
                 continue;
             }

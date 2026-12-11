@@ -6,21 +6,27 @@ mod dsp;
 mod export;
 mod look;
 mod proxy;
+mod render;
+mod scope;
 mod speech;
 mod still;
 mod text;
 mod video;
+mod wav;
 
 pub use audio::{Mixer, peaks};
-pub use compose::{Canvas, Placement, place, rgb};
+pub use compose::{Canvas, Item, Placement, place, rgb};
 pub use dsp::Loudness;
 pub use export::{Codec, Export, YOUTUBE_LOUDNESS, export};
 pub use look::{Grader, Lut};
 pub use proxy::make_proxy;
+pub use render::{Fetch, Renderer, plain};
+pub use scope::{VECTOR, WAVE, vectorscope, waveform};
 pub use speech::Whisper;
 pub use still::still;
 pub use text::{Bitmap, Subtitles, system_font};
 pub use video::{Cursor, Frame, fit, thumbnail};
+pub use wav::Wav;
 
 use anyhow::{Context, Result, bail};
 use ff::{codec, decoder, format, media::Type};

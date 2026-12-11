@@ -73,6 +73,9 @@ fn ripple_never_desyncs_or_overlaps() {
     // A music track: one long clip over both recordings, then one after it.
     let m = p.add_media("music.mp3".into(), 100 * S, None, 1);
     let long = Clip {
+        ramp: None,
+        enter: Default::default(),
+        blend: Default::default(),
         id: 900,
         media: m,
         stream: 0,

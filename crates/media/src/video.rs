@@ -15,6 +15,8 @@ pub struct Frame {
     pub full_range: bool,
     /// Quarter turns clockwise needed to show it upright.
     pub turn: u8,
+    /// Opacity of every pixel, `width` bytes a row. None is opaque.
+    pub alpha: Option<Vec<u8>>,
 }
 
 /// Where a `src` picture goes inside a `dst` canvas keeping its shape: (x, y, width, height), all even.
@@ -161,6 +163,7 @@ impl Cursor {
             bt709,
             full_range,
             turn: self.turn,
+            alpha: None,
         })))
     }
 

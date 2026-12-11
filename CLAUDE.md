@@ -35,12 +35,14 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 - `Project.layers(t)` (`effects.rs`) is the one place that decides what a frame looks like: each `Layer` has its clip, source time (speed, freeze, reverse), transform (keyframes, wipe), opacity (fades, dissolve) and look. Preview, export and the saved frame consume layers and do not recompute any of it.
 - `source_in` is the lowest source time a clip uses, whatever its speed. Read and move it through the `Clip` methods (`source_at`, `source_len`, `cut_start`, `cut_end`, `head_room`, `tail_room`), which also keep keyframes in place.
 - Cut edits that move boundaries are in `timing.rs`.
+- Titles, adjustment layers and nested sequences are `Media` with `generated` set and an empty path. Their clips are on ordinary tracks; titles and adjustments are frozen (`speed` 0). Walk files with `Project::files`, which includes nested ones.
 - Clips imported from one file share a `group` id. Linking and unlinking only change that id. Edits act on the group, which keeps picture and the several audio streams of a recording together. A ripple delete shifts every track by the same amount so they stay in sync.
 - Undo is a stack of whole `Project` snapshots.
 
 **`crates/media`** holds all FFmpeg code.
 - Preview and export must show and sound the same, so both go through `Cursor` (which frame is due at time t, which also covers variable frame rate), `Mixer` (the audio sum at a sample position) and `place`/`fit` (where a picture goes: transform, crop, phone rotation). The export draws a `Placement` on the CPU (`compose.rs`), the preview on the GPU (`gpu.rs`). A change in how something looks or sounds belongs in these, not in only one caller.
 - Colour and filters are one CPU function (`look.rs`, `Grader`) on the decoded NV12 frame, used by preview and export before placement. Do not add effects to the shader; only opacity is drawn in both `compose.rs` and `gpu.rs`.
+- `Renderer` (`render.rs`) turns `layers` into draw items for export, preview and the saved frame, including titles, adjustment layers and nested sequences; callers only supply the decoder. When an item needs the pixels below it (blend mode, alpha, adjustment) `plain` returns None and the preview composes on the CPU with the export's code.
 - Decoding uses NVDEC and falls back to software. Frames are NV12 and carry their color matrix and range.
 - `Mixer` keeps playing past an unreadable file and reports it through `take_failure`; export treats that as an error.
 - Proxies are preview only. Open them with `Cursor::open_proxy`, which keeps the source's frame times.

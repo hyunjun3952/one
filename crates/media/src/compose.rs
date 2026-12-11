@@ -1,10 +1,11 @@
 //! Puts pictures on the output canvas. The export draws here on the CPU; the preview draws the same
 //! [`Placement`] on the GPU.
-use crate::{Bitmap, Frame};
+use crate::{Bitmap, Frame, Grader};
 use anyhow::Result;
 use ff::{frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
-use one_core::Transform;
+use one_core::{Blend, Look, Transform};
+use std::sync::Arc;
 
 /// Where a picture goes: a rectangle of `size` canvas pixels around `centre`, turned by `angle` radians.
 #[derive(Clone, Copy, Debug)]
@@ -203,7 +204,20 @@ impl Plane<'_> {
     }
 }
 
+/// One thing to put on the canvas, bottom first.
+pub enum Item {
+    Picture {
+        frame: Arc<Frame>,
+        transform: Transform,
+        opacity: f32,
+        blend: Blend,
+    },
+    /// Changes everything below it. `slot` names it to the grader.
+    Adjust { look: Box<Look>, opacity: f32, slot: usize },
+}
+
 /// Draws one plane of one layer, on all cores. `step` is both the bytes per pixel and the subsampling.
+#[allow(clippy::too_many_arguments)]
 fn draw_plane(
     out: &mut [u8],
     stride: usize,
@@ -212,7 +226,21 @@ fn draw_plane(
     from: &Plane,
     p: &Placement,
     opacity: f32,
+    alpha: Option<&Plane>,
 ) {
+    // A see-through picture lying exactly on the canvas, as titles and nested sequences do, needs no
+    // sampling.
+    if let Some(alpha) = alpha
+        && p.angle == 0.0
+        && p.turn == 0
+        && p.crop == [0.0; 4]
+        && p.size == [(size.0 * step) as f32, (size.1 * step) as f32]
+        && p.centre == [p.size[0] / 2.0, p.size[1] / 2.0]
+        && (from.width, from.height) == size
+        && (alpha.width, alpha.height) == (size.0 * step, size.1 * step)
+    {
+        return lay_plane(out, stride, size, from, alpha, opacity);
+    }
     let turn = p.angle.sin_cos();
     parallel_rows(&mut out[..stride * size.1], stride, |first, rows| {
         for (j, line) in rows.chunks_mut(stride).enumerate() {
@@ -220,6 +248,10 @@ fn draw_plane(
             let y = ((first + j) as f32 + 0.5) * step as f32;
             for x in 0..size.0 {
                 if let Some(uv) = p.sample((x as f32 + 0.5) * step as f32, y, turn) {
+                    let opacity = alpha.map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
+                    if opacity <= 0.0 {
+                        continue;
+                    }
                     for channel in 0..step {
                         let out = &mut line[x * step + channel];
                         let new = from.sample(uv, channel);
@@ -229,6 +261,39 @@ fn draw_plane(
                             new
                         };
                     }
+                }
+            }
+        }
+    });
+}
+
+/// `draw_plane` for a source of the same size at the same place. `alpha` is at luma size.
+fn lay_plane(out: &mut [u8], stride: usize, size: (usize, usize), from: &Plane, alpha: &Plane, opacity: f32) {
+    let step = from.step;
+    parallel_rows(&mut out[..stride * size.1], stride, |first, rows| {
+        for (j, line) in rows.chunks_mut(stride).enumerate() {
+            let y = first + j;
+            let new = &from.data[y * from.stride..][..size.0 * step];
+            let top = &alpha.data[y * step * alpha.stride..][..alpha.width];
+            let bottom = &alpha.data[(y * step + step - 1) * alpha.stride..][..alpha.width];
+            for x in 0..size.0 {
+                // The mean of the luma pixels this sample covers.
+                let a = if step == 1 {
+                    top[x] as u32
+                } else {
+                    (top[x * 2] as u32 + top[x * 2 + 1] as u32 + bottom[x * 2] as u32 + bottom[x * 2 + 1] as u32 + 2)
+                        / 4
+                };
+                if a == 0 {
+                    continue;
+                }
+                let weight = a as f32 / 255.0 * opacity;
+                for (out, &new) in line[x * step..][..step].iter_mut().zip(&new[x * step..]) {
+                    *out = if weight >= 1.0 {
+                        new
+                    } else {
+                        byte(*out as f32 + (new as f32 - *out as f32) * weight)
+                    };
                 }
             }
         }
@@ -259,38 +324,234 @@ impl Canvas {
     pub fn compose(&mut self, layers: &[(&Frame, Transform, f32)]) -> Result<frame::Video> {
         let mut out = blank(self.size.0, self.size.1, self.full_range);
         for &(source, transform, opacity) in layers {
-            let converted;
-            let picture = if (source.bt709, source.full_range) == (self.bt709, self.full_range) {
-                &source.nv12
-            } else {
-                converted = recolour(
-                    &source.nv12,
-                    (source.bt709, source.full_range),
-                    (self.bt709, self.full_range),
-                );
-                &converted
-            };
-            let from = (picture.width(), picture.height());
-            if transform == Transform::default() && source.turn == 0 && opacity >= 1.0 {
-                self.letterbox(&mut out, picture, from)?;
-                continue;
-            }
-            let p = place(from, source.turn, self.size, &transform);
-            let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-            for (index, step) in [(0, 1), (1, 2)] {
-                let stride = out.stride(index);
-                let plane = Plane {
-                    data: picture.data(index),
-                    stride: picture.stride(index),
-                    width: from.0.div_ceil(step as u32) as usize,
-                    height: from.1.div_ceil(step as u32) as usize,
-                    step,
-                };
-                let size = (w / step, h / step);
-                draw_plane(out.data_mut(index), stride, size, step, &plane, &p, opacity);
-            }
+            self.draw(&mut out, None, source, transform, opacity, Blend::Normal)?;
         }
         Ok(out)
+    }
+
+    /// Like `compose`, with blend modes and adjustments. A `transparent` result also says how much each
+    /// pixel is covered, and its colour is not darkened by the black behind.
+    pub fn compose_items(
+        &mut self,
+        items: &[Item],
+        grader: &mut Grader,
+        transparent: bool,
+    ) -> Result<(frame::Video, Option<Vec<u8>>)> {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let mut out = blank(self.size.0, self.size.1, self.full_range);
+        let mut cover = transparent.then(|| vec![0u8; w * h]);
+        for item in items {
+            match item {
+                Item::Picture {
+                    frame,
+                    transform,
+                    opacity,
+                    blend,
+                } => self.draw(&mut out, cover.as_mut(), frame, *transform, *opacity, *blend)?,
+                Item::Adjust { look, opacity, slot } => {
+                    out = self.adjust(out, grader, *slot, look, *opacity)?;
+                }
+            }
+        }
+        if let Some(cover) = &cover {
+            self.uncover(&mut out, cover);
+        }
+        Ok((out, cover))
+    }
+
+    fn draw(
+        &mut self,
+        out: &mut frame::Video,
+        cover: Option<&mut Vec<u8>>,
+        source: &Frame,
+        transform: Transform,
+        opacity: f32,
+        blend: Blend,
+    ) -> Result<()> {
+        let converted;
+        let picture = if (source.bt709, source.full_range) == (self.bt709, self.full_range) {
+            &source.nv12
+        } else {
+            converted = recolour(
+                &source.nv12,
+                (source.bt709, source.full_range),
+                (self.bt709, self.full_range),
+            );
+            &converted
+        };
+        let from = (picture.width(), picture.height());
+        let plain = source.alpha.is_none() && blend == Blend::Normal && cover.is_none();
+        if plain && transform == Transform::default() && source.turn == 0 && opacity >= 1.0 {
+            return self.letterbox(out, picture, from);
+        }
+        let p = place(from, source.turn, self.size, &transform);
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let planes = [(0, 1), (1, 2)].map(|(index, step)| Plane {
+            data: picture.data(index),
+            stride: picture.stride(index),
+            width: from.0.div_ceil(step as u32) as usize,
+            height: from.1.div_ceil(step as u32) as usize,
+            step,
+        });
+        let alpha = source.alpha.as_deref().map(|data| Plane {
+            data,
+            stride: from.0 as usize,
+            width: from.0 as usize,
+            height: from.1 as usize,
+            step: 1,
+        });
+        if let Some(cover) = cover {
+            // Coverage grows as white painted with the layer's opacity would.
+            let white = Plane {
+                data: &[255],
+                stride: 1,
+                width: 1,
+                height: 1,
+                step: 1,
+            };
+            draw_plane(cover, w, (w, h), 1, &white, &p, opacity, alpha.as_ref());
+        }
+        if blend == Blend::Normal {
+            for (index, plane) in planes.iter().enumerate() {
+                let step = plane.step;
+                let stride = out.stride(index);
+                let size = (w / step, h / step);
+                draw_plane(
+                    out.data_mut(index),
+                    stride,
+                    size,
+                    step,
+                    plane,
+                    &p,
+                    opacity,
+                    alpha.as_ref(),
+                );
+            }
+        } else {
+            self.blend(out, &planes, alpha.as_ref(), &p, opacity, blend);
+        }
+        Ok(())
+    }
+
+    /// Mixes in RGB, one block of four pixels and their shared chroma at a time.
+    // shortcut: about 28 ms for a full 1080p layer, so such a preview drops below 60 fps; draw the
+    // preview smaller or move the modes to the GPU if blended footage is used for long stretches.
+    fn blend(
+        &self,
+        out: &mut frame::Video,
+        [luma, chroma]: &[Plane; 2],
+        alpha: Option<&Plane>,
+        p: &Placement,
+        opacity: f32,
+        blend: Blend,
+    ) {
+        let (bt709, full) = (self.bt709, self.full_range);
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let (ys, uvs) = (out.stride(0), out.stride(1));
+        let turn = p.angle.sin_cos();
+        let mix = |d: f32, s: f32| match blend {
+            Blend::Normal => s,
+            Blend::Multiply => d * s,
+            Blend::Screen => 1.0 - (1.0 - d) * (1.0 - s),
+            Blend::Overlay if d < 0.5 => 2.0 * d * s,
+            Blend::Overlay => 1.0 - 2.0 * (1.0 - d) * (1.0 - s),
+            Blend::Add => (d + s).min(1.0),
+        };
+        // One plane at a time can be borrowed from the frame.
+        let mut uv_out = out.data(1)[..uvs * (h / 2)].to_vec();
+        let y_out = &mut out.data_mut(0)[..ys * h];
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let band = (h / 2).div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (i, (y_rows, uv_rows)) in y_out
+                .chunks_mut(ys * 2 * band)
+                .zip(uv_out.chunks_mut(uvs * band))
+                .enumerate()
+            {
+                let mix = &mix;
+                scope.spawn(move || {
+                    for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
+                        let top = (i * band + j) * 2;
+                        for x in 0..w / 2 {
+                            let under = [uv_row[x * 2] as f32, uv_row[x * 2 + 1] as f32];
+                            let mut sum = [0.0f32; 2];
+                            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                                let at = dy * ys + x * 2 + dx;
+                                let (px, py) = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
+                                let mut result = under;
+                                if let Some(uv) = p.sample(px, py, turn) {
+                                    let a = alpha.map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
+                                    let below = to_rgb([rows[at] as f32, under[0], under[1]], bt709, full)
+                                        .map(|c| c.clamp(0.0, 1.0));
+                                    let above = [luma.sample(uv, 0), chroma.sample(uv, 0), chroma.sample(uv, 1)];
+                                    let above = to_rgb(above.map(f32::from), bt709, full).map(|c| c.clamp(0.0, 1.0));
+                                    let mixed =
+                                        std::array::from_fn(|k| below[k] + (mix(below[k], above[k]) - below[k]) * a);
+                                    let [y, cb, cr] = from_rgb(mixed, bt709, full);
+                                    rows[at] = byte(y);
+                                    result = [cb, cr];
+                                }
+                                sum = [sum[0] + result[0], sum[1] + result[1]];
+                            }
+                            (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(sum[0] / 4.0), byte(sum[1] / 4.0));
+                        }
+                    }
+                });
+            }
+        });
+        out.data_mut(1)[..uv_out.len()].copy_from_slice(&uv_out);
+    }
+
+    /// The picture so far with the look applied, as far as its mask and the opacity say.
+    fn adjust(
+        &mut self,
+        out: frame::Video,
+        grader: &mut Grader,
+        slot: usize,
+        look: &Look,
+        opacity: f32,
+    ) -> Result<frame::Video> {
+        let below = Arc::new(Frame {
+            pts: 0,
+            nv12: out,
+            bt709: self.bt709,
+            full_range: self.full_range,
+            turn: 0,
+            alpha: None,
+        });
+        let graded = grader.apply(slot, &below, look)?;
+        let mut result = blank(self.size.0, self.size.1, self.full_range);
+        self.letterbox(&mut result, &below.nv12, self.size)?;
+        if !Arc::ptr_eq(&graded, &below) {
+            self.draw(&mut result, None, &graded, Transform::default(), opacity, Blend::Normal)?;
+        }
+        Ok(result)
+    }
+
+    /// Takes the black behind out of the colours, which the coverage now stands for.
+    fn uncover(&self, out: &mut frame::Video, cover: &[u8]) {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let black = if self.full_range { 0.0 } else { 16.0 };
+        let stride = out.stride(0);
+        for (row, line) in out.data_mut(0).chunks_mut(stride).take(h).enumerate() {
+            for (p, &a) in line.iter_mut().zip(&cover[row * w..][..w]) {
+                if a > 0 && a < 255 {
+                    *p = byte(black + (*p as f32 - black) * 255.0 / a as f32);
+                }
+            }
+        }
+        let stride = out.stride(1);
+        for (row, line) in out.data_mut(1).chunks_mut(stride).take(h / 2).enumerate() {
+            for (x, pair) in line.chunks_mut(2).take(w / 2).enumerate() {
+                let at = row * 2 * w + x * 2;
+                let a: u32 = [at, at + 1, at + w, at + w + 1].iter().map(|&i| cover[i] as u32).sum();
+                if a > 0 && a < 255 * 4 {
+                    for p in pair {
+                        *p = byte(128.0 + (*p as f32 - 128.0) * 1020.0 / a as f32);
+                    }
+                }
+            }
+        }
     }
 
     /// Draws a bitmap over a composed picture, clipped to it.
@@ -335,6 +596,16 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Fills the rectangle of a bitmap with its colours, whatever their opacity.
+    pub(crate) fn stamp(&self, out: &mut frame::Video, b: &Bitmap) {
+        let mut solid = Bitmap {
+            rgba: b.rgba.clone(),
+            ..*b
+        };
+        solid.rgba.chunks_mut(4).for_each(|p| p[3] = 255);
+        self.overlay(out, &solid);
     }
 
     /// The common case, a picture that only needs fitting: swscale, or a plain copy at the same size.

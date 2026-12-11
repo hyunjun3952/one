@@ -3,6 +3,7 @@
 //! Invariants, kept by every edit and checked on load:
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
 
+mod compound;
 mod edit;
 mod effects;
 mod file;
@@ -10,14 +11,17 @@ mod file;
 mod m3_tests;
 #[cfg(test)]
 mod m4_tests;
+#[cfg(test)]
+mod m5_tests;
 mod ranges;
 mod subtitle;
 #[cfg(test)]
 mod tests;
 mod timing;
 
+pub use compound::{Generated, Title};
 pub use edit::Edge;
-pub use effects::{Ease, Keyframe, Layer, Look, Transition, TransitionKind, clamp_speed};
+pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};
 pub use subtitle::{Cue, SubtitleStyle, srt};
 
@@ -71,6 +75,9 @@ pub struct Media {
     /// Folder in the media list. Empty means none.
     #[serde(default)]
     pub bin: String,
+    /// Set for media that is not a file: its `path` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<Generated>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,6 +106,14 @@ pub struct Clip {
     /// Percent: 100 normal, 0 freeze frame, negative backwards. `source_in` stays the lowest source time used.
     #[serde(default = "effects::normal_speed")]
     pub speed: i32,
+    /// The speed at the end, when it changes evenly from `speed`. Only between forward speeds.
+    #[serde(default)]
+    pub ramp: Option<i32>,
+    /// How the picture comes in.
+    #[serde(default)]
+    pub enter: Anim,
+    #[serde(default)]
+    pub blend: Blend,
     #[serde(default)]
     pub transition: Option<Transition>,
     /// Sorted by `at`. Empty means `transform`.

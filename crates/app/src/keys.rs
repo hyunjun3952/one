@@ -73,6 +73,11 @@ actions! {
     MarkIn, "내보낼 구간 시작", [(NONE, Key::I)];
     MarkOut, "내보낼 구간 끝", [(NONE, Key::O)];
     ClearMarks, "구간 지우기", [(NONE, Key::X)];
+    AddTitle, "재생 위치에 제목 넣기", [(SHIFT, Key::T)];
+    AddAdjustment, "재생 위치에 조정 레이어 넣기", [(SHIFT, Key::A)];
+    Nest, "선택한 클립을 하나로 중첩", [(CTRL, Key::G)];
+    Unnest, "중첩 풀기", [(CTRL_SHIFT, Key::G)];
+    Record, "내레이션 녹음 시작, 끝", [(NONE, Key::R)];
 }
 
 /// One spelling per key press: Windows and Linux report Ctrl as both `ctrl` and `command`.

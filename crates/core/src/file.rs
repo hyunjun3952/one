@@ -1,13 +1,14 @@
-use crate::Project;
 use crate::effects::clamp_speed;
 use crate::subtitle::CUE_LIMIT;
+use crate::{Generated, Project};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
-/// and looks. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 4;
+/// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
+/// sequences. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
+const VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct File<P> {
@@ -89,6 +90,11 @@ fn check(p: &Project) -> Result<()> {
             ids.insert(m.id) && m.id < p.next_id && (0..LIMIT).contains(&m.duration),
             "bad media entry"
         );
+        match &m.generated {
+            Some(Generated::Sequence(inner)) => check(inner)?,
+            Some(Generated::Title(t)) => ensure!(t.text.len() <= 10_000 && t.style == t.style.clamped(), "bad title"),
+            Some(Generated::Adjustment) | None => {}
+        }
     }
     let mut end = 0;
     for c in &p.subtitles {
@@ -117,6 +123,10 @@ fn check(p: &Project) -> Result<()> {
             ensure!(c.volume.is_finite(), "bad clip");
             ensure!(c.transform == c.transform.clamped(), "bad clip transform");
             ensure!(c.speed == clamp_speed(c.speed), "bad clip speed");
+            ensure!(
+                c.ramp.is_none_or(|end| c.speed > 0 && (10..=800).contains(&end)),
+                "bad speed ramp"
+            );
             ensure!(
                 c.transition.is_none_or(|t| (1..LIMIT).contains(&t.duration)),
                 "bad transition"

@@ -3,7 +3,7 @@ use crate::{Demux, open};
 use anyhow::{Context as _, Result};
 use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
-use one_core::{Clip, Project, SECOND, Time, TrackKind};
+use one_core::{Clip, Generated, Project, SECOND, Time, TrackKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
@@ -151,6 +151,51 @@ impl Source {
     }
 }
 
+/// Sound read at a speed that changes, or from a nested sequence: samples are picked from their source
+/// by position, in between the two nearest.
+struct Warp {
+    feed: Feed,
+    /// Stereo samples of the source from sample `first` on.
+    held: VecDeque<f32>,
+    first: i64,
+}
+
+enum Feed {
+    File(Box<Source>),
+    Nest(Box<Mixer>),
+}
+
+/// Samples asked of the feed at a time.
+const FEED: usize = 1024;
+
+impl Warp {
+    /// The two samples around source position `at` (in samples), mixed.
+    fn sample(&mut self, inner: Option<&Project>, at: f64) -> Result<[f32; 2]> {
+        let low = at as i64;
+        while self.first + (self.held.len() / CHANNELS) as i64 <= low + 1 {
+            let next = self.first + (self.held.len() / CHANNELS) as i64;
+            match &mut self.feed {
+                Feed::File(source) => self.held.extend(source.read(FEED)?),
+                Feed::Nest(mixer) => {
+                    let inner = inner.context("nested sequence is gone")?;
+                    self.held.extend(mixer.mix(inner, next, FEED)?);
+                    if let Some(failure) = mixer.take_failure() {
+                        anyhow::bail!("{failure}");
+                    }
+                }
+            }
+        }
+        // Positions only grow: what is behind is done with.
+        let behind = ((low - self.first).max(0) as usize) * CHANNELS;
+        self.held.drain(..behind);
+        self.first += (behind / CHANNELS) as i64;
+        let f = (at - self.first as f64) as f32;
+        Ok(std::array::from_fn(|c| {
+            self.held[c] + (self.held[c + CHANNELS] - self.held[c]) * f.clamp(0.0, 1.0)
+        }))
+    }
+}
+
 /// afftdn hands its input back this much late, under unchanged time stamps.
 const DENOISE_DELAY: Time = SECOND / 40;
 
@@ -172,6 +217,8 @@ pub struct Mixer {
     rate: u32,
     /// clip id -> (decoder, next output sample it will produce)
     sources: HashMap<u32, (Source, i64)>,
+    /// The same for clips whose speed changes and for nested sequences.
+    warps: HashMap<u32, (Warp, i64)>,
     /// Clips whose file could not be read. They stay silent instead of stopping everything.
     broken: HashSet<u32>,
     failure: Option<String>,
@@ -189,6 +236,7 @@ impl Mixer {
         Self {
             rate,
             sources: HashMap::new(),
+            warps: HashMap::new(),
             broken: HashSet::new(),
             failure: None,
             strips: HashMap::new(),
@@ -217,8 +265,17 @@ impl Mixer {
         (begin, end): (i64, i64),
         out: &mut [f32],
     ) -> Result<()> {
+        let media = project.media(clip.media).context("clip without media")?;
+        let inner = match &media.generated {
+            Some(Generated::Sequence(inner)) => Some(inner.as_ref()),
+            // Titles and adjustments have no sound.
+            Some(_) => return Ok(()),
+            None => None,
+        };
+        if inner.is_some() || clip.ramp.is_some() {
+            return self.add_warped(project, clip, inner, denoise, (begin, end), out);
+        }
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
-            let media = project.media(clip.media).context("clip without media")?;
             let offset = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start;
             // Resampled for a faster or slower clip and played at the usual rate: the pitch follows the speed.
             // shortcut: the rate is a whole number, off by up to 0.01% (700%); keep the exact ratio if a
@@ -237,6 +294,50 @@ impl Mixer {
             let n = begin + (i / CHANNELS) as i64;
             let t = (n as i128 * SECOND as i128 / self.rate as i128) as Time;
             out[i] += sample * clip.gain(t);
+        }
+        *next = end;
+        Ok(())
+    }
+
+    fn add_warped(
+        &mut self,
+        project: &Project,
+        clip: &Clip,
+        inner: Option<&Project>,
+        denoise: bool,
+        (begin, end): (i64, i64),
+        out: &mut [f32],
+    ) -> Result<()> {
+        let rate = self.rate;
+        // Where output sample `n` comes from, in samples of the source at the output rate.
+        let at = |n: i64| {
+            let offset = (n as i128 * SECOND as i128 / rate as i128) as Time - clip.start;
+            clip.source_at(offset) as f64 * rate as f64 / SECOND as f64
+        };
+        if self.warps.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
+            let first = at(begin) as i64;
+            let feed = match inner {
+                Some(_) => Feed::Nest(Box::new(Mixer::new(rate))),
+                None => {
+                    let media = project.media(clip.media).context("clip without media")?;
+                    let from = (first as i128 * SECOND as i128 / rate as i128) as Time;
+                    Feed::File(Box::new(Source::open(&media.path, clip.stream, rate, from, denoise)?))
+                }
+            };
+            let warp = Warp {
+                feed,
+                held: VecDeque::new(),
+                first,
+            };
+            self.warps.insert(clip.id, (warp, begin));
+        }
+        let (warp, next) = self.warps.get_mut(&clip.id).unwrap();
+        for (i, n) in (begin..end).enumerate() {
+            let t = (n as i128 * SECOND as i128 / rate as i128) as Time;
+            let gain = clip.gain(t);
+            for (c, sample) in warp.sample(inner, at(n))?.into_iter().enumerate() {
+                out[i * CHANNELS + c] += sample * gain;
+            }
         }
         *next = end;
         Ok(())
@@ -278,6 +379,7 @@ impl Mixer {
                 if let Err(e) = self.add(project, clip, track.mix.denoise, (begin, end), &mut sound[offset..]) {
                     self.broken.insert(clip.id);
                     self.sources.remove(&clip.id);
+                    self.warps.remove(&clip.id);
                     self.failure.get_or_insert(format!("{e:#}"));
                 }
             }
@@ -293,6 +395,7 @@ impl Mixer {
             }
         }
         self.sources.retain(|id, _| used.contains(id));
+        self.warps.retain(|id, _| used.contains(id));
         self.ducker.run(&voice, &mut background);
         let mut out: Vec<f32> = voice
             .iter()

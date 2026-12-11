@@ -7,7 +7,9 @@ mod inspector;
 mod keys;
 mod media_panel;
 mod playback;
+mod record;
 mod sound;
+mod studio;
 mod subtitles;
 mod timeline;
 
@@ -65,6 +67,12 @@ struct App {
     /// A colour of the subtitles is being dragged in the picker.
     picking: bool,
     silence_window: Option<sound::Silence>,
+    recording: Option<record::Recording>,
+    scopes: bool,
+    /// The waveform and vectorscope textures.
+    scope_images: Option<[egui::TextureHandle; 2]>,
+    /// Which curve the inspector shows: all, red, green, blue.
+    curve: usize,
 }
 
 impl App {
@@ -103,6 +111,10 @@ impl App {
             mixer_window: false,
             picking: false,
             silence_window: None,
+            recording: None,
+            scopes: false,
+            scope_images: None,
+            curve: 0,
         }
     }
 
@@ -405,6 +417,11 @@ impl App {
                 self.timeline.marks = (start, (t > 0).then_some(t));
             }
             Action::ClearMarks => self.timeline.marks = (None, None),
+            Action::AddTitle => self.add_title(0),
+            Action::AddAdjustment => self.add_adjustment(),
+            Action::Nest => self.nest(),
+            Action::Unnest => self.unnest(),
+            Action::Record => self.toggle_recording(),
         }
     }
 
@@ -429,6 +446,10 @@ impl App {
     }
 
     fn replace(&mut self, editor: Editor) {
+        // The take belongs to the project being left.
+        if self.recording.is_some() {
+            self.toggle_recording();
+        }
         self.pause();
         // The old project is saved before it is let go.
         if self.editor.pending_save()
@@ -641,6 +662,9 @@ impl App {
                 ("아래 트랙", Action::LayerDown, selected),
                 ("마커", Action::Marker, true),
                 ("장면 저장", Action::SaveFrame, self.editor.project.duration() > 0),
+                ("조정 레이어", Action::AddAdjustment, true),
+                ("중첩", Action::Nest, selected),
+                ("중첩 풀기", Action::Unnest, self.selected_sequence()),
             ] {
                 let keys: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
                 let hint = format!("{} ({})", action.label(), keys.join(", "));
@@ -652,6 +676,7 @@ impl App {
                     self.run(action);
                 }
             }
+            self.studio_buttons(ui);
             ui.separator();
             if ui
                 .checkbox(&mut self.use_proxies, "프록시 보기")
@@ -792,6 +817,8 @@ impl eframe::App for App {
         self.mixer_ui(&ctx);
         self.silence_ui(&ctx);
         self.listening_ui(&ctx);
+        self.recording_tick(&ctx);
+        self.scopes_ui(&ctx);
 
         self.follow_edits(revision);
         // Ask for the picture one frame ahead while playing, it is on screen by then.
@@ -817,6 +844,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        if self.recording.is_some() {
+            self.toggle_recording();
+        }
         self.quitting.store(true, Relaxed);
         self.queue.clear();
         for thread in self.decoding.drain(..) {
@@ -1213,6 +1243,65 @@ mod tests {
         app.editor.finish_gesture();
         app.follow_edits(app.editor.revision);
         assert_eq!(app.speed(), 1);
+    }
+
+    #[test]
+    fn titles_and_nesting_work_from_the_keyboard() {
+        let mut app = app("nesting");
+        app.playhead = SECOND;
+        app.run(Action::AddTitle);
+        let title = app.selected_clip().unwrap();
+        assert_eq!(app.editor.project.clip(title).unwrap().start, SECOND);
+        app.run(Action::Nest);
+        let nest = app.selected_clip().unwrap();
+        let media = app.editor.project.clip(nest).unwrap().media;
+        assert!(app.editor.project.sequence(media).is_some());
+        app.run(Action::Unnest);
+        assert!(app.editor.project.sequence(media).is_none());
+        assert_eq!(app.editor.project.clips().count(), 2, "the title and the sound");
+    }
+
+    #[test]
+    fn the_inspector_draws_titles_adjustments_and_ramps_without_changing_them() {
+        let mut app = app("studio");
+        app.editor.edit(|p| {
+            *p = Project::default();
+            let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
+            let group = p.append(id).unwrap();
+            p.set_ramp(group, 50, 200);
+            p.add_title(0, SECOND, Default::default());
+            p.add_adjustment(0, SECOND);
+        });
+        let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
+        let before = app.editor.project.clone();
+        let ctx = egui::Context::default();
+        app.scopes = true;
+        for id in clips {
+            app.timeline.selected = vec![id];
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    app.inspector(ui);
+                    app.scopes_ui(&ui.ctx().clone());
+                });
+                output.textures_delta.clear();
+            }
+        }
+        assert_eq!(app.editor.project, before);
+    }
+
+    #[test]
+    fn a_recording_lands_where_it_started() {
+        let mut app = app("narration");
+        let file = std::env::temp_dir().join(format!("one-take-{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut wav = one_media::Wav::create(&file, 48_000, 1).unwrap();
+        wav.push(&vec![0.1; 96_000]).unwrap();
+        wav.finish().unwrap();
+        app.place_recording(file.clone(), 3 * SECOND);
+        let group = app.selected_group().unwrap();
+        let clip = app.editor.project.group(group).next().unwrap();
+        assert_eq!((clip.start, clip.duration), (3 * SECOND, 2 * SECOND));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

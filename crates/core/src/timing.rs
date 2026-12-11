@@ -204,20 +204,20 @@ impl Project {
     }
 
     /// Whether nothing on the track is between `from` and `to`.
-    fn free(&self, track: usize, from: Time, to: Time, ignore: u32) -> bool {
+    pub(crate) fn free(&self, track: usize, from: Time, to: Time, ignore: u32) -> bool {
         self.tracks[track]
             .clips
             .iter()
             .all(|c| c.group == ignore || c.end() <= from || c.start >= to)
     }
 
-    fn tracks_of(&self, kind: TrackKind) -> Vec<usize> {
+    pub(crate) fn tracks_of(&self, kind: TrackKind) -> Vec<usize> {
         (0..self.tracks.len())
             .filter(|&i| self.tracks[i].kind == kind)
             .collect()
     }
 
-    fn new_track(&mut self, kind: TrackKind) -> usize {
+    pub(crate) fn new_track(&mut self, kind: TrackKind) -> usize {
         self.tracks.push(Track {
             kind,
             muted: false,
@@ -227,7 +227,7 @@ impl Project {
         self.tracks.len() - 1
     }
 
-    fn insert(&mut self, track: usize, clip: Clip) {
+    pub(crate) fn insert(&mut self, track: usize, clip: Clip) {
         let clips = &mut self.tracks[track].clips;
         let i = clips.partition_point(|c| c.start < clip.start);
         clips.insert(i, clip);
@@ -260,7 +260,8 @@ impl Project {
             let track = self
                 .tracks_of(TrackKind::Audio)
                 .into_iter()
-                .find(|i| !used.contains(i) && self.open_for(*i, start, end, group))
+                // Not under the music: a track that ducks would turn the new sound down.
+                .find(|i| !used.contains(i) && !self.tracks[*i].mix.duck && self.open_for(*i, start, end, group))
                 .unwrap_or_else(|| self.new_track(TrackKind::Audio));
             used.push(track);
             self.insert(track, c);
