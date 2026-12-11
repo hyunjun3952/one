@@ -1,0 +1,198 @@
+//! The open project, its undo history and where it is kept on disk.
+use anyhow::Result;
+use one_core::{History, Project, Time, load, save};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub struct Editor {
+    pub project: Project,
+    /// Shared with the playback threads, replaced after every change.
+    pub snapshot: Arc<Project>,
+    pub revision: u64,
+    history: History,
+    /// State before a drag that is still going on.
+    gesture: Option<Project>,
+    pub path: PathBuf,
+    dirty_since: Option<Instant>,
+}
+
+impl Editor {
+    pub fn new(project: Project, path: PathBuf) -> Self {
+        Self {
+            snapshot: Arc::new(project.clone()),
+            project,
+            revision: 0,
+            history: History::default(),
+            gesture: None,
+            path,
+            dirty_since: None,
+        }
+    }
+
+    /// Opens the project used last. A file that cannot be read is left untouched and a new one is used.
+    pub fn restore(data: &Path) -> (Self, Option<String>) {
+        let fallback = data.join("project.one.json");
+        let last = std::fs::read_to_string(data.join("last.txt"))
+            .map(PathBuf::from)
+            .unwrap_or(fallback);
+        if !last.exists() {
+            return (Self::new(Project::default(), last), None);
+        }
+        match load(&last) {
+            Ok(p) => (Self::new(p, last), None),
+            Err(e) => {
+                let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+                let fresh = data.join(format!("project-{seconds}.one.json"));
+                let message = format!(
+                    "{} 파일을 열지 못해 그대로 두고 새 프로젝트를 만듭니다: {e:#}",
+                    last.display()
+                );
+                (Self::new(Project::default(), fresh), Some(message))
+            }
+        }
+    }
+
+    fn changed(&mut self) {
+        self.snapshot = Arc::new(self.project.clone());
+        self.revision += 1;
+        self.dirty_since = Some(Instant::now());
+    }
+
+    /// One undo step.
+    pub fn edit(&mut self, change: impl FnOnce(&mut Project)) {
+        self.finish_gesture();
+        let before = self.project.clone();
+        change(&mut self.project);
+        if self.project != before {
+            self.history.record(before);
+            self.changed();
+        }
+    }
+
+    /// A drag in progress: `change` is applied to the state from before the drag, every frame.
+    pub fn gesture(&mut self, change: impl FnOnce(&mut Project)) {
+        let before = self.gesture.get_or_insert_with(|| self.project.clone());
+        let mut next = before.clone();
+        change(&mut next);
+        if next != self.project {
+            self.project = next;
+            self.changed();
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    /// The drag ended: the whole of it is one undo step.
+    pub fn finish_gesture(&mut self) {
+        if let Some(before) = self.gesture.take()
+            && before != self.project
+        {
+            self.history.record(before);
+        }
+    }
+
+    pub fn undo(&mut self) {
+        self.finish_gesture();
+        if self.history.undo(&mut self.project) {
+            self.changed();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.finish_gesture();
+        if self.history.redo(&mut self.project) {
+            self.changed();
+        }
+    }
+
+    pub fn save_now(&mut self, data: &Path) -> Result<()> {
+        save(&self.project, &self.path)?;
+        std::fs::create_dir_all(data)?;
+        std::fs::write(data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
+        self.dirty_since = None;
+        Ok(())
+    }
+
+    /// Saves a moment after the last change, so a crash loses at most that moment.
+    pub fn autosave(&mut self, data: &Path) -> Result<()> {
+        if self.dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1)) {
+            let result = self.save_now(data);
+            if result.is_err() {
+                self.dirty_since = Some(Instant::now()); // try again, not on every frame
+            }
+            return result;
+        }
+        Ok(())
+    }
+
+    pub fn pending_save(&self) -> bool {
+        self.dirty_since.is_some()
+    }
+
+    /// Keeps a time inside the timeline.
+    pub fn clamp(&self, t: Time) -> Time {
+        t.clamp(0, self.project.duration())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("one-editor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn work_survives_a_restart() {
+        let dir = data("restart");
+        let (mut e, error) = Editor::restore(&dir);
+        assert!(error.is_none());
+        e.edit(|p| {
+            let id = p.add_media("a.mp4".into(), one_core::SECOND, None, 1);
+            p.append(id);
+        });
+        e.save_now(&dir).unwrap();
+        let (again, _) = Editor::restore(&dir);
+        assert_eq!(again.project, e.project);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_project_is_never_overwritten() {
+        let dir = data("damaged");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("project.one.json");
+        std::fs::write(&old, "half a fi").unwrap();
+        let (mut e, error) = Editor::restore(&dir);
+        assert!(error.is_some());
+        assert_ne!(e.path, old);
+        e.save_now(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "half a fi");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut e = Editor::new(Project::default(), "unused".into());
+        e.edit(|p| {
+            let id = p.add_media("a.mp4".into(), one_core::SECOND, None, 1);
+            p.append(id);
+        });
+        let group = e.project.clips().next().unwrap().group;
+        for d in 1..=5 {
+            e.gesture(|p| {
+                p.move_group(group, d * one_core::SECOND);
+            });
+        }
+        e.finish_gesture();
+        assert_eq!(e.project.clips().next().unwrap().start, 5 * one_core::SECOND);
+        e.undo();
+        assert_eq!(e.project.clips().next().unwrap().start, 0);
+    }
+}

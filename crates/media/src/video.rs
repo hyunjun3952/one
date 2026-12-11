@@ -1,0 +1,209 @@
+use crate::{Demux, open, picture_stream};
+use anyhow::{Context as _, Result, bail};
+use ff::{codec, color, decoder, frame, software, util::format::Pixel};
+use ffmpeg_next as ff;
+use one_core::{SECOND, Time};
+use std::path::Path;
+use std::sync::Arc;
+
+/// A decoded picture in NV12.
+pub struct Frame {
+    pub pts: Time,
+    pub nv12: frame::Video,
+    pub bt709: bool,
+    pub full_range: bool,
+}
+
+/// Where a `src` picture goes inside a `dst` canvas keeping its shape: (x, y, width, height), all even.
+pub fn fit(src: (u32, u32), dst: (u32, u32)) -> (u32, u32, u32, u32) {
+    let scale = (dst.0 as f64 / src.0 as f64).min(dst.1 as f64 / src.1 as f64);
+    let even = |v: f64, max: u32| ((v.round() as u32) & !1).clamp(2, max & !1);
+    let (w, h) = (even(src.0 as f64 * scale, dst.0), even(src.1 as f64 * scale, dst.1));
+    (((dst.0 - w) / 2) & !1, ((dst.1 - h) / 2) & !1, w, h)
+}
+
+/// Decodes one video file and answers "which picture shows at time t".
+/// Preview and export both read through this, so they pick the same frames.
+pub struct Cursor {
+    demux: Demux,
+    decoder: decoder::Video,
+    pub hardware: bool,
+    scaler: Option<software::scaling::Context>,
+    current: Option<Arc<Frame>>,
+    next: Option<Arc<Frame>>,
+    /// `current` is the right answer from here up to `next`.
+    from: Time,
+}
+
+// The scaler is a raw pointer that this struct alone owns.
+unsafe impl Send for Cursor {}
+
+impl Cursor {
+    pub fn open(path: &Path) -> Result<Self> {
+        // NVDEC rejects some formats (10-bit H.264) only once it sees data: try, then fall back.
+        let mut hardware = Self::with(path, true)?;
+        match hardware.restart(0) {
+            Ok(()) => Ok(hardware),
+            Err(_) => {
+                let mut software = Self::with(path, false)?;
+                software.restart(0)?;
+                Ok(software)
+            }
+        }
+    }
+
+    fn with(path: &Path, hardware: bool) -> Result<Self> {
+        let input = open(path)?;
+        let stream = picture_stream(&input).context("no video stream")?;
+        let (index, id) = (stream.index(), stream.parameters().id());
+        let demux = Demux::new(input, index);
+        let nvdec = match id {
+            codec::Id::H264 => Some("h264_cuvid"),
+            codec::Id::HEVC => Some("hevc_cuvid"),
+            codec::Id::VP9 => Some("vp9_cuvid"),
+            codec::Id::AV1 => Some("av1_cuvid"),
+            _ => None,
+        };
+        if hardware
+            && let Some(codec) = nvdec.and_then(decoder::find_by_name)
+            && let Ok(decoder) = demux.context()?.decoder().open_as(codec).and_then(|o| o.video())
+        {
+            return Ok(Self::new(demux, decoder, true));
+        }
+        let mut context = demux.context()?;
+        context.set_threading(codec::threading::Config {
+            kind: codec::threading::Type::Frame,
+            count: 0,
+        });
+        let decoder = context.decoder().video()?;
+        Ok(Self::new(demux, decoder, false))
+    }
+
+    fn new(demux: Demux, decoder: decoder::Video, hardware: bool) -> Self {
+        Self {
+            demux,
+            decoder,
+            hardware,
+            scaler: None,
+            current: None,
+            next: None,
+            from: 0,
+        }
+    }
+
+    fn decode(&mut self) -> Result<Option<Arc<Frame>>> {
+        let mut raw = frame::Video::empty();
+        let mut errors = 0;
+        loop {
+            if self.decoder.receive_frame(&mut raw).is_ok() {
+                break;
+            }
+            match self.demux.feed(&mut self.decoder) {
+                Ok(true) => {}
+                Ok(false) => return Ok(None),
+                // A damaged packet in a long recording is skipped. Nothing but errors is a failure.
+                Err(e) => {
+                    errors += 1;
+                    if errors > 50 || self.current.is_none() {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let pts = self.demux.time(raw.timestamp().context("frame without a time")?);
+        let bt709 = match raw.color_space() {
+            color::Space::BT709 | color::Space::BT2020NCL => true,
+            color::Space::BT470BG | color::Space::SMPTE170M => false,
+            _ => raw.height() >= 720,
+        };
+        let mut full_range = raw.color_range() == color::Range::JPEG;
+        let nv12 = if raw.format() == Pixel::NV12 {
+            raw
+        } else {
+            // swscale turns the J formats into limited range while converting.
+            if matches!(raw.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P) {
+                full_range = false;
+            }
+            let (w, h) = (raw.width(), raw.height());
+            let scaler = match &mut self.scaler {
+                Some(s) => s,
+                None => self.scaler.insert(software::scaling::Context::get(
+                    raw.format(),
+                    w,
+                    h,
+                    Pixel::NV12,
+                    w,
+                    h,
+                    software::scaling::Flags::BILINEAR,
+                )?),
+            };
+            let mut out = frame::Video::empty();
+            scaler.run(&raw, &mut out)?;
+            out
+        };
+        Ok(Some(Arc::new(Frame {
+            pts,
+            nv12,
+            bt709,
+            full_range,
+        })))
+    }
+
+    fn restart(&mut self, t: Time) -> Result<()> {
+        // A fresh file is already at its start, and some containers cannot seek to before their first packet.
+        if self.current.is_some() || t > 0 {
+            self.demux.seek(t)?;
+            self.decoder.flush();
+        }
+        self.current = self.decode()?;
+        let Some(first) = &self.current else {
+            bail!("no frame at {:.2}s", t as f64 / SECOND as f64)
+        };
+        self.from = first.pts.min(t);
+        self.next = self.decode()?;
+        Ok(())
+    }
+
+    /// True when `t` is reachable without seeking.
+    pub fn is_near(&self, t: Time) -> bool {
+        self.current.is_some() && t >= self.from && self.next.as_ref().is_none_or(|n| t < n.pts + 2 * SECOND)
+    }
+
+    /// Time of the current picture.
+    pub fn position(&self) -> Time {
+        self.current.as_ref().map_or(0, |f| f.pts)
+    }
+
+    /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
+    pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
+        if !self.is_near(t) {
+            self.restart(t)?;
+        }
+        while self.next.as_ref().is_some_and(|n| n.pts <= t) {
+            self.current = self.next.take();
+            self.from = self.current.as_ref().unwrap().pts;
+            self.next = self.decode()?;
+        }
+        Ok(self.current.clone().expect("restart leaves a frame"))
+    }
+}
+
+/// A small RGB picture for the media list: (width, height, pixels).
+pub fn thumbnail(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    let frame = Cursor::open(path)?.frame_at(SECOND)?;
+    let (w, h) = (frame.nv12.width(), frame.nv12.height());
+    let (_, _, tw, th) = fit((w, h), (160, 90));
+    let mut scaler = software::scaling::Context::get(
+        Pixel::NV12,
+        w,
+        h,
+        Pixel::RGB24,
+        tw,
+        th,
+        software::scaling::Flags::BILINEAR,
+    )?;
+    let mut out = frame::Video::empty();
+    scaler.run(&frame.nv12, &mut out)?;
+    let rows = out.data(0).chunks(out.stride(0)).take(th as usize);
+    Ok((tw, th, rows.flat_map(|r| &r[..tw as usize * 3]).copied().collect()))
+}

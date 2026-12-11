@@ -1,0 +1,13 @@
+[package]
+name = "one"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+one-core = { path = "../core" }
+one-media = { path = "../media" }
+eframe = { version = "0.38", features = ["wgpu"] }
+rfd = "0.17"
+cpal = "0.18"
+ringbuf = "0.6"
+anyhow = "1"

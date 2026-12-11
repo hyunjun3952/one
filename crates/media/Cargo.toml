@@ -1,0 +1,9 @@
+[package]
+name = "one-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+one-core = { path = "../core" }
+ffmpeg-next = "9.1.0"
+anyhow = "1"

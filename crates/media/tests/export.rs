@@ -1,0 +1,183 @@
+//! Needs the ffmpeg command (to make sources) and an NVIDIA GPU (to export).
+use one_core::{Project, SECOND};
+use one_media::{Cursor, Export, export, peaks, probe};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn ffmpeg(args: &[&str]) {
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(args)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success(), "ffmpeg {args:?}");
+}
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("one-media-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Frame n is a flat grey with this level, so a decoded picture says which frame it is.
+fn level(n: i64) -> i64 {
+    (n * 37).rem_euclid(200) + 28
+}
+
+fn luma(cursor: &mut Cursor, t: i64) -> i64 {
+    let f = cursor.frame_at(t).unwrap();
+    let (w, h, stride) = (f.nv12.width() as usize, f.nv12.height() as usize, f.nv12.stride(0));
+    let sum: usize = (h / 2 - 8..h / 2 + 8)
+        .flat_map(|y| &f.nv12.data(0)[y * stride + w / 2 - 8..y * stride + w / 2 + 8])
+        .map(|&v| v as usize)
+        .sum();
+    (sum / 256) as i64
+}
+
+fn source(dir: &Path, seconds: u32) -> PathBuf {
+    let out = dir.join("source.mkv");
+    let video =
+        format!("color=black:s=640x360:r=30:d={seconds},format=yuv420p,geq=lum='mod(N*37,200)+28':cb=128:cr=128");
+    let tone = format!("sine=f=440:r=48000:d={seconds},volume=4");
+    let silence = format!("anullsrc=r=44100:cl=mono:d={seconds}");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        &video,
+        "-f",
+        "lavfi",
+        "-i",
+        &tone,
+        "-f",
+        "lavfi",
+        "-i",
+        &silence,
+        "-map",
+        "0",
+        "-map",
+        "1",
+        "-map",
+        "2",
+        "-c:v",
+        "h264_nvenc",
+        "-qp",
+        "10",
+        "-g",
+        "75",
+        "-bf",
+        "2",
+        "-c:a",
+        "aac",
+        "-shortest",
+        out.to_str().unwrap(),
+    ]);
+    out
+}
+
+#[test]
+fn cut_and_export_keeps_the_right_frames_and_sound() {
+    one_media::init().unwrap();
+    let dir = dir("export");
+    let src = source(&dir, 8);
+
+    let info = probe(&src).unwrap();
+    assert_eq!(info.audio_streams, 2);
+    let mut p = Project::default();
+    let id = p.add_media(src.clone(), info.duration, info.video, info.audio_streams);
+    p.append(id).unwrap();
+    assert_eq!((p.rate.num, p.rate.den, p.size), (30, 1, (640, 360)));
+
+    // Cut 2s..5s out of the middle.
+    assert!(p.split(2 * SECOND, None));
+    assert!(p.split(5 * SECOND, None));
+    let middle = p.tracks[0].clips[1].group;
+    assert!(p.delete(middle, true));
+    let frames = p.rate.frame_at(p.duration());
+    assert!((148..=151).contains(&frames), "{frames} frames");
+
+    let out = dir.join("out.mp4");
+    let settings = Export::youtube(&p, out.clone());
+    let mut calls = 0;
+    export(&p, &settings, |_, _| {
+        calls += 1;
+        true
+    })
+    .unwrap();
+    assert!(calls > 100);
+
+    let result = probe(&out).unwrap();
+    assert!(
+        (result.duration - p.duration()).abs() < SECOND / 10,
+        "length {}",
+        result.duration as f64 / SECOND as f64
+    );
+    assert_eq!(result.audio_streams, 1);
+    let mut cursor = Cursor::open(&out).unwrap();
+    let wrong: Vec<_> = (0..frames)
+        .filter_map(|n| {
+            // Output frame n comes from source frame n before the cut and n + 90 after it.
+            let want = level(if n < 60 { n } else { n + 90 });
+            let got = luma(&mut cursor, p.rate.frame_time(n) + p.rate.frame_time(1) / 2);
+            ((got - want).abs() > 4).then_some((n, want, got))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "frames (n, want, got): {wrong:?}");
+
+    // Random access gives the same pictures as playing through.
+    for n in [140, 3, 61, 59, 100, 0] {
+        assert!(
+            (luma(&mut cursor, p.rate.frame_time(n) + 100) - level(if n < 60 { n } else { n + 90 })).abs() <= 4,
+            "seek {n}"
+        );
+    }
+
+    let loud = peaks(&out, 0).unwrap();
+    assert!(loud[50..400].iter().all(|&v| v > 60), "tone present");
+
+    // Never write over a source.
+    let before = std::fs::read(&src).unwrap();
+    assert!(export(&p, &Export::youtube(&p, src.clone()), |_, _| true).is_err());
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+
+    // Cancelling leaves neither the file nor the partial one.
+    let cancelled = dir.join("cancelled.mp4");
+    assert!(export(&p, &Export::youtube(&p, cancelled.clone()), |n, _| n < 10).is_err());
+    assert!(!cancelled.exists() && !dir.join("cancelled.mp4.part").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn variable_frame_rate_shows_the_frame_that_is_due() {
+    one_media::init().unwrap();
+    let dir = dir("vfr");
+    let src = source(&dir, 3);
+    let vfr = dir.join("vfr.mkv");
+    // Keep frames 0..10 and then every third one, with their original times.
+    ffmpeg(&[
+        "-i",
+        src.to_str().unwrap(),
+        "-map",
+        "0:v",
+        "-vf",
+        "select='lt(n,10)+not(mod(n,3))'",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "h264_nvenc",
+        "-qp",
+        "10",
+        "-g",
+        "30",
+        vfr.to_str().unwrap(),
+    ]);
+    let mut cursor = Cursor::open(&vfr).unwrap();
+    let at = |n: i64| n * SECOND / 30 + SECOND / 90;
+    for (asked, shown) in [(5, 5), (12, 12), (13, 12), (14, 12), (15, 15), (61, 60), (2, 2)] {
+        assert!(
+            (luma(&mut cursor, at(asked)) - level(shown)).abs() <= 4,
+            "at frame {asked} expected {shown}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

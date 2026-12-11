@@ -1,0 +1,307 @@
+use crate::{Clip, Media, Project, Time, Track, TrackKind, VideoInfo};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+impl Project {
+    pub fn add_media(&mut self, path: PathBuf, duration: Time, video: Option<VideoInfo>, audio_streams: u32) -> u32 {
+        if let Some(m) = self.media.iter().find(|m| m.path == path) {
+            return m.id;
+        }
+        let id = self.id();
+        self.media.push(Media {
+            id,
+            path,
+            duration,
+            video,
+            audio_streams,
+        });
+        id
+    }
+
+    /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
+    pub fn append(&mut self, media: u32) -> Option<u32> {
+        let m = self.media(media)?.clone();
+        if !self
+            .tracks
+            .iter()
+            .any(|t| t.kind == TrackKind::Video && !t.clips.is_empty())
+            && let Some(v) = &m.video
+        {
+            // The first picture on the timeline decides the output format.
+            self.rate = v.rate;
+            self.size = (v.width & !1, v.height & !1);
+        }
+        let start = self.rate.snap(self.duration());
+        let duration = self
+            .rate
+            .frame_time(self.rate.frame_at(m.duration))
+            .max(self.rate.frame_time(1));
+        let group = self.id();
+        let clip = |p: &mut Project, stream| Clip {
+            id: p.id(),
+            media,
+            stream,
+            group,
+            start,
+            source_in: 0,
+            duration,
+            volume: 1.0,
+            fade_in: 0,
+            fade_out: 0,
+        };
+        if m.video.is_some() {
+            let c = clip(self, 0);
+            let v = self.track_of(TrackKind::Video, 0);
+            self.tracks[v].clips.push(c);
+        }
+        for stream in 0..m.audio_streams {
+            let c = clip(self, stream);
+            let a = self.track_of(TrackKind::Audio, stream as usize);
+            self.tracks[a].clips.push(c);
+        }
+        Some(group)
+    }
+
+    /// Index of the n-th track of a kind, creating tracks as needed.
+    fn track_of(&mut self, kind: TrackKind, n: usize) -> usize {
+        loop {
+            if let Some((i, _)) = self.tracks.iter().enumerate().filter(|(_, t)| t.kind == kind).nth(n) {
+                return i;
+            }
+            self.tracks.push(Track {
+                kind,
+                muted: false,
+                clips: Vec::new(),
+            });
+        }
+    }
+
+    pub fn group(&self, group: u32) -> impl Iterator<Item = &Clip> {
+        self.clips().filter(move |c| c.group == group)
+    }
+
+    /// Cuts every clip under `t`, or only those of one group. Right halves form new groups.
+    pub fn split(&mut self, t: Time, only: Option<u32>) -> bool {
+        let t = self.rate.snap(t);
+        let mut new_groups: Vec<(u32, u32)> = Vec::new();
+        let mut next_id = self.next_id;
+        let mut take = || {
+            next_id += 1;
+            next_id - 1
+        };
+        for track in &mut self.tracks {
+            let Some(i) = track
+                .clips
+                .iter()
+                .position(|c| c.start < t && t < c.end() && only.is_none_or(|g| c.group == g))
+            else {
+                continue;
+            };
+            let left = &mut track.clips[i];
+            let mut right = left.clone();
+            let length = t - left.start;
+            right.start = t;
+            right.source_in += length;
+            right.duration -= length;
+            right.fade_in = 0;
+            right.id = take();
+            right.group = match new_groups.iter().find(|(old, _)| *old == left.group) {
+                Some(&(_, new)) => new,
+                None => {
+                    let new = take();
+                    new_groups.push((left.group, new));
+                    new
+                }
+            };
+            left.duration = length;
+            left.fade_out = 0;
+            left.fade_in = left.fade_in.min(length);
+            right.fade_out = right.fade_out.min(right.duration);
+            track.clips.insert(i + 1, right);
+        }
+        self.next_id = next_id;
+        !new_groups.is_empty()
+    }
+
+    /// Removes a group. With `ripple`, later clips close the gap, all tracks by the same amount so they stay in sync.
+    pub fn delete(&mut self, group: u32, ripple: bool) -> bool {
+        let Some(from) = self.group(group).map(|c| c.start).min() else {
+            return false;
+        };
+        let to = self.group(group).map(Clip::end).max().unwrap();
+        for track in &mut self.tracks {
+            track.clips.retain(|c| c.group != group);
+        }
+        if !ripple {
+            return true;
+        }
+        let mut shift = to - from;
+        for track in &self.tracks {
+            let Some(later) = track.clips.iter().find(|c| c.start >= to) else {
+                continue;
+            };
+            let floor = track
+                .clips
+                .iter()
+                .filter(|c| c.start < to)
+                .map(Clip::end)
+                .max()
+                .unwrap_or(0);
+            shift = shift.min(later.start - floor.max(from));
+        }
+        let shift = shift.max(0);
+        for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            if clip.start >= to {
+                clip.start -= shift;
+            }
+        }
+        true
+    }
+
+    fn fits(&self, group: u32, delta: Time) -> bool {
+        self.tracks.iter().all(|track| {
+            track.clips.iter().filter(|c| c.group == group).all(|c| {
+                c.start + delta >= 0
+                    && track
+                        .clips
+                        .iter()
+                        .filter(|o| o.group != group)
+                        .all(|o| c.end() + delta <= o.start || c.start + delta >= o.end())
+            })
+        })
+    }
+
+    /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
+    pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
+        let mut candidates = vec![delta];
+        for track in &self.tracks {
+            for c in track.clips.iter().filter(|c| c.group == group) {
+                candidates.push(-c.start);
+                for o in track.clips.iter().filter(|o| o.group != group) {
+                    candidates.push(o.start - c.end());
+                    candidates.push(o.end() - c.start);
+                }
+            }
+        }
+        let best = candidates
+            .into_iter()
+            .filter(|&d| self.fits(group, d))
+            .min_by_key(|&d| (d - delta).abs())
+            .unwrap_or(0);
+        for track in &mut self.tracks {
+            for c in track.clips.iter_mut().filter(|c| c.group == group) {
+                c.start += best;
+            }
+            track.clips.sort_by_key(|c| c.start);
+        }
+        best
+    }
+
+    /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
+    pub fn trim(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
+        let Some(target) = self.clip(clip).cloned() else {
+            return false;
+        };
+        let at = |c: &Clip| match edge {
+            Edge::Start => c.start,
+            Edge::End => c.end(),
+        };
+        let frame = self.rate.frame_time(1);
+        let members: Vec<Clip> = self
+            .group(target.group)
+            .filter(|c| at(c) == at(&target))
+            .cloned()
+            .collect();
+        // Allowed range for the edge: the tightest limit among all members.
+        let (mut low, mut high) = (0, Time::MAX);
+        for c in &members {
+            let track = self
+                .tracks
+                .iter()
+                .find(|t| t.clips.iter().any(|o| o.id == c.id))
+                .unwrap();
+            let source = self.media(c.media).map_or(Time::MAX / 2, |m| m.duration);
+            match edge {
+                Edge::Start => {
+                    let previous = track
+                        .clips
+                        .iter()
+                        .filter(|o| o.end() <= c.start)
+                        .map(Clip::end)
+                        .max()
+                        .unwrap_or(0);
+                    low = low.max(previous).max(c.start - c.source_in);
+                    high = high.min(c.end() - frame);
+                }
+                Edge::End => {
+                    let next = track.clips.iter().filter(|o| o.start >= c.end()).map(|o| o.start).min();
+                    low = low.max(c.start + frame);
+                    // The last source frame may be partial: never force a clip shorter than it already is.
+                    let source_end = (c.start + source - c.source_in).max(c.end());
+                    high = high.min(next.unwrap_or(Time::MAX)).min(source_end);
+                }
+            }
+        }
+        if low > high {
+            return false;
+        }
+        let to = self.rate.snap(to).clamp(low, high);
+        if to == at(&target) {
+            return false;
+        }
+        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            if !members.iter().any(|m| m.id == c.id) {
+                continue;
+            }
+            match edge {
+                Edge::Start => {
+                    let delta = to - c.start;
+                    c.start = to;
+                    c.source_in += delta;
+                    c.duration -= delta;
+                }
+                Edge::End => c.duration = to - c.start,
+            }
+            c.fade_in = c.fade_in.min(c.duration);
+            c.fade_out = c.fade_out.min(c.duration);
+        }
+        true
+    }
+
+    pub fn set_sound(&mut self, clip: u32, volume: f32, fade_in: Time, fade_out: Time) {
+        if let Some(c) = self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == clip) {
+            c.volume = volume.clamp(0.0, 4.0);
+            c.fade_in = fade_in.clamp(0, c.duration);
+            c.fade_out = fade_out.clamp(0, c.duration);
+        }
+    }
+
+    /// The nearest clip edge or `extra` point within `within` of `t`, else `t`.
+    pub fn snap(&self, t: Time, within: Time, skip_group: Option<u32>, extra: &[Time]) -> Time {
+        self.clips()
+            .filter(|c| Some(c.group) != skip_group)
+            .flat_map(|c| [c.start, c.end()])
+            .chain(extra.iter().copied())
+            .chain([0])
+            .filter(|p| (p - t).abs() <= within)
+            .min_by_key(|p| (p - t).abs())
+            .unwrap_or(t)
+    }
+}
+
+impl Project {
+    /// Media whose file name contains `query`, ignoring case. An empty query matches everything.
+    pub fn search_media<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Media> {
+        let query = query.trim().to_lowercase();
+        self.media.iter().filter(move |m| {
+            m.path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
+        })
+    }
+}

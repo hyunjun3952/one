@@ -1,0 +1,56 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU; development happens on Linux. `PLAN.md` (Korean) holds the goals, performance targets, milestones (M0 to M6) and open problems. UI strings, `CHANGELOG.md` and the plan are in Korean.
+
+## Commands
+
+```sh
+./check.sh                       # fmt check, clippy -D warnings, all tests
+git config core.hooksPath .husky # once per clone: pre-commit runs check.sh (plain git hook, no Node)
+cargo fmt --all
+cargo test -p one-core           # one crate (packages: one-core, one-media, one)
+cargo test -p one-core ripple    # tests whose name matches
+cargo test -p one-media --test export
+cargo test --release -p one -- --ignored --nocapture   # timing checks: cut playback, audio clock
+cargo run --release -- clip.mkv                        # opens the app and imports the files
+ONE_DATA_DIR=/tmp/x cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
+./package-windows.sh             # dist/one-<version>-windows.zip (runs check.sh first)
+```
+
+- The build needs FFmpeg 9 development libraries. The `one-media` tests also need the `ffmpeg` command and an NVIDIA GPU (they use NVENC).
+- Always set `ONE_DATA_DIR` when running the app for a check. Without it the app opens and autosaves the real project.
+- Cross-building for Windows needs `mingw-w64-gcc`, the `x86_64-pc-windows-gnu` target and a shared win64 FFmpeg build in `ffmpeg-win/`. The required `BINDGEN_EXTRA_CLANG_ARGS` are in `package-windows.sh`; use the same environment to run clippy for the Windows target.
+
+## Architecture
+
+Three crates, with dependencies pointing one way: `app` → `media` → `core`.
+
+**`crates/core`** is the timeline model, edits, undo and project files, with no UI or FFmpeg dependency.
+- `Time` is an `i64` in flicks (`SECOND = 705_600_000`), so common frame and sample rates are exact. Do not use floats for timeline positions.
+- Track invariant: clips are sorted by start, never overlap and have positive length. Every edit keeps it, and `file.rs::check` rejects a loaded file that breaks it.
+- Clips imported from one file share a `group` id. Edits act on the group, which keeps picture and the several audio streams of a recording together. A ripple delete shifts every track by the same amount so they stay in sync.
+- Undo is a stack of whole `Project` snapshots.
+
+**`crates/media`** holds all FFmpeg code.
+- Preview and export must show and sound the same, so both go through `Cursor` (which frame is due at time t, which also covers variable frame rate), `Mixer` (the audio sum at a sample position) and `fit` (letterbox placement). A change in how something looks or sounds belongs in these, not in only one caller.
+- Decoding uses NVDEC and falls back to software. Frames are NV12 and carry their color matrix and range.
+- Export writes `<target>.part` and renames it on success, and refuses a target that is one of the source files.
+
+**`crates/app`** is the egui UI on wgpu.
+- Every project change goes through `Editor::edit` (one undo step) or `Editor::gesture` + `finish_gesture` (a drag: re-applied each frame to the state from before the drag, recorded as one step). This is what drives autosave, `revision` and the `snapshot` handed to other threads.
+- Threads: `Preview` decodes only the newest requested time and prepares a second decoder ahead of each cut, because seeking at a cut stalls playback. `Player` mixes audio, and its device sample count is the playback clock. Thumbnails, waveforms and export run on their own threads.
+- `gpu.rs` converts NV12 to RGB in a shader inside an egui paint callback.
+- A project file that fails to load is left untouched and a new file is used instead.
+
+## Rules from the user
+
+- Write the failing test before the change (TDD).
+- `./check.sh` must pass.
+- Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `package-windows.sh` fails when the changelog has no section for it.
+- Mark a known limit left in the code with a `shortcut:` comment that says when to upgrade it.
+
+## Testing the UI
+
+Timeline mouse gestures are tested headlessly by feeding pointer events to egui (`Bench` in `timeline.rs`). Logic behind file dialogs is split into a method a test can call (`App::new_project_at`).

@@ -1,0 +1,494 @@
+//! The timeline widget: ruler, tracks, clips, and the mouse gestures on them.
+use crate::editor::Editor;
+use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use one_core::{Edge, SECOND, Time, TrackKind};
+use std::collections::HashMap;
+
+pub const HEADER: f32 = 64.0;
+pub const RULER: f32 = 24.0;
+pub const ROW: f32 = 40.0;
+/// Pointer distance that counts as grabbing a clip edge, and as snapping.
+const GRAB: f32 = 6.0;
+const SNAP: f32 = 8.0;
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Scrub,
+    /// The grabbed clip's start and its distance from the pointer when grabbed.
+    Move {
+        group: u32,
+        start: Time,
+        offset: Time,
+    },
+    Trim {
+        clip: u32,
+        edge: Edge,
+    },
+}
+
+pub struct Timeline {
+    /// Pixels per second.
+    pub zoom: f32,
+    pub scroll: Time,
+    pub selected: Option<u32>,
+    drag: Option<Drag>,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            zoom: 40.0,
+            scroll: 0,
+            selected: None,
+            drag: None,
+        }
+    }
+}
+
+/// Waveform peaks by (media, audio stream), one value per 10 ms.
+pub type Peaks = HashMap<(u32, u32), Vec<u8>>;
+
+impl Timeline {
+    fn x(&self, area: Rect, t: Time) -> f32 {
+        area.left() + HEADER + ((t - self.scroll) as f64 / SECOND as f64) as f32 * self.zoom
+    }
+
+    fn time(&self, area: Rect, x: f32) -> Time {
+        self.scroll + (((x - area.left() - HEADER) / self.zoom) as f64 * SECOND as f64) as Time
+    }
+
+    fn span(&self, pixels: f32) -> Time {
+        ((pixels / self.zoom) as f64 * SECOND as f64) as Time
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom = (self.zoom * factor).clamp(0.2, 2000.0);
+    }
+
+    /// Tracks from top to bottom: upper video layers first, then audio.
+    fn rows(editor: &Editor) -> Vec<(usize, String)> {
+        let of = |kind| {
+            editor
+                .project
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(move |(_, t)| t.kind == kind)
+                .map(|(i, _)| i)
+        };
+        let video: Vec<usize> = of(TrackKind::Video).collect();
+        let mut rows: Vec<(usize, String)> = video
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(n, &i)| (i, format!("V{}", n + 1)))
+            .collect();
+        rows.extend(
+            of(TrackKind::Audio)
+                .enumerate()
+                .map(|(n, i)| (i, format!("A{}", n + 1))),
+        );
+        rows
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, editor: &mut Editor, peaks: &Peaks, playhead: &mut Time, playing: bool) {
+        let rows = Self::rows(editor);
+        let height = RULER + rows.len() as f32 * ROW + 4.0;
+        let (area, response) = ui.allocate_exact_size(
+            vec2(ui.available_width(), height.max(ui.available_height())),
+            Sense::click_and_drag(),
+        );
+        let width = (area.width() - HEADER).max(1.0);
+
+        if response.hovered() {
+            let (zoom, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            if zoom != 1.0 {
+                // Keep the time under the pointer where it is.
+                let x = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .map_or(area.left() + HEADER, |p| p.x);
+                let anchor = self.time(area, x);
+                self.zoom_by(zoom);
+                self.scroll = anchor - self.span(x - area.left() - HEADER);
+            }
+            self.scroll -= self.span(wheel.x + wheel.y);
+        }
+        if playing && !(self.scroll..self.scroll + self.span(width)).contains(playhead) {
+            self.scroll = *playhead;
+        }
+        self.scroll = self.scroll.clamp(0, editor.project.duration());
+
+        self.interact(ui, &response, area, &rows, editor, playhead);
+        self.paint(ui, area, &rows, editor, peaks, *playhead);
+    }
+
+    /// The clip under the pointer and the edge if the pointer is on one.
+    fn hit(&self, area: Rect, rows: &[(usize, String)], editor: &Editor, p: Pos2) -> Option<(u32, Option<Edge>)> {
+        if p.x < area.left() + HEADER || p.y < area.top() + RULER {
+            return None;
+        }
+        let (track, _) = rows.get(((p.y - area.top() - RULER) / ROW) as usize)?;
+        editor.project.tracks[*track].clips.iter().find_map(|c| {
+            let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
+            // On a narrow clip the middle must stay grabbable.
+            let grab = GRAB.min((right - left) / 3.0);
+            (p.x >= left && p.x < right).then(|| {
+                let edge = if p.x < left + grab {
+                    Some(Edge::Start)
+                } else if p.x > right - grab {
+                    Some(Edge::End)
+                } else {
+                    None
+                };
+                (c.id, edge)
+            })
+        })
+    }
+
+    fn interact(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &mut Editor,
+        playhead: &mut Time,
+    ) {
+        if let Some(p) = response.hover_pos()
+            && (matches!(self.drag, Some(Drag::Trim { .. }))
+                || (self.drag.is_none() && self.hit(area, rows, editor, p).is_some_and(|h| h.1.is_some())))
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        // Track headers toggle mute.
+        if response.clicked()
+            && let Some(p) = response
+                .interact_pointer_pos()
+                .filter(|p| p.x < area.left() + HEADER && p.y >= area.top() + RULER)
+            && let Some(&(track, _)) = rows.get(((p.y - area.top() - RULER) / ROW) as usize)
+        {
+            editor.edit(|project| project.tracks[track].muted ^= true);
+            return;
+        }
+        // A drag starts where the button went down, not where egui noticed the movement.
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        let pointer = response.interact_pointer_pos();
+        if response.drag_started() || response.clicked() {
+            let Some(p) = pressed.or(pointer) else { return };
+            // Anything still open (a volume slider) is its own undo step.
+            editor.finish_gesture();
+            let hit = self.hit(area, rows, editor, p);
+            self.selected = hit
+                .map(|h| h.0)
+                .or(if p.y < area.top() + RULER { self.selected } else { None });
+            self.drag = match hit {
+                _ if p.x < area.left() + HEADER => None,
+                Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge }),
+                Some((clip, None)) => {
+                    let c = editor.project.clip(clip).unwrap();
+                    Some(Drag::Move {
+                        group: c.group,
+                        start: c.start,
+                        offset: self.time(area, p.x) - c.start,
+                    })
+                }
+                None => Some(Drag::Scrub),
+            };
+            if response.clicked() && !matches!(self.drag, Some(Drag::Scrub)) {
+                self.drag = None; // a click on a clip only selects it
+            }
+        }
+        if let (Some(drag), Some(p)) = (self.drag, pointer) {
+            let (t, near) = (self.time(area, p.x), self.span(SNAP));
+            match drag {
+                Drag::Scrub => {
+                    *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[])))
+                }
+                Drag::Move { group, start, offset } if response.dragged() || response.drag_stopped() => {
+                    let head = *playhead;
+                    editor.gesture(|project| {
+                        // Snap whichever edge of the grabbed clip is closer to something.
+                        let length = project
+                            .group(group)
+                            .find(|c| c.start == start)
+                            .map_or(0, |c| c.duration);
+                        let wanted = (t - offset).max(0);
+                        let by_start = project.snap(wanted, near, Some(group), &[head]) - wanted;
+                        let by_end = project.snap(wanted + length, near, Some(group), &[head]) - wanted - length;
+                        let nudge = if by_start != 0 && (by_end == 0 || by_start.abs() <= by_end.abs()) {
+                            by_start
+                        } else {
+                            by_end
+                        };
+                        let to = project.rate.snap(wanted + nudge);
+                        project.move_group(group, to - start);
+                    });
+                }
+                Drag::Move { .. } => {}
+                Drag::Trim { clip, edge } => {
+                    let head = *playhead;
+                    editor.gesture(|project| {
+                        let group = project.clip(clip).map(|c| c.group);
+                        let to = project.snap(t, near, group, &[head]);
+                        project.trim(clip, edge, to);
+                    });
+                }
+            }
+        }
+        if response.drag_stopped() || response.clicked() {
+            self.drag = None;
+            editor.finish_gesture();
+        }
+    }
+
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &Editor,
+        peaks: &Peaks,
+        playhead: Time,
+    ) {
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, Color32::from_gray(24));
+        let body = painter.with_clip_rect(Rect::from_min_max(pos2(area.left() + HEADER, area.top()), area.max));
+        let text = |p: &egui::Painter, at: Pos2, s: String, color| {
+            p.text(
+                at,
+                egui::Align2::LEFT_CENTER,
+                s,
+                egui::FontId::proportional(12.0),
+                color,
+            );
+        };
+
+        // Ruler: pick a step that keeps labels about 80 pixels apart.
+        let step = [1, 2, 5, 10, 30, 60, 300, 600, 1800]
+            .into_iter()
+            .find(|&s| s as f32 * self.zoom >= 80.0)
+            .unwrap_or(3600);
+        let mut second = self.scroll / SECOND / step * step;
+        while self.x(area, second * SECOND) < area.right() {
+            let x = self.x(area, second * SECOND);
+            body.vline(
+                x,
+                area.top() + RULER - 6.0..=area.top() + RULER,
+                Stroke::new(1.0, Color32::GRAY),
+            );
+            text(
+                &body,
+                pos2(x + 3.0, area.top() + 9.0),
+                format!("{}:{:02}", second / 60, second % 60),
+                Color32::GRAY,
+            );
+            second += step;
+        }
+
+        for (row, (track, name)) in rows.iter().enumerate() {
+            let track = &editor.project.tracks[*track];
+            let top = area.top() + RULER + row as f32 * ROW;
+            painter.hline(area.x_range(), top, Stroke::new(1.0, Color32::from_gray(45)));
+            let label = if track.muted {
+                format!("{name} 끔")
+            } else {
+                name.clone()
+            };
+            text(
+                &painter,
+                pos2(area.left() + 8.0, top + ROW / 2.0),
+                label,
+                if track.muted {
+                    Color32::DARK_GRAY
+                } else {
+                    Color32::LIGHT_GRAY
+                },
+            );
+            for c in &track.clips {
+                let rect = Rect::from_min_max(
+                    pos2(self.x(area, c.start), top + 2.0),
+                    pos2(self.x(area, c.end()), top + ROW - 2.0),
+                );
+                if rect.right() < area.left() + HEADER || rect.left() > area.right() {
+                    continue;
+                }
+                let mut fill = match track.kind {
+                    TrackKind::Video => Color32::from_rgb(52, 86, 140),
+                    TrackKind::Audio => Color32::from_rgb(40, 105, 80),
+                };
+                if track.muted {
+                    fill = fill.gamma_multiply(0.4);
+                }
+                body.rect_filled(rect, 3.0, fill);
+                if track.kind == TrackKind::Audio
+                    && let Some(wave) = peaks.get(&(c.media, c.stream))
+                {
+                    // Only the visible columns: an hour-long clip is wider than any screen.
+                    let mut x = rect.left().max(area.left() + HEADER).floor();
+                    while x < rect.right().min(area.right()) {
+                        let t = self.time(area, x);
+                        let from = ((t - c.start + c.source_in).max(0) / (SECOND / 100)) as usize;
+                        let to = from + (self.span(1.0) / (SECOND / 100)).max(1) as usize;
+                        let loud = wave
+                            .get(from..to.min(wave.len()))
+                            .and_then(|w| w.iter().max())
+                            .copied()
+                            .unwrap_or(0);
+                        let h =
+                            (loud as f32 / 255.0 * c.gain(t.clamp(c.start, c.end()))).min(1.0) * (rect.height() - 4.0);
+                        body.vline(
+                            x + 0.5,
+                            rect.center().y - h / 2.0..=rect.center().y + h / 2.0,
+                            Stroke::new(1.0, Color32::from_rgb(150, 220, 180)),
+                        );
+                        x += 1.0;
+                    }
+                }
+                if let Some(m) = editor.project.media(c.media).filter(|_| rect.width() > 40.0) {
+                    let name = m.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    text(
+                        &body.with_clip_rect(rect.intersect(body.clip_rect())),
+                        pos2(rect.left().max(area.left() + HEADER) + 4.0, rect.top() + 9.0),
+                        name,
+                        Color32::WHITE,
+                    );
+                }
+                let selected = self
+                    .selected
+                    .and_then(|id| editor.project.clip(id))
+                    .is_some_and(|s| s.group == c.group);
+                let border = if selected {
+                    Stroke::new(2.0, Color32::YELLOW)
+                } else {
+                    Stroke::new(1.0, Color32::BLACK)
+                };
+                body.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
+            }
+        }
+        let x = self.x(area, playhead);
+        body.vline(x, area.y_range(), Stroke::new(2.0, Color32::from_rgb(255, 80, 60)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    use one_core::Project;
+
+    /// Runs the widget in a headless egui with scripted pointer events.
+    struct Bench {
+        ctx: egui::Context,
+        timeline: Timeline,
+        editor: Editor,
+        playhead: Time,
+        time: f64,
+    }
+
+    impl Bench {
+        /// One 10 s clip with sound at 40 px per second.
+        fn new() -> Self {
+            let mut editor = Editor::new(Project::default(), "unused".into());
+            editor.edit(|p| {
+                let info = one_core::VideoInfo {
+                    width: 640,
+                    height: 360,
+                    rate: one_core::Rate { num: 60, den: 1 },
+                };
+                let id = p.add_media("a.mp4".into(), 10 * SECOND, Some(info), 1);
+                p.append(id);
+            });
+            let mut b = Self {
+                ctx: egui::Context::default(),
+                timeline: Timeline::default(),
+                editor,
+                playhead: 0,
+                time: 0.0,
+            };
+            b.frame(vec![]);
+            b
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.1;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut output = self.ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    self.timeline
+                        .show(ui, &mut self.editor, &Peaks::new(), &mut self.playhead, false);
+                });
+            });
+            // Nothing is drawn: there is no GPU to hand the font texture to.
+            output.textures_delta.clear();
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            let button = |pressed, pos| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.frame(vec![button(true, from)]);
+            self.frame(vec![Event::PointerMoved(from + (to - from) / 2.0)]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.frame(vec![button(false, to)]);
+            self.frame(vec![]);
+        }
+
+        fn video(&self) -> (f64, f64) {
+            let c = &self.editor.project.tracks[0].clips[0];
+            (c.start as f64 / SECOND as f64, c.end() as f64 / SECOND as f64)
+        }
+    }
+
+    /// Screen position of `seconds` on the first row (video).
+    fn at(seconds: f32) -> Pos2 {
+        pos2(HEADER + seconds * 40.0, RULER + ROW / 2.0)
+    }
+
+    #[test]
+    fn dragging_a_clip_moves_picture_and_sound_as_one_undo_step() {
+        let mut b = Bench::new();
+        b.drag(at(5.0), at(8.0));
+        assert_eq!(b.video(), (3.0, 13.0));
+        assert_eq!(b.editor.project.tracks[1].clips[0].start, 3 * SECOND);
+        b.editor.undo();
+        assert_eq!(b.video(), (0.0, 10.0));
+    }
+
+    #[test]
+    fn dragging_an_edge_trims() {
+        let mut b = Bench::new();
+        b.drag(at(10.0) - vec2(2.0, 0.0), at(7.0));
+        assert_eq!(b.video(), (0.0, 7.0));
+        b.drag(at(0.0) + vec2(2.0, 0.0), at(2.0));
+        assert_eq!(b.video(), (2.0, 7.0));
+    }
+
+    #[test]
+    fn clicking_the_ruler_moves_the_playhead_and_a_clip_selects_it() {
+        let mut b = Bench::new();
+        b.drag(pos2(at(4.0).x, RULER / 2.0), pos2(at(6.0).x, RULER / 2.0));
+        assert_eq!(b.playhead, 6 * SECOND);
+        b.drag(at(2.0), at(2.0));
+        assert!(b.timeline.selected.is_some());
+        assert_eq!(b.video(), (0.0, 10.0));
+    }
+
+    #[test]
+    fn a_drag_keeps_an_unfinished_volume_change() {
+        let mut b = Bench::new();
+        let sound = b.editor.project.tracks[1].clips[0].id;
+        b.editor.gesture(|p| p.set_sound(sound, 0.5, 0, 0));
+        b.drag(at(5.0), at(8.0));
+        assert_eq!(b.video(), (3.0, 13.0));
+        assert_eq!(b.editor.project.clip(sound).unwrap().volume, 0.5);
+    }
+}
