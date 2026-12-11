@@ -14,6 +14,7 @@ cargo test -p one-core           # one crate (packages: one-core, one-media, one
 cargo test -p one-core ripple    # tests whose name matches
 cargo test -p one-media --test export
 cargo test --release -p one -- --ignored --nocapture   # timing checks: cut playback, audio clock
+./bench.sh                       # every timing measurement in release; compare with an earlier run
 cargo run --release -- clip.mkv                        # opens the app and imports the files
 ONE_DATA_DIR=/tmp/x cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
 ./package-windows.sh             # dist/one-<version>-windows.zip (runs check.sh first)
