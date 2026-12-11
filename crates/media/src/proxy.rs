@@ -80,7 +80,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) ->
                 if !progress(f.pts) {
                     bail!("cancelled");
                 }
-                let mut out = canvas.compose(&[(f, Transform::default())])?;
+                let mut out = canvas.compose(&[(f, Transform::default(), 1.0)])?;
                 last = ((f.pts.max(0) as i128 * CLOCK as i128 / SECOND as i128) as i64).max(last + 1);
                 out.set_pts(Some(last));
                 venc.send_frame(&out)?;

@@ -2,8 +2,8 @@
 use anyhow::{Context as _, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
-use one_core::{Clip, Project, SECOND, Time, Transform};
-use one_media::{Cursor, Frame, Mixer};
+use one_core::{Clip, Look, Project, SECOND, Time, Transform};
+use one_media::{Cursor, Frame, Grader, Mixer};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -155,8 +155,8 @@ impl Player {
 /// Media id to the proxy file shown in its place.
 pub type Proxies = Arc<HashMap<u32, PathBuf>>;
 
-/// The pictures of one moment, bottom first.
-pub type Layers = Vec<(Arc<Frame>, Transform)>;
+/// The pictures of one moment, bottom first: frame with its look applied, transform, opacity.
+pub type Layers = Vec<(Arc<Frame>, Transform, f32)>;
 
 struct Request {
     project: Arc<Project>,
@@ -228,6 +228,8 @@ struct Worker {
     /// Time of the last request, to notice going back.
     last: Time,
     preparation: Option<JoinHandle<()>>,
+    /// Keeps the processed picture, so a still frame is not computed twice.
+    grader: Grader,
 }
 
 /// The file to decode for a clip, and whether it is a proxy.
@@ -246,11 +248,6 @@ fn open(path: &Path, proxy: bool) -> Result<Cursor> {
     }
 }
 
-/// The source time of a clip at timeline time `t`.
-fn source_time(project: &Project, clip: &Clip, t: Time) -> Time {
-    t - clip.start + clip.source_in + project.rate.frame_time(1) / 2
-}
-
 impl Worker {
     fn new() -> Self {
         Self {
@@ -259,6 +256,7 @@ impl Worker {
             preparing: None,
             last: 0,
             preparation: None,
+            grader: Grader::default(),
         }
     }
 
@@ -314,16 +312,31 @@ impl Worker {
     /// A layer that cannot be read is left out and reported; the others still show.
     fn picture(&mut self, r: &Request, errors: &Errors) -> Layers {
         let mut layers = Layers::new();
-        for clip in r.project.layers(r.t) {
-            let Some((path, proxy)) = file_of(r, clip) else {
+        for layer in r.project.layers(r.t) {
+            let Some((path, proxy)) = file_of(r, layer.clip) else {
                 continue;
             };
-            match self.decode(path, proxy, source_time(&r.project, clip, r.t), layers.len()) {
-                Ok(frame) => layers.push((frame, clip.transform)),
+            match self.decode(path, proxy, layer.source, layers.len()) {
+                Ok(frame) => {
+                    let frame = self.look(layers.len(), frame, layer.look, errors);
+                    layers.push((frame, layer.transform, layer.opacity));
+                }
                 Err(e) => *errors.lock().unwrap() = Some(format!("영상을 읽을 수 없습니다: {e:#}")),
             }
         }
         layers
+    }
+
+    /// An unreadable LUT is reported, and the rest of the look still shows. The export refuses instead.
+    fn look(&mut self, slot: usize, frame: Arc<Frame>, look: &Look, errors: &Errors) -> Arc<Frame> {
+        self.grader.apply(slot, &frame, look).unwrap_or_else(|e| {
+            *errors.lock().unwrap() = Some(format!("색 보정을 적용할 수 없습니다: {e:#}"));
+            let rest = Look {
+                lut: None,
+                ..look.clone()
+            };
+            self.grader.apply(slot, &frame, &rest).unwrap_or(frame)
+        })
     }
 
     /// Seeking at a cut would stall playback, so a second decoder gets there first.
@@ -337,16 +350,16 @@ impl Worker {
         let Some(at) = next else { return };
         let now = r.project.layers(r.t);
         // The first layer after the cut that no decoder showing now simply plays into.
-        let Some(clip) = r.project.layers(at).into_iter().find(|next| {
+        let Some(layer) = r.project.layers(at).into_iter().find(|next| {
             !now.iter().any(|n| {
-                n.media == next.media
-                    && ((at - next.start + next.source_in) - (at - n.start + n.source_in)).abs() < SECOND / 10
+                let played = n.source + (at - r.t) * n.clip.speed as Time / 100;
+                n.clip.media == next.clip.media && (next.source - played).abs() < SECOND / 10
             })
         }) else {
             return;
         };
+        let (clip, source) = (layer.clip, layer.source);
         // One at a time: the next request tries again.
-        let source = source_time(&r.project, clip, at);
         if self.preparing == Some((clip.id, source)) || self.preparation.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }

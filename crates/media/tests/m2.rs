@@ -121,8 +121,8 @@ fn export_and_still_show_the_picture_in_picture() {
     p.append(id);
     // A copy of the first second, one second later in the source, small in the corner.
     p.overlay(id, 0);
-    let top = p.layers(0)[1].id;
-    let group = p.layers(0)[1].group;
+    let top = p.layers(0)[1].clip.id;
+    let group = p.layers(0)[1].clip.group;
     p.slip(top, 0);
     p.trim(top, one_core::Edge::Start, SECOND);
     p.move_group(group, -SECOND);

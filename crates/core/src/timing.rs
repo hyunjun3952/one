@@ -1,20 +1,17 @@
 //! Edits that change where cuts fall or how clips are grouped, and layering.
+use crate::effects::clamp_sides;
 use crate::{Clip, Edge, Project, Time, Track, TrackKind, Transform};
 
 impl Transform {
     /// The nearest usable value. Not-a-number falls back to the default.
     pub fn clamped(self) -> Self {
         let or = |v: f32, default: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { default };
-        let crop = self.crop.map(|c| or(c, 0.0, 0.0, 0.95));
-        // Opposite sides together must leave something of the picture.
-        let pair = |a: f32, b: f32| if a + b > 0.95 { (a, 0.95 - a) } else { (a, b) };
-        let ((left, right), (top, bottom)) = (pair(crop[0], crop[2]), pair(crop[1], crop[3]));
         Self {
             x: or(self.x, 0.0, -2.0, 2.0),
             y: or(self.y, 0.0, -2.0, 2.0),
             scale: or(self.scale, 1.0, 0.05, 10.0),
             rotate: or(self.rotate, 0.0, -180.0, 180.0),
-            crop: [left, top, right, bottom],
+            crop: clamp_sides(self.crop),
         }
     }
 }
@@ -24,11 +21,11 @@ impl Project {
         self.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == clip))
     }
 
-    fn clip_mut(&mut self, id: u32) -> Option<&mut Clip> {
+    pub(crate) fn clip_mut(&mut self, id: u32) -> Option<&mut Clip> {
         self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id)
     }
 
-    fn source_length(&self, media: u32) -> Time {
+    pub(crate) fn source_length(&self, media: u32) -> Time {
         self.media(media).map_or(Time::MAX / 2, |m| m.duration)
     }
 
@@ -79,8 +76,10 @@ impl Project {
             let (Some(l), Some(r)) = (left, right) else {
                 return false;
             };
-            low = low.max(l.start + frame).max(r.start - r.source_in);
-            let left_source_end = (l.start + self.source_length(l.media) - l.source_in).max(at);
+            low = low
+                .max(l.start + frame)
+                .max(r.start - r.head_room(self.source_length(r.media)));
+            let left_source_end = at.saturating_add(l.tail_room(self.source_length(l.media)));
             high = high.min(r.end() - frame).min(left_source_end);
             pairs.push((l.id, r.id));
         }
@@ -91,16 +90,9 @@ impl Project {
         let to = to.clamp(low, high);
         for (l, r) in pairs {
             let c = self.clip_mut(l).unwrap();
-            c.duration = to - c.start;
-            c.fade_out = c.fade_out.min(c.duration);
-            c.fade_in = c.fade_in.min(c.duration);
+            c.cut_end(c.end() - to);
             let c = self.clip_mut(r).unwrap();
-            let delta = to - c.start;
-            c.start = to;
-            c.source_in += delta;
-            c.duration -= delta;
-            c.fade_out = c.fade_out.min(c.duration);
-            c.fade_in = c.fade_in.min(c.duration);
+            c.cut_start(to - c.start);
         }
         true
     }
@@ -113,7 +105,7 @@ impl Project {
         let (mut low, mut high) = (Time::MIN, Time::MAX);
         for c in self.group(group) {
             low = low.max(-c.source_in);
-            high = high.min((self.source_length(c.media) - c.duration - c.source_in).max(0));
+            high = high.min((self.source_length(c.media) - c.source_len() - c.source_in).max(0));
         }
         let delta = self.rate.snap(delta).clamp(low.min(0), high.max(0));
         if delta == 0 {
@@ -148,7 +140,7 @@ impl Project {
                         return None;
                     }
                     low = low.max(o.start + frame - o.end());
-                    high = high.min((self.source_length(o.media) - o.source_in - o.duration).max(0));
+                    high = high.min(o.tail_room(self.source_length(o.media)));
                     Some(o.id)
                 });
                 let next = next.and_then(|o| {
@@ -157,7 +149,7 @@ impl Project {
                         return None;
                     }
                     high = high.min(o.duration - frame);
-                    low = low.max(-o.source_in);
+                    low = low.max(-o.head_room(self.source_length(o.media)));
                     Some(o.id)
                 });
                 moved.push((c.id, previous, next));
@@ -178,16 +170,10 @@ impl Project {
         for (id, previous, next) in moved {
             self.clip_mut(id).unwrap().start += delta;
             if let Some(o) = previous.and_then(|id| self.clip_mut(id)) {
-                o.duration += delta;
-                o.fade_in = o.fade_in.min(o.duration);
-                o.fade_out = o.fade_out.min(o.duration);
+                o.cut_end(-delta);
             }
             if let Some(o) = next.and_then(|id| self.clip_mut(id)) {
-                o.start += delta;
-                o.source_in += delta;
-                o.duration -= delta;
-                o.fade_in = o.fade_in.min(o.duration);
-                o.fade_out = o.fade_out.min(o.duration);
+                o.cut_start(delta);
             }
         }
         true
@@ -257,19 +243,7 @@ impl Project {
             .max(self.rate.frame_time(1));
         let end = start + duration;
         let group = self.id();
-        let clip = |p: &mut Project, stream| Clip {
-            id: p.id(),
-            media,
-            stream,
-            group,
-            start,
-            source_in: 0,
-            duration,
-            volume: 1.0,
-            fade_in: 0,
-            fade_out: 0,
-            transform: Transform::default(),
-        };
+        let clip = |p: &mut Project, stream| Clip::new(p.id(), media, stream, group, start, duration);
         if m.video.is_some() {
             let c = clip(self, 0);
             let track = self

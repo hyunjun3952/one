@@ -1,12 +1,12 @@
 //! Writes the timeline as an MP4 for YouTube with NVENC.
-use crate::{Canvas, Cursor, Frame, Loudness, Mixer, Subtitles};
+use crate::{Canvas, Cursor, Frame, Grader, Loudness, Mixer, Subtitles};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
     Dictionary, Packet, Rational, codec, color, encoder, format, frame, util::channel_layout::ChannelLayout,
     util::format::Pixel,
 };
 use ffmpeg_next as ff;
-use one_core::{Project, SECOND, Transform};
+use one_core::{Project, SECOND, Time, Transform};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,15 @@ pub struct Export {
     pub bit_rate: usize,
     /// Integrated loudness to reach, in LUFS. None leaves the level as mixed.
     pub loudness: Option<f32>,
+    /// The stretch of the timeline to write. None writes all of it.
+    pub range: Option<(Time, Time)>,
+}
+
+impl Export {
+    fn span(&self, project: &Project) -> (Time, Time) {
+        let end = project.duration();
+        self.range.map_or((0, end), |(from, to)| (from.max(0), to.min(end)))
+    }
 }
 
 /// What YouTube plays videos at.
@@ -47,17 +56,22 @@ impl Export {
             codec: Codec::H264,
             bit_rate: (mbps[fast as usize] * 1e6) as usize,
             loudness: Some(YOUTUBE_LOUDNESS),
+            range: None,
         }
     }
 }
 
 /// `progress(done, total)` returns false to cancel. The target file only appears when everything worked.
 pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64, i64) -> bool) -> Result<()> {
-    ensure!(project.duration() > 0, "the timeline is empty");
+    let (from, to) = settings.span(project);
+    ensure!(to > from, "the timeline is empty");
     refuse_source(project, &settings.path)?;
     // Leaving a missing recording out would produce a video that looks finished and is not.
     for m in &project.media {
-        if project.clips().any(|c| c.media == m.id) {
+        if project
+            .clips()
+            .any(|c| c.media == m.id && c.start < to && c.end() > from)
+        {
             ensure!(m.path.exists(), "{} is missing", m.path.display());
         }
     }
@@ -91,22 +105,26 @@ pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
 pub(crate) struct Picture {
     cursors: HashMap<(usize, u32), Cursor>,
     subtitles: Subtitles,
+    grader: Grader,
 }
 
 impl Picture {
-    /// The layers showing at output frame `n`, bottom first.
-    fn layers(&mut self, project: &Project, n: i64) -> Result<Vec<(Arc<Frame>, Transform)>> {
-        let t = project.rate.frame_time(n);
+    /// The layers showing at output frame `n`, bottom first, with their looks applied.
+    fn layers(&mut self, project: &Project, n: i64) -> Result<Vec<(Arc<Frame>, Transform, f32)>> {
         let mut layers = Vec::new();
-        for (depth, clip) in project.layers(t).into_iter().enumerate() {
-            let media = project.media(clip.media).context("clip without media")?;
-            let cursor = match self.cursors.entry((depth, clip.media)) {
+        let showing = project.layers(project.rate.frame_time(n));
+        // A decoder holds video memory: keep only those of the clips showing.
+        let used: Vec<_> = showing.iter().enumerate().map(|(d, l)| (d, l.clip.media)).collect();
+        self.cursors.retain(|key, _| used.contains(key));
+        for (depth, layer) in showing.into_iter().enumerate() {
+            let media = project.media(layer.clip.media).context("clip without media")?;
+            let cursor = match self.cursors.entry((depth, layer.clip.media)) {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(Cursor::open(&media.path)?),
             };
-            // Half a frame in, so rounding in file time stamps cannot select the previous picture.
-            let source = t - clip.start + clip.source_in + project.rate.frame_time(1) / 2;
-            layers.push((cursor.frame_at(source)?, clip.transform));
+            let frame = cursor.frame_at(layer.source)?;
+            let frame = self.grader.apply(depth, &frame, layer.look)?;
+            layers.push((frame, layer.transform, layer.opacity));
         }
         Ok(layers)
     }
@@ -116,12 +134,12 @@ impl Picture {
         let layers = self.layers(project, n)?;
         Ok(layers
             .first()
-            .map_or((project.size.1 >= 720, false), |(f, _)| (f.bt709, f.full_range)))
+            .map_or((project.size.1 >= 720, false), |(f, ..)| (f.bt709, f.full_range)))
     }
 
     pub(crate) fn at(&mut self, project: &Project, n: i64, canvas: &mut Canvas) -> Result<frame::Video> {
         let layers = self.layers(project, n)?;
-        let layers: Vec<(&Frame, Transform)> = layers.iter().map(|(f, t)| (f.as_ref(), *t)).collect();
+        let layers: Vec<_> = layers.iter().map(|(f, t, o)| (f.as_ref(), *t, *o)).collect();
         let mut out = canvas.compose(&layers)?;
         if let Some(cue) = project.subtitle_at(project.rate.frame_time(n)) {
             let size = (out.width(), out.height());
@@ -134,7 +152,12 @@ impl Picture {
 }
 
 /// The gain that brings the mix to `target`, and the mixer that applies it.
-fn levelled(project: &Project, target: Option<f32>, total: i64, mut go_on: impl FnMut(i64) -> bool) -> Result<Mixer> {
+fn levelled(
+    project: &Project,
+    target: Option<f32>,
+    (first, total): (i64, i64),
+    mut go_on: impl FnMut(i64) -> bool,
+) -> Result<Mixer> {
     let Some(target) = target else {
         return Ok(Mixer::new(AUDIO_RATE));
     };
@@ -146,7 +169,7 @@ fn levelled(project: &Project, target: Option<f32>, total: i64, mut go_on: impl 
             bail!("cancelled");
         }
         let count = (total - sample).min(AUDIO_RATE as i64) as usize;
-        meter.add(&mixer.mix(project, sample, count)?);
+        meter.add(&mixer.mix(project, first + sample, count)?);
         if let Some(failure) = mixer.take_failure() {
             bail!("{failure}");
         }
@@ -179,11 +202,13 @@ fn drain(
 fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl FnMut(i64, i64) -> bool) -> Result<()> {
     let size = (project.size.0 & !1, project.size.1 & !1);
     let rate = project.rate;
-    let total = rate.frame_at(project.duration() - 1) + 1;
+    let (from, to) = settings.span(project);
+    let first_frame = rate.frame_at(from);
+    let total = rate.frame_at(to - 1) + 1 - first_frame;
     let mut picture = Picture::default();
     // The output is tagged like the first picture; the others are converted to match.
-    let first = (0..total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
-    let (bt709, full_range) = picture.colour(project, first.unwrap_or(0))?;
+    let first = (first_frame..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
+    let (bt709, full_range) = picture.colour(project, first.unwrap_or(first_frame))?;
 
     let mut octx = format::output_as(part, "mp4")?;
     let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
@@ -260,10 +285,12 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     octx.write_header_with(options)?;
 
     let mut canvas = Canvas::new(size, bt709, full_range);
-    let total_samples = (project.duration() as i128 * AUDIO_RATE as i128 / SECOND as i128) as i64;
+    let sample_at = |t: Time| (t as i128 * AUDIO_RATE as i128 / SECOND as i128) as i64;
+    let first_sample = sample_at(from);
+    let total_samples = sample_at(to - from);
     // Measuring the level is much quicker than encoding: it gets the first sixth of the bar.
     let lead = settings.loudness.map_or(0, |_| (total / 5).max(1));
-    let mut mixer = levelled(project, settings.loudness, total_samples, |done| {
+    let mut mixer = levelled(project, settings.loudness, (first_sample, total_samples), |done| {
         progress(
             (done as i128 * lead as i128 / total_samples.max(1) as i128) as i64,
             lead + total,
@@ -276,7 +303,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
         if !progress(lead + n, lead + total) {
             bail!("cancelled");
         }
-        let mut out = picture.at(project, n, &mut canvas)?;
+        let mut out = picture.at(project, first_frame + n, &mut canvas)?;
         out.set_pts(Some(n));
         venc.send_frame(&out)?;
         drain(&mut venc, &mut octx, video_stream, video_time)?;
@@ -285,7 +312,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
         let reached = ((n + 1) as f64 / fps * AUDIO_RATE as f64) as i64;
         while sample < reached.min(total_samples) {
             let count = block.min((total_samples - sample) as usize);
-            let mixed = mixer.mix(project, sample, count)?;
+            let mixed = mixer.mix(project, first_sample + sample, count)?;
             if let Some(failure) = mixer.take_failure() {
                 bail!("{failure}");
             }

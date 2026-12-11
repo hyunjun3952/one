@@ -50,19 +50,7 @@ impl Project {
             .frame_time(self.rate.frame_at(m.duration))
             .max(self.rate.frame_time(1));
         let group = self.id();
-        let clip = |p: &mut Project, stream| Clip {
-            id: p.id(),
-            media,
-            stream,
-            group,
-            start,
-            source_in: 0,
-            duration,
-            volume: 1.0,
-            fade_in: 0,
-            fade_out: 0,
-            transform: Default::default(),
-        };
+        let clip = |p: &mut Project, stream| Clip::new(p.id(), media, stream, group, start, duration);
         if m.video.is_some() {
             let c = clip(self, 0);
             let v = self.track_of(TrackKind::Video, 0);
@@ -119,10 +107,9 @@ impl Project {
             let left = &mut track.clips[i];
             let mut right = left.clone();
             let length = t - left.start;
-            right.start = t;
-            right.source_in += length;
-            right.duration -= length;
             right.fade_in = 0;
+            right.transition = None;
+            right.cut_start(length);
             right.id = take();
             right.group = match new_groups.iter().find(|(old, _)| *old == left.group) {
                 Some(&(_, new)) => new,
@@ -132,10 +119,8 @@ impl Project {
                     new
                 }
             };
-            left.duration = length;
             left.fade_out = 0;
-            left.fade_in = left.fade_in.min(length);
-            right.fade_out = right.fade_out.min(right.duration);
+            left.cut_end(left.duration - length);
             track.clips.insert(i + 1, right);
         }
         self.next_id = next_id;
@@ -154,6 +139,12 @@ impl Project {
         if !ripple {
             return true;
         }
+        self.close_gap(from, to);
+        true
+    }
+
+    /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for.
+    pub(crate) fn close_gap(&mut self, from: Time, to: Time) -> Time {
         let mut shift = to - from;
         for track in &self.tracks {
             let Some(later) = track.clips.iter().find(|c| c.start >= to) else {
@@ -175,7 +166,22 @@ impl Project {
                 clip.start -= shift;
             }
         }
-        true
+        shift
+    }
+
+    /// Moves everything from `at` on later by `by`.
+    pub(crate) fn open_gap(&mut self, at: Time, by: Time) {
+        for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            if clip.start >= at {
+                clip.start += by;
+            }
+        }
+        for m in self.markers.iter_mut().filter(|m| **m >= at) {
+            *m += by;
+        }
+        for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
+            c.start += by;
+        }
     }
 
     pub fn toggle_marker(&mut self, t: Time) {
@@ -258,15 +264,16 @@ impl Project {
                         .map(Clip::end)
                         .max()
                         .unwrap_or(0);
-                    low = low.max(previous).max(c.start - c.source_in);
+                    low = low.max(previous).max(c.start - c.head_room(source));
                     high = high.min(c.end() - frame);
                 }
                 Edge::End => {
                     let next = track.clips.iter().filter(|o| o.start >= c.end()).map(|o| o.start).min();
                     low = low.max(c.start + frame);
                     // The last source frame may be partial: never force a clip shorter than it already is.
-                    let source_end = (c.start + source - c.source_in).max(c.end());
-                    high = high.min(next.unwrap_or(Time::MAX)).min(source_end);
+                    high = high
+                        .min(next.unwrap_or(Time::MAX))
+                        .min(c.end().saturating_add(c.tail_room(source)));
                 }
             }
         }
@@ -282,16 +289,9 @@ impl Project {
                 continue;
             }
             match edge {
-                Edge::Start => {
-                    let delta = to - c.start;
-                    c.start = to;
-                    c.source_in += delta;
-                    c.duration -= delta;
-                }
-                Edge::End => c.duration = to - c.start,
+                Edge::Start => c.cut_start(to - c.start),
+                Edge::End => c.cut_end(c.end() - to),
             }
-            c.fade_in = c.fade_in.min(c.duration);
-            c.fade_out = c.fade_out.min(c.duration);
         }
         true
     }
@@ -343,7 +343,7 @@ impl Project {
         for track in &self.tracks {
             for c in track.clips.iter().filter(|c| c.media == media) {
                 ensure!(
-                    c.source_in + c.duration <= duration,
+                    c.source_in.saturating_add(c.source_len()) <= duration,
                     "the file is shorter than the clips"
                 );
                 match track.kind {

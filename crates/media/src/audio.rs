@@ -219,10 +219,17 @@ impl Mixer {
     ) -> Result<()> {
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
             let media = project.media(clip.media).context("clip without media")?;
-            let at = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start + clip.source_in;
+            let offset = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start;
+            // Resampled for a faster or slower clip and played at the usual rate: the pitch follows the speed.
+            // shortcut: the rate is a whole number, off by up to 0.01% (700%); keep the exact ratio if a
+            // long clip at an odd speed drifts audibly.
+            let rate = (self.rate as u64 * 100 / clip.speed.max(1) as u64) as u32;
             self.sources.insert(
                 clip.id,
-                (Source::open(&media.path, clip.stream, self.rate, at, denoise)?, begin),
+                (
+                    Source::open(&media.path, clip.stream, rate, clip.source_at(offset), denoise)?,
+                    begin,
+                ),
             );
         }
         let (source, next) = self.sources.get_mut(&clip.id).unwrap();
@@ -263,7 +270,7 @@ impl Mixer {
             for clip in &track.clips {
                 let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
                 let (begin, end) = (first.max(from), last.min(to));
-                if begin >= end || self.broken.contains(&clip.id) {
+                if begin >= end || !clip.audible() || self.broken.contains(&clip.id) {
                     continue;
                 }
                 used.push(clip.id);

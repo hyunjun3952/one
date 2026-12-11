@@ -200,6 +200,8 @@ impl Cursor {
     }
 
     /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
+    // shortcut: every step backwards seeks, so reversed clips play and export slowly; keep a decoded
+    // group of pictures when that matters.
     pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
         if !self.is_near(t) {
             self.restart(t)?;
@@ -222,6 +224,6 @@ pub fn thumbnail(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     }
     let (_, _, tw, th) = fit((w, h), (160, 90));
     let mut canvas = Canvas::new((tw, th), frame.bt709, frame.full_range);
-    let small = canvas.compose(&[(&frame, Default::default())])?;
+    let small = canvas.compose(&[(&frame, Default::default(), 1.0)])?;
     Ok((tw, th, rgb(&small, frame.bt709, frame.full_range)))
 }

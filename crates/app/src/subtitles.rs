@@ -228,7 +228,7 @@ impl App {
         let timing = |p: &Project| {
             let clips = p.tracks.iter().flat_map(|t| &t.clips);
             clips
-                .map(|c| (c.media, c.stream, c.start, c.source_in, c.duration))
+                .map(|c| (c.media, c.stream, c.start, c.source_in, c.duration, c.speed))
                 .collect::<Vec<_>>()
         };
         if timing(heard) == timing(&self.editor.project) {

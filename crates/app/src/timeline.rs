@@ -500,14 +500,16 @@ impl Timeline {
                 }
                 body.rect_filled(rect, 3.0, fill);
                 if track.kind == TrackKind::Audio
+                    && c.audible()
                     && let Some(wave) = peaks.get(&(c.media, c.stream))
                 {
                     // Only the visible columns: an hour-long clip is wider than any screen.
                     let mut x = rect.left().max(area.left() + HEADER).floor();
                     while x < rect.right().min(area.right()) {
                         let t = self.time(area, x);
-                        let from = ((t - c.start + c.source_in).max(0) / (SECOND / 100)) as usize;
-                        let to = from + (self.span(1.0) / (SECOND / 100)).max(1) as usize;
+                        let from = (c.source_at(t - c.start).max(0) / (SECOND / 100)) as usize;
+                        let column = self.span(1.0) * c.speed as Time / 100;
+                        let to = from + (column / (SECOND / 100)).max(1) as usize;
                         let loud = wave
                             .get(from..to.min(wave.len()))
                             .and_then(|w| w.iter().max())

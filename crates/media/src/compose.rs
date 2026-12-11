@@ -35,12 +35,7 @@ pub fn place(source: (u32, u32), turn: u8, canvas: (u32, u32), t: &Transform) ->
 impl Placement {
     /// Position in the upright picture (0..1) to position in the decoded one.
     fn decoded(&self, [u, v]: [f32; 2]) -> [f32; 2] {
-        match self.turn % 4 {
-            0 => [u, v],
-            1 => [v, 1.0 - u],
-            2 => [1.0 - u, 1.0 - v],
-            _ => [1.0 - v, u],
-        }
+        turned([u, v], self.turn)
     }
 
     /// The visible part as (canvas position, texture position): top left, top right, bottom left, bottom right.
@@ -64,6 +59,28 @@ impl Placement {
     }
 }
 
+/// A position in the upright picture (0..1) as a position in one that needs `turn` quarter turns.
+pub(crate) fn turned([u, v]: [f32; 2], turn: u8) -> [f32; 2] {
+    match turn % 4 {
+        0 => [u, v],
+        1 => [v, 1.0 - u],
+        2 => [1.0 - u, 1.0 - v],
+        _ => [1.0 - v, u],
+    }
+}
+
+/// Splits the rows of a plane over all cores. `draw` gets the index of its first row.
+pub(crate) fn parallel_rows(out: &mut [u8], stride: usize, draw: impl Fn(usize, &mut [u8]) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let band = (out.len() / stride).div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (i, rows) in out.chunks_mut(stride * band).enumerate() {
+            let draw = &draw;
+            scope.spawn(move || draw(i * band, rows));
+        }
+    });
+}
+
 pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
     let mut f = frame::Video::new(Pixel::NV12, width, height);
     f.data_mut(0).fill(if full_range { 0 } else { 16 });
@@ -72,12 +89,14 @@ pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
 }
 
 /// (Kr, Kb) of the two matrices.
-fn weights(bt709: bool) -> (f32, f32) {
+#[inline]
+pub(crate) fn weights(bt709: bool) -> (f32, f32) {
     if bt709 { (0.2126, 0.0722) } else { (0.299, 0.114) }
 }
 
 /// Y'CbCr code values to R'G'B' in 0..1.
-fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
+#[inline]
+pub(crate) fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
     let (y, cb, cr) = if full {
         (y / 255.0, (cb - 128.0) / 255.0, (cr - 128.0) / 255.0)
     } else {
@@ -89,7 +108,8 @@ fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
     [r, (y - kr * r - kb * b) / (1.0 - kr - kb), b]
 }
 
-fn from_rgb([r, g, b]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
+#[inline]
+pub(crate) fn from_rgb([r, g, b]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
     let (kr, kb) = weights(bt709);
     let y = kr * r + (1.0 - kr - kb) * g + kb * b;
     let (cb, cr) = ((b - y) / (2.0 * (1.0 - kb)), (r - y) / (2.0 * (1.0 - kr)));
@@ -100,7 +120,8 @@ fn from_rgb([r, g, b]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
     }
 }
 
-fn byte(v: f32) -> u8 {
+#[inline]
+pub(crate) fn byte(v: f32) -> u8 {
     (v + 0.5).clamp(0.0, 255.0) as u8
 }
 
@@ -183,25 +204,33 @@ impl Plane<'_> {
 }
 
 /// Draws one plane of one layer, on all cores. `step` is both the bytes per pixel and the subsampling.
-fn draw_plane(out: &mut [u8], stride: usize, size: (usize, usize), step: usize, from: &Plane, p: &Placement) {
+fn draw_plane(
+    out: &mut [u8],
+    stride: usize,
+    size: (usize, usize),
+    step: usize,
+    from: &Plane,
+    p: &Placement,
+    opacity: f32,
+) {
     let turn = p.angle.sin_cos();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let band = size.1.div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        for (i, rows) in out[..stride * size.1].chunks_mut(stride * band).enumerate() {
-            scope.spawn(move || {
-                for (j, line) in rows.chunks_mut(stride).enumerate() {
-                    // The centre of this output sample, in luma pixels.
-                    let y = ((i * band + j) as f32 + 0.5) * step as f32;
-                    for x in 0..size.0 {
-                        if let Some(uv) = p.sample((x as f32 + 0.5) * step as f32, y, turn) {
-                            for channel in 0..step {
-                                line[x * step + channel] = from.sample(uv, channel);
-                            }
-                        }
+    parallel_rows(&mut out[..stride * size.1], stride, |first, rows| {
+        for (j, line) in rows.chunks_mut(stride).enumerate() {
+            // The centre of this output sample, in luma pixels.
+            let y = ((first + j) as f32 + 0.5) * step as f32;
+            for x in 0..size.0 {
+                if let Some(uv) = p.sample((x as f32 + 0.5) * step as f32, y, turn) {
+                    for channel in 0..step {
+                        let out = &mut line[x * step + channel];
+                        let new = from.sample(uv, channel);
+                        *out = if opacity < 1.0 {
+                            byte(*out as f32 + (new as f32 - *out as f32) * opacity)
+                        } else {
+                            new
+                        };
                     }
                 }
-            });
+            }
         }
     });
 }
@@ -227,9 +256,9 @@ impl Canvas {
     }
 
     /// The layers drawn bottom first over black.
-    pub fn compose(&mut self, layers: &[(&Frame, Transform)]) -> Result<frame::Video> {
+    pub fn compose(&mut self, layers: &[(&Frame, Transform, f32)]) -> Result<frame::Video> {
         let mut out = blank(self.size.0, self.size.1, self.full_range);
-        for &(source, transform) in layers {
+        for &(source, transform, opacity) in layers {
             let converted;
             let picture = if (source.bt709, source.full_range) == (self.bt709, self.full_range) {
                 &source.nv12
@@ -242,7 +271,7 @@ impl Canvas {
                 &converted
             };
             let from = (picture.width(), picture.height());
-            if transform == Transform::default() && source.turn == 0 {
+            if transform == Transform::default() && source.turn == 0 && opacity >= 1.0 {
                 self.letterbox(&mut out, picture, from)?;
                 continue;
             }
@@ -257,7 +286,8 @@ impl Canvas {
                     height: from.1.div_ceil(step as u32) as usize,
                     step,
                 };
-                draw_plane(out.data_mut(index), stride, (w / step, h / step), step, &plane, &p);
+                let size = (w / step, h / step);
+                draw_plane(out.data_mut(index), stride, size, step, &plane, &p, opacity);
             }
         }
         Ok(out)

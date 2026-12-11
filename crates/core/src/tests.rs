@@ -84,6 +84,10 @@ fn ripple_never_desyncs_or_overlaps() {
         fade_in: 0,
         fade_out: 0,
         transform: Transform::default(),
+        speed: 100,
+        transition: None,
+        keys: Vec::new(),
+        look: Default::default(),
     };
     let late = Clip {
         id: 902,
@@ -295,7 +299,7 @@ fn overlay_uses_a_free_track_above() {
     assert_eq!(videos.len(), 2);
     assert_eq!(videos[1].clips[0].start, S);
     assert_eq!(p.layers(2 * S).len(), 2);
-    assert!(p.layers(2 * S)[0].group == a, "bottom first");
+    assert!(p.layers(2 * S)[0].clip.group == a, "bottom first");
     assert_eq!(p.group(g).count(), 3);
     assert_eq!(p.clips().count(), 9);
 }
@@ -401,7 +405,7 @@ fn an_overlay_avoids_muted_tracks() {
     let top = p.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap();
     p.tracks[top].muted = true;
     let g = p.overlay(media, S).unwrap();
-    assert!(p.layers(2 * S).iter().any(|c| c.group == g));
+    assert!(p.layers(2 * S).iter().any(|c| c.clip.group == g));
     assert!(
         p.tracks
             .iter()

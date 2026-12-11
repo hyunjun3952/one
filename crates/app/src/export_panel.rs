@@ -32,14 +32,12 @@ pub struct Queued {
 
 pub type Queue = VecDeque<Queued>;
 
-/// The timeline between the marks, or all of it.
-pub fn ranged(project: &Project, (from, to): (Option<Time>, Option<Time>)) -> Project {
-    let mut p = project.clone();
-    let end = p.duration();
-    let to = to.unwrap_or(end).min(end);
-    let from = from.unwrap_or(0).min(to);
-    p.remove_ranges(&[(to, end), (0, from)]);
-    p
+/// The stretch between the marks, or all of it.
+pub fn ranged(project: &Project, (from, to): (Option<Time>, Option<Time>)) -> (Time, Time) {
+    let end = project.duration();
+    // On frames, so picture and sound start together: marks set during playback fall between them.
+    let to = to.map_or(end, |t| project.rate.snap(t)).min(end);
+    (from.map_or(0, |t| project.rate.snap(t)).min(to), to)
 }
 
 impl App {
@@ -57,13 +55,12 @@ impl App {
     }
 
     pub(crate) fn queue_export(&mut self, form: Form, path: PathBuf) {
-        let project = if form.marked_only {
-            Arc::new(ranged(&self.editor.project, self.timeline.marks))
-        } else {
-            self.editor.snapshot.clone()
-        };
+        // The whole timeline goes along, so that transitions and fades at the marks look as they do here.
+        let project = self.editor.snapshot.clone();
+        let range = form.marked_only.then(|| ranged(&project, self.timeline.marks));
         let settings = Export {
             path,
+            range,
             codec: form.codec,
             bit_rate: (form.mbps * 1e6) as usize,
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
@@ -216,5 +213,19 @@ impl App {
             self.queue_export(form, path);
             self.start_next(ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_set_during_playback_land_on_frames() {
+        let mut p = Project::default();
+        let id = p.add_media("a".into(), 10 * one_core::SECOND, None, 1);
+        p.append(id);
+        let t = one_core::SECOND + 5;
+        assert_eq!(ranged(&p, (Some(t), Some(2 * t))), (p.rate.snap(t), p.rate.snap(2 * t)));
     }
 }

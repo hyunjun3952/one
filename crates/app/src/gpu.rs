@@ -8,7 +8,7 @@ const SHADER: &str = r#"
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
 @group(0) @binding(1) var uv_tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-struct U { color: vec4f, corners: array<vec4f, 4> }; // color: x BT.709, y full range; corner: position, texture
+struct U { color: vec4f, corners: array<vec4f, 4> }; // color: x BT.709, y full range, z opacity; corner: position, texture
 @group(0) @binding(3) var<uniform> u: U;
 struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> V {
@@ -23,7 +23,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         c = c * 255.0 / 224.0;
     }
     let k = select(vec4f(1.402, 0.344136, 0.714136, 1.772), vec4f(1.5748, 0.187324, 0.468124, 1.8556), u.color.x > 0.5);
-    return vec4f(y + k.x * c.y, y - k.y * c.x - k.z * c.y, y + k.w * c.x, 1.0);
+    return vec4f(y + k.x * c.y, y - k.y * c.x - k.z * c.y, y + k.w * c.x, u.color.z);
 }
 "#;
 
@@ -64,7 +64,11 @@ impl Nv12 {
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs"),
-                targets: &[Some(target.into())],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -149,7 +153,7 @@ impl Nv12 {
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layers: &[Layer], canvas: [f32; 2]) {
         self.shown = layers.len();
-        for (i, (f, placement)) in layers.iter().enumerate() {
+        for (i, (f, placement, opacity)) in layers.iter().enumerate() {
             let size = (f.nv12.width(), f.nv12.height());
             if self.layers.get(i).is_none_or(|p| p.size != size) {
                 let planes = self.planes(device, size);
@@ -182,6 +186,7 @@ impl Nv12 {
             }
             let mut values = [0.0f32; UNIFORM];
             (values[0], values[1]) = (f.bt709 as u32 as f32, f.full_range as u32 as f32);
+            values[2] = *opacity;
             for (corner, (at, uv)) in values[4..].chunks_mut(4).zip(placement.corners()) {
                 corner.copy_from_slice(&[at[0] / canvas[0], at[1] / canvas[1], uv[0], uv[1]]);
             }
@@ -190,7 +195,7 @@ impl Nv12 {
     }
 }
 
-type Layer = (Arc<Frame>, Placement);
+type Layer = (Arc<Frame>, Placement, f32);
 
 struct Paint {
     layers: Vec<Layer>,
@@ -231,9 +236,9 @@ impl egui_wgpu::CallbackTrait for Paint {
 pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers: Layers) {
     let layers = layers
         .into_iter()
-        .map(|(f, t)| {
+        .map(|(f, t, opacity)| {
             let placement = place((f.nv12.width(), f.nv12.height()), f.turn, size, &t);
-            (f, placement)
+            (f, placement, opacity)
         })
         .collect();
     let paint = Paint {

@@ -4,9 +4,12 @@
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
 
 mod edit;
+mod effects;
 mod file;
 #[cfg(test)]
 mod m3_tests;
+#[cfg(test)]
+mod m4_tests;
 mod ranges;
 mod subtitle;
 #[cfg(test)]
@@ -14,6 +17,7 @@ mod tests;
 mod timing;
 
 pub use edit::Edge;
+pub use effects::{Ease, Keyframe, Layer, Look, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};
 pub use subtitle::{Cue, SubtitleStyle, srt};
 
@@ -89,8 +93,19 @@ pub struct Clip {
     pub volume: f32,
     pub fade_in: Time,
     pub fade_out: Time,
+    /// The picture without keyframes.
     #[serde(default)]
     pub transform: Transform,
+    /// Percent: 100 normal, 0 freeze frame, negative backwards. `source_in` stays the lowest source time used.
+    #[serde(default = "effects::normal_speed")]
+    pub speed: i32,
+    #[serde(default)]
+    pub transition: Option<Transition>,
+    /// Sorted by `at`. Empty means `transform`.
+    #[serde(default)]
+    pub keys: Vec<Keyframe>,
+    #[serde(default)]
+    pub look: Look,
 }
 
 /// How a picture sits on the canvas. The default fills it, keeping the shape.
@@ -130,14 +145,7 @@ impl Clip {
 
     /// Volume with fades applied, at timeline time `t`.
     pub fn gain(&self, t: Time) -> f32 {
-        let ramp = |distance: Time, length: Time| {
-            if length > 0 {
-                (distance as f64 / length as f64).clamp(0.0, 1.0) as f32
-            } else {
-                1.0
-            }
-        };
-        self.volume * ramp(t - self.start, self.fade_in) * ramp(self.end() - t, self.fade_out)
+        self.volume * self.fade(t)
     }
 }
 
@@ -259,15 +267,6 @@ impl Project {
 
     pub fn clip(&self, id: u32) -> Option<&Clip> {
         self.clips().find(|c| c.id == id)
-    }
-
-    /// Every picture at `t`, bottom first.
-    pub fn layers(&self, t: Time) -> Vec<&Clip> {
-        self.tracks
-            .iter()
-            .filter(|tr| tr.kind == TrackKind::Video && !tr.muted)
-            .filter_map(|tr| tr.clip_at(t))
-            .collect()
     }
 
     /// The picture at `t`: the highest unmuted video track that has a clip there.

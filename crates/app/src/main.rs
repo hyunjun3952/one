@@ -204,7 +204,13 @@ impl App {
     /// Selects the clips under the playhead one after another, top picture first.
     fn select_at_playhead(&mut self) {
         let p = &self.editor.project;
-        let video = p.layers(self.playhead).into_iter().rev();
+        // A transition also shows the clip before the cut, which is not under the playhead.
+        let video = p
+            .layers(self.playhead)
+            .into_iter()
+            .rev()
+            .map(|l| l.clip)
+            .filter(|c| c.contains(self.playhead));
         let audio = p
             .tracks
             .iter()
@@ -1017,19 +1023,15 @@ mod tests {
     #[test]
     fn only_the_marked_stretch_is_exported() {
         let mut app = app("range");
+        let marked = |app: &App| export_panel::ranged(&app.editor.project, app.timeline.marks);
         app.playhead = 2 * SECOND;
         app.run(Action::MarkIn);
         app.playhead = 5 * SECOND;
         app.run(Action::MarkOut);
-        let part = export_panel::ranged(&app.editor.project, app.timeline.marks);
-        let clip = &part.tracks[1].clips[0];
-        assert_eq!(
-            (part.duration(), clip.start, clip.source_in),
-            (3 * SECOND, 0, 2 * SECOND)
-        );
-        assert_eq!(app.editor.project.duration(), 10 * SECOND);
+        assert_eq!(marked(&app), (2 * SECOND, 5 * SECOND));
         app.run(Action::ClearMarks);
         assert_eq!(app.timeline.marks, (None, None));
+        assert_eq!(marked(&app), (0, 10 * SECOND));
     }
 
     #[test]
@@ -1044,6 +1046,67 @@ mod tests {
         assert!((app.editor.project.duration() - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30);
         app.editor.undo();
         assert_eq!(app.editor.project.duration(), 10 * SECOND);
+    }
+
+    #[test]
+    fn a_dissolving_clip_is_selected_only_where_it_is() {
+        let mut app = app("select");
+        app.editor.edit(|p| {
+            *p = Project::default();
+            let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 0);
+            p.append(id);
+            p.split(4 * SECOND, None);
+            let second = p.tracks[0].clips[1].id;
+            p.set_transition(
+                second,
+                Some(one_core::Transition {
+                    kind: one_core::TransitionKind::Dissolve,
+                    duration: SECOND,
+                }),
+            );
+        });
+        app.playhead = 4 * SECOND + SECOND / 2;
+        app.run(Action::SelectAtPlayhead);
+        assert_eq!(app.selected_clip(), Some(app.editor.project.tracks[0].clips[1].id));
+    }
+
+    fn video() -> one_core::VideoInfo {
+        one_core::VideoInfo {
+            width: 1920,
+            height: 1080,
+            rate: one_core::Rate { num: 60, den: 1 },
+        }
+    }
+
+    #[test]
+    fn a_bad_lut_is_refused_and_the_clip_keeps_its_look() {
+        let mut app = app("lut");
+        let clip = app.editor.project.tracks[1].clips[0].id;
+        let file = std::env::temp_dir().join(format!("one-bad-{}.cube", std::process::id()));
+        std::fs::write(&file, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+        app.set_lut(clip, file.clone());
+        assert!(app.errors.lock().unwrap().is_some());
+        assert_eq!(app.editor.project.clip(clip).unwrap().look.lut, None);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn the_inspector_draws_every_section_without_changing_the_project() {
+        let mut app = app("inspector");
+        app.editor.edit(|p| {
+            *p = Project::default();
+            let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
+            p.append(id);
+        });
+        app.timeline.selected = vec![app.editor.project.tracks[0].clips[0].id];
+        let before = app.editor.project.clone();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            ctx.run_ui(Default::default(), |ui| app.inspector(ui))
+                .textures_delta
+                .clear();
+        }
+        assert_eq!(app.editor.project, before);
     }
 
     /// Recognised and imported times fall between frames.

@@ -1,0 +1,334 @@
+//! Speed, transitions, keyframes and looks.
+use crate::*;
+
+const S: Time = SECOND;
+
+/// One 10 s recording with picture and one audio stream, 60 fps.
+fn project() -> (Project, u32, u32) {
+    let mut p = Project::default();
+    let info = Some(VideoInfo {
+        width: 1920,
+        height: 1080,
+        rate: Rate { num: 60, den: 1 },
+    });
+    let m = p.add_media("a.mkv".into(), 10 * S, info, 1);
+    let g = p.append(m).unwrap();
+    let video = p.tracks[0].clips[0].id;
+    (p, g, video)
+}
+
+fn clip(p: &Project, i: usize) -> &Clip {
+    &p.tracks[0].clips[i]
+}
+
+fn span(c: &Clip) -> (Time, Time, Time) {
+    (c.start, c.duration, c.source_in)
+}
+
+fn half_frame(p: &Project) -> Time {
+    p.rate.frame_time(1) / 2
+}
+
+fn source(p: &Project, t: Time) -> Time {
+    p.layers(t)[0].source - half_frame(p)
+}
+
+#[test]
+fn speed_keeps_the_source_range_and_moves_what_follows() {
+    let (mut p, g, _) = project();
+    p.append(p.media[0].id);
+    p.toggle_marker(12 * S);
+    p.set_cues(vec![Cue {
+        start: 13 * S,
+        duration: S,
+        text: "a".into(),
+    }]);
+    assert!(p.set_speed(g, 50));
+    for track in &p.tracks {
+        assert_eq!(span(&track.clips[0]), (0, 20 * S, 0));
+        assert_eq!(track.clips[1].start, 20 * S);
+    }
+    assert_eq!((p.markers[0], p.subtitles[0].start), (22 * S, 23 * S));
+    assert!(p.set_speed(g, 200));
+    assert_eq!(span(clip(&p, 0)), (0, 5 * S, 0));
+    assert_eq!((clip(&p, 1).start, p.markers[0]), (5 * S, 7 * S));
+    // The picture runs twice as fast.
+    assert!((source(&p, 2 * S) - 4 * S).abs() <= p.rate.frame_time(1));
+}
+
+#[test]
+fn speed_is_clamped() {
+    let (mut p, g, _) = project();
+    p.set_speed(g, 5000);
+    assert_eq!(clip(&p, 0).speed, 800);
+    p.set_speed(g, -3);
+    assert_eq!(clip(&p, 0).speed, -10);
+}
+
+#[test]
+fn reverse_plays_the_range_backwards_and_cuts_the_right_end() {
+    let (mut p, g, id) = project();
+    p.set_speed(g, -100);
+    assert_eq!(span(clip(&p, 0)), (0, 10 * S, 0));
+    let f = p.rate.frame_time(1);
+    assert_eq!(source(&p, 0), 10 * S - f);
+    assert_eq!(source(&p, 4 * S), 6 * S - f);
+    p.split(4 * S, None);
+    // The first piece shows the end of the recording, so it uses source 6..10.
+    assert_eq!(span(clip(&p, 0)), (0, 4 * S, 6 * S));
+    assert_eq!(span(clip(&p, 1)), (4 * S, 6 * S, 0));
+    assert_eq!(source(&p, 4 * S), 6 * S - f);
+    // Extending the start of a reversed clip needs source after it: there is none left.
+    assert!(!p.trim(id, Edge::Start, 0));
+    p.trim(id, Edge::End, 3 * S);
+    assert_eq!(span(clip(&p, 0)), (0, 3 * S, 7 * S));
+}
+
+#[test]
+fn freeze_holds_one_frame_and_stretches_freely() {
+    let (mut p, ..) = project();
+    p.split(2 * S, None);
+    let right = clip(&p, 1).group;
+    p.set_speed(right, 0);
+    assert_eq!(span(clip(&p, 1)), (2 * S, 8 * S, 2 * S));
+    assert_eq!((source(&p, 2 * S), source(&p, 9 * S)), (2 * S, 2 * S));
+    let frozen = clip(&p, 1).id;
+    assert!(p.trim(frozen, Edge::End, 30 * S));
+    assert_eq!(clip(&p, 1).duration, 28 * S);
+}
+
+#[test]
+fn trimming_a_fast_clip_moves_the_source_twice_as_far() {
+    let (mut p, g, id) = project();
+    p.set_speed(g, 200);
+    p.trim(id, Edge::Start, S);
+    assert_eq!(span(clip(&p, 0)), (S, 4 * S, 2 * S));
+    p.trim(id, Edge::End, 4 * S);
+    assert_eq!(span(clip(&p, 0)), (S, 3 * S, 2 * S));
+    // Only 2 s of source remain after it: one second of timeline.
+    assert!(p.trim(id, Edge::End, 20 * S));
+    assert_eq!(clip(&p, 0).end(), 5 * S);
+}
+
+#[test]
+fn roll_and_slide_use_the_speed_of_each_side() {
+    let (mut p, _, _) = project();
+    p.split(2 * S, None);
+    p.split(6 * S, None);
+    let left = clip(&p, 0).group;
+    p.set_speed(left, 200);
+    // 0..1 at 200%, then 1..5 and 5..9 at 100%.
+    let middle = clip(&p, 1).id;
+    assert!(p.roll(middle, Edge::Start, 2 * S));
+    assert_eq!(span(clip(&p, 0)), (0, 2 * S, 0));
+    assert_eq!(span(clip(&p, 1)), (2 * S, 3 * S, 3 * S));
+    assert!(p.slide(middle, S));
+    assert_eq!(span(clip(&p, 0)), (0, 3 * S, 0));
+    assert_eq!(span(clip(&p, 2)), (6 * S, 3 * S, 7 * S));
+}
+
+#[test]
+fn relink_needs_the_source_a_fast_clip_uses() {
+    let (mut p, g, _) = project();
+    p.set_speed(g, 200);
+    let m = p.media[0].clone();
+    assert!(p.relink(m.id, "b.mkv".into(), 9 * S, m.video.clone(), 1).is_err());
+    assert!(p.relink(m.id, "b.mkv".into(), 10 * S, m.video, 1).is_ok());
+}
+
+#[test]
+fn silences_of_a_fast_clip_land_where_they_are_heard() {
+    let (mut p, g, _) = project();
+    p.set_speed(g, 200);
+    let mut wave = vec![200u8; 1000];
+    wave[400..800].fill(0);
+    let found = p.silences(1, |_, _| Some(&wave), 10, S, 0);
+    assert_eq!(found, [(2 * S, 4 * S)]);
+    // A reversed clip makes no sound, which is not a reason to cut its picture away.
+    p.set_speed(g, -200);
+    assert!(p.silences(1, |_, _| Some(&wave), 10, S, 0).is_empty());
+}
+
+#[test]
+fn a_dissolve_plays_the_previous_clip_past_its_end() {
+    let (mut p, _, _) = project();
+    p.split(4 * S, None);
+    let second = clip(&p, 1).id;
+    p.set_transition(
+        second,
+        Some(Transition {
+            kind: TransitionKind::Dissolve,
+            duration: 2 * S,
+        }),
+    );
+    assert_eq!(p.layers(4 * S - p.rate.frame_time(1)).len(), 1);
+    let l = p.layers(5 * S);
+    assert_eq!(l.len(), 2);
+    assert_eq!((l[0].clip.id, l[1].clip.id), (clip(&p, 0).id, second));
+    assert_eq!((l[0].opacity, l[1].opacity), (1.0, 0.5));
+    assert_eq!(l[0].source - half_frame(&p), 5 * S);
+    assert_eq!(p.layers(6 * S).len(), 1);
+    // Without a touching clip before it, it comes out of black.
+    let first = clip(&p, 0).group;
+    p.delete(first, false);
+    let l = p.layers(5 * S);
+    assert_eq!((l.len(), l[0].opacity), (1, 0.5));
+}
+
+#[test]
+fn a_wipe_is_a_crop_of_the_incoming_picture() {
+    let (mut p, _, _) = project();
+    p.split(4 * S, None);
+    let second = clip(&p, 1).id;
+    p.set_transition(
+        second,
+        Some(Transition {
+            kind: TransitionKind::Wipe,
+            duration: 2 * S,
+        }),
+    );
+    let l = p.layers(4 * S + S / 2);
+    assert_eq!((l[1].opacity, l[1].transform.crop), (1.0, [0.0, 0.0, 0.75, 0.0]));
+}
+
+#[test]
+fn video_fades_are_opacity() {
+    let (mut p, _, id) = project();
+    p.set_sound(id, 1.0, 2 * S, 4 * S);
+    assert_eq!(p.layers(S)[0].opacity, 0.5);
+    assert_eq!(p.layers(8 * S)[0].opacity, 0.5);
+    assert_eq!(p.layers(4 * S)[0].opacity, 1.0);
+}
+
+#[test]
+fn keyframes_ease_between_values_and_survive_cuts() {
+    let (mut p, _, id) = project();
+    let at = |x: f32| Transform {
+        x,
+        ..Default::default()
+    };
+    p.set_key(id, 2 * S, at(0.0));
+    p.set_key(id, 6 * S, at(1.0));
+    let x = |p: &Project, t| p.layers(t)[0].transform.x;
+    assert_eq!((x(&p, 0), x(&p, 3 * S), x(&p, 9 * S)), (0.0, 0.25, 1.0));
+    p.set_ease(id, 3 * S, Ease::Smooth);
+    assert_eq!(x(&p, 3 * S), 0.15625);
+    p.set_ease(id, 3 * S, Ease::Hold);
+    assert_eq!(x(&p, 5 * S), 0.0);
+    p.set_ease(id, 3 * S, Ease::Linear);
+    // Setting a key where one is replaces it.
+    p.set_key(id, 2 * S, at(0.5));
+    assert_eq!(clip(&p, 0).keys.len(), 2);
+    p.set_key(id, 2 * S, at(0.0));
+
+    p.split(4 * S, None);
+    assert_eq!((x(&p, 3 * S), x(&p, 5 * S)), (0.25, 0.75));
+    let right = clip(&p, 1).id;
+    p.trim(right, Edge::Start, 5 * S);
+    assert_eq!(x(&p, 5 * S), 0.75);
+    assert_eq!(clip(&p, 1).keys.len(), 2, "no key is dropped");
+    p.remove_key(right, 6 * S);
+    p.remove_key(right, 2 * S);
+    assert!(clip(&p, 1).keys.is_empty());
+}
+
+#[test]
+fn version_4_round_trips_and_bad_values_are_rejected() {
+    let (mut p, g, id) = project();
+    p.set_speed(g, 150);
+    p.set_key(id, S, Transform::default());
+    p.set_look(
+        id,
+        Look {
+            exposure: 1.0,
+            lut: Some("grade.cube".into()),
+            ..Default::default()
+        },
+    );
+    p.set_transition(
+        id,
+        Some(Transition {
+            kind: TransitionKind::Wipe,
+            duration: S,
+        }),
+    );
+    let path = std::env::temp_dir().join(format!("one-m4-{}.json", std::process::id()));
+    save(&p, &path).unwrap();
+    assert_eq!(load(&path).unwrap(), p);
+
+    let good = std::fs::read_to_string(&path).unwrap();
+    for (from, to) in [
+        ("\"speed\": 150", "\"speed\": 5"),
+        ("\"exposure\": 1.0", "\"exposure\": 1e39"),
+        ("\"blur\": 0.0", "\"blur\": 7.0"),
+        ("\"duration\": 705600000\n", "\"duration\": 0\n"),
+    ] {
+        assert!(good.contains(from), "{from}");
+        std::fs::write(&path, good.replacen(from, to, 1)).unwrap();
+        assert!(load(&path).is_err(), "{to}");
+    }
+    // A clip saved by an older build plays normally.
+    let old = r#"{"id":1,"media":1,"stream":0,"group":1,"start":0,"source_in":0,"duration":1,"volume":1.0,"fade_in":0,"fade_out":0}"#;
+    let c: Clip = serde_json::from_str(old).unwrap();
+    assert_eq!((c.speed, c.transition, c.keys.len()), (100, None, 0));
+    assert_eq!(c.look, Look::default());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn moving_an_animated_picture_keys_it_at_that_moment() {
+    let (mut p, _, id) = project();
+    let at = |x: f32| Transform {
+        x,
+        ..Default::default()
+    };
+    p.place_at(id, 2 * S, at(0.5));
+    assert_eq!((clip(&p, 0).keys.len(), clip(&p, 0).transform.x), (0, 0.5));
+    p.set_key(id, S, at(0.0));
+    p.place_at(id, 3 * S, at(1.0));
+    assert_eq!(clip(&p, 0).keys.len(), 2);
+    p.reset_transform(id);
+    assert_eq!(
+        (clip(&p, 0).keys.len(), clip(&p, 0).transform),
+        (0, Transform::default())
+    );
+}
+
+#[test]
+fn a_fast_clip_samples_half_a_frame_into_the_source() {
+    let (mut p, g, _) = project();
+    let (frame, half) = (p.rate.frame_time(1), half_frame(&p));
+    p.set_speed(g, 200);
+    assert_eq!(p.layers(3 * frame)[0].source, 6 * frame + half);
+    p.set_speed(g, -200);
+    let end = clip(&p, 0).source_len();
+    assert_eq!(p.layers(3 * frame)[0].source, end - 6 * frame - half);
+}
+
+#[test]
+fn speeding_up_keeps_the_subtitles_and_markers_inside_the_clip() {
+    let (mut p, g, _) = project();
+    p.append(p.media[0].id);
+    p.toggle_marker(8 * S);
+    let cue = |start| Cue {
+        start,
+        duration: S,
+        text: "a".into(),
+    };
+    p.set_cues(vec![cue(6 * S), cue(12 * S)]);
+    p.set_speed(g, 200);
+    assert_eq!(p.markers, [4 * S]);
+    let times: Vec<_> = p.subtitles.iter().map(|c| (c.start, c.duration)).collect();
+    assert_eq!(times, [(3 * S, S / 2), (7 * S, S)]);
+}
+
+#[test]
+fn the_ease_shown_is_the_ease_that_changes() {
+    let (mut p, _, video) = project();
+    let near = S + p.rate.frame_time(1) / 4;
+    p.set_key(video, 0, Transform::default());
+    p.set_key(video, near, Transform::default());
+    p.set_ease(video, S, Ease::Hold);
+    assert_eq!(p.ease_at(video, S), Some(Ease::Hold));
+    assert_eq!(p.ease_at(video, S / 2), Some(Ease::Linear));
+}

@@ -65,13 +65,19 @@ impl Project {
             let Some(peaks) = peaks(clip.media, clip.stream) else {
                 continue;
             };
-            let (first, last) = (clip.source_in / BIN, (clip.source_in + clip.duration + BIN - 1) / BIN);
-            for bin in first..last {
+            // A silent clip (reverse, freeze) is a picture put there on purpose, not a pause to cut.
+            if !clip.audible() {
+                continue;
+            }
+            let end = clip.source_in + clip.source_len();
+            // Where a source time is heard on the timeline.
+            let heard =
+                |source: Time| clip.start + ((source - clip.source_in) as i128 * 100 / clip.speed as i128) as Time;
+            for bin in clip.source_in / BIN..(end + BIN - 1) / BIN {
                 if peaks.get(bin as usize).is_some_and(|&p| p >= threshold) {
                     continue;
                 }
-                let at = clip.start - clip.source_in + bin * BIN;
-                let (from, to) = (at.max(clip.start), (at + BIN).min(clip.end()));
+                let (from, to) = (heard(bin * BIN).max(clip.start), heard((bin + 1) * BIN).min(clip.end()));
                 match runs.last_mut() {
                     Some(run) if run.1 >= from => run.1 = to,
                     _ => runs.push((from, to)),

@@ -1,7 +1,9 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
-use one_core::{Project, SECOND, Time, TrackKind, Transform};
+use one_core::{Ease, Look, Project, SECOND, Time, TrackKind, Transition, TransitionKind};
+use one_media::Lut;
+use std::path::PathBuf;
 
 /// A slider or drag value was let go: the change is one finished undo step.
 pub(crate) fn finished(r: &egui::Response) -> bool {
@@ -17,9 +19,49 @@ impl App {
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.subtitle_controls(ui);
+            self.speed_controls(ui);
             self.picture_controls(ui);
+            self.transition_controls(ui);
+            self.look_controls(ui);
             self.sound_controls(ui);
         });
+    }
+
+    /// Ends the undo step once a control is let go.
+    fn settle(&mut self, responses: &[egui::Response]) {
+        if responses.iter().any(finished) {
+            self.editor.finish_gesture();
+        }
+    }
+
+    fn speed_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(clip) = self.selected_clip().and_then(|id| self.editor.project.clip(id)) else {
+            return;
+        };
+        let (group, speed) = (clip.group, clip.speed);
+        let (mut percent, mut freeze, mut reverse) =
+            (if speed == 0 { 100 } else { speed.abs() }, speed == 0, speed < 0);
+        ui.heading("속도");
+        let value = ui.add_enabled(!freeze, egui::DragValue::new(&mut percent).range(10..=800).suffix("%"));
+        let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
+            | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생 (소리 없음)"))
+                .changed();
+        let wanted = match (freeze, reverse) {
+            (true, _) => 0,
+            (false, true) => -percent,
+            (false, false) => percent,
+        };
+        if toggled {
+            self.editor.edit(|p| {
+                p.set_speed(group, wanted);
+            });
+        } else if value.changed() {
+            self.adjust(|p| {
+                p.set_speed(group, wanted);
+            });
+        }
+        self.settle(&[value]);
+        ui.separator();
     }
 
     /// The selected clip if it is of this kind, else the first one of it linked to the selection.
@@ -41,36 +83,177 @@ impl App {
         let Some((id, number)) = self.linked(TrackKind::Video) else {
             return;
         };
-        let mut t = self.editor.project.clip(id).unwrap().transform;
+        let now = self.playhead;
+        let clip = self.editor.project.clip(id).unwrap();
+        // An animated picture can only be changed at a time inside its clip.
+        let (keys, inside) = (clip.keys.len(), clip.contains(now));
+        let mut t = clip.transform_at(now - clip.start);
+        let at_key = self.editor.project.key_at(id, now).is_some();
+        let ease = self.editor.project.ease_at(id, now);
         ui.heading(format!("화면 (V{number})"));
         let mut responses = Vec::new();
-        {
-            let mut slider = |value: &mut f32, range: std::ops::RangeInclusive<f32>, name: &str, scale: f32| {
-                let mut shown = *value * scale;
-                let range = range.start() * scale..=range.end() * scale;
-                let r = ui.add(egui::Slider::new(&mut shown, range).text(name).fixed_decimals(0));
-                if r.changed() {
-                    *value = shown / scale;
+        ui.add_enabled_ui(keys == 0 || inside, |ui| {
+            let r = &mut responses;
+            slider(ui, r, &mut t.x, -1.0..=1.0, "가로 %", 100.0);
+            slider(ui, r, &mut t.y, -1.0..=1.0, "세로 %", 100.0);
+            slider(ui, r, &mut t.scale, 0.05..=4.0, "크기 %", 100.0);
+            slider(ui, r, &mut t.rotate, -180.0..=180.0, "회전 °", 1.0);
+            for (i, name) in SIDES.into_iter().enumerate() {
+                slider(ui, r, &mut t.crop[i], 0.0..=0.9, &format!("{name} 자르기 %"), 100.0);
+            }
+        });
+        if ui.button("화면 초기화").clicked() {
+            self.editor.edit(|p| p.reset_transform(id));
+        } else if responses.iter().any(|r| r.changed()) {
+            self.adjust(|p| p.place_at(id, now, t));
+        }
+        self.settle(&responses);
+
+        ui.horizontal(|ui| {
+            ui.label(format!("키프레임 {keys}개"));
+            let add = egui::Button::new("추가");
+            if ui.add_enabled(inside && !at_key, add).clicked() {
+                self.editor.edit(|p| p.set_key(id, now, t));
+            }
+            if ui.add_enabled(at_key, egui::Button::new("삭제")).clicked() {
+                self.editor.edit(|p| p.remove_key(id, now));
+            }
+        });
+        if let Some(mut ease) = ease {
+            let before = ease;
+            ui.horizontal(|ui| {
+                ui.label("다음 키까지");
+                for (value, name) in [(Ease::Linear, "일정"), (Ease::Smooth, "부드럽게"), (Ease::Hold, "유지")]
+                {
+                    ui.selectable_value(&mut ease, value, name);
                 }
-                responses.push(r);
-            };
-            slider(&mut t.x, -1.0..=1.0, "가로 %", 100.0);
-            slider(&mut t.y, -1.0..=1.0, "세로 %", 100.0);
-            slider(&mut t.scale, 0.05..=4.0, "크기 %", 100.0);
-            slider(&mut t.rotate, -180.0..=180.0, "회전 °", 1.0);
-            for (i, name) in ["왼쪽", "위", "오른쪽", "아래"].into_iter().enumerate() {
-                slider(&mut t.crop[i], 0.0..=0.9, &format!("{name} 자르기 %"), 100.0);
+            });
+            if ease != before {
+                self.editor.edit(|p| p.set_ease(id, now, ease));
             }
         }
-        let reset = ui.button("화면 초기화").clicked();
-        if reset {
-            self.editor.edit(|p| p.set_transform(id, Transform::default()));
+    }
+
+    fn transition_controls(&mut self, ui: &mut egui::Ui) {
+        let Some((id, _)) = self.linked(TrackKind::Video) else {
+            return;
+        };
+        let c = self.editor.project.clip(id).unwrap();
+        let (volume, current) = (c.volume, c.transition);
+        let seconds = |t: Time| t as f32 / SECOND as f32;
+        let longest = seconds(c.duration);
+        let (mut fade_in, mut fade_out) = (seconds(c.fade_in), seconds(c.fade_out));
+        ui.separator();
+        ui.heading("전환");
+        let mut kind = current.map(|t| t.kind);
+        let mut length = current.map_or(1.0f32.min(longest), |t| seconds(t.duration));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut kind, None, "없음");
+            ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "디졸브");
+            ui.selectable_value(&mut kind, Some(TransitionKind::Wipe), "와이프");
+        });
+        let transition = |kind, length: f32| Transition {
+            kind,
+            duration: ticks(length),
+        };
+        if kind != current.map(|t| t.kind) {
+            self.editor
+                .edit(|p| p.set_transition(id, kind.map(|k| transition(k, length))));
+        }
+        if let Some(kind) = kind {
+            let drag = ui.add(
+                egui::DragValue::new(&mut length)
+                    .range(0.1..=longest.max(0.1))
+                    .speed(0.05)
+                    .suffix("초"),
+            );
+            if drag.changed() {
+                self.adjust(|p| p.set_transition(id, Some(transition(kind, length))));
+            }
+            self.settle(&[drag]);
+        }
+        let responses = [
+            ui.add(fade(&mut fade_in, longest, "페이드 인 ")),
+            ui.add(fade(&mut fade_out, longest, "페이드 아웃 ")),
+        ];
+        if responses.iter().any(|r| r.changed()) {
+            self.adjust(|p| p.set_sound(id, volume, ticks(fade_in), ticks(fade_out)));
+        }
+        self.settle(&responses);
+    }
+
+    fn look_controls(&mut self, ui: &mut egui::Ui) {
+        let Some((id, _)) = self.linked(TrackKind::Video) else {
+            return;
+        };
+        let mut look = self.editor.project.clip(id).unwrap().look.clone();
+        let lut = look.lut.clone();
+        let mut responses = Vec::new();
+        ui.separator();
+        ui.collapsing("색", |ui| {
+            let r = &mut responses;
+            slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 (0.01스톱)", 100.0);
+            slider(ui, r, &mut look.contrast, -1.0..=1.0, "대비", 100.0);
+            slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
+            slider(ui, r, &mut look.temperature, -1.0..=1.0, "색온도", 100.0);
+            slider(ui, r, &mut look.tint, -1.0..=1.0, "색조", 100.0);
+            ui.horizontal(|ui| {
+                if ui.button("LUT 고르기").clicked()
+                    && let Some(file) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
+                {
+                    self.set_lut(id, file);
+                }
+                if lut.is_some() && ui.button("LUT 지우기").clicked() {
+                    self.editor.edit(|p| {
+                        let mut look = p.clip(id).unwrap().look.clone();
+                        look.lut = None;
+                        p.set_look(id, look);
+                    });
+                }
+            });
+            if let Some(lut) = &lut {
+                let name = lut.file_name().unwrap_or_default().to_string_lossy();
+                if lut.is_file() {
+                    ui.weak(name);
+                } else {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("{name} 파일이 없습니다"));
+                }
+            }
+        });
+        ui.collapsing("필터", |ui| {
+            let r = &mut responses;
+            slider(ui, r, &mut look.blur, 0.0..=1.0, "블러", 100.0);
+            slider(ui, r, &mut look.mosaic, 0.0..=1.0, "모자이크", 100.0);
+            slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명하게", 100.0);
+            ui.label("블러와 모자이크를 넣을 곳 (가장자리에서 뺄 만큼)");
+            for (i, name) in SIDES.into_iter().enumerate() {
+                slider(ui, r, &mut look.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);
+            }
+        });
+        if ui.button("색·필터 초기화").clicked() {
+            self.editor.edit(|p| p.set_look(id, Look::default()));
         } else if responses.iter().any(|r| r.changed()) {
-            self.adjust(|p| p.set_transform(id, t));
+            // The LUT is not a slider: take the one in the project now.
+            let now = self.editor.project.clip(id).unwrap().look.lut.clone();
+            self.adjust(|p| p.set_look(id, Look { lut: now, ..look }));
         }
-        if responses.iter().any(finished) {
-            self.editor.finish_gesture();
+        self.settle(&responses);
+    }
+
+    /// A LUT that cannot be read is not put on the clip.
+    pub(crate) fn set_lut(&mut self, clip: u32, file: PathBuf) {
+        if let Err(e) = Lut::load(&file) {
+            return self.fail(format!("LUT 파일을 읽을 수 없습니다: {e:#}"));
         }
+        let file = crate::stored_path(file);
+        self.editor.edit(|p| {
+            let Some(c) = p.clip(clip) else { return };
+            let look = Look {
+                lut: Some(file),
+                ..c.look.clone()
+            };
+            p.set_look(clip, look);
+        });
     }
 
     fn sound_controls(&mut self, ui: &mut egui::Ui) {
@@ -83,16 +266,9 @@ impl App {
             c.fade_in as f32 / SECOND as f32,
             c.fade_out as f32 / SECOND as f32,
         );
-        let longest = (c.duration as f32 / SECOND as f32).min(30.0);
+        let longest = c.duration as f32 / SECOND as f32;
         ui.separator();
         ui.heading(format!("소리 (A{number})"));
-        let fade = |value, prefix: &'static str| {
-            egui::DragValue::new(value)
-                .range(0.0..=longest)
-                .speed(0.05)
-                .prefix(prefix)
-                .suffix("초")
-        };
         let responses = [
             ui.add(
                 egui::Slider::new(&mut percent, 0.0..=200.0)
@@ -100,15 +276,44 @@ impl App {
                     .text("볼륨")
                     .fixed_decimals(0),
             ),
-            ui.add(fade(&mut fade_in, "페이드 인 ")),
-            ui.add(fade(&mut fade_out, "페이드 아웃 ")),
+            ui.add(fade(&mut fade_in, longest, "페이드 인 ")),
+            ui.add(fade(&mut fade_out, longest, "페이드 아웃 ")),
         ];
         if responses.iter().any(|r| r.changed()) {
-            let ticks = |s: f32| (s as f64 * SECOND as f64) as Time;
             self.adjust(|p| p.set_sound(id, percent / 100.0, ticks(fade_in), ticks(fade_out)));
         }
-        if responses.iter().any(finished) {
-            self.editor.finish_gesture();
-        }
+        self.settle(&responses);
     }
+}
+
+const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
+
+/// A slider showing `value` times `scale`.
+fn slider(
+    ui: &mut egui::Ui,
+    responses: &mut Vec<egui::Response>,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    name: &str,
+    scale: f32,
+) {
+    let mut shown = *value * scale;
+    let range = range.start() * scale..=range.end() * scale;
+    let r = ui.add(egui::Slider::new(&mut shown, range).text(name).fixed_decimals(0));
+    if r.changed() {
+        *value = shown / scale;
+    }
+    responses.push(r);
+}
+
+fn ticks(seconds: f32) -> Time {
+    (seconds as f64 * SECOND as f64) as Time
+}
+
+fn fade<'a>(value: &'a mut f32, longest: f32, prefix: &'static str) -> egui::DragValue<'a> {
+    egui::DragValue::new(value)
+        .range(0.0..=longest.min(30.0))
+        .speed(0.05)
+        .prefix(prefix)
+        .suffix("초")
 }
