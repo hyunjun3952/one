@@ -17,6 +17,7 @@ cargo test --release -p one -- --ignored --nocapture   # timing checks: cut play
 ./bench.sh                       # every timing measurement in release; compare with an earlier run
 cargo run --release -- clip.mkv                        # opens the app and imports the files
 ONE_DATA_DIR=/tmp/x cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
+./fetch-fonts.sh                 # fonts into fonts/ (not in git), checked against fonts.sha256
 ./package-windows.sh             # dist/one-<version>-windows.zip (runs check.sh first)
 ```
 
@@ -55,7 +56,7 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 
 **`crates/app`** is the egui UI on wgpu.
 - Every project change goes through `Editor::edit` (one undo step) or `Editor::gesture` + `finish_gesture` (a drag: re-applied each frame to the state from before the drag, recorded as one step). This is what drives autosave, `revision` and the `snapshot` handed to other threads.
-- Every keyboard action is an `Action` in `keys.rs` and runs through `App::run`; toolbar buttons use the same path.
+- Every keyboard action is an `Action` in `keys.rs` and runs through `App::run`; the menu bar, tool strip and transport (`chrome.rs`) use the same path, and a test requires every action in exactly one menu.
 - Threads that hold a video decoder must be joined before the process exits (`Preview` on drop, `App.decoding` in `on_exit`), or CUDA teardown crashes it.
 - Threads: `Preview` decodes only the newest requested time and prepares a second decoder ahead of each cut, because seeking at a cut stalls playback. `Player` mixes audio, and its device sample count is the playback clock. Thumbnails, waveforms and export run on their own threads.
 - `gpu.rs` converts NV12 to RGB in a shader inside an egui paint callback.

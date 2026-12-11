@@ -245,15 +245,22 @@ impl Cursor {
     }
 }
 
-/// A small RGB picture for the media list: (width, height, pixels).
-pub fn thumbnail(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
-    let frame = Cursor::open(path)?.frame_at(SECOND)?;
-    let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
-    if frame.turn % 2 == 1 {
-        (w, h) = (h, w);
+/// Small RGB pictures (width, height, pixels) of a file at `times`, in order, for the media list and
+/// the timeline. Stops when `each` returns false.
+pub fn thumbnails(path: &Path, times: &[Time], mut each: impl FnMut(u32, u32, Vec<u8>) -> bool) -> Result<()> {
+    let mut cursor = Cursor::open(path)?;
+    for &t in times {
+        let frame = cursor.frame_at(t)?;
+        let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
+        if frame.turn % 2 == 1 {
+            (w, h) = (h, w);
+        }
+        let (_, _, tw, th) = fit((w, h), (160, 90));
+        let mut canvas = Canvas::new((tw, th), frame.bt709, frame.full_range);
+        let small = canvas.compose(&[(&frame, Default::default(), 1.0)])?;
+        if !each(tw, th, rgb(&small, frame.bt709, frame.full_range)) {
+            break;
+        }
     }
-    let (_, _, tw, th) = fit((w, h), (160, 90));
-    let mut canvas = Canvas::new((tw, th), frame.bt709, frame.full_range);
-    let small = canvas.compose(&[(&frame, Default::default(), 1.0)])?;
-    Ok((tw, th, rgb(&small, frame.bt709, frame.full_range)))
+    Ok(())
 }

@@ -16,6 +16,8 @@ out=dist/one-$version
 rm -rf "$out" "$out-windows.zip"
 mkdir -p "$out"
 cp target/x86_64-pc-windows-gnu/release/one.exe "$ffmpeg"/bin/*.dll CHANGELOG.md packaging/READ-ME.txt "$out"
+./fetch-fonts.sh
+cp -r fonts "$out"/fonts
 cp "$ffmpeg"/LICENSE.txt "$out"/FFMPEG-LICENSE.txt
 (cd dist && zip -qr "one-$version-windows.zip" "one-$version")
 rm -rf "$out"

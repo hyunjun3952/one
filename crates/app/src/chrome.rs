@@ -1,0 +1,393 @@
+//! The frame around the work: theme, menu bar, tool strip and transport.
+use crate::keys::{self, Action};
+use crate::{App, sound};
+use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
+use one_core::{Rate, SECOND, Time};
+
+pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
+/// The playhead, and the time it stands at.
+pub const PLAYHEAD: Color32 = Color32::from_rgb(255, 92, 72);
+pub const PANEL: Color32 = Color32::from_rgb(30, 31, 34);
+/// Behind the picture and the timeline.
+pub const WELL: Color32 = Color32::from_rgb(19, 20, 22);
+pub const LINE: Color32 = Color32::from_rgb(48, 50, 55);
+
+/// Hours, minutes, seconds and frames.
+fn timecode(rate: Rate, t: Time) -> String {
+    let seconds = t / SECOND;
+    format!(
+        "{:02}:{:02}:{:02}.{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        rate.frame_at(t % SECOND)
+    )
+}
+
+/// A time in the interface font, with every digit in a cell of one width so that it does not shake
+/// while it runs.
+pub fn digits(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
+    let font = egui::FontId::proportional(size);
+    let glyph = |c: char| ui.painter().layout_no_wrap(c.to_string(), font.clone(), color);
+    let cell = ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max);
+    let glyphs: Vec<_> = text
+        .chars()
+        .map(|c| {
+            let g = glyph(c);
+            let width = if c.is_ascii_digit() { cell } else { g.size().x };
+            (g, width)
+        })
+        .collect();
+    let width = glyphs.iter().map(|g| g.1).sum();
+    let height = glyphs.first().map_or(0.0, |g| g.0.size().y);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let mut x = rect.left();
+    for (g, width) in glyphs {
+        let at = egui::pos2(x + (width - g.size().x) / 2.0, rect.top());
+        ui.painter().galley(at, g, color);
+        x += width;
+    }
+}
+
+type Groups = &'static [&'static [Action]];
+
+use Action::*;
+const FILE: Groups = &[&[Save, SaveFrame]];
+const EDIT: Groups = &[
+    &[Undo, Redo],
+    &[Split, TrimStart, TrimEnd, RippleDelete, Delete],
+    &[Roll, SlipBack, SlipForward, SlideBack, SlideForward],
+    &[SelectAtPlayhead, MarkIn, MarkOut, ClearMarks],
+];
+const CLIP: Groups = &[
+    &[Link, Unlink, LayerUp, LayerDown],
+    &[Nest, Unnest],
+    &[AddTitle, AddAdjustment, AddSubtitle],
+];
+const PLAY: Groups = &[
+    &[PlayPause, Backward, Stop, Forward],
+    &[StepBack, StepForward, SecondBack, SecondForward],
+    &[PreviousCut, NextCut, Home, End],
+    &[Marker, PreviousMarker, NextMarker],
+    &[Record],
+];
+const VIEW: Groups = &[&[ZoomIn, ZoomOut]];
+
+/// Every action by menu; each inner slice is separated from the next by a line.
+#[cfg(test)]
+const MENUS: &[Groups] = &[FILE, EDIT, CLIP, PLAY, VIEW];
+
+/// The look of every panel and control.
+pub fn theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = vec2(8.0, 4.0);
+        s.spacing.button_padding = vec2(12.0, 4.0);
+        // Also the width of the number boxes, so that they line up.
+        s.spacing.interact_size = vec2(48.0, 24.0);
+        s.spacing.slider_width = 96.0;
+        s.text_styles
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+        s.spacing.menu_margin = egui::Margin::same(8);
+        let v = &mut s.visuals;
+        // Text in three steps: controls, labels, notes.
+        v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(200, 201, 206);
+        v.weak_text_color = Some(Color32::from_rgb(150, 152, 160));
+        v.panel_fill = PANEL;
+        v.window_fill = PANEL;
+        v.extreme_bg_color = WELL;
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.hyperlink_color = ACCENT;
+        v.window_corner_radius = CornerRadius::same(10);
+        v.menu_corner_radius = CornerRadius::same(8);
+        let w = &mut v.widgets;
+        for (state, fill) in [
+            (&mut w.inactive, Color32::from_rgb(46, 48, 53)),
+            (&mut w.hovered, Color32::from_rgb(60, 63, 70)),
+            (&mut w.active, Color32::from_rgb(72, 76, 85)),
+            (&mut w.open, Color32::from_rgb(60, 63, 70)),
+        ] {
+            state.weak_bg_fill = fill;
+            state.bg_fill = fill;
+            state.bg_stroke = Stroke::NONE;
+            state.corner_radius = CornerRadius::same(6);
+        }
+        w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+        w.noninteractive.corner_radius = CornerRadius::same(6);
+    });
+}
+
+impl App {
+    fn can(&self, action: Action) -> bool {
+        let selected = self.selected_group().is_some();
+        match action {
+            RippleDelete | Delete => selected || self.timeline.cue.is_some(),
+            Link => self.timeline.selected.len() > 1,
+            Unlink | LayerUp | LayerDown | Nest => selected,
+            Unnest => self.selected_sequence(),
+            SaveFrame => self.editor.project.duration() > 0,
+            _ => true,
+        }
+    }
+
+    fn keys_text(&self, action: Action) -> String {
+        let names: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
+        names.first().cloned().unwrap_or_default()
+    }
+
+    /// A button that runs an action, with its name and shortcut as the tooltip.
+    fn tool(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
+        let hint = format!("{} ({})", action.label(), self.keys_text(action));
+        let button = egui::Button::new(text);
+        if ui.add_enabled(self.can(action), button).on_hover_text(hint).clicked() {
+            self.run(action);
+        }
+    }
+
+    fn actions(&mut self, ui: &mut egui::Ui, groups: Groups) {
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            for &action in *group {
+                if action == AddTitle {
+                    self.title_menu(ui);
+                    continue;
+                }
+                let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
+                if ui.add_enabled(self.can(action), button).clicked() {
+                    self.run(action);
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    fn title_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("제목", |ui| {
+            for (i, (name, _)) in one_core::Title::templates().iter().enumerate() {
+                if ui.button(*name).clicked() {
+                    self.add_title(i);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let item = |ui: &mut egui::Ui, text: &str, enabled: bool| {
+            let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        let filled = self.editor.project.duration() > 0;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("파일", |ui| {
+                if item(ui, "새 프로젝트", true) {
+                    self.new_project();
+                }
+                if item(ui, "열기", true) {
+                    self.open_project();
+                }
+                self.actions(ui, FILE);
+                if item(ui, "다른 이름으로 저장", true) {
+                    self.save_as();
+                }
+                ui.separator();
+                if item(ui, "미디어 가져오기", true) {
+                    self.import_dialog();
+                }
+                if item(ui, "내보내기", filled) {
+                    self.open_export();
+                }
+            });
+            ui.menu_button("편집", |ui| self.actions(ui, EDIT));
+            ui.menu_button("클립", |ui| {
+                self.actions(ui, CLIP);
+                ui.separator();
+                if item(ui, "무음 삭제", true) {
+                    self.silence_window = match self.silence_window {
+                        Some(_) => None,
+                        None => Some(sound::Silence::default()),
+                    };
+                }
+            });
+            ui.menu_button("재생", |ui| self.actions(ui, PLAY));
+            ui.menu_button("자막", |ui| {
+                if item(ui, "자막 가져오기", true) {
+                    self.import_subtitles();
+                }
+                if item(ui, "자막 내보내기", !self.editor.project.subtitles.is_empty()) {
+                    self.export_subtitles();
+                }
+                if item(ui, "자동 자막", filled && self.listening.is_none()) {
+                    self.recognise_speech(ui.ctx());
+                }
+            });
+            ui.menu_button("보기", |ui| {
+                self.actions(ui, VIEW);
+                ui.separator();
+                if item(ui, "믹서", true) {
+                    self.mixer_window ^= true;
+                }
+                if item(ui, "스코프", true) {
+                    self.scopes ^= true;
+                }
+                if ui
+                    .checkbox(&mut self.use_proxies, "프록시 보기")
+                    .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
+                    .changed()
+                {
+                    self.refresh_proxies();
+                }
+                if item(ui, "단축키", true) {
+                    self.keys_window ^= true;
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let size = vec2(92.0, 28.0);
+                let export = egui::Button::new(egui::RichText::new("내보내기").color(Color32::WHITE))
+                    .fill(ACCENT)
+                    .min_size(size);
+                if ui.add_enabled(filled, export).clicked() {
+                    self.open_export();
+                }
+                let fill = ui.ctx().global_style().visuals.widgets.inactive.weak_bg_fill;
+                if ui
+                    .add(egui::Button::new("가져오기").fill(fill).min_size(size))
+                    .clicked()
+                {
+                    self.import_dialog();
+                }
+                ui.add_space(8.0);
+                let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
+                ui.weak(name);
+                ui.add(egui::Label::new(egui::RichText::new(&self.message).weak()).truncate());
+            });
+        });
+    }
+
+    pub fn import_dialog(&mut self) {
+        if let Some(files) = rfd::FileDialog::new().pick_files() {
+            self.import(files);
+        }
+    }
+
+    /// The edits used most, right above the tracks.
+    pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            self.tool(ui, "실행 취소", Undo);
+            self.tool(ui, "다시 실행", Redo);
+            ui.separator();
+            self.tool(ui, "자르기", Split);
+            self.tool(ui, "삭제", RippleDelete);
+            self.tool(ui, "마커", Marker);
+            ui.separator();
+            self.title_menu(ui);
+            self.tool(ui, "자막", AddSubtitle);
+            let record = if self.recording() { "녹음 끝" } else { "녹음" };
+            self.tool(ui, record, Record);
+            ui.separator();
+            // In line with the rest: pinned to the right it would lie over them in a narrow window.
+            self.tool(ui, "−", ZoomOut);
+            let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
+                .logarithmic(true)
+                .show_value(false);
+            ui.add(zoom);
+            self.tool(ui, "+", ZoomIn);
+        });
+    }
+
+    /// Playback controls and the time, centred under the picture.
+    pub fn transport(&mut self, ui: &mut egui::Ui) {
+        let rate = self.editor.project.rate;
+        let code = |t: Time| timecode(rate, t);
+        ui.horizontal(|ui| {
+            // Five buttons of one width, so that the row can be centred.
+            let (width, gap) = (36.0, 4.0);
+            let (left, full) = (ui.cursor().left(), ui.available_width());
+            digits(ui, &code(self.playhead), 18.0, PLAYHEAD);
+            let quiet = ui.visuals().weak_text_color();
+            let total = format!("/ {}", code(self.editor.project.duration()));
+            digits(ui, &total, 13.0, quiet);
+            if !matches!(self.speed(), 0 | 1) {
+                ui.monospace(format!("{}x", self.speed()));
+            }
+            // Under the middle of the picture, or after the time when there is no room for that.
+            let centred = left + (full - (5.0 * width + 4.0 * gap)) / 2.0;
+            ui.add_space((centred - ui.cursor().left()).max(0.0));
+            ui.spacing_mut().item_spacing.x = gap;
+            for action in [Home, StepBack, PlayPause, StepForward, End] {
+                let hint = format!("{} ({})", action.label(), self.keys_text(action));
+                let button = ui.add(egui::Button::new("").min_size(vec2(width, 28.0)));
+                let color = ui.style().interact(&button).fg_stroke.color;
+                let playing = self.player.is_some();
+                glyph(ui.painter(), button.rect.center(), action, playing, color);
+                if button.on_hover_text(hint).clicked() {
+                    self.run(action);
+                }
+            }
+        });
+    }
+}
+
+/// The transport symbols, drawn here: the font's media characters come out as coloured emoji.
+fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, playing: bool, color: Color32) {
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    // A triangle with its flat side at `base` and its tip at `tip`.
+    let triangle = |base: f32, tip: f32| {
+        let points = vec![at(base, -6.0), at(tip, 0.0), at(base, 6.0)];
+        painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    };
+    let bar = |x: f32, width: f32| {
+        let rect = egui::Rect::from_center_size(at(x, 0.0), vec2(width, 12.0));
+        painter.rect_filled(rect, 0.0, color);
+    };
+    let chevron = |back: f32, tip: f32| {
+        let points = vec![at(back, -5.0), at(tip, 0.0), at(back, 5.0)];
+        painter.add(egui::Shape::line(points, Stroke::new(1.8, color)));
+    };
+    match action {
+        Home => {
+            bar(-5.0, 2.0);
+            triangle(5.0, -4.0);
+        }
+        StepBack => chevron(2.5, -2.5),
+        PlayPause if playing => {
+            bar(-3.0, 3.0);
+            bar(3.0, 3.0);
+        }
+        PlayPause => triangle(-4.0, 6.0),
+        StepForward => chevron(-2.5, 2.5),
+        _ => {
+            triangle(-5.0, 4.0);
+            bar(5.0, 2.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timecode_counts_frames_after_the_seconds() {
+        let rate = one_core::Rate { num: 30, den: 1 };
+        assert_eq!(timecode(rate, 3661 * SECOND + SECOND / 2), "01:01:01.15");
+    }
+
+    #[test]
+    fn every_action_is_in_exactly_one_menu() {
+        for &action in Action::ALL {
+            let listed = MENUS
+                .iter()
+                .flat_map(|m| m.iter().copied().flatten())
+                .filter(|&&a| a == action);
+            assert_eq!(listed.count(), 1, "{action:?}");
+        }
+    }
+}

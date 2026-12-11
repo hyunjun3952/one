@@ -30,6 +30,86 @@ pub struct Overlay {
     texture: Option<(Arc<Bitmap>, egui::TextureHandle)>,
 }
 
+/// Korean names of the downloaded fonts; other files go by their own name.
+const NAMES: &[(&str, &str)] = &[
+    ("Pretendard-Regular", "프리텐다드"),
+    ("Pretendard-SemiBold", "프리텐다드 SemiBold"),
+    ("Pretendard-Bold", "프리텐다드 Bold"),
+    ("Pretendard-ExtraBold", "프리텐다드 ExtraBold"),
+    ("SUIT-Bold", "수트 Bold"),
+    ("GmarketSansMedium", "G마켓 산스"),
+    ("GmarketSansBold", "G마켓 산스 Bold"),
+    ("Paperlogy-7Bold", "페이퍼로지 Bold"),
+    ("Paperlogy-9Black", "페이퍼로지 Black"),
+    ("SCDreamMedium", "에스코어 드림"),
+    ("SCDreamExtraBold", "에스코어 드림 ExtraBold"),
+    ("NanumSquareNeoEB", "나눔스퀘어 네오"),
+    ("NanumGothicBold", "나눔고딕 Bold"),
+    ("NanumMyeongjoBold", "나눔명조 Bold"),
+    ("MaruBuri-Bold", "마루 부리"),
+    ("RIDIBatang", "리디바탕"),
+    ("NanumPen", "나눔손글씨 펜"),
+    ("Cafe24Ssurround", "카페24 써라운드"),
+    ("Cafe24SsurroundAir", "카페24 써라운드 에어"),
+    ("BMJUA", "배민 주아"),
+    ("BMDOHYEON", "배민 도현"),
+    ("BMHANNAPro", "배민 한나 Pro"),
+    ("BMEULJIRO", "배민 을지로"),
+    ("BMKIRANGHAERANG", "배민 기랑해랑"),
+    ("Jalnan", "여기어때 잘난체"),
+    ("TmonMonsori", "티몬 몬소리"),
+    ("AggroB", "어그로체"),
+    ("CookieRun-Bold", "쿠키런"),
+    ("Maplestory-Bold", "메이플스토리"),
+    ("DungGeunMo", "둥근모 (도트)"),
+    ("TheJamsilBold", "더잠실"),
+    ("LINESeedKR-Bold", "라인 시드"),
+    ("NEXONLv2Gothic-Bold", "넥슨 Lv.2 고딕"),
+    ("KCC-Ganpan", "KCC 간판체"),
+    ("GyeonggiTitle-Bold", "경기 제목"),
+];
+
+fn font_label(font: &str) -> String {
+    let file = font.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+    match NAMES.iter().find(|n| n.0 == stem) {
+        Some(n) => n.1.to_owned(),
+        None if stem.is_empty() => "기본 글꼴".to_owned(),
+        None => stem.to_owned(),
+    }
+}
+
+/// The list of fonts, with a way to any other file. Returns the new choice.
+pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<String> {
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.label("글꼴");
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(font_label(font))
+            .width(180.0)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                let names = std::iter::once(String::new()).chain(one_media::fonts());
+                for name in names {
+                    if ui.selectable_label(name == font, font_label(&name)).clicked() {
+                        chosen = Some(name);
+                    }
+                }
+            });
+        if ui.button("파일…").on_hover_text("다른 글꼴 파일 고르기").clicked()
+            && let Some(file) = rfd::FileDialog::new()
+                .add_filter("글꼴", &["ttf", "otf", "ttc"])
+                .pick_file()
+        {
+            chosen = Some(file.to_string_lossy().into_owned());
+        }
+    });
+    if !font.is_empty() && one_media::font_file(font).is_none() {
+        ui.colored_label(Color32::LIGHT_RED, "글꼴 파일이 없어 기본 글꼴로 보입니다");
+    }
+    chosen.filter(|c| c != font)
+}
+
 impl App {
     pub fn subtitle_controls(&mut self, ui: &mut egui::Ui) {
         let Some(start) = self.timeline.cue else { return };
@@ -94,23 +174,9 @@ impl App {
         if responses.iter().any(finished) {
             self.editor.finish_gesture();
         }
-        ui.horizontal(|ui| {
-            if ui.button("글꼴 고르기").clicked()
-                && let Some(file) = rfd::FileDialog::new()
-                    .add_filter("글꼴", &["ttf", "otf", "ttc"])
-                    .pick_file()
-            {
-                let font = file.to_string_lossy().into_owned();
-                self.editor.edit(|p| p.style.font = font);
-            }
-            let font = &self.editor.project.style.font;
-            if !font.is_empty() && !std::path::Path::new(font).is_file() {
-                ui.colored_label(Color32::LIGHT_RED, "글꼴 파일이 없어 기본 글꼴로 보입니다");
-            }
-            if !self.editor.project.style.font.is_empty() && ui.button("기본 글꼴").clicked() {
-                self.editor.edit(|p| p.style.font.clear());
-            }
-        });
+        if let Some(font) = font_picker(ui, "subtitle font", &self.editor.project.style.font) {
+            self.editor.edit(|p| p.style.font = font);
+        }
         ui.separator();
     }
 

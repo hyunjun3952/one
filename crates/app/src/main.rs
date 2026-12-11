@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod chrome;
 mod editor;
 mod export_panel;
 mod gpu;
@@ -18,7 +19,7 @@ use eframe::egui::{self, Color32, vec2};
 use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
 use media_panel::Job;
-use one_core::{Edge, Project, SECOND, Time, TrackKind, load};
+use one_core::{Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,7 +54,7 @@ struct App {
     errors: Errors,
     message: String,
     jobs: (Sender<Job>, Receiver<Job>),
-    thumbnails: HashMap<u32, egui::TextureHandle>,
+    thumbnails: timeline::Thumbnails,
     peaks: Peaks,
     search: String,
     /// Media whose thumbnail and waveform were already asked for.
@@ -594,141 +595,6 @@ impl App {
         self.keys_window = open;
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("새 프로젝트").clicked() {
-                self.new_project();
-            }
-            if ui.button("열기").clicked() {
-                self.open_project();
-            }
-            if ui.button("다른 이름으로 저장").clicked() {
-                self.save_as();
-            }
-            ui.separator();
-            if ui.button("가져오기").clicked()
-                && let Some(files) = rfd::FileDialog::new().pick_files()
-            {
-                self.import(files);
-            }
-            if ui
-                .add_enabled(self.editor.project.duration() > 0, egui::Button::new("내보내기"))
-                .clicked()
-            {
-                self.open_export();
-            }
-            ui.separator();
-            if ui.button("자막 가져오기").clicked() {
-                self.import_subtitles();
-            }
-            if ui
-                .add_enabled(
-                    !self.editor.project.subtitles.is_empty(),
-                    egui::Button::new("자막 내보내기"),
-                )
-                .clicked()
-            {
-                self.export_subtitles();
-            }
-            if ui
-                .add_enabled(
-                    self.editor.project.duration() > 0 && self.listening.is_none(),
-                    egui::Button::new("자동 자막"),
-                )
-                .clicked()
-            {
-                self.recognise_speech(ui.ctx());
-            }
-            if ui.button("믹서").clicked() {
-                self.mixer_window ^= true;
-            }
-            if ui.button("무음 삭제").clicked() {
-                self.silence_window = match self.silence_window {
-                    Some(_) => None,
-                    None => Some(Default::default()),
-                };
-            }
-            ui.separator();
-            let selected = self.selected_group().is_some();
-            for (text, action, enabled) in [
-                ("실행 취소", Action::Undo, true),
-                ("다시 실행", Action::Redo, true),
-                ("자르기", Action::Split, true),
-                ("삭제", Action::RippleDelete, selected || self.timeline.cue.is_some()),
-                ("자막 넣기", Action::AddSubtitle, true),
-                ("묶기", Action::Link, self.timeline.selected.len() > 1),
-                ("풀기", Action::Unlink, selected),
-                ("위 트랙", Action::LayerUp, selected),
-                ("아래 트랙", Action::LayerDown, selected),
-                ("마커", Action::Marker, true),
-                ("장면 저장", Action::SaveFrame, self.editor.project.duration() > 0),
-                ("조정 레이어", Action::AddAdjustment, true),
-                ("중첩", Action::Nest, selected),
-                ("중첩 풀기", Action::Unnest, self.selected_sequence()),
-            ] {
-                let keys: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
-                let hint = format!("{} ({})", action.label(), keys.join(", "));
-                if ui
-                    .add_enabled(enabled, egui::Button::new(text))
-                    .on_hover_text(hint)
-                    .clicked()
-                {
-                    self.run(action);
-                }
-            }
-            self.studio_buttons(ui);
-            ui.separator();
-            if ui
-                .checkbox(&mut self.use_proxies, "프록시 보기")
-                .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
-                .changed()
-            {
-                self.refresh_proxies();
-            }
-            if ui.button("단축키").clicked() {
-                self.keys_window ^= true;
-            }
-        });
-    }
-
-    fn transport(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("처음").clicked() {
-                self.seek(0);
-            }
-            if ui
-                .button(if self.player.is_some() {
-                    "일시정지"
-                } else {
-                    "재생"
-                })
-                .on_hover_text("Space, J, K, L")
-                .clicked()
-            {
-                self.toggle_play();
-            }
-            let rate = self.editor.project.rate;
-            let code = |t: Time| {
-                let seconds = t / SECOND;
-                format!(
-                    "{:02}:{:02}:{:02}.{:02}",
-                    seconds / 3600,
-                    seconds / 60 % 60,
-                    seconds % 60,
-                    rate.frame_at(t % SECOND)
-                )
-            };
-            ui.monospace(format!(
-                "{} / {}",
-                code(self.playhead),
-                code(self.editor.project.duration())
-            ));
-            if !matches!(self.speed(), 0 | 1) {
-                ui.monospace(format!("{}x", self.speed()));
-            }
-        });
-    }
-
     fn viewer(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         let (w, h) = self.editor.project.size;
@@ -765,25 +631,31 @@ impl eframe::App for App {
             }
         }
 
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| {
-            let error = self.errors.lock().unwrap().clone();
-            ui.horizontal(|ui| match error {
-                Some(e) => {
+        let bar = |fill| {
+            egui::Frame::new()
+                .fill(fill)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+        };
+        egui::Panel::top("menu")
+            .frame(bar(chrome::PANEL))
+            .show(ui, |ui| self.menu_bar(ui));
+        // Only errors take a row of their own; other notes sit in the menu bar.
+        let error = self.errors.lock().unwrap().clone();
+        if let Some(e) = error {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                ui.horizontal(|ui| {
                     if ui.button("닫기").clicked() {
                         *self.errors.lock().unwrap() = None;
                     }
                     ui.colored_label(Color32::LIGHT_RED, e);
-                }
-                None => {
-                    ui.weak(&self.message);
-                }
+                });
             });
-        });
+        }
         egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size(220.0)
+            .default_size(260.0)
             .show(ui, |ui| {
+                self.tool_strip(ui);
                 let before = self.playhead;
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
@@ -792,7 +664,7 @@ impl eframe::App for App {
                         self.timeline.show(
                             ui,
                             &mut self.editor,
-                            &self.peaks,
+                            (&self.thumbnails, &self.peaks),
                             &mut self.playhead,
                             self.player.is_some(),
                         );
@@ -802,16 +674,23 @@ impl eframe::App for App {
                     self.pause();
                 }
             });
-        egui::Panel::bottom("transport").show(ui, |ui| self.transport(ui));
         egui::Panel::left("media")
-            .default_size(190.0)
+            .default_size(250.0)
             .show(ui, |ui| self.media_list(ui));
-        if self.selected_group().is_some() || self.timeline.cue.is_some() {
-            egui::Panel::right("inspector")
-                .default_size(220.0)
-                .show(ui, |ui| self.inspector(ui));
-        }
-        egui::CentralPanel::default().show(ui, |ui| self.viewer(ui));
+        // Always there, so that the picture does not jump when something is selected.
+        egui::Panel::right("inspector")
+            .default_size(300.0)
+            .show(ui, |ui| self.inspector(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(chrome::WELL))
+            .show(ui, |ui| {
+                egui::Panel::bottom("transport")
+                    .frame(bar(chrome::PANEL))
+                    .show(ui, |ui| self.transport(ui));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(chrome::WELL).inner_margin(12))
+                    .show(ui, |ui| self.viewer(ui));
+            });
         self.keys_ui(&ctx);
         self.export_ui(&ctx);
         self.mixer_ui(&ctx);
@@ -892,7 +771,10 @@ fn data_dir() -> PathBuf {
 }
 
 fn korean_font(ctx: &egui::Context) {
-    let regular = std::fs::read("C:/Windows/Fonts/malgun.ttf")
+    let regular = one_media::font_file("Pretendard-Regular.otf")
+        .and_then(|p| std::fs::read(p).ok())
+        .ok_or(())
+        .or_else(|()| std::fs::read("C:/Windows/Fonts/malgun.ttf"))
         .or_else(|_| std::fs::read("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"));
     let Some(bytes) = regular.ok().or_else(one_media::system_font) else {
         eprintln!("no Korean font found");
@@ -902,8 +784,14 @@ fn korean_font(ctx: &egui::Context) {
     fonts
         .font_data
         .insert("ko".into(), egui::FontData::from_owned(bytes).into());
-    for family in fonts.families.values_mut() {
-        family.push("ko".into());
+    // Ahead of the built-in face, so that Korean and Latin text share one baseline.
+    for (family, faces) in &mut fonts.families {
+        let at = if *family == egui::FontFamily::Proportional {
+            0
+        } else {
+            faces.len()
+        };
+        faces.insert(at, "ko".into());
     }
     ctx.set_fonts(fonts);
 }
@@ -917,9 +805,16 @@ fn main() -> anyhow::Result<()> {
         let mut rest = files.split_off(i);
         shot = (rest.len() > 1).then(|| rest.remove(1));
     }
+    // Beside the program, in the data folder for the user's own, and in the source tree.
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.join("fonts")));
+    let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
+    one_media::set_font_dirs(exe.into_iter().chain([data_dir().join("fonts"), source]).collect());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([960.0, 600.0])
             .with_title(concat!("one ", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
     };
@@ -928,7 +823,7 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             korean_font(&cc.egui_ctx);
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            chrome::theme(&cc.egui_ctx);
             let rs = cc.wgpu_render_state.as_ref().ok_or("wgpu renderer required")?;
             rs.renderer
                 .write()
@@ -963,6 +858,7 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use one_core::SECOND;
 
     /// `canonicalize` rewrites the path (on Windows into a `\\\\?\\` form FFmpeg may refuse).
     #[cfg(unix)]

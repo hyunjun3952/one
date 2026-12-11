@@ -17,7 +17,17 @@ impl App {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.heading("속성");
+        ui.separator();
+        if self.selected_group().is_none() && self.timeline.cue.is_none() {
+            let p = &self.editor.project;
+            ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
+            ui.add_space(8.0);
+            ui.label(format!("{}x{}", p.size.0, p.size.1));
+            ui.label(format!("{:.2}fps", p.rate.num as f64 / p.rate.den as f64));
+            return;
+        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             self.subtitle_controls(ui);
             self.title_controls(ui);
             // An adjustment layer has no picture of its own to move, only a look.
@@ -28,9 +38,10 @@ impl App {
             self.speed_controls(ui);
             self.picture_controls(ui);
             self.layer_controls(ui);
+            // Before the long colour section, so that the volume is not below the fold.
+            self.sound_controls(ui);
             self.transition_controls(ui);
             self.look_controls(ui);
-            self.sound_controls(ui);
         });
     }
 
@@ -53,7 +64,7 @@ impl App {
         }
         let (mut percent, mut freeze, mut reverse) =
             (if speed == 0 { 100 } else { speed.abs() }, speed == 0, speed < 0);
-        ui.heading("속도");
+        section(ui, "속도");
         let value = ui.add_enabled(!freeze, egui::DragValue::new(&mut percent).range(10..=800).suffix("%"));
         let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
             | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생 (소리 없음)"))
@@ -142,7 +153,7 @@ impl App {
         let mut t = clip.transform_at(now - clip.start);
         let at_key = self.editor.project.key_at(id, now).is_some();
         let ease = self.editor.project.ease_at(id, now);
-        ui.heading(format!("화면 (V{number})"));
+        section(ui, &format!("화면 (V{number})"));
         let mut responses = Vec::new();
         ui.add_enabled_ui(keys == 0 || inside, |ui| {
             let r = &mut responses;
@@ -150,9 +161,11 @@ impl App {
             slider(ui, r, &mut t.y, -1.0..=1.0, "세로 %", 100.0);
             slider(ui, r, &mut t.scale, 0.05..=4.0, "크기 %", 100.0);
             slider(ui, r, &mut t.rotate, -180.0..=180.0, "회전 °", 1.0);
-            for (i, name) in SIDES.into_iter().enumerate() {
-                slider(ui, r, &mut t.crop[i], 0.0..=0.9, &format!("{name} 자르기 %"), 100.0);
-            }
+            ui.collapsing("자르기", |ui| {
+                for (i, name) in SIDES.into_iter().enumerate() {
+                    slider(ui, r, &mut t.crop[i], 0.0..=0.9, &format!("{name} %"), 100.0);
+                }
+            });
         });
         if ui.button("화면 초기화").clicked() {
             self.editor.edit(|p| p.reset_transform(id));
@@ -196,7 +209,7 @@ impl App {
         let longest = seconds(c.duration);
         let (mut fade_in, mut fade_out) = (seconds(c.fade_in), seconds(c.fade_out));
         ui.separator();
-        ui.heading("전환");
+        section(ui, "전환");
         let mut kind = current.map(|t| t.kind);
         let mut length = current.map_or(1.0f32.min(longest), |t| seconds(t.duration));
         ui.horizontal(|ui| {
@@ -242,7 +255,7 @@ impl App {
         let lut = look.lut.clone();
         let mut responses = Vec::new();
         ui.separator();
-        egui::CollapsingHeader::new("화질·색")
+        egui::CollapsingHeader::new(title("화질·색"))
             .default_open(true)
             .show(ui, |ui| {
                 let r = &mut responses;
@@ -331,14 +344,12 @@ impl App {
         );
         let longest = c.duration as f32 / SECOND as f32;
         ui.separator();
-        ui.heading(format!("소리 (A{number})"));
+        section(ui, &format!("소리 (A{number})"));
+        let volume = egui::Slider::new(&mut percent, 0.0..=200.0)
+            .suffix("%")
+            .fixed_decimals(0);
         let responses = [
-            ui.add(
-                egui::Slider::new(&mut percent, 0.0..=200.0)
-                    .suffix("%")
-                    .text("볼륨")
-                    .fixed_decimals(0),
-            ),
+            labelled(ui, "볼륨", volume),
             ui.add(fade(&mut fade_in, longest, "페이드 인 ")),
             ui.add(fade(&mut fade_out, longest, "페이드 아웃 ")),
         ];
@@ -362,11 +373,33 @@ pub(crate) fn slider(
 ) {
     let mut shown = *value * scale;
     let range = range.start() * scale..=range.end() * scale;
-    let r = ui.add(egui::Slider::new(&mut shown, range).text(name).fixed_decimals(0));
+    let r = labelled(ui, name, egui::Slider::new(&mut shown, range).fixed_decimals(0));
     if r.changed() {
         *value = shown / scale;
     }
     responses.push(r);
+}
+
+/// The label in a column of its own, so that every control starts on one line.
+fn labelled(ui: &mut egui::Ui, name: &str, widget: impl egui::Widget) -> egui::Response {
+    ui.horizontal(|ui| {
+        let column = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(104.0, 24.0), column, |ui| {
+            ui.set_min_width(104.0);
+            ui.label(name);
+        });
+        ui.add(widget)
+    })
+    .inner
+}
+
+fn title(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(14.0).strong()
+}
+
+pub(crate) fn section(ui: &mut egui::Ui, name: &str) {
+    ui.add_space(4.0);
+    ui.label(title(name));
 }
 
 fn ticks(seconds: f32) -> Time {

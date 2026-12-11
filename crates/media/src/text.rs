@@ -2,11 +2,61 @@
 use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
 use anyhow::{Context as _, Result};
 use one_core::SubtitleStyle;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
-/// A system font with Korean letters, for the UI and for subtitles without a chosen font.
+static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+/// Where the fonts that come with the editor are. Only the first call counts.
+pub fn set_font_dirs(dirs: Vec<PathBuf>) {
+    let _ = DIRS.set(dirs);
+}
+
+fn dirs() -> &'static [PathBuf] {
+    DIRS.get().map_or(&[], Vec::as_slice)
+}
+
+/// The file names of the fonts that can be chosen by name.
+pub fn fonts() -> Vec<String> {
+    names(dirs())
+}
+
+/// The file a project's font stands for: a path picked by hand, or the name of a font in the folders.
+pub fn font_file(font: &str) -> Option<PathBuf> {
+    resolve(dirs(), font)
+}
+
+fn names(dirs: &[PathBuf]) -> Vec<String> {
+    let mut names: Vec<String> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| {
+            let ext = Path::new(n).extension().and_then(|e| e.to_str()).unwrap_or_default();
+            ["ttf", "otf", "ttc"].iter().any(|f| ext.eq_ignore_ascii_case(f))
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// A project made on another PC names paths that are not here: the file name still finds our fonts.
+fn resolve(dirs: &[PathBuf], font: &str) -> Option<PathBuf> {
+    let name = font.rsplit(['/', '\\']).next().filter(|n| !n.is_empty())?;
+    if name != font && Path::new(font).is_file() {
+        return Some(font.into());
+    }
+    dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// The font for subtitles without a chosen one, and the fallback of the UI: Pretendard when it was
+/// downloaded, else a system font with Korean letters.
 pub fn system_font() -> Option<Vec<u8>> {
+    if let Some(bytes) = font_file("Pretendard-Bold.otf").and_then(|p| read_font(&p)) {
+        return Some(bytes);
+    }
     [
         "C:/Windows/Fonts/malgunbd.ttf",
         "C:/Windows/Fonts/malgun.ttf",
@@ -177,7 +227,7 @@ impl Subtitles {
     fn font(&mut self, path: &str) -> Result<FontArc> {
         if self.font.as_ref().is_none_or(|(p, _)| p != path) {
             let parse = |bytes| FontVec::try_from_vec_and_index(bytes, 0).ok();
-            let font = match read_font(Path::new(path)).and_then(parse) {
+            let font = match font_file(path).and_then(|p| read_font(&p)).and_then(parse) {
                 Some(font) => font,
                 None => parse(system_font().context("no Korean font found")?).context("unusable system font")?,
             };
@@ -261,5 +311,44 @@ mod tests {
             long.height
         );
         assert_eq!(one.rgba[3], 128, "the box fills the corner");
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn a_font_is_found_by_name_even_after_the_project_moved() {
+        let dir = std::env::temp_dir().join(format!("one-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("A.otf"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let dirs = [dir.join("missing"), dir.clone()];
+        assert_eq!(resolve(&dirs, "A.otf"), Some(dir.join("A.otf")));
+        assert_eq!(resolve(&dirs, "C:/other/pc/A.otf"), Some(dir.join("A.otf")));
+        assert_eq!(resolve(&dirs, r"C:\other\pc\A.otf"), Some(dir.join("A.otf")));
+        assert_eq!(resolve(&dirs, "B.otf"), None);
+        assert_eq!(resolve(&dirs, ""), None);
+        assert_eq!(names(&dirs), ["A.otf"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod downloaded_fonts {
+    use super::*;
+
+    /// Only checks something after `fetch-fonts.sh` has run.
+    #[test]
+    fn every_downloaded_font_draws_korean() {
+        let dirs = [Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fonts")];
+        for name in names(&dirs) {
+            let bytes = read_font(&resolve(&dirs, &name).unwrap()).unwrap();
+            let font = FontVec::try_from_vec_and_index(bytes, 0).unwrap_or_else(|_| panic!("{name}"));
+            for c in "한글Ab1".chars() {
+                assert!(font.outline(font.glyph_id(c)).is_some(), "{name} {c}");
+            }
+        }
     }
 }

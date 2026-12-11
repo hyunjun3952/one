@@ -1,12 +1,14 @@
 //! The timeline widget: ruler, tracks, clips, and the mouse gestures on them.
+use crate::chrome::{ACCENT, LINE, PLAYHEAD, WELL};
 use crate::editor::Editor;
+use crate::media_panel::{strip_index, strip_len};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use one_core::{Edge, Generated, SECOND, Time, TrackKind};
 use std::collections::HashMap;
 
-pub const HEADER: f32 = 64.0;
+pub const HEADER: f32 = 72.0;
 pub const RULER: f32 = 24.0;
-pub const ROW: f32 = 40.0;
+pub const ROW: f32 = 48.0;
 /// Pointer distance that counts as grabbing a clip edge, and as snapping.
 const GRAB: f32 = 6.0;
 const SNAP: f32 = 8.0;
@@ -74,6 +76,12 @@ impl Default for Timeline {
 /// Waveform peaks by (media, audio stream), one value per 10 ms.
 pub type Peaks = HashMap<(u32, u32), Vec<u8>>;
 
+/// The pictures of each media, evenly spaced through it, drawn along its video clips.
+pub type Thumbnails = HashMap<u32, Vec<egui::TextureHandle>>;
+
+/// The strip of a clip that holds its name.
+const TITLE: f32 = 16.0;
+
 impl Timeline {
     fn x(&self, area: Rect, t: Time) -> f32 {
         area.left() + HEADER + ((t - self.scroll) as f64 / SECOND as f64) as f32 * self.zoom
@@ -117,7 +125,14 @@ impl Timeline {
         rows
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, editor: &mut Editor, peaks: &Peaks, playhead: &mut Time, playing: bool) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &mut Editor,
+        art: (&Thumbnails, &Peaks),
+        playhead: &mut Time,
+        playing: bool,
+    ) {
         let rows = Self::rows(editor);
         let height = RULER + (rows.len() + 1) as f32 * ROW + 4.0;
         let (area, response) = ui.allocate_exact_size(
@@ -148,7 +163,7 @@ impl Timeline {
         if !self.interact_cues(ui, &response, area, top, editor) {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
-        self.paint(ui, area, &rows, editor, peaks, *playhead);
+        self.paint(ui, area, &rows, editor, art, *playhead);
     }
 
     /// The clip under the pointer and the edge if the pointer is on one.
@@ -305,6 +320,11 @@ impl Timeline {
         {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
+        if response.hover_pos().is_some_and(|p| {
+            p.x < area.left() + HEADER && p.y >= area.top() + RULER && p.y < Self::cue_row(area, rows.len())
+        }) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         // Track headers toggle mute.
         if response.clicked()
             && let Some(p) = response
@@ -426,11 +446,12 @@ impl Timeline {
         area: Rect,
         rows: &[(usize, String)],
         editor: &Editor,
-        peaks: &Peaks,
+        (thumbnails, peaks): (&Thumbnails, &Peaks),
         playhead: Time,
     ) {
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, Color32::from_gray(24));
+        painter.rect_filled(area, 0.0, WELL);
+        painter.rect_filled(area.with_max_x(area.left() + HEADER), 0.0, crate::chrome::PANEL);
         let body = painter.with_clip_rect(Rect::from_min_max(pos2(area.left() + HEADER, area.top()), area.max));
         let text = |p: &egui::Painter, at: Pos2, s: String, color| {
             p.text(
@@ -467,22 +488,23 @@ impl Timeline {
         for (row, (track, name)) in rows.iter().enumerate() {
             let track = &editor.project.tracks[*track];
             let top = area.top() + RULER + row as f32 * ROW;
-            painter.hline(area.x_range(), top, Stroke::new(1.0, Color32::from_gray(45)));
-            let label = if track.muted {
-                format!("{name} 끔")
+            painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
+            let color = if track.muted {
+                Color32::from_gray(120)
             } else {
-                name.clone()
+                Color32::from_gray(220)
             };
-            text(
-                &painter,
-                pos2(area.left() + 8.0, top + ROW / 2.0),
-                label,
-                if track.muted {
-                    Color32::DARK_GRAY
-                } else {
-                    Color32::LIGHT_GRAY
-                },
-            );
+            text(&painter, pos2(area.left() + 8.0, top + ROW / 2.0), name.clone(), color);
+            // Says what a click on the header does, and whether the track is on.
+            let switch = Rect::from_min_size(pos2(area.left() + 40.0, top + 14.0), vec2(24.0, 20.0));
+            let (fill, ink, word) = if track.muted {
+                (Color32::from_rgb(150, 60, 55), Color32::WHITE, "끔")
+            } else {
+                (Color32::from_gray(46), Color32::from_gray(170), "켬")
+            };
+            painter.rect_filled(switch, 4.0, fill);
+            let font = egui::FontId::proportional(11.0);
+            painter.text(switch.center(), egui::Align2::CENTER_CENTER, word, font, ink);
             for c in &track.clips {
                 let rect = Rect::from_min_max(
                     pos2(self.x(area, c.start), top + 2.0),
@@ -498,12 +520,38 @@ impl Timeline {
                 if track.muted {
                     fill = fill.gamma_multiply(0.4);
                 }
-                body.rect_filled(rect, 3.0, fill);
+                body.rect_filled(rect, 4.0, fill);
+                let inner = body.with_clip_rect(rect.intersect(body.clip_rect()));
+                let named = rect.with_max_y(rect.top() + TITLE);
+                if track.kind == TrackKind::Video
+                    && let Some(strip) = thumbnails.get(&c.media)
+                    && let Some(last) = strip.last()
+                    && let Some(m) = editor.project.media(c.media)
+                {
+                    let below = rect.with_min_y(named.bottom()).shrink(1.0);
+                    let width = (below.height() * last.aspect_ratio()).max(1.0);
+                    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    let count = strip_len(m.duration);
+                    // Only the visible tiles: an hour-long clip is wider than any screen.
+                    let skipped = ((inner.clip_rect().left() - below.left()) / width).floor().max(0.0);
+                    let mut x = below.left() + skipped * width;
+                    while x < below.right().min(area.right()) {
+                        let t = self.time(area, x).clamp(c.start, c.end());
+                        let at = strip_index(c.source_at(t - c.start).max(0), m.duration, count);
+                        // Pictures still being made are stood in for by the latest one.
+                        let picture = strip.get(at).unwrap_or(last);
+                        let shown = Rect::from_min_size(pos2(x, below.top()), vec2(width, below.height()));
+                        inner.image(picture.id(), shown, whole, Color32::WHITE);
+                        x += width;
+                    }
+                }
+                inner.rect_filled(named, 0.0, Color32::from_black_alpha(70));
                 if track.kind == TrackKind::Audio
                     && c.audible()
                     && let Some(wave) = peaks.get(&(c.media, c.stream))
                 {
                     // Only the visible columns: an hour-long clip is wider than any screen.
+                    let middle = (rect.top() + TITLE + rect.bottom()) / 2.0;
                     let mut x = rect.left().max(area.left() + HEADER).floor();
                     while x < rect.right().min(area.right()) {
                         let t = self.time(area, x);
@@ -516,11 +564,11 @@ impl Timeline {
                             .and_then(|w| w.iter().max())
                             .copied()
                             .unwrap_or(0);
-                        let h =
-                            (loud as f32 / 255.0 * c.gain(t.clamp(c.start, c.end()))).min(1.0) * (rect.height() - 4.0);
+                        let h = (loud as f32 / 255.0 * c.gain(t.clamp(c.start, c.end()))).min(1.0)
+                            * (rect.height() - TITLE - 4.0);
                         body.vline(
                             x + 0.5,
-                            rect.center().y - h / 2.0..=rect.center().y + h / 2.0,
+                            middle - h / 2.0..=middle + h / 2.0,
                             Stroke::new(1.0, Color32::from_rgb(150, 220, 180)),
                         );
                         x += 1.0;
@@ -535,7 +583,7 @@ impl Timeline {
                     };
                     text(
                         &body.with_clip_rect(rect.intersect(body.clip_rect())),
-                        pos2(rect.left().max(area.left() + HEADER) + 4.0, rect.top() + 9.0),
+                        pos2(rect.left().max(area.left() + HEADER) + 6.0, named.center().y),
                         name,
                         Color32::WHITE,
                     );
@@ -545,15 +593,15 @@ impl Timeline {
                     .iter()
                     .any(|&id| editor.project.clip(id).is_some_and(|s| s.group == c.group));
                 let border = if selected {
-                    Stroke::new(2.0, Color32::YELLOW)
+                    Stroke::new(2.0, Color32::WHITE)
                 } else {
                     Stroke::new(1.0, Color32::BLACK)
                 };
-                body.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
+                body.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
             }
         }
         let top = Self::cue_row(area, rows.len());
-        painter.hline(area.x_range(), top, Stroke::new(1.0, Color32::from_gray(45)));
+        painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
         text(
             &painter,
             pos2(area.left() + 8.0, top + ROW / 2.0),
@@ -576,11 +624,11 @@ impl Timeline {
                 Color32::WHITE,
             );
             let border = if self.cue == Some(c.start) {
-                Stroke::new(2.0, Color32::YELLOW)
+                Stroke::new(2.0, Color32::WHITE)
             } else {
                 Stroke::new(1.0, Color32::BLACK)
             };
-            body.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
+            body.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
         }
         // The marked stretch, on the ruler.
         if self.marks != (None, None) {
@@ -589,7 +637,7 @@ impl Timeline {
             body.hline(
                 self.x(area, from)..=self.x(area, to),
                 area.top() + RULER - 2.0,
-                Stroke::new(3.0, Color32::from_rgb(90, 170, 255)),
+                Stroke::new(3.0, ACCENT),
             );
         }
         for &marker in &editor.project.markers {
@@ -597,7 +645,14 @@ impl Timeline {
             body.circle_filled(at, 4.0, Color32::from_rgb(240, 200, 60));
         }
         let x = self.x(area, playhead);
-        body.vline(x, area.y_range(), Stroke::new(2.0, Color32::from_rgb(255, 80, 60)));
+        let red = PLAYHEAD;
+        body.vline(x, area.y_range(), Stroke::new(1.5, red));
+        let head = vec![
+            pos2(x - 6.0, area.top()),
+            pos2(x + 6.0, area.top()),
+            pos2(x, area.top() + 9.0),
+        ];
+        body.add(egui::Shape::convex_polygon(head, red, Stroke::NONE));
     }
 }
 
@@ -654,8 +709,13 @@ mod tests {
             };
             let mut output = self.ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                    self.timeline
-                        .show(ui, &mut self.editor, &Peaks::new(), &mut self.playhead, false);
+                    self.timeline.show(
+                        ui,
+                        &mut self.editor,
+                        (&Thumbnails::new(), &Peaks::new()),
+                        &mut self.playhead,
+                        false,
+                    );
                 });
             });
             // Nothing is drawn: there is no GPU to hand the font texture to.

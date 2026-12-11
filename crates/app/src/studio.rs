@@ -67,35 +67,13 @@ impl App {
         }
     }
 
-    pub fn studio_buttons(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("제목", |ui| {
-            for (i, (name, _)) in Title::templates().iter().enumerate() {
-                if ui.button(*name).clicked() {
-                    self.add_title(i);
-                    ui.close();
-                }
-            }
-        });
-        let record = if self.recording() { "녹음 끝" } else { "녹음" };
-        if ui
-            .button(record)
-            .on_hover_text("마이크로 내레이션 녹음 (R). 헤드폰을 쓰면 재생 소리가 녹음되지 않습니다.")
-            .clicked()
-        {
-            self.toggle_recording();
-        }
-        if ui.button("스코프").clicked() {
-            self.scopes ^= true;
-        }
-    }
-
     pub fn title_controls(&mut self, ui: &mut egui::Ui) {
         let Some((media, Generated::Title(title))) = self.selected_media() else {
             return;
         };
         let mut title = title.clone();
         let before = title.clone();
-        ui.heading("제목");
+        crate::inspector::section(ui, "제목");
         let field = ui.add(egui::TextEdit::multiline(&mut title.text).desired_rows(2));
         ui.horizontal_wrapped(|ui| {
             for (name, template) in Title::templates() {
@@ -106,6 +84,9 @@ impl App {
                 }
             }
         });
+        if let Some(font) = crate::subtitles::font_picker(ui, "title font", &title.style.font) {
+            title.style.font = font;
+        }
         let mut responses = Vec::new();
         slider(ui, &mut responses, &mut title.style.size, 0.03..=0.3, "크기 %", 100.0);
         slider(ui, &mut responses, &mut title.style.bottom, 0.1..=1.0, "높이 %", 100.0);

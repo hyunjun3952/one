@@ -1,7 +1,7 @@
 //! The media list: import, folders, search, proxies and finding moved files.
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
-use one_core::{Media, SECOND};
+use one_core::{Media, SECOND, Time};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,24 @@ fn proxy_path(data: &Path, source: &Path) -> Option<PathBuf> {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     (source, meta.len(), meta.modified().ok()).hash(&mut hash);
     Some(data.join("proxies").join(format!("{:016x}.mp4", hash.finish())))
+}
+
+/// The moments pictured for a file: one for about every ten seconds, at most 48.
+fn strip_times(duration: Time) -> Vec<Time> {
+    let count = (duration / (10 * SECOND)).clamp(1, 48);
+    let step = duration / count;
+    (0..count).map(|i| i * step + SECOND.min(step / 2)).collect()
+}
+
+/// Which of the `count` pictures covers this source time.
+pub fn strip_index(source: Time, duration: Time, count: usize) -> usize {
+    let step = (duration / count.max(1) as Time).max(1);
+    ((source / step).max(0) as usize).min(count.saturating_sub(1))
+}
+
+/// How many pictures a file of this length gets.
+pub fn strip_len(duration: Time) -> usize {
+    strip_times(duration).len()
 }
 
 enum Click {
@@ -114,12 +132,15 @@ impl App {
             }
             if m.video.is_some() {
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
+                let (times, quitting) = (strip_times(m.duration), self.quitting.clone());
                 self.decoding.push(std::thread::spawn(move || {
-                    if let Ok((w, h, rgb)) = one_media::thumbnail(&path) {
+                    // A file whose pictures cannot be read still edits: it just has none.
+                    let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
                         let _ = jobs.send(Job::Thumbnail(id, image));
                         ctx.request_repaint();
-                    }
+                        !quitting.load(Relaxed)
+                    });
                 }));
             }
             // Sound only, no video decoder: may outlive the window.
@@ -135,8 +156,9 @@ impl App {
         while let Ok(job) = self.jobs.1.try_recv() {
             match job {
                 Job::Thumbnail(id, image) => {
-                    self.thumbnails
-                        .insert(id, ctx.load_texture(format!("thumb{id}"), image, Default::default()));
+                    let strip = self.thumbnails.entry(id).or_default();
+                    let name = format!("thumb{id}-{}", strip.len());
+                    strip.push(ctx.load_texture(name, image, Default::default()));
                 }
                 Job::Peaks(media, stream, peaks) => {
                     self.peaks.insert((media, stream), peaks);
@@ -154,12 +176,24 @@ impl App {
 
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         ui.group(|ui| {
-            if let Some(t) = self.thumbnails.get(&m.id) {
-                ui.add(egui::Image::new(t).max_width(160.0));
+            ui.set_width(ui.available_width());
+            if let Some(t) = self.thumbnails.get(&m.id).and_then(|s| s.first()) {
+                let width = ui.available_width();
+                let size = egui::vec2(width, width / t.aspect_ratio());
+                ui.add(egui::Image::new(t).fit_to_exact_size(size).corner_radius(4));
             }
             let name = m.path.file_name().unwrap_or_default().to_string_lossy();
-            ui.add(egui::Label::new(name).truncate())
-                .on_hover_text(m.path.display().to_string());
+            let seconds = m.duration / SECOND;
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let length = format!("{}:{:02}", seconds / 60, seconds % 60);
+                    crate::chrome::digits(ui, &length, 12.0, ui.visuals().weak_text_color());
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(name).truncate())
+                            .on_hover_text(m.path.display().to_string());
+                    });
+                });
+            });
             if !m.path.exists() {
                 ui.colored_label(Color32::LIGHT_RED, "파일 없음");
                 if ui.button("다시 연결").clicked() {
@@ -167,9 +201,7 @@ impl App {
                 }
                 return;
             }
-            let seconds = m.duration / SECOND;
-            ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 if ui.button("끝에 추가").clicked() {
                     *click = Some(Click::Append(m.id));
                 }
@@ -180,32 +212,40 @@ impl App {
                 {
                     *click = Some(Click::Overlay(m.id));
                 }
-                if m.video.is_none() {
-                } else if self.making.contains(&m.id) {
+                if self.making.contains(&m.id) {
                     ui.spinner();
-                } else if proxy_path(&self.data, &m.path).is_some_and(|p| p.exists()) {
-                    ui.weak("프록시 있음");
-                } else if ui
-                    .button("프록시")
-                    .on_hover_text("탐색이 느린 영상을 위한 작은 복사본 만들기")
-                    .clicked()
-                {
-                    *click = Some(Click::Proxy(m.id));
                 }
             });
-            // The typed folder name is kept aside until Enter, so the entry does not jump while typing.
-            let id = ui.scope_id().with(("bin", m.id));
-            let mut bin = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| m.bin.clone());
-            let field = ui.add(egui::TextEdit::singleline(&mut bin).hint_text("폴더"));
-            if field.lost_focus() && bin != m.bin {
-                *click = Some(Click::Bin(m.id, bin.clone()));
-            }
-            if field.has_focus() {
-                ui.data_mut(|d| d.insert_temp(id, bin));
-            } else {
-                ui.data_mut(|d| d.remove_temp::<String>(id));
-            }
+            egui::CollapsingHeader::new("더 보기")
+                .id_salt(("more", m.id))
+                .show(ui, |ui| self.media_more(ui, m, click));
         });
+    }
+
+    /// The proxy and the folder of a file, which are not needed often.
+    fn media_more(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
+        if m.video.is_none() || self.making.contains(&m.id) {
+        } else if proxy_path(&self.data, &m.path).is_some_and(|p| p.exists()) {
+            ui.weak("프록시 있음");
+        } else if ui
+            .button("프록시 만들기")
+            .on_hover_text("탐색이 느린 영상을 위한 작은 복사본")
+            .clicked()
+        {
+            *click = Some(Click::Proxy(m.id));
+        }
+        // The typed folder name is kept aside until Enter, so the entry does not jump while typing.
+        let id = ui.scope_id().with(("bin", m.id));
+        let mut bin = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| m.bin.clone());
+        let field = ui.add(egui::TextEdit::singleline(&mut bin).hint_text("폴더"));
+        if field.lost_focus() && bin != m.bin {
+            *click = Some(Click::Bin(m.id, bin.clone()));
+        }
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, bin));
+        } else {
+            ui.data_mut(|d| d.remove_temp::<String>(id));
+        }
     }
 
     pub fn media_list(&mut self, ui: &mut egui::Ui) {
@@ -251,6 +291,25 @@ impl App {
             }
             Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
             None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_filmstrip_shows_the_frame_nearest_the_source_time() {
+        for seconds in [1, 20, 95, 3600] {
+            let duration = seconds * SECOND;
+            let times = strip_times(duration);
+            assert!((1..=48).contains(&times.len()), "{seconds}");
+            for (i, &t) in times.iter().enumerate() {
+                assert!(t < duration);
+                assert_eq!(strip_index(t, duration, times.len()), i, "{seconds}");
+            }
+            assert_eq!(strip_index(duration, duration, times.len()), times.len() - 1);
         }
     }
 }
