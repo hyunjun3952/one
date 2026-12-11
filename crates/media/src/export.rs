@@ -1,9 +1,10 @@
-//! Writes the timeline as an MP4 for YouTube with NVENC.
+//! Writes the timeline to a file: MP4 for YouTube by default, and the other formats of [`Codec`].
+//! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
 use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
-    Dictionary, Packet, Rational, codec, color, encoder, format, frame, util::channel_layout::ChannelLayout,
-    util::format::Pixel,
+    Dictionary, Packet, Rational, codec, color, encoder, filter, format, frame, software,
+    util::channel_layout::ChannelLayout, util::format::Pixel,
 };
 use ffmpeg_next as ff;
 use one_core::{Generated, Project, SECOND, Time};
@@ -17,6 +18,72 @@ const AUDIO_RATE: u32 = 48_000;
 pub enum Codec {
     H264,
     Hevc,
+    /// ProRes 422 HQ and PCM, for handing on to another editor.
+    ProRes,
+    /// VP9 and Opus.
+    Vp9,
+    /// No sound, at most 640 wide and 15 pictures a second.
+    Gif,
+    /// Sound only, as is `Wav`.
+    Mp3,
+    Wav,
+}
+
+impl Codec {
+    pub const ALL: [Self; 7] = [
+        Self::H264,
+        Self::Hevc,
+        Self::ProRes,
+        Self::Vp9,
+        Self::Gif,
+        Self::Mp3,
+        Self::Wav,
+    ];
+
+    /// The file extensions it can go in, the usual one first.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::H264 | Self::Hevc => &["mp4", "mkv", "mov"],
+            Self::ProRes => &["mov"],
+            Self::Vp9 => &["webm"],
+            Self::Gif => &["gif"],
+            Self::Mp3 => &["mp3"],
+            Self::Wav => &["wav"],
+        }
+    }
+
+    /// Whether `Export::bit_rate` means anything.
+    pub fn has_bit_rate(self) -> bool {
+        matches!(self, Self::H264 | Self::Hevc | Self::Vp9)
+    }
+
+    pub fn has_picture(self) -> bool {
+        !matches!(self, Self::Mp3 | Self::Wav)
+    }
+
+    pub fn has_sound(self) -> bool {
+        self != Self::Gif
+    }
+
+    fn muxer(self, path: &Path) -> &'static str {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match self {
+            Self::H264 | Self::Hevc => match ext.as_str() {
+                "mkv" => "matroska",
+                "mov" => "mov",
+                _ => "mp4",
+            },
+            Self::ProRes => "mov",
+            Self::Vp9 => "webm",
+            Self::Gif => "gif",
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+        }
+    }
 }
 
 pub struct Export {
@@ -210,140 +277,341 @@ fn drain(
     Ok(())
 }
 
-fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl FnMut(i64, i64) -> bool) -> Result<()> {
-    let size = (project.size.0 & !1, project.size.1 & !1);
+/// The picture side of a file being written.
+struct Video {
+    encoder: encoder::video::Encoder,
+    stream: usize,
+    /// Only every `step`th frame of the timeline is written.
+    step: i64,
+    change: Change,
+}
+
+/// How a composed NV12 picture becomes what the encoder takes.
+enum Change {
+    None,
+    Scale(software::scaling::Context),
+    /// Scales and picks a palette for each picture.
+    Palette(Box<filter::Graph>),
+}
+
+impl Change {
+    fn apply(&mut self, picture: frame::Video, pts: i64) -> Result<frame::Video> {
+        let mut out = frame::Video::empty();
+        match self {
+            Self::None => out = picture,
+            Self::Scale(scaler) => scaler.run(&picture, &mut out)?,
+            Self::Palette(graph) => {
+                let mut picture = picture;
+                picture.set_pts(Some(pts));
+                graph.get("in").context("filter")?.source().add(&picture)?;
+                graph.get("out").context("filter")?.sink().frame(&mut out)?;
+            }
+        }
+        out.set_pts(Some(pts));
+        Ok(out)
+    }
+}
+
+fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational) -> Result<filter::Graph> {
+    let mut graph = filter::Graph::new();
+    let input = format!(
+        "video_size={}x{}:pix_fmt=nv12:time_base={}/{}:pixel_aspect=1/1",
+        from.0,
+        from.1,
+        time.numerator(),
+        time.denominator()
+    );
+    graph.add(&filter::find("buffer").context("buffer")?, "in", &input)?;
+    graph.add(&filter::find("buffersink").context("buffersink")?, "out", "")?;
+    let chain = format!(
+        "scale={}:{},split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1",
+        to.0, to.1
+    );
+    graph.output("in", 0)?.input("out", 0)?.parse(&chain)?;
+    graph.validate()?;
+    Ok(graph)
+}
+
+fn video_stream(
+    project: &Project,
+    settings: &Export,
+    octx: &mut format::context::Output,
+    size: (u32, u32),
+    (bt709, full_range): (bool, bool),
+) -> Result<Video> {
     let rate = project.rate;
-    let (from, to) = settings.span(project);
-    let first_frame = rate.frame_at(from);
-    let total = rate.frame_at(to - 1) + 1 - first_frame;
-    let mut picture = Picture::default();
-    // The output is tagged like the first picture; the others are converted to match.
-    let first = (first_frame..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
-    let (bt709, full_range) = picture.colour(project, first.unwrap_or(first_frame))?;
-
-    let mut octx = format::output_as(part, "mp4")?;
-    let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
-    let video_time = Rational(rate.den as i32, rate.num as i32);
-    let fps = rate.num as f64 / rate.den as f64;
-
-    let name = match settings.codec {
+    let codec = settings.codec;
+    let name = match codec {
         Codec::H264 => "h264_nvenc",
         Codec::Hevc => "hevc_nvenc",
+        Codec::ProRes => "prores_ks",
+        Codec::Vp9 => "libvpx-vp9",
+        Codec::Gif => "gif",
+        Codec::Mp3 | Codec::Wav => bail!("no picture in this format"),
     };
-    let vcodec = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
-    let mut v = codec::context::Context::new_with_codec(vcodec).encoder().video()?;
-    v.set_width(size.0);
-    v.set_height(size.1);
-    v.set_format(Pixel::NV12);
-    v.set_time_base(video_time);
-    v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32)));
-    v.set_bit_rate(settings.bit_rate);
-    v.set_max_bit_rate(settings.bit_rate * 3 / 2);
-    v.set_gop((fps * 2.0).round() as u32);
-    v.set_max_b_frames(2);
-    v.set_colorspace(if bt709 {
-        color::Space::BT709
+    let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
+    let fps = rate.num as f64 / rate.den as f64;
+    let step = if codec == Codec::Gif {
+        (fps / 15.0).ceil().max(1.0) as i64
     } else {
-        color::Space::SMPTE170M
-    });
-    v.set_color_range(if full_range {
-        color::Range::JPEG
+        1
+    };
+    let time = Rational(rate.den as i32 * step as i32, rate.num as i32);
+    let out_size = if codec == Codec::Gif && size.0 > 640 {
+        (640, (size.1 * 640 / size.0).max(2) & !1)
     } else {
-        color::Range::MPEG
-    });
-    v.set_color_primaries(if bt709 {
-        color::Primaries::BT709
-    } else {
-        color::Primaries::SMPTE170M
-    });
-    v.set_color_transfer_characteristic(if bt709 {
-        color::TransferCharacteristic::BT709
-    } else {
-        color::TransferCharacteristic::SMPTE170M
-    });
-    if global_header {
+        size
+    };
+    let pixel = match codec {
+        Codec::H264 | Codec::Hevc => Pixel::NV12,
+        Codec::ProRes => Pixel::YUV422P10LE,
+        Codec::Gif => Pixel::PAL8,
+        _ => Pixel::YUV420P,
+    };
+    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
+    v.set_width(out_size.0);
+    v.set_height(out_size.1);
+    v.set_format(pixel);
+    v.set_time_base(time);
+    v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32 * step as i32)));
+    if codec.has_bit_rate() {
+        v.set_bit_rate(settings.bit_rate);
+        v.set_max_bit_rate(settings.bit_rate * 3 / 2);
+        v.set_gop((fps * 2.0).round() as u32);
+    }
+    // A GIF is RGB: nothing to tag.
+    if codec != Codec::Gif {
+        v.set_colorspace(if bt709 {
+            color::Space::BT709
+        } else {
+            color::Space::SMPTE170M
+        });
+        v.set_color_range(if full_range {
+            color::Range::JPEG
+        } else {
+            color::Range::MPEG
+        });
+        v.set_color_primaries(if bt709 {
+            color::Primaries::BT709
+        } else {
+            color::Primaries::SMPTE170M
+        });
+        v.set_color_transfer_characteristic(if bt709 {
+            color::TransferCharacteristic::BT709
+        } else {
+            color::TransferCharacteristic::SMPTE170M
+        });
+    }
+    if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
     }
     let mut options = Dictionary::new();
-    options.set("preset", "p5");
-    options.set("rc", "vbr");
-    let mut venc = v
-        .open_with(options)
-        .context("NVENC did not start. Is the NVIDIA driver current?")?;
-    let mut ost = octx.add_stream(vcodec)?;
-    ost.set_parameters(&venc);
-    let video_stream = ost.index();
+    match codec {
+        Codec::H264 | Codec::Hevc => {
+            v.set_max_b_frames(2);
+            options.set("preset", "p5");
+            options.set("rc", "vbr");
+        }
+        Codec::ProRes => options.set("profile", "hq"),
+        Codec::Vp9 => {
+            options.set("deadline", "good");
+            options.set("cpu-used", "4");
+            options.set("row-mt", "1");
+        }
+        _ => {}
+    }
+    let opened = v.open_with(options);
+    let encoder = match codec {
+        Codec::H264 | Codec::Hevc => opened.context("NVENC did not start. Is the NVIDIA driver current?")?,
+        _ => opened.with_context(|| format!("{name} did not start"))?,
+    };
+    let change = match codec {
+        Codec::H264 | Codec::Hevc => Change::None,
+        Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time)?)),
+        _ => Change::Scale(software::scaling::Context::get(
+            Pixel::NV12,
+            size.0,
+            size.1,
+            pixel,
+            out_size.0,
+            out_size.1,
+            software::scaling::Flags::BILINEAR,
+        )?),
+    };
+    let mut stream = octx.add_stream(found)?;
+    stream.set_parameters(&encoder);
+    Ok(Video {
+        stream: stream.index(),
+        encoder,
+        step,
+        change,
+    })
+}
 
-    let acodec = encoder::find(codec::Id::AAC).context("no AAC encoder")?;
-    let mut a = codec::context::Context::new_with_codec(acodec).encoder().audio()?;
-    let samples = ff::format::Sample::F32(ff::format::sample::Type::Planar);
-    let audio_time = Rational(1, AUDIO_RATE as i32);
+/// The sound side.
+struct Audio {
+    encoder: encoder::audio::Encoder,
+    stream: usize,
+    format: ff::format::Sample,
+    /// Samples a frame must hold; the last may hold fewer.
+    block: usize,
+}
+
+fn audio_stream(codec: Codec, octx: &mut format::context::Output) -> Result<Audio> {
+    use ff::format::Sample;
+    use ff::format::sample::Type;
+    let (found, format) = match codec {
+        Codec::H264 | Codec::Hevc => (encoder::find(codec::Id::AAC), Sample::F32(Type::Planar)),
+        Codec::Mp3 => (encoder::find_by_name("libmp3lame"), Sample::F32(Type::Planar)),
+        Codec::Vp9 => (encoder::find_by_name("libopus"), Sample::F32(Type::Packed)),
+        Codec::ProRes | Codec::Wav => (encoder::find(codec::Id::PCM_S16LE), Sample::I16(Type::Packed)),
+        Codec::Gif => bail!("no sound in this format"),
+    };
+    let found = found.context("the sound encoder is not in this FFmpeg build")?;
+    let mut a = codec::context::Context::new_with_codec(found).encoder().audio()?;
     a.set_rate(AUDIO_RATE as i32);
-    a.set_format(samples);
+    a.set_format(format);
     a.set_channel_layout(ChannelLayout::STEREO);
-    a.set_bit_rate(320_000);
-    a.set_time_base(audio_time);
-    if global_header {
+    a.set_bit_rate(if codec == Codec::Vp9 { 192_000 } else { 320_000 });
+    a.set_time_base(Rational(1, AUDIO_RATE as i32));
+    if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         a.set_flags(codec::Flags::GLOBAL_HEADER);
     }
-    let mut aenc = a.open_as(acodec)?;
-    let mut ost = octx.add_stream(acodec)?;
-    ost.set_parameters(&aenc);
-    let audio_stream = ost.index();
+    let encoder = a.open_as(found)?;
+    let mut stream = octx.add_stream(found)?;
+    stream.set_parameters(&encoder);
+    // PCM takes any number.
+    let block = match encoder.frame_size() {
+        0 => 1024,
+        n => n as usize,
+    };
+    Ok(Audio {
+        stream: stream.index(),
+        encoder,
+        format,
+        block,
+    })
+}
+
+/// A frame of the encoder's kind holding interleaved stereo.
+fn sound(format: ff::format::Sample, mixed: &[f32]) -> frame::Audio {
+    use ff::format::Sample;
+    let count = mixed.len() / 2;
+    let mut f = frame::Audio::new(format, count, ChannelLayout::STEREO);
+    f.set_rate(AUDIO_RATE);
+    match format {
+        Sample::I16(_) => {
+            let bytes = mixed
+                .iter()
+                .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_ne_bytes());
+            f.data_mut(0).iter_mut().zip(bytes).for_each(|(out, b)| *out = b);
+        }
+        f32_format if f32_format.is_packed() => {
+            let bytes = mixed.iter().flat_map(|s| s.to_ne_bytes());
+            f.data_mut(0).iter_mut().zip(bytes).for_each(|(out, b)| *out = b);
+        }
+        _ => {
+            for channel in 0..2 {
+                for (i, s) in f.plane_mut::<f32>(channel).iter_mut().enumerate().take(count) {
+                    *s = mixed[i * 2 + channel];
+                }
+            }
+        }
+    }
+    f
+}
+
+fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl FnMut(i64, i64) -> bool) -> Result<()> {
+    let size = (project.size.0 & !1, project.size.1 & !1);
+    let rate = project.rate;
+    let codec = settings.codec;
+    let (from, to) = settings.span(project);
+    let first_frame = rate.frame_at(from);
+    let total = rate.frame_at(to - 1) + 1 - first_frame;
+    let fps = rate.num as f64 / rate.den as f64;
+    let mut picture = Picture::default();
+
+    let mut octx = format::output_as(part, codec.muxer(&settings.path))?;
+    let mut video = None;
+    let mut canvas = None;
+    if codec.has_picture() {
+        // The output is tagged like the first picture; the others are converted to match.
+        let first = (first_frame..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
+        let (bt709, full_range) = picture.colour(project, first.unwrap_or(first_frame))?;
+        video = Some(video_stream(project, settings, &mut octx, size, (bt709, full_range))?);
+        canvas = Some(Canvas::new(size, bt709, full_range));
+    }
+    let mut audio = codec.has_sound().then(|| audio_stream(codec, &mut octx)).transpose()?;
 
     let mut options = Dictionary::new();
     options.set("movflags", "faststart");
     octx.write_header_with(options)?;
 
-    let mut canvas = Canvas::new(size, bt709, full_range);
     let sample_at = |t: Time| (t as i128 * AUDIO_RATE as i128 / SECOND as i128) as i64;
     let first_sample = sample_at(from);
     let total_samples = sample_at(to - from);
     // Measuring the level is much quicker than encoding: it gets the first sixth of the bar.
-    let lead = settings.loudness.map_or(0, |_| (total / 5).max(1));
-    let mut mixer = levelled(project, settings.loudness, (first_sample, total_samples), |done| {
+    let target = settings.loudness.filter(|_| codec.has_sound());
+    let lead = target.map_or(0, |_| (total / 5).max(1));
+    let mut mixer = levelled(project, target, (first_sample, total_samples), |done| {
         progress(
             (done as i128 * lead as i128 / total_samples.max(1) as i128) as i64,
             lead + total,
         )
     })?;
-    let block = aenc.frame_size().max(1024) as usize;
     let mut sample = 0i64;
 
     for n in 0..total {
         if !progress(lead + n, lead + total) {
             bail!("cancelled");
         }
-        let mut out = picture.at(project, first_frame + n, &mut canvas)?;
-        out.set_pts(Some(n));
-        venc.send_frame(&out)?;
-        drain(&mut venc, &mut octx, video_stream, video_time)?;
+        if let (Some(video), Some(canvas)) = (&mut video, &mut canvas)
+            && n % video.step == 0
+        {
+            let composed = picture.at(project, first_frame + n, canvas)?;
+            let out = video.change.apply(composed, n / video.step)?;
+            video.encoder.send_frame(&out)?;
+            let time = video.encoder.time_base();
+            drain(&mut video.encoder, &mut octx, video.stream, time)?;
+        }
 
         // Keep audio level with the picture so the muxer does not have to buffer.
         let reached = ((n + 1) as f64 / fps * AUDIO_RATE as f64) as i64;
-        while sample < reached.min(total_samples) {
-            let count = block.min((total_samples - sample) as usize);
-            let mixed = mixer.mix(project, first_sample + sample, count)?;
-            if let Some(failure) = mixer.take_failure() {
-                bail!("{failure}");
-            }
-            let mut f = frame::Audio::new(samples, count, ChannelLayout::STEREO);
-            f.set_rate(AUDIO_RATE);
-            for channel in 0..2 {
-                for (i, s) in f.plane_mut::<f32>(channel).iter_mut().enumerate().take(count) {
-                    *s = mixed[i * 2 + channel];
+        let reached = if n + 1 == total { total_samples } else { reached };
+        if let Some(audio) = &mut audio {
+            while sample < reached.min(total_samples) {
+                let count = audio.block.min((total_samples - sample) as usize);
+                let mixed = mixer.mix(project, first_sample + sample, count)?;
+                if let Some(failure) = mixer.take_failure() {
+                    bail!("{failure}");
                 }
+                let mut f = sound(audio.format, &mixed);
+                f.set_pts(Some(sample));
+                audio.encoder.send_frame(&f)?;
+                drain(
+                    &mut audio.encoder,
+                    &mut octx,
+                    audio.stream,
+                    Rational(1, AUDIO_RATE as i32),
+                )?;
+                sample += count as i64;
             }
-            f.set_pts(Some(sample));
-            aenc.send_frame(&f)?;
-            drain(&mut aenc, &mut octx, audio_stream, audio_time)?;
-            sample += count as i64;
         }
     }
-    venc.send_eof()?;
-    drain(&mut venc, &mut octx, video_stream, video_time)?;
-    aenc.send_eof()?;
-    drain(&mut aenc, &mut octx, audio_stream, audio_time)?;
+    if let Some(video) = &mut video {
+        video.encoder.send_eof()?;
+        let time = video.encoder.time_base();
+        drain(&mut video.encoder, &mut octx, video.stream, time)?;
+    }
+    if let Some(audio) = &mut audio {
+        audio.encoder.send_eof()?;
+        drain(
+            &mut audio.encoder,
+            &mut octx,
+            audio.stream,
+            Rational(1, AUDIO_RATE as i32),
+        )?;
+    }
     octx.write_trailer()?;
     progress(lead + total, lead + total);
     Ok(())

@@ -1,4 +1,5 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
+use crate::compound::offset_of;
 use crate::{Project, SECOND, Time};
 
 impl Project {
@@ -65,19 +66,23 @@ impl Project {
             let Some(peaks) = peaks(clip.media, clip.stream) else {
                 continue;
             };
-            // A silent clip (reverse, freeze) is a picture put there on purpose, not a pause to cut.
+            // A frozen clip is a picture put there on purpose, not a pause to cut.
             if !clip.audible() {
                 continue;
             }
             let end = clip.source_in + clip.source_len();
-            // Where a source time is heard on the timeline.
-            let heard =
-                |source: Time| clip.start + ((source - clip.source_in) as i128 * 100 / clip.speed as i128) as Time;
-            for bin in clip.source_in / BIN..(end + BIN - 1) / BIN {
+            // Where a source time is heard on the timeline, whichever way and however fast the clip runs.
+            let heard = |source: Time| clip.start + offset_of(clip, source);
+            let mut bins: Vec<Time> = (clip.source_in / BIN..(end + BIN - 1) / BIN).collect();
+            if clip.speed < 0 {
+                bins.reverse();
+            }
+            for bin in bins {
                 if peaks.get(bin as usize).is_some_and(|&p| p >= threshold) {
                     continue;
                 }
-                let (from, to) = (heard(bin * BIN).max(clip.start), heard((bin + 1) * BIN).min(clip.end()));
+                let (a, b) = (heard(bin * BIN), heard((bin + 1) * BIN));
+                let (from, to) = (a.min(b).max(clip.start), a.max(b).min(clip.end()));
                 match runs.last_mut() {
                     Some(run) if run.1 >= from => run.1 = to,
                     _ => runs.push((from, to)),

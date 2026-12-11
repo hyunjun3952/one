@@ -139,6 +139,15 @@ fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
         let mut c: [f32; 3] = std::array::from_fn(|i| (rgb[i] * gain[i] - 0.5) * (1.0 + look.contrast) + 0.5);
         let grey = kr * c[0] + (1.0 - kr - kb) * c[1] + kb * c[2];
         c = c.map(|v| (grey + (v - grey) * (1.0 + look.saturation)).clamp(0.0, 1.0));
+        // Strong where little colour is.
+        let spread = c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        let grey = kr * c[0] + (1.0 - kr - kb) * c[1] + kb * c[2];
+        c = c.map(|v| (grey + (v - grey) * (1.0 + look.vibrance * (1.0 - spread))).clamp(0.0, 1.0));
+        // Both bumps are nothing at black and white and peak a third in from their end.
+        let light = (kr * c[0] + (1.0 - kr - kb) * c[1] + kb * c[2]).clamp(0.0, 1.0);
+        let bumps =
+            look.shadows * light * (1.0 - light) * (1.0 - light) + look.highlights * light * light * (1.0 - light);
+        c = c.map(|v| (v + 0.2 * 6.75 * bumps).clamp(0.0, 1.0));
         c = std::array::from_fn(|i| wheel(look, i, c[i]));
         c = std::array::from_fn(|i| {
             let all = (c[i] + Look::bend(&look.curves[0], c[i])).clamp(0.0, 1.0);
@@ -146,11 +155,13 @@ fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
         });
         lut.map_or(c, |lut| lut.map(c))
     };
+    let (sin, cos) = (look.hue * std::f32::consts::PI).sin_cos();
     let code = |i: usize| i as f32 * CELL;
     let point = |i: usize| {
         let yuv = [code(i % GRID), code(i / GRID % GRID), code(i / GRID / GRID)];
         let [y, cb, cr] = from_rgb(grade(to_rgb(yuv, bt709, full)), bt709, full);
-        [y, cb, cr, 0.0]
+        let (b, r) = (cb - 128.0, cr - 128.0);
+        [y, 128.0 + b * cos - r * sin, 128.0 + b * sin + r * cos, 0.0]
     };
     Baked((0..GRID * GRID * GRID).map(point).collect())
 }
@@ -162,8 +173,6 @@ fn wheel(look: &Look, i: usize, v: f32) -> f32 {
 }
 
 /// Opacity of every luma pixel after keying and masking.
-// shortcut: the key does not take the green cast off the edges; desaturate near the key colour if
-// footage shows a rim.
 fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
     let (w, h) = (source.nv12.width() as usize, source.nv12.height() as usize);
     let mut alpha = source.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
@@ -211,6 +220,62 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
         }
     });
     alpha
+}
+
+/// Fades towards black from half way to the corners.
+fn vignette(picture: &mut frame::Video, full: bool, strength: f32) {
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let black = if full { 0.0 } else { 16.0 };
+    let planes = [(0, 1, w, h, black), (1, 2, w.div_ceil(2), h.div_ceil(2), 128.0)];
+    for (plane, step, width, height, zero) in planes {
+        let stride = picture.stride(plane);
+        parallel_rows(
+            &mut picture.data_mut(plane)[..stride * height],
+            stride,
+            |first, rows| {
+                for (j, line) in rows.chunks_mut(stride).enumerate() {
+                    let dy = (first + j) as f32 * 2.0 / (height.max(2) - 1) as f32 - 1.0;
+                    for (x, sample) in line[..width * step].iter_mut().enumerate() {
+                        let dx = (x / step) as f32 * 2.0 / (width.max(2) - 1) as f32 - 1.0;
+                        // 1 at the corners.
+                        let u = ((((dx * dx + dy * dy) / 2.0).sqrt() - 0.4) / 0.6).clamp(0.0, 1.0);
+                        let keep = 1.0 - strength * u * u * (3.0 - 2.0 * u);
+                        *sample = byte(zero + (*sample as f32 - zero) * keep);
+                    }
+                }
+            },
+        );
+    }
+}
+
+/// Takes the cast of the keyed colour off what stays: the rim around a person picks it up from the screen.
+/// Hues within some 25 degrees of the key lose it all, further ones less, those past 60 nothing.
+fn despill(picture: &mut frame::Video, (bt709, full): (bool, bool), key: Key) {
+    let [_, cb, cr] = from_rgb(key.color.map(|v| v as f32 / 255.0), bt709, full);
+    let length = (cb - 128.0).hypot(cr - 128.0);
+    // A grey key has no cast.
+    if length < 8.0 {
+        return;
+    }
+    let (kb, kr) = ((cb - 128.0) / length, (cr - 128.0) / length);
+    let (width, height) = (
+        picture.width().div_ceil(2) as usize,
+        picture.height().div_ceil(2) as usize,
+    );
+    let stride = picture.stride(1);
+    parallel_rows(&mut picture.data_mut(1)[..stride * height], stride, |_, rows| {
+        for line in rows.chunks_mut(stride) {
+            for pair in line[..width * 2].as_chunks_mut::<2>().0 {
+                let (b, r) = (pair[0] as f32 - 128.0, pair[1] as f32 - 128.0);
+                let along = b * kb + r * kr;
+                if along <= 0.0 {
+                    continue;
+                }
+                let taken = along * ((along / b.hypot(r) - 0.5) / 0.4).clamp(0.0, 1.0);
+                *pair = [byte(b - taken * kb + 128.0), byte(r - taken * kr + 128.0)];
+            }
+        }
+    });
 }
 
 /// The cell of a code value and how far into it.
@@ -438,10 +503,16 @@ fn filters(picture: &mut frame::Video, turn: u8, look: &Look) {
 
 fn grade(source: &Frame, look: &Look, table: Option<&Baked>) -> Frame {
     let mut nv12 = copy(&source.nv12);
+    if let Some(key) = look.key {
+        despill(&mut nv12, (source.bt709, source.full_range), key);
+    }
     if let Some(table) = table {
         colour(&mut nv12, table);
     }
     filters(&mut nv12, source.turn, look);
+    if look.vignette > 0.0 {
+        vignette(&mut nv12, source.full_range, look.vignette);
+    }
     let alpha = if look.key.is_some() || look.mask.is_some() {
         Some(cut_out(source, look.key, look.mask))
     } else {
@@ -462,6 +533,10 @@ fn coloured(look: &Look) -> bool {
         look.exposure,
         look.contrast,
         look.saturation,
+        look.shadows,
+        look.highlights,
+        look.vibrance,
+        look.hue,
         look.temperature,
         look.tint,
     ];
@@ -534,6 +609,7 @@ impl Grader {
                 blur: 0.0,
                 mosaic: 0.0,
                 sharpen: 0.0,
+                vignette: 0.0,
                 area: [0.0; 4],
                 key: None,
                 mask: None,

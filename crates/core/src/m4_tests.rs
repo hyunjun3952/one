@@ -144,8 +144,11 @@ fn silences_of_a_fast_clip_land_where_they_are_heard() {
     wave[400..800].fill(0);
     let found = p.silences(1, |_, _| Some(&wave), 10, S, 0);
     assert_eq!(found, [(2 * S, 4 * S)]);
-    // A reversed clip makes no sound, which is not a reason to cut its picture away.
+    // Reversed, the quiet part of the source is heard from the other end.
     p.set_speed(g, -200);
+    assert_eq!(p.silences(1, |_, _| Some(&wave), 10, S, 0), [(S, 3 * S)]);
+    // A frozen clip makes no sound, which is not a reason to cut its picture away.
+    p.set_speed(g, 0);
     assert!(p.silences(1, |_, _| Some(&wave), 10, S, 0).is_empty());
 }
 

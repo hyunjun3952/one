@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,7 +40,15 @@ pub struct Cursor {
     next: Option<Arc<Frame>>,
     /// `current` is the right answer from here up to `next`.
     from: Time,
+    /// The pictures just before `current`, oldest first. Filled only while reading backwards, where each
+    /// step would otherwise decode from a keyframe again.
+    behind: VecDeque<Arc<Frame>>,
+    backwards: bool,
+    pub seeks: u32,
 }
+
+/// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
+const BEHIND: usize = 256 << 20;
 
 // The scaler is a raw pointer that this struct alone owns.
 unsafe impl Send for Cursor {}
@@ -104,6 +113,9 @@ impl Cursor {
             current: None,
             next: None,
             from: 0,
+            behind: VecDeque::new(),
+            backwards: false,
+            seeks: 0,
         }
     }
 
@@ -169,7 +181,9 @@ impl Cursor {
 
     fn restart(&mut self, t: Time) -> Result<()> {
         // A fresh file is already at its start, and some containers cannot seek to before their first packet.
+        self.behind.clear();
         if self.current.is_some() || t > 0 {
+            self.seeks += 1;
             self.demux.seek(t)?;
             self.decoder.flush();
         }
@@ -187,6 +201,7 @@ impl Cursor {
         let Some(next) = self.next.take() else {
             return Ok(None);
         };
+        self.behind.clear();
         (self.from, self.current) = (next.pts, Some(next.clone()));
         self.next = self.decode()?;
         Ok(Some(next))
@@ -194,7 +209,8 @@ impl Cursor {
 
     /// True when `t` is reachable without seeking.
     pub fn is_near(&self, t: Time) -> bool {
-        self.current.is_some() && t >= self.from && self.next.as_ref().is_none_or(|n| t < n.pts + 2 * SECOND)
+        let from = self.behind.front().map_or(self.from, |f| f.pts);
+        self.current.is_some() && t >= from && self.next.as_ref().is_none_or(|n| t < n.pts + 2 * SECOND)
     }
 
     /// Time of the current picture.
@@ -203,13 +219,24 @@ impl Cursor {
     }
 
     /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
-    // shortcut: every step backwards seeks, so reversed clips play and export slowly; keep a decoded
-    // group of pictures when that matters.
     pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
         if !self.is_near(t) {
+            self.backwards = self.current.is_some() && t < self.from;
             self.restart(t)?;
+        } else if t < self.from {
+            let before = self.behind.partition_point(|f| f.pts <= t);
+            return Ok(self.behind[before - 1].clone());
         }
         while self.next.as_ref().is_some_and(|n| n.pts <= t) {
+            if self.backwards
+                && let Some(passed) = self.current.take()
+            {
+                let size = passed.nv12.width() as usize * passed.nv12.height() as usize * 3 / 2;
+                if self.behind.len() >= BEHIND / size.max(1) {
+                    self.behind.pop_front();
+                }
+                self.behind.push_back(passed);
+            }
             self.current = self.next.take();
             self.from = self.current.as_ref().unwrap().pts;
             self.next = self.decode()?;

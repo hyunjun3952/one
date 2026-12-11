@@ -507,9 +507,10 @@ impl Timeline {
                     let mut x = rect.left().max(area.left() + HEADER).floor();
                     while x < rect.right().min(area.right()) {
                         let t = self.time(area, x);
-                        let from = (c.source_at(t - c.start).max(0) / (SECOND / 100)) as usize;
-                        let column = self.span(1.0) * c.speed as Time / 100;
-                        let to = from + (column / (SECOND / 100)).max(1) as usize;
+                        // The source heard across this column, either way round.
+                        let at = |t: Time| (c.source_at(t - c.start).max(0) / (SECOND / 100)) as usize;
+                        let (a, b) = (at(t), at(t + self.span(1.0)));
+                        let (from, to) = (a.min(b), a.max(b).max(a.min(b) + 1));
                         let loud = wave
                             .get(from..to.min(wave.len()))
                             .and_then(|w| w.iter().max())

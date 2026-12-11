@@ -136,12 +136,14 @@ struct Clip { media: MediaId, start: Time, source_in: Time, duration: Time, effe
 ### 색보정
 - 노출, 대비, 채도, 화이트 밸런스, LUT (M4)
 - 색상 휠, 곡선, 스코프(파형, 벡터스코프) (M5)
+- 선명도, 하이라이트, 그림자, 생동감, 색상, 비네트 (0.6.0)
 - HDR (M6)
 
 ### 내보내기와 안정성
 - 유튜브 프리셋, NVENC H.264와 HEVC (M1)
 - 자동 저장, 충돌 후 복구, 실행 취소 (M1)
 - 구간 내보내기, 대기열, 챕터 텍스트 내보내기 (M3)
+- 여러 형식(MKV, MOV, ProRes, WebM, GIF, MP3, WAV) 내보내기 (0.6.0)
 - 썸네일용 프레임 저장 (M2)
 
 ### AI 보조 (M6)

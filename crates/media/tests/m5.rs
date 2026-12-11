@@ -196,6 +196,20 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
     let id = p.tracks[0].clips[0].id;
     p.set_blend(id, Blend::Screen);
     run("blend", &p);
+    // What the preview does while playing.
+    let mut canvas = Canvas::new((960, 540), true, false);
+    let mut renderer = Renderer::default();
+    let start = std::time::Instant::now();
+    for _ in 0..60 {
+        let items = renderer
+            .items(&p, SECOND, &mut |_, _, _| Ok(Some(frame.clone())))
+            .unwrap();
+        renderer.compose(&mut canvas, &items).unwrap();
+    }
+    println!(
+        "blend while playing: {:.1} ms a frame",
+        start.elapsed().as_secs_f64() * 1000.0 / 60.0
+    );
     let mut p = base.clone();
     let adjust = p.add_adjustment(0, 2 * SECOND).unwrap();
     p.set_look(

@@ -249,3 +249,108 @@ fn wheels_and_curves_move_their_part_of_the_range() {
     });
     assert!(curve[1] > 25 && curve[0].abs() < 10 && curve[2].abs() < 10, "{curve:?}");
 }
+
+#[test]
+fn keying_takes_the_green_cast_off_what_is_kept() {
+    // Chroma of the key colour, a mix of it with grey as on the rim of a person, and red.
+    let key = Key::default();
+    let of = |c: [u8; 3]| {
+        let [_, cb, cr] = crate::compose::from_rgb(c.map(|v| v as f32 / 255.0), true, false);
+        [cb.round() as u8, cr.round() as u8]
+    };
+    let green = of(key.color);
+    let rim = [0, 1].map(|i| (128.0 + (green[i] as f32 - 128.0) * 0.35) as u8);
+    let red = of([200, 40, 40]);
+    let kept = |chroma: [u8; 2]| {
+        let mut f = grey((16, 16), 120);
+        let nv12 = &mut Arc::get_mut(&mut f).unwrap().nv12;
+        for pair in nv12.data_mut(1).chunks_mut(2) {
+            pair.copy_from_slice(&chroma);
+        }
+        let out = run(
+            &f,
+            Look {
+                key: Some(key),
+                ..Look::default()
+            },
+        );
+        [out.nv12.data(1)[0], out.nv12.data(1)[1]]
+    };
+    let away = |c: [u8; 2]| (c[0] as f32 - 128.0).hypot(c[1] as f32 - 128.0);
+    assert!(away(kept(rim)) < away(rim) / 2.0, "{:?} -> {:?}", rim, kept(rim));
+    assert_eq!(kept(red), red);
+}
+
+/// One colour all over.
+fn flat(y: u8, cb: u8, cr: u8) -> Arc<Frame> {
+    let mut f = grey((64, 32), y);
+    let nv12 = &mut Arc::get_mut(&mut f).unwrap().nv12;
+    for pair in nv12.data_mut(1).chunks_mut(2) {
+        pair.copy_from_slice(&[cb, cr]);
+    }
+    f
+}
+
+fn chroma(f: &Frame) -> (f32, f32) {
+    (f.nv12.data(1)[0] as f32 - 128.0, f.nv12.data(1)[1] as f32 - 128.0)
+}
+
+#[test]
+fn shadows_and_highlights_move_their_own_end_and_leave_black_and_white() {
+    let moved = |look: Look, y: u8| luma(&run(&grey((16, 16), y), look), 5, 5) as i32 - y as i32;
+    let shadows = Look {
+        shadows: 1.0,
+        ..Default::default()
+    };
+    // Codes 71, 180: a quarter and three quarters of the way up; 16 and 235 are black and white.
+    assert!(moved(shadows.clone(), 71) > 2 * moved(shadows.clone(), 180).max(1) + 10);
+    assert!(moved(shadows.clone(), 16).abs() <= 1 && moved(shadows, 235).abs() <= 1);
+    let highlights = Look {
+        highlights: -1.0,
+        ..Default::default()
+    };
+    assert!(moved(highlights.clone(), 180) < 2 * moved(highlights.clone(), 71).min(-1) - 10);
+    // The table has a point every four codes, so white may move a little.
+    assert!(moved(highlights.clone(), 16).abs() <= 1 && moved(highlights, 235).abs() <= 2);
+}
+
+#[test]
+fn hue_turns_the_colour_and_vibrance_helps_the_weak_one_more() {
+    let red = flat(100, 100, 190);
+    let turned = run(
+        &red,
+        Look {
+            hue: 1.0,
+            ..Default::default()
+        },
+    );
+    let ((b0, r0), (b1, r1)) = (chroma(&red), chroma(&turned));
+    assert!(b0 * b1 + r0 * r1 < 0.0, "half a turn: {:?}", (b1, r1));
+
+    let strength = |c: (f32, f32)| c.0.hypot(c.1);
+    let gained = |f: Arc<Frame>| {
+        let more = Look {
+            vibrance: 1.0,
+            ..Default::default()
+        };
+        strength(chroma(&run(&f, more))) / strength(chroma(&f))
+    };
+    let (weak, strong) = (gained(flat(120, 120, 140)), gained(flat(100, 100, 200)));
+    assert!(weak > strong + 0.2 && strong >= 0.99, "{weak} {strong}");
+}
+
+#[test]
+fn a_vignette_darkens_the_corners_only() {
+    let out = run(
+        &flat(150, 100, 160),
+        Look {
+            vignette: 1.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(luma(&out, 32, 16), 150);
+    assert!(luma(&out, 0, 0) < 70, "{}", luma(&out, 0, 0));
+    // The colour fades with the light.
+    let last = out.nv12.data(1)[0] as f32 - 128.0;
+    assert!(last.abs() < 14.0, "{last}");
+}

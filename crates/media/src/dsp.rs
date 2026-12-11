@@ -1,6 +1,7 @@
 //! Sound processing of the mixer: equalizer, compressor, ducking, limiter and loudness.
 //! Everything works on interleaved stereo.
 use one_core::TrackMix;
+use std::collections::VecDeque;
 use std::f32::consts::PI;
 
 #[derive(Clone, Copy, Default)]
@@ -166,31 +167,67 @@ impl Ducker {
     }
 }
 
-/// Holds peaks under `ceiling`: down at once, back up over 100 ms.
-// shortcut: no look-ahead, so a very sharp peak is shaped like soft clipping. Add a delay line if it is audible.
+/// Holds peaks under `ceiling`: down smoothly over the 5 ms before a peak, back up over 100 ms. It
+/// hands sound back that much later than it takes it in, so the caller feeds it that far ahead.
 pub(crate) struct Limiter {
     ceiling: f32,
-    held: Envelope,
+    /// How much of the way back up one sample goes.
+    release: f32,
+    pending: Vec<f32>,
+    gain: f32,
+    /// The gains of the last 5 ms, whose mean is applied.
+    recent: VecDeque<f32>,
+    lookahead: usize,
 }
 
 impl Limiter {
     pub fn new(rate: u32, ceiling: f32) -> Self {
         Self {
             ceiling,
-            held: Envelope::new(rate as f32, 1e-9, 0.1),
+            release: 1.0 - (-1.0 / (0.1 * rate as f32)).exp(),
+            pending: Vec::new(),
+            gain: 1.0,
+            recent: VecDeque::new(),
+            lookahead: rate as usize / 200,
         }
     }
 
-    pub fn run(&mut self, samples: &mut [f32]) {
-        for frame in samples.as_chunks_mut::<2>().0 {
-            let peak = frame[0].abs().max(frame[1].abs());
-            let level = self.held.follow(peak).max(peak);
-            if level > self.ceiling {
-                let gain = self.ceiling / level;
-                frame[0] *= gain;
-                frame[1] *= gain;
+    pub fn ceiling(&self) -> f32 {
+        self.ceiling
+    }
+
+    pub fn lookahead(&self) -> usize {
+        self.lookahead
+    }
+
+    /// Takes in stereo samples and returns those that now have `lookahead` more behind them.
+    pub fn run(&mut self, samples: &[f32]) -> Vec<f32> {
+        self.pending.extend_from_slice(samples);
+        let ceiling = self.ceiling;
+        let wanted: Vec<f32> = self
+            .pending
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|f| (ceiling / f[0].abs().max(f[1].abs()).max(ceiling)).min(1.0))
+            .collect();
+        let ready = wanted.len().saturating_sub(self.lookahead);
+        let mut out = Vec::with_capacity(ready * 2);
+        let mut sum: f32 = self.recent.iter().sum();
+        for i in 0..ready {
+            // Every gain in the mean has seen this sample coming, so the mean is low enough for it.
+            let coming = wanted[i..=i + self.lookahead].iter().fold(1.0f32, |m, &g| m.min(g));
+            self.gain = coming.min(self.gain + (1.0 - self.gain) * self.release);
+            self.recent.push_back(self.gain);
+            sum += self.gain;
+            if self.recent.len() > self.lookahead {
+                sum -= self.recent.pop_front().unwrap_or_default();
             }
+            let gain = sum / self.recent.len() as f32;
+            out.extend([self.pending[2 * i] * gain, self.pending[2 * i + 1] * gain]);
         }
+        self.pending.drain(..ready * 2);
+        out
     }
 }
 
@@ -356,10 +393,29 @@ mod tests {
 
     #[test]
     fn the_limiter_keeps_peaks_under_the_ceiling() {
-        let mut samples = sine(440.0, 3.0, 0.5);
-        Limiter::new(RATE, 0.9).run(&mut samples);
+        let samples = Limiter::new(RATE, 0.9).run(&sine(440.0, 3.0, 0.5));
         assert!(samples.iter().all(|s| s.abs() <= 0.9001));
         assert!(peak(&samples) > 0.8);
+    }
+
+    /// A gain that drops all at once shapes a sharp peak like clipping: it comes down beforehand.
+    #[test]
+    fn the_limiter_turns_down_before_a_peak_arrives() {
+        let mut samples = vec![0.5f32; 2 * 4800];
+        samples[2 * 2400..][..2].fill(2.0);
+        let mut limiter = Limiter::new(RATE, 0.9);
+        let out = limiter.run(&samples);
+        assert_eq!(out.len(), samples.len() - 2 * limiter.lookahead());
+        let gain: Vec<f32> = out.iter().zip(&samples).map(|(o, s)| o / s).collect();
+        let steepest = gain
+            .chunks(2)
+            .zip(gain.chunks(2).skip(1))
+            .take(2400)
+            .map(|(a, b)| (a[0] - b[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(steepest < 0.01, "{steepest}");
+        assert!(out[2 * 2400] <= 0.9001);
+        assert!(gain[0] > 0.999);
     }
 
     #[test]

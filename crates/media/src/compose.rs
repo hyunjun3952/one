@@ -320,6 +320,10 @@ impl Canvas {
         }
     }
 
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// The layers drawn bottom first over black.
     pub fn compose(&mut self, layers: &[(&Frame, Transform, f32)]) -> Result<frame::Video> {
         let mut out = blank(self.size.0, self.size.1, self.full_range);
@@ -434,8 +438,7 @@ impl Canvas {
     }
 
     /// Mixes in RGB, one block of four pixels and their shared chroma at a time.
-    // shortcut: about 28 ms for a full 1080p layer, so such a preview drops below 60 fps; draw the
-    // preview smaller or move the modes to the GPU if blended footage is used for long stretches.
+    /// About 28 ms for a full 1080p layer, which is why playback composes smaller.
     fn blend(
         &self,
         out: &mut frame::Video,

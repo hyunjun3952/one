@@ -20,8 +20,16 @@ pub struct Renderer {
     titles: HashMap<usize, Drawn>,
     /// By slot: the canvas of a nested sequence.
     canvases: HashMap<usize, Canvas>,
+    /// Nested sequences are composed at their size divided by this: playback trades detail for speed.
+    pub divide: u32,
     /// Looks that could only be applied in part, for instance with a missing LUT.
     pub problems: Vec<String>,
+}
+
+/// A canvas size divided for playback. Both sides stay even.
+pub fn smaller(size: (u32, u32), divide: u32) -> (u32, u32) {
+    let side = |v: u32| if divide > 1 { (v / divide).max(2) & !1 } else { v };
+    (side(size.0), side(size.1))
 }
 
 /// The matrix and range of a canvas holding made-up pictures.
@@ -78,10 +86,14 @@ impl Renderer {
                     let at = (layer.source - project.rate.frame_time(1) / 2).max(0);
                     let below = self.collect(inner, at, fetch, slot)?;
                     let (bt709, full) = colours(inner.size);
+                    let size = smaller(inner.size, self.divide);
                     let canvas = self
                         .canvases
                         .entry(mine)
-                        .or_insert_with(|| Canvas::new(inner.size, bt709, full));
+                        .or_insert_with(|| Canvas::new(size, bt709, full));
+                    if canvas.size() != size {
+                        *canvas = Canvas::new(size, bt709, full);
+                    }
                     let (nv12, alpha) = canvas.compose_items(&below, &mut self.grader, true)?;
                     Some(Arc::new(Frame {
                         pts: at,

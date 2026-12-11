@@ -48,6 +48,8 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 - Proxies are preview only. Open them with `Cursor::open_proxy`, which keeps the source's frame times.
 - Subtitles are one bitmap (`text.rs`) used by both the preview and the export. Speech recognition runs the external `whisper-cli` (`speech.rs`), found in a `whisper` folder next to the executable or in the data folder.
 - The mixer keeps equalizer, compressor and ducking memory and resets it when the position jumps. Loudness normalisation is an extra pass in export only.
+- A format is a `Codec` variant in `export.rs`; the muxer, encoders and pixel format all follow from it. The Windows FFmpeg is LGPL, so no x264 or x265.
+- The limiter looks 5 ms ahead, so `Mixer` reads its sources that far past what it returns.
 - Export writes `<target>.part` and renames it on success, and refuses a target that is one of the source files.
 
 **`crates/app`** is the egui UI on wgpu.

@@ -47,6 +47,21 @@ fn a_speed_ramp_uses_the_same_source_over_the_average_speed() {
 }
 
 #[test]
+fn silences_of_a_ramped_clip_follow_its_changing_speed() {
+    let (mut p, g, v) = project();
+    assert!(p.set_ramp(g, 100, 300));
+    // Quiet from 3.75 s of the source, which this ramp reaches after 2.5 s.
+    let mut wave = vec![200u8; 1000];
+    wave[375..].fill(0);
+    let found = p.silences(1, |_, _| Some(&wave), 10, S, 0);
+    let end = p.clip(v).unwrap().duration;
+    assert!(
+        found.len() == 1 && near(found[0].0, 5 * S / 2) && near(found[0].1, end),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_title_goes_above_the_picture_and_stretches_without_limit() {
     let (mut p, _, _) = project();
     let id = p.add_title(2 * S, 3 * S, Title::default()).unwrap();
@@ -209,4 +224,59 @@ fn a_refused_relink_changes_nothing() {
     });
     assert!(p.relink(p.media[0].id, "short.mkv".into(), S, info, 1).is_err());
     assert_eq!(p, before);
+}
+
+#[test]
+fn a_ramped_clip_stretches_along_its_speed_line() {
+    let (mut p, g, v) = project();
+    p.split(8 * S, None);
+    let rest = p.tracks[0].clips[1].group;
+    p.delete(rest, false);
+    // 8 s of source at 100 % rising to 300 %: 4 s on the timeline, 2 s of source left over.
+    assert!(p.set_ramp(g, 100, 300));
+    let before = p.clip(v).unwrap().source_at(2 * S);
+    p.trim(v, Edge::End, 5 * S);
+    let c = p.clip(v).unwrap();
+    assert!(c.duration > 4 * S, "{}", c.duration);
+    assert!(c.ramp > Some(300), "the line goes on: {:?}", c.ramp);
+    assert!(near(c.source_at(2 * S), before), "what was shown before stays");
+    // It stops where the recording ends.
+    p.trim(v, Edge::End, 60 * S);
+    let c = p.clip(v).unwrap();
+    assert!(c.source_in + c.source_len() <= 10 * S);
+}
+
+#[test]
+fn a_ramped_clip_gets_its_start_back_after_a_trim() {
+    let (mut p, g, v) = project();
+    assert!(p.set_ramp(g, 100, 300));
+    p.trim(v, Edge::Start, 2 * S);
+    p.trim(v, Edge::Start, 0);
+    let c = p.clip(v).unwrap();
+    assert!(c.start < S / 50, "{}", c.start);
+    assert!(
+        c.source_in < S / 10 && (99..=101).contains(&c.speed),
+        "{} {}",
+        c.source_in,
+        c.speed
+    );
+}
+
+#[test]
+fn the_cuts_and_files_inside_a_nested_sequence_are_seen_from_outside() {
+    let (mut p, g, _) = project();
+    p.split(4 * S, None);
+    let later = p.tracks[0].clips[1].group;
+    let nested = p.nest(&[p.tracks[0].clips[0].id, p.tracks[0].clips[1].id]);
+    assert!(nested.is_some() && g != later);
+    assert!(p.cuts().contains(&(4 * S)), "{:?}", p.cuts());
+    let files = p.file_layers(5 * S);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].media.path, std::path::Path::new("a.mkv"));
+    assert!(near(files[0].source, 5 * S) && files[0].speed == 100);
+    // At double speed the cut comes twice as soon.
+    let outer = p.tracks[0].clips[0].group;
+    assert!(p.set_speed(outer, 200));
+    assert!(p.cuts().iter().any(|&c| near(c, 2 * S)), "{:?}", p.cuts());
+    assert_eq!(p.file_layers(3 * S)[0].speed, 200);
 }

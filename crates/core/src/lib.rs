@@ -19,7 +19,7 @@ mod subtitle;
 mod tests;
 mod timing;
 
-pub use compound::{Generated, Title};
+pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};

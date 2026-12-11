@@ -1,9 +1,10 @@
 //! Audio output (the master clock) and the preview decode thread.
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
 use eframe::egui;
-use one_core::{Clip, Media, Project, SECOND, Time, Transform};
-use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain};
+use one_core::{Media, Project, SECOND, Time, Transform};
+use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, smaller};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,8 +53,7 @@ impl Player {
             rate: 0,
             stop: Default::default(),
         };
-        // shortcut: backwards is silent, reading sound in reverse needs a block cache in the mixer.
-        if speed > 0
+        if speed != 0
             && let Err(e) = player.open_audio(project, errors.clone())
         {
             *errors.lock().unwrap() = Some(format!("소리를 재생할 수 없습니다: {e:#}"));
@@ -67,36 +67,29 @@ impl Player {
             .context("no audio device")?;
         let config = device.default_output_config()?;
         let (rate, channels) = (config.sample_rate(), config.channels() as usize);
-        // shortcut: WASAPI shared mode and PipeWire are f32. Convert when a device that is not shows up.
-        ensure!(
-            config.sample_format() == cpal::SampleFormat::F32,
-            "device format {}",
-            config.sample_format()
-        );
-
-        let (mut tx, mut rx) = HeapRb::<f32>::new(rate as usize / 2 * channels).split();
+        let (mut tx, rx) = HeapRb::<f32>::new(rate as usize / 2 * channels).split();
         let (stop, from) = (
             self.stop.clone(),
             (self.start as i128 * rate as i128 / SECOND as i128) as i64,
         );
-        let speed = self.speed as usize;
-        let end = (project.duration() as i128 * rate as i128 / SECOND as i128) as i64;
+        let speed = self.speed;
         std::thread::spawn(move || {
             let mut mixer = Mixer::new(rate);
             let mut sample = from;
             let mut block = Vec::new();
-            while sample < end && !stop.load(Relaxed) {
-                // Faster than real time: mix that much more and keep every `speed`th sample (the pitch rises).
-                let stereo = mixer.mix(&project, sample, 1024 * speed).unwrap_or_else(|e| {
+            while !stop.load(Relaxed) {
+                let Some(mixed) = next_block(&mut mixer, &project, &mut sample, speed) else {
+                    break;
+                };
+                let stereo = mixed.unwrap_or_else(|e| {
                     *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {e:#}"));
-                    vec![0.0; 2048 * speed]
+                    vec![0.0; 2048]
                 });
                 if let Some(failure) = mixer.take_failure() {
                     *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {failure}"));
                 }
-                sample += 1024 * speed as i64;
                 block.clear();
-                for pair in stereo.chunks(2).step_by(speed) {
+                for pair in stereo.chunks(2) {
                     // Mono devices get the average, surround devices play the first two.
                     match channels {
                         1 => block.push((pair[0] + pair[1]) / 2.0),
@@ -115,25 +108,32 @@ impl Player {
         });
 
         let position = self.position.clone();
-        let stream = device.build_output_stream(
-            config.config(),
-            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                let n = rx.pop_slice(data);
-                data[n..].fill(0.0);
-                let t = info.timestamp();
-                let mut p = position.lock().unwrap();
-                p.latency = t.playback.checked_duration_since(t.callback).unwrap_or_default();
-                p.frames += p.last;
-                p.last = (n / channels) as u64;
-                p.at = Some(Instant::now());
-            },
-            |e| eprintln!("audio stream: {e}"),
-            None,
-        )?;
+        use cpal::SampleFormat as F;
+        let build = match config.sample_format() {
+            F::F32 => output::<f32>,
+            F::F64 => output::<f64>,
+            F::I16 => output::<i16>,
+            F::I32 => output::<i32>,
+            F::U8 => output::<u8>,
+            F::U16 => output::<u16>,
+            other => anyhow::bail!("device format {other}"),
+        };
+        let stream = build(&device, config.config(), rx, position, channels)?;
         stream.play()?;
         self._stream = Some(stream);
         self.rate = rate;
         Ok(())
+    }
+
+    /// When the first sample was heard, once the device has taken some. Without sound it is the start.
+    pub fn heard_start(&self) -> Option<Instant> {
+        if self.rate == 0 {
+            return Some(self.started);
+        }
+        let p = self.position.lock().unwrap();
+        let at = p.at.filter(|_| p.frames > 0)?;
+        let before = Duration::from_secs_f64(p.frames as f64 / self.rate as f64);
+        (at + p.latency).checked_sub(before)
     }
 
     /// The timeline time being heard now.
@@ -150,6 +150,67 @@ impl Player {
         };
         self.start + (seconds * self.speed as f64 * SECOND as f64) as Time
     }
+}
+
+/// A stream in the device's sample format that plays the ring and keeps the clock.
+fn output<T: SizedSample + FromSample<f32>>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    mut rx: impl Consumer<Item = f32> + Send + 'static,
+    position: Arc<Mutex<Position>>,
+    channels: usize,
+) -> Result<cpal::Stream> {
+    Ok(device.build_output_stream(
+        config,
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let n = fill(&mut rx, data);
+            let t = info.timestamp();
+            let mut p = position.lock().unwrap();
+            p.latency = t.playback.checked_duration_since(t.callback).unwrap_or_default();
+            p.frames += p.last;
+            p.last = (n / channels) as u64;
+            p.at = Some(Instant::now());
+        },
+        |e| eprintln!("audio stream: {e}"),
+        None,
+    )?)
+}
+
+/// Fills a device buffer from the ring, silence past its end. Returns how many samples it had.
+fn fill<T: FromSample<f32>>(rx: &mut impl Consumer<Item = f32>, data: &mut [T]) -> usize {
+    let mut had = 0;
+    for out in data {
+        let sample = rx.try_pop();
+        had += sample.is_some() as usize;
+        *out = T::from_sample_(sample.unwrap_or(0.0));
+    }
+    had
+}
+
+/// The next stereo samples to play from `sample`, at 1, 2 or 4 times the speed in either direction.
+/// None at the end of the timeline, or at its start going backwards.
+fn next_block(mixer: &mut Mixer, project: &Project, sample: &mut i64, speed: i32) -> Option<Result<Vec<f32>>> {
+    let rate = mixer.rate() as i64;
+    let step = speed.unsigned_abs() as usize;
+    let end = (project.duration() as i128 * rate as i128 / SECOND as i128) as i64;
+    // Backwards a second at a time: each block is mixed forwards, and every one is a jump for the files.
+    let (from, frames, lead) = if speed > 0 {
+        (*sample < end).then_some((*sample, 1024 * step as i64, 0))?
+    } else {
+        let frames = rate.min(*sample);
+        // Mixed a little early, so that filters and decoders have settled.
+        let lead = (rate / 10).min(*sample - frames);
+        (*sample > 0).then_some((*sample - frames, frames, lead))?
+    };
+    *sample = if speed > 0 { from + frames } else { from };
+    Some(mixer.mix(project, from - lead, (frames + lead) as usize).map(|mixed| {
+        // Faster than real time: keep every `step`th sample (the pitch rises).
+        let mut pairs = mixed[lead as usize * 2..].as_chunks::<2>().0.to_vec();
+        if speed < 0 {
+            pairs.reverse();
+        }
+        pairs.into_iter().step_by(step).flatten().collect()
+    }))
 }
 
 /// Media id to the proxy file shown in its place.
@@ -226,8 +287,8 @@ struct Worker {
     /// Decoders by file, most recently used last.
     pool: Vec<(PathBuf, Cursor)>,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
-    /// Clip and source time whose decoder is being prepared or was prepared last.
-    preparing: Option<(u32, Time)>,
+    /// File and source time of the decoder being prepared or prepared last.
+    preparing: Option<(PathBuf, Time)>,
     /// Time of the last request, to notice going back.
     last: Time,
     preparation: Option<JoinHandle<()>>,
@@ -245,13 +306,6 @@ fn file(r: &Request, media: &Media) -> (PathBuf, bool) {
         Some(proxy) => (proxy.clone(), true),
         None => (media.path.clone(), false),
     }
-}
-
-/// The file behind a clip, if it is one.
-// shortcut: the decoders inside a nested sequence are not prepared ahead of its cuts.
-fn file_of(r: &Request, clip: &Clip) -> Option<(PathBuf, bool)> {
-    let media = r.project.media(clip.media)?;
-    media.generated.is_none().then(|| file(r, media))
 }
 
 /// One picture of a file. The last `taken` decoders already serve other layers of this picture.
@@ -333,6 +387,8 @@ impl Worker {
     /// A layer that cannot be read is left out and reported; the others still show.
     fn picture(&mut self, r: &Request, errors: &Errors) -> Layers {
         let mut taken = 0;
+        let (w, h) = r.project.size;
+        self.renderer.divide = if r.playing { (w.max(h) / 960).max(1) } else { 1 };
         let pool = &mut self.pool;
         let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
             let (path, proxy) = file(r, media);
@@ -363,17 +419,16 @@ impl Worker {
     }
 
     /// Titles, keying, blend modes and adjustments need the pixels below: draw as the export does.
-    // shortcut: on the CPU at full size, which may drop frames while playing; draw at preview size
-    // if it does on the target PC.
+    /// While playing they are put together at about 960 pixels wide, a quarter of the work of 1080p.
     fn flatten(&mut self, r: &Request, items: &[Item]) -> Result<Layers> {
-        let size = r.project.size;
+        let size = smaller(r.project.size, self.renderer.divide);
         let colours = items
             .iter()
             .find_map(|i| match i {
                 Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
                 Item::Adjust { .. } => None,
             })
-            .unwrap_or((size.1 >= 720, false));
+            .unwrap_or((r.project.size.1 >= 720, false));
         if self.canvas.as_ref().is_none_or(|c| (c.0, c.1) != (size, colours)) {
             self.canvas = Some((size, colours, Canvas::new(size, colours.0, colours.1)));
         }
@@ -400,36 +455,31 @@ impl Worker {
     fn prepare(&mut self, r: &Request) {
         let next = r
             .project
-            .clips()
-            .flat_map(|c| [c.start, c.end()])
+            .cuts()
+            .into_iter()
             .filter(|&at| at > r.t && at <= r.t + AHEAD)
             .min();
         let Some(at) = next else { return };
-        let now = r.project.layers(r.t);
-        // The first layer after the cut that no decoder showing now simply plays into.
+        let now = r.project.file_layers(r.t);
+        // The first picture after the cut that no decoder showing now simply plays into.
         // Titles and the like need no decoder.
-        let files = r
-            .project
-            .layers(at)
-            .into_iter()
-            .filter(|l| file_of(r, l.clip).is_some());
-        let Some(layer) = files.into_iter().find(|next| {
+        let Some(next) = r.project.file_layers(at).into_iter().find(|next| {
             !now.iter().any(|n| {
-                let played = n.source + (at - r.t) * n.clip.speed as Time / 100;
-                n.clip.media == next.clip.media && (next.source - played).abs() < SECOND / 10
+                let played = n.source + (at - r.t) * n.speed as Time / 100;
+                n.media.path == next.media.path && (next.source - played).abs() < SECOND / 10
             })
         }) else {
             return;
         };
-        let (clip, source) = (layer.clip, layer.source);
+        let (path, proxy) = file(r, next.media);
+        let source = next.source;
         // One at a time: the next request tries again.
-        if self.preparing == Some((clip.id, source)) || self.preparation.as_ref().is_some_and(|t| !t.is_finished()) {
+        if self.preparing.as_ref() == Some(&(path.clone(), source))
+            || self.preparation.as_ref().is_some_and(|t| !t.is_finished())
+        {
             return;
         }
-        let Some((path, proxy)) = file_of(r, clip) else {
-            return;
-        };
-        self.preparing = Some((clip.id, source));
+        self.preparing = Some((path.clone(), source));
         // Reuse an idle decoder of this file, never one showing now (they are last).
         let idle = self.pool.len().saturating_sub(self.showing);
         let spare = (0..idle)
@@ -521,6 +571,63 @@ mod tests {
         assert!(again <= 3, "the picture stalled the second time");
         std::fs::remove_file(path).unwrap();
         assert!(worst <= 3, "the picture stalled");
+    }
+
+    /// Not every device takes f32.
+    #[test]
+    fn sound_is_converted_to_what_the_device_takes() {
+        let (mut tx, mut rx) = HeapRb::<f32>::new(8).split();
+        tx.push_slice(&[1.0, -1.0, 0.5]);
+        let mut out = [7i16; 4];
+        assert_eq!(fill(&mut rx, &mut out), 3);
+        assert_eq!(out, [i16::MAX, i16::MIN, 16384, 0]);
+    }
+
+    #[test]
+    fn playing_backwards_hears_the_timeline_from_the_end() {
+        one_media::init().unwrap();
+        let path = std::env::temp_dir().join(format!("one-j-{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut wav = one_media::Wav::create(&path, 48_000, 1).unwrap();
+        let samples: Vec<f32> = (0..3 * 48_000).map(|i| (i / 48_000 + 1) as f32 * 0.2).collect();
+        wav.push(&samples).unwrap();
+        wav.finish().unwrap();
+        let mut project = Project::default();
+        let info = one_media::probe(&path).unwrap();
+        let id = project.add_media(path.clone(), info.duration, None, 1);
+        project.append(id);
+
+        let (mut mixer, mut sample) = (Mixer::new(48_000), 3 * 48_000);
+        let mut heard = Vec::new();
+        while let Some(block) = next_block(&mut mixer, &project, &mut sample, -2) {
+            heard.extend(block.unwrap());
+        }
+        // Twice as fast: three seconds in one and a half.
+        assert_eq!(heard.len(), 3 * 48_000 / 2 * 2);
+        for (half, level) in [(0, 0.6), (1, 0.4), (2, 0.2)] {
+            let got = heard[(half * 24_000 + 12_000) * 2];
+            assert!((got - level * 0.707).abs() < 0.02, "{half}: {got}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Composing on the CPU at full size is too slow for playback.
+    #[test]
+    fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
+        let mut project = Project::default();
+        project.size = (1920, 1080);
+        project.add_title(0, SECOND, Default::default()).unwrap();
+        let project = Arc::new(project);
+        let preview = Preview::new(egui::Context::default(), Default::default());
+        for (playing, size) in [(true, (960, 540)), (false, (1920, 1080))] {
+            preview.request(project.clone(), Default::default(), 0, playing);
+            let end = Instant::now() + Duration::from_secs(5);
+            let shown = || preview.layers().first().map(|l| (l.0.nv12.width(), l.0.nv12.height()));
+            while shown() != Some(size) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(shown(), Some(size), "playing {playing}");
+        }
     }
 
     /// No file is decoded here: a title is drawn, and goes to the screen as one finished picture.

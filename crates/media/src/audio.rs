@@ -5,7 +5,7 @@ use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::Ch
 use ffmpeg_next as ff;
 use one_core::{Clip, Generated, Project, SECOND, Time, TrackKind};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CHANNELS: usize = 2;
 
@@ -18,14 +18,19 @@ struct Source {
     denoise: Option<filter::Graph>,
     /// Samples handed to the filter, its clock; and the file time of the first of them.
     filtered: (i64, Option<Time>),
+    /// Output samples per second of file time: the output rate, fewer for a faster clip.
     rate: u32,
+    /// The output rate and the clip's speed in percent, which the resampler needs exactly.
+    exact: (u32, u32),
     /// Where the next block read must begin; samples before it are dropped, a late start is padded.
     start: Option<Time>,
     fifo: VecDeque<f32>,
 }
 
 impl Source {
-    fn open(path: &Path, stream: u32, rate: u32, start: Time, denoise: bool) -> Result<Self> {
+    /// At a `speed` other than 100 the sound is resampled and played at `base`: the pitch follows.
+    fn open(path: &Path, stream: u32, (base, speed): (u32, u32), start: Time, denoise: bool) -> Result<Self> {
+        let rate = (base as u64 * 100 / speed.max(1) as u64) as u32;
         let input = open(path)?;
         let index = input
             .streams()
@@ -45,6 +50,7 @@ impl Source {
             denoise: denoise.then(|| noise_filter(rate)).transpose()?,
             filtered: (0, None),
             rate,
+            exact: (base, speed.max(1)),
             start: Some(start),
             fifo: VecDeque::new(),
         })
@@ -79,14 +85,17 @@ impl Source {
             None => self.resampler.insert(software::resampling::Context::get(
                 raw.format(),
                 raw.channel_layout(),
-                raw.rate(),
+                raw.rate() * self.exact.1,
                 format,
                 ChannelLayout::STEREO,
-                self.rate,
+                self.exact.0 * 100,
             )?),
         };
         let capacity = raw.samples() * self.rate as usize / raw.rate().max(1) as usize + 256;
         let mut out = frame::Audio::new(format, capacity, ChannelLayout::STEREO);
+        // The resampler is told the clip's speed through these two rates.
+        raw.set_rate(raw.rate() * self.exact.1);
+        out.set_rate(self.exact.0 * 100);
         resampler.run(&raw, &mut out)?;
         let pts = raw.timestamp().map(|t| self.demux.time(t)).or(self.start).unwrap_or(0);
         let Some(graph) = &mut self.denoise else {
@@ -162,20 +171,50 @@ struct Warp {
 
 enum Feed {
     File(Box<Source>),
+    /// A file read backwards, opened anew for every block: path, stream, rate and noise reduction.
+    Reread(PathBuf, u32, u32, bool),
     Nest(Box<Mixer>),
 }
 
 /// Samples asked of the feed at a time.
 const FEED: usize = 1024;
+/// Samples kept when reading backwards, and those decoded ahead of them so that a decoder starts cleanly.
+const BLOCK: i64 = 1 << 16;
+const LEAD: i64 = 4800;
 
 impl Warp {
     /// The two samples around source position `at` (in samples), mixed.
     fn sample(&mut self, inner: Option<&Project>, at: f64) -> Result<[f32; 2]> {
         let low = at as i64;
+        // Reading backwards: fetch the block that ends here.
+        let reread = matches!(self.feed, Feed::Reread(..)) || matches!(self.feed, Feed::Nest(_)) && low < self.first;
+        if reread && (low < self.first || self.first + (self.held.len() / CHANNELS) as i64 <= low + 1) {
+            self.first = (low + 2 - BLOCK).max(0);
+            self.held.clear();
+            let lead = self.first.min(LEAD);
+            let (from, frames) = (self.first - lead, (BLOCK + lead) as usize);
+            match &mut self.feed {
+                Feed::Reread(path, stream, rate, denoise) => {
+                    let start = (from as i128 * SECOND as i128 / *rate as i128) as Time;
+                    let mut source = Source::open(path, *stream, (*rate, 100), start, *denoise)?;
+                    self.held.extend(source.read(frames)?.skip(lead as usize * CHANNELS));
+                }
+                Feed::Nest(mixer) => {
+                    let inner = inner.context("nested sequence is gone")?;
+                    let mixed = mixer.mix(inner, from, frames)?;
+                    self.held.extend(&mixed[lead as usize * CHANNELS..]);
+                    if let Some(failure) = mixer.take_failure() {
+                        anyhow::bail!("{failure}");
+                    }
+                }
+                Feed::File(_) => unreachable!("a file read forwards keeps its place"),
+            }
+        }
         while self.first + (self.held.len() / CHANNELS) as i64 <= low + 1 {
             let next = self.first + (self.held.len() / CHANNELS) as i64;
             match &mut self.feed {
                 Feed::File(source) => self.held.extend(source.read(FEED)?),
+                Feed::Reread(..) => unreachable!("fetched above"),
                 Feed::Nest(mixer) => {
                     let inner = inner.context("nested sequence is gone")?;
                     self.held.extend(mixer.mix(inner, next, FEED)?);
@@ -185,13 +224,19 @@ impl Warp {
                 }
             }
         }
-        // Positions only grow: what is behind is done with.
-        let behind = ((low - self.first).max(0) as usize) * CHANNELS;
+        // Going forwards, what is behind is done with.
+        let behind = if reread {
+            0
+        } else {
+            (low - self.first).max(0) as usize * CHANNELS
+        };
         self.held.drain(..behind);
         self.first += (behind / CHANNELS) as i64;
-        let f = (at - self.first as f64) as f32;
+        let near = (low - self.first).max(0) as usize * CHANNELS;
+        let f = (at - low as f64) as f32;
         Ok(std::array::from_fn(|c| {
-            self.held[c] + (self.held[c + CHANNELS] - self.held[c]) * f.clamp(0.0, 1.0)
+            let here = self.held[near + c];
+            here + (self.held[near + c + CHANNELS] - here) * f.clamp(0.0, 1.0)
         }))
     }
 }
@@ -243,8 +288,12 @@ impl Mixer {
             ducker: Ducker::new(rate),
             limiter: Limiter::new(rate, 1.0),
             master: 1.0,
-            next: 0,
+            next: -1,
         }
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
     }
 
     /// A gain on the whole mix, with peaks held under `ceiling`.
@@ -272,19 +321,22 @@ impl Mixer {
             Some(_) => return Ok(()),
             None => None,
         };
-        if inner.is_some() || clip.ramp.is_some() {
+        if inner.is_some() || clip.ramp.is_some() || clip.speed < 0 {
             return self.add_warped(project, clip, inner, denoise, (begin, end), out);
         }
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
             let offset = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start;
             // Resampled for a faster or slower clip and played at the usual rate: the pitch follows the speed.
-            // shortcut: the rate is a whole number, off by up to 0.01% (700%); keep the exact ratio if a
-            // long clip at an odd speed drifts audibly.
-            let rate = (self.rate as u64 * 100 / clip.speed.max(1) as u64) as u32;
             self.sources.insert(
                 clip.id,
                 (
-                    Source::open(&media.path, clip.stream, rate, clip.source_at(offset), denoise)?,
+                    Source::open(
+                        &media.path,
+                        clip.stream,
+                        (self.rate, clip.speed as u32),
+                        clip.source_at(offset),
+                        denoise,
+                    )?,
                     begin,
                 ),
             );
@@ -320,8 +372,13 @@ impl Mixer {
                 Some(_) => Feed::Nest(Box::new(Mixer::new(rate))),
                 None => {
                     let media = project.media(clip.media).context("clip without media")?;
-                    let from = (first as i128 * SECOND as i128 / rate as i128) as Time;
-                    Feed::File(Box::new(Source::open(&media.path, clip.stream, rate, from, denoise)?))
+                    if clip.speed < 0 {
+                        Feed::Reread(media.path.clone(), clip.stream, rate, denoise)
+                    } else {
+                        let from = (first as i128 * SECOND as i128 / rate as i128) as Time;
+                        let source = Source::open(&media.path, clip.stream, (rate, 100), from, denoise)?;
+                        Feed::File(Box::new(source))
+                    }
                 }
             };
             let warp = Warp {
@@ -354,13 +411,24 @@ impl Mixer {
 
     /// Interleaved stereo for output samples `from .. from + frames`.
     pub fn mix(&mut self, project: &Project, from: i64, frames: usize) -> Result<Vec<f32>> {
-        let to = from + frames as i64;
+        // The limiter hands sound back late, so the sources are read that far ahead of what comes out.
+        let ahead = self.limiter.lookahead();
+        let (mut start, mut count) = (from + ahead as i64, frames);
         // A jump: filters and levels start over.
         if from != self.next {
             self.strips.clear();
             self.ducker = Ducker::new(self.rate);
+            self.limiter = Limiter::new(self.rate, self.limiter.ceiling());
+            (start, count) = (from, frames + ahead);
         }
-        self.next = to;
+        self.next = from + frames as i64;
+        let mixed = self.sum(project, start, count)?;
+        Ok(self.limiter.run(&mixed))
+    }
+
+    /// The mix before the limiter.
+    fn sum(&mut self, project: &Project, from: i64, frames: usize) -> Result<Vec<f32>> {
+        let to = from + frames as i64;
         let mut voice = vec![0.0f32; frames * CHANNELS];
         let mut background = voice.clone();
         let mut sound = voice.clone();
@@ -397,20 +465,18 @@ impl Mixer {
         self.sources.retain(|id, _| used.contains(id));
         self.warps.retain(|id, _| used.contains(id));
         self.ducker.run(&voice, &mut background);
-        let mut out: Vec<f32> = voice
+        Ok(voice
             .iter()
             .zip(&background)
             .map(|(v, b)| (v + b) * self.master)
-            .collect();
-        self.limiter.run(&mut out);
-        Ok(out)
+            .collect())
     }
 }
 
 /// Loudest sample of every 10 ms, 0..=255, for drawing waveforms.
 pub fn peaks(path: &Path, stream: u32) -> Result<Vec<u8>> {
     const RATE: u32 = 8000;
-    let mut source = Source::open(path, stream, RATE, 0, false)?;
+    let mut source = Source::open(path, stream, (RATE, 100), 0, false)?;
     let step = (RATE / 100) as usize * CHANNELS;
     let mut peaks = Vec::new();
     let mut more = true;
@@ -423,4 +489,67 @@ pub fn peaks(path: &Path, stream: u32) -> Result<Vec<u8>> {
         }
     }
     Ok(peaks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Wav;
+    use one_core::SECOND;
+
+    /// A mono 48 kHz file of these samples, and a project that plays it once.
+    fn project(name: &str, samples: &[f32]) -> (Project, u32, std::path::PathBuf) {
+        crate::init().unwrap();
+        let path = std::env::temp_dir().join(format!("one-audio-{name}-{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut wav = Wav::create(&path, 48_000, 1).unwrap();
+        wav.push(samples).unwrap();
+        wav.finish().unwrap();
+        let info = crate::probe(&path).unwrap();
+        let mut p = Project::default();
+        let id = p.add_media(path.clone(), info.duration, None, 1);
+        let group = p.append(id).unwrap();
+        (p, group, path)
+    }
+
+    #[test]
+    fn a_reversed_clip_is_heard_back_to_front() {
+        // One level for each second.
+        let samples: Vec<f32> = (0..3 * 48_000).map(|i| (i / 48_000 + 1) as f32 * 0.2).collect();
+        let (mut p, group, path) = project("reverse", &samples);
+        p.set_speed(group, -100);
+        let mut mixer = Mixer::new(48_000);
+        let mix = mixer.mix(&p, 0, 3 * 48_000).unwrap();
+        assert_eq!(mixer.take_failure(), None);
+        // A mono file plays at 0.707 on each side.
+        for (second, level) in [(0, 0.6), (1, 0.4), (2, 0.2)].map(|(s, l)| (s, l * 0.707)) {
+            let heard = mix[(second * 48_000 + 24_000) * 2];
+            assert!((heard - level).abs() < 0.02, "second {second}: {heard}");
+        }
+        // No click where one block of reading meets the next.
+        let jumps = mix.chunks(2).map(|f| f[0]).collect::<Vec<_>>();
+        let rough = jumps[100..jumps.len() - 100]
+            .windows(2)
+            .filter(|w| (w[1] - w[0]).abs() > 0.05)
+            .count();
+        assert!(rough < 100, "{rough}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// 700 % of 48 kHz is not a whole rate: rounding it would drift over a long clip.
+    #[test]
+    fn a_fast_clip_stays_in_time_over_minutes() {
+        let mut samples = vec![0.0; 301 * 48_000];
+        samples[300 * 48_000..][..48].fill(0.9);
+        let (mut p, group, path) = project("drift", &samples);
+        assert!(p.set_speed(group, 700));
+        let frames = (p.duration() as i128 * 48_000 / SECOND as i128) as usize;
+        let mut mixer = Mixer::new(48_000);
+        let mix = mixer.mix(&p, 0, frames).unwrap();
+        assert_eq!(mixer.take_failure(), None);
+        let loudest = (0..frames).max_by(|&a, &b| mix[a * 2].total_cmp(&mix[b * 2])).unwrap();
+        let want = (300 * 48_000 + 24) / 7;
+        assert!(loudest.abs_diff(want) <= 6, "{loudest} not {want}");
+        std::fs::remove_file(path).unwrap();
+    }
 }

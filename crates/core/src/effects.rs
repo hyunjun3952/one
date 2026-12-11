@@ -119,6 +119,15 @@ pub struct Look {
     pub temperature: f32,
     /// Towards magenta when positive.
     pub tint: f32,
+    /// -1 .. 1: brighten or darken the dark or the bright parts, black and white staying.
+    pub shadows: f32,
+    pub highlights: f32,
+    /// -1 .. 1: saturation that acts most on weak colours.
+    pub vibrance: f32,
+    /// -1 .. 1, half a turn of every colour either way.
+    pub hue: f32,
+    /// 0 .. 1: darkened corners.
+    pub vignette: f32,
     /// A `.cube` file.
     pub lut: Option<PathBuf>,
     /// Colour wheels, red green blue, -1 .. 1: shadows, midtones, highlights.
@@ -169,6 +178,11 @@ impl Look {
             saturation: or(self.saturation, -1.0, 1.0),
             temperature: or(self.temperature, -1.0, 1.0),
             tint: or(self.tint, -1.0, 1.0),
+            shadows: or(self.shadows, -1.0, 1.0),
+            highlights: or(self.highlights, -1.0, 1.0),
+            vibrance: or(self.vibrance, -1.0, 1.0),
+            hue: or(self.hue, -1.0, 1.0),
+            vignette: or(self.vignette, 0.0, 1.0),
             lut: self.lut,
             lift: self.lift.map(|v| or(v, -1.0, 1.0)),
             gamma: self.gamma.map(|v| or(v, -1.0, 1.0)),
@@ -282,15 +296,19 @@ impl Clip {
         }
     }
 
-    /// Only a clip playing forwards is heard.
-    // shortcut: reverse and freeze are silent; reading sound backwards needs a block cache in the mixer.
+    /// A frozen clip has no sound; a reversed one is heard back to front.
     pub fn audible(&self) -> bool {
-        self.speed > 0
+        self.speed != 0
     }
 
     /// Removes `delta` from the start; negative extends it.
     pub(crate) fn cut_start(&mut self, delta: Time) {
-        if self.ramp.is_some() {
+        if let Some(end) = self.ramp
+            && delta < 0
+        {
+            let (speed, used) = self.stretched(end, -delta, true);
+            (self.source_in, self.speed) = ((self.source_in - used).max(0), speed as i32);
+        } else if self.ramp.is_some() {
             (self.source_in, self.speed) = (self.source_at(delta), self.speed_at(delta));
         } else if self.speed > 0 {
             self.source_in = (self.source_in + scaled(delta, self.speed, 100)).max(0);
@@ -308,8 +326,8 @@ impl Clip {
         if self.speed < 0 {
             self.source_in = (self.source_in + scaled(delta, -self.speed, 100)).max(0);
         }
-        if self.ramp.is_some() {
-            self.ramp = Some(self.speed_at(self.duration - delta));
+        if let Some(end) = self.ramp {
+            self.ramp = Some(self.line(end, self.duration - delta) as i32);
         }
         self.duration -= delta;
         self.fit_ramps();
@@ -324,12 +342,40 @@ impl Clip {
         }
     }
 
+    /// The speed line of a ramped clip at `offset`, continued past both ends.
+    fn line(&self, end: i32, offset: Time) -> i128 {
+        self.speed as i128 + ((end - self.speed) as i128 * offset as i128).div_euclid(self.duration.max(1) as i128)
+    }
+
+    /// The speeds and the source used by a ramped clip lengthened by `by` at its start or its end.
+    fn stretched(&self, end: i32, by: Time, at_start: bool) -> (i128, Time) {
+        let (far, near) = if at_start {
+            (self.line(end, -by), self.speed as i128)
+        } else {
+            (self.line(end, self.duration + by), end as i128)
+        };
+        (far, (by as i128 * (far + near) / 200).min(Time::MAX as i128) as Time)
+    }
+
+    /// The longest a ramped clip can grow on one side: the speed stays in range and the source lasts.
+    fn ramp_room(&self, end: i32, spare: Time, at_start: bool) -> Time {
+        let (mut low, mut high) = (0, ENDLESS);
+        while low < high {
+            let by = low + (high - low + 1) / 2;
+            let (speed, used) = self.stretched(end, by, at_start);
+            if (10..=800).contains(&speed) && used <= spare {
+                low = by;
+            } else {
+                high = by - 1;
+            }
+        }
+        low
+    }
+
     /// How far the start can move earlier before the source runs out.
-    // shortcut: a ramped clip can be trimmed shorter but not longer, because its speed line has no
-    // agreed continuation; set the speed again after lengthening if this gets in the way.
     pub(crate) fn head_room(&self, source: Time) -> Time {
-        if self.ramp.is_some() {
-            return 0;
+        if let Some(end) = self.ramp {
+            return self.ramp_room(end, self.source_in, true);
         }
         match self.speed.signum() {
             1 => scaled(self.source_in, 100, self.speed).max(0),
@@ -340,8 +386,8 @@ impl Clip {
 
     /// How far the end can move later before the source runs out.
     pub(crate) fn tail_room(&self, source: Time) -> Time {
-        if self.ramp.is_some() {
-            return 0;
+        if let Some(end) = self.ramp {
+            return self.ramp_room(end, (source - self.source_in - self.source_len()).max(0), false);
         }
         match self.speed.signum() {
             1 => scaled(source - self.source_in - self.source_len(), 100, self.speed).max(0),

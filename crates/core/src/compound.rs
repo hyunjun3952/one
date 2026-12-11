@@ -295,3 +295,71 @@ impl Project {
         true
     }
 }
+
+/// A picture read from a file at one moment, however deeply it is nested.
+pub struct FileLayer<'a> {
+    pub media: &'a Media,
+    /// Percent of real time, through all the nesting.
+    pub speed: i32,
+    pub source: Time,
+}
+
+/// The first offset into a clip at which it has reached `source`.
+pub(crate) fn offset_of(clip: &Clip, source: Time) -> Time {
+    let forwards = clip.speed > 0;
+    let (mut low, mut high) = (0, clip.duration);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let at = clip.source_at(middle);
+        if if forwards { at < source } else { at > source } {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+impl Project {
+    /// Every time at which a picture or sound begins or ends, those inside nested sequences included.
+    pub fn cuts(&self) -> Vec<Time> {
+        let mut cuts = Vec::new();
+        for clip in self.clips() {
+            cuts.extend([clip.start, clip.end()]);
+            let Some(inner) = self.sequence(clip.media).filter(|_| clip.speed != 0) else {
+                continue;
+            };
+            let used = clip.source_in..clip.source_in + clip.source_len();
+            let inside = inner.cuts().into_iter().filter(|c| *c > used.start && *c < used.end);
+            cuts.extend(inside.map(|c| clip.start + offset_of(clip, c)));
+        }
+        cuts
+    }
+
+    /// The pictures at `t` that need a decoder, bottom first.
+    pub fn file_layers(&self, t: Time) -> Vec<FileLayer<'_>> {
+        let mut files = Vec::new();
+        for layer in self.layers(t) {
+            let Some(media) = self.media(layer.clip.media) else {
+                continue;
+            };
+            let speed = layer.clip.speed_at(t - layer.clip.start);
+            match &media.generated {
+                None => files.push(FileLayer {
+                    media,
+                    speed,
+                    source: layer.source,
+                }),
+                Some(Generated::Sequence(inner)) => {
+                    let at = (layer.source - self.rate.frame_time(1) / 2).max(0);
+                    files.extend(inner.file_layers(at).into_iter().map(|f| FileLayer {
+                        speed: f.speed * speed / 100,
+                        ..f
+                    }));
+                }
+                Some(_) => {}
+            }
+        }
+        files
+    }
+}

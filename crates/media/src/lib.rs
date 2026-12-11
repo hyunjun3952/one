@@ -20,7 +20,7 @@ pub use dsp::Loudness;
 pub use export::{Codec, Export, YOUTUBE_LOUDNESS, export};
 pub use look::{Grader, Lut};
 pub use proxy::make_proxy;
-pub use render::{Fetch, Renderer, plain};
+pub use render::{Fetch, Renderer, plain, smaller};
 pub use scope::{VECTOR, WAVE, vectorscope, waveform};
 pub use speech::Whisper;
 pub use still::still;

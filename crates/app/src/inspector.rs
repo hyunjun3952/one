@@ -242,37 +242,45 @@ impl App {
         let lut = look.lut.clone();
         let mut responses = Vec::new();
         ui.separator();
-        ui.collapsing("색", |ui| {
-            let r = &mut responses;
-            slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 (0.01스톱)", 100.0);
-            slider(ui, r, &mut look.contrast, -1.0..=1.0, "대비", 100.0);
-            slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
-            slider(ui, r, &mut look.temperature, -1.0..=1.0, "색온도", 100.0);
-            slider(ui, r, &mut look.tint, -1.0..=1.0, "색조", 100.0);
-            self.grading_controls(ui, r, &mut look);
-            ui.horizontal(|ui| {
-                if ui.button("LUT 고르기").clicked()
-                    && let Some(file) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
-                {
-                    self.set_lut(id, file);
-                }
-                if lut.is_some() && ui.button("LUT 지우기").clicked() {
-                    self.editor.edit(|p| {
-                        let mut look = p.clip(id).unwrap().look.clone();
-                        look.lut = None;
-                        p.set_look(id, look);
-                    });
+        egui::CollapsingHeader::new("화질·색")
+            .default_open(true)
+            .show(ui, |ui| {
+                let r = &mut responses;
+                slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명도", 100.0);
+                slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 (0.01스톱)", 100.0);
+                slider(ui, r, &mut look.contrast, -1.0..=1.0, "대비", 100.0);
+                slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
+                slider(ui, r, &mut look.highlights, -1.0..=1.0, "하이라이트", 100.0);
+                slider(ui, r, &mut look.shadows, -1.0..=1.0, "그림자", 100.0);
+                slider(ui, r, &mut look.vibrance, -1.0..=1.0, "생동감", 100.0);
+                slider(ui, r, &mut look.temperature, -1.0..=1.0, "색온도", 100.0);
+                slider(ui, r, &mut look.tint, -1.0..=1.0, "색조", 100.0);
+                slider(ui, r, &mut look.hue, -1.0..=1.0, "색상 회전", 180.0);
+                slider(ui, r, &mut look.vignette, 0.0..=1.0, "비네트", 100.0);
+                self.grading_controls(ui, r, &mut look);
+                ui.horizontal(|ui| {
+                    if ui.button("LUT 고르기").clicked()
+                        && let Some(file) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
+                    {
+                        self.set_lut(id, file);
+                    }
+                    if lut.is_some() && ui.button("LUT 지우기").clicked() {
+                        self.editor.edit(|p| {
+                            let mut look = p.clip(id).unwrap().look.clone();
+                            look.lut = None;
+                            p.set_look(id, look);
+                        });
+                    }
+                });
+                if let Some(lut) = &lut {
+                    let name = lut.file_name().unwrap_or_default().to_string_lossy();
+                    if lut.is_file() {
+                        ui.weak(name);
+                    } else {
+                        ui.colored_label(egui::Color32::LIGHT_RED, format!("{name} 파일이 없습니다"));
+                    }
                 }
             });
-            if let Some(lut) = &lut {
-                let name = lut.file_name().unwrap_or_default().to_string_lossy();
-                if lut.is_file() {
-                    ui.weak(name);
-                } else {
-                    ui.colored_label(egui::Color32::LIGHT_RED, format!("{name} 파일이 없습니다"));
-                }
-            }
-        });
         ui.collapsing("크로마키·마스크", |ui| {
             self.cut_out_controls(ui, &mut responses, &mut look);
         });
@@ -280,7 +288,6 @@ impl App {
             let r = &mut responses;
             slider(ui, r, &mut look.blur, 0.0..=1.0, "블러", 100.0);
             slider(ui, r, &mut look.mosaic, 0.0..=1.0, "모자이크", 100.0);
-            slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명하게", 100.0);
             ui.label("블러와 모자이크를 넣을 곳 (가장자리에서 뺄 만큼)");
             for (i, name) in SIDES.into_iter().enumerate() {
                 slider(ui, r, &mut look.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);

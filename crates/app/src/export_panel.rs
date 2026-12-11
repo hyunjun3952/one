@@ -40,6 +40,32 @@ pub fn ranged(project: &Project, (from, to): (Option<Time>, Option<Time>)) -> (T
     (from.map_or(0, |t| project.rate.snap(t)).min(to), to)
 }
 
+fn format_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "H.264 (MP4, MKV, MOV) · 유튜브",
+        Codec::Hevc => "HEVC (MP4, MKV, MOV)",
+        Codec::ProRes => "ProRes 422 HQ (MOV) · 편집용 원본",
+        Codec::Vp9 => "VP9 (WebM) · 느림",
+        Codec::Gif => "GIF · 640px, 15fps, 소리 없음",
+        Codec::Mp3 => "MP3 · 소리만",
+        Codec::Wav => "WAV · 소리만",
+    }
+}
+
+/// One filter for each extension the format can go in. A name typed without one gets the usual.
+fn save_dialog(codec: Codec) -> Option<PathBuf> {
+    let extensions = codec.extensions();
+    let mut dialog = rfd::FileDialog::new().set_file_name(format!("video.{}", extensions[0]));
+    for extension in extensions {
+        dialog = dialog.add_filter(extension.to_uppercase(), &[extension]);
+    }
+    let path = dialog.save_file()?;
+    Some(match path.extension() {
+        Some(_) => path,
+        None => path.with_extension(extensions[0]),
+    })
+}
+
 impl App {
     pub fn open_export(&mut self) {
         if self.export_window.is_some() {
@@ -164,21 +190,29 @@ impl App {
                 }
                 let p = &self.editor.project;
                 ui.label(format!(
-                    "{}x{}, {:.2}fps, MP4 (AAC 320kbps)",
+                    "{}x{}, {:.2}fps",
                     p.size.0,
                     p.size.1,
                     p.rate.num as f64 / p.rate.den as f64
                 ));
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut form.codec, Codec::H264, "H.264");
-                    ui.radio_value(&mut form.codec, Codec::Hevc, "HEVC");
-                });
-                ui.add(
-                    egui::Slider::new(&mut form.mbps, 4.0..=80.0)
-                        .suffix(" Mbps")
-                        .text("비트레이트"),
-                );
-                ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
+                egui::ComboBox::from_label("형식")
+                    .selected_text(format_name(form.codec))
+                    .width(260.0)
+                    .show_ui(ui, |ui| {
+                        for codec in Codec::ALL {
+                            ui.selectable_value(&mut form.codec, codec, format_name(codec));
+                        }
+                    });
+                if form.codec.has_bit_rate() {
+                    ui.add(
+                        egui::Slider::new(&mut form.mbps, 4.0..=80.0)
+                            .suffix(" Mbps")
+                            .text("비트레이트"),
+                    );
+                }
+                if form.codec.has_sound() {
+                    ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
+                }
                 if self.timeline.marks == (None, None) {
                     form.marked_only = false;
                     ui.weak("구간만 내보내려면 타임라인에서 I, O로 표시하세요.");
@@ -204,12 +238,7 @@ impl App {
         if chapters {
             self.save_chapters();
         }
-        if start
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("MP4", &["mp4"])
-                .set_file_name("video.mp4")
-                .save_file()
-        {
+        if start && let Some(path) = save_dialog(form.codec) {
             self.queue_export(form, path);
             self.start_next(ctx);
         }

@@ -81,11 +81,11 @@ fn assert_frames(path: &Path, p: &Project, want: &[(i64, i64)]) {
 }
 
 #[test]
-fn speed_changes_the_pitch_and_reverse_is_silent() {
+fn speed_changes_the_pitch_reverse_keeps_it_and_freeze_is_silent() {
     one_media::init().unwrap();
     let dir = dir("speed");
     let (mut p, group) = project(&source(&dir));
-    for (speed, hz) in [(100, 440.0), (200, 880.0), (50, 220.0), (-100, 0.0), (0, 0.0)] {
+    for (speed, hz) in [(100, 440.0), (200, 880.0), (50, 220.0), (-100, 440.0), (0, 0.0)] {
         p.set_speed(group, speed);
         let mix = Mixer::new(48_000).mix(&p, 4800, 24_000).unwrap();
         let got = pitch(&mix, 48_000);
@@ -279,6 +279,25 @@ fn the_cost_of_a_full_grade_at_1080p() {
             start.elapsed().as_secs_f64() * 1000.0 / RUNS as f64,
             worst.as_secs_f64() * 1000.0
         );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reading_backwards_does_not_seek_for_every_frame() {
+    one_media::init().unwrap();
+    let dir = dir("backwards");
+    let src = source(&dir);
+    let (p, _) = project(&src);
+    let mut cursor = Cursor::open(&src).unwrap();
+    for n in (0..60).rev() {
+        let got = luma(&mut cursor, &p, n);
+        assert!((got - (28 + n * 3)).abs() <= 2, "frame {n}: {got}");
+    }
+    assert!(cursor.seeks <= 4, "{} seeks", cursor.seeks);
+    // Forwards again, from what was kept and past it.
+    for n in [3, 30, 59] {
+        assert!((luma(&mut cursor, &p, n) - (28 + n * 3)).abs() <= 2, "frame {n}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
