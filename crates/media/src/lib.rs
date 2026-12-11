@@ -1,11 +1,17 @@
 //! Everything that touches FFmpeg: probing, decoding, mixing, export.
 
 mod audio;
+mod compose;
 mod export;
+mod proxy;
+mod still;
 mod video;
 
 pub use audio::{Mixer, peaks};
+pub use compose::{Canvas, Placement, place, rgb};
 pub use export::{Codec, Export, export};
+pub use proxy::make_proxy;
+pub use still::still;
 pub use video::{Cursor, Frame, fit, thumbnail};
 
 use anyhow::{Context, Result, bail};
@@ -38,6 +44,12 @@ pub fn probe(path: &Path) -> Result<Info> {
             let (width, height) = unsafe { ((*params.as_ptr()).width as u32, (*params.as_ptr()).height as u32) };
             let average = s.avg_frame_rate();
             let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
+            // A phone held upright records sideways and says so.
+            let (width, height) = if quarter_turns(&s) % 2 == 1 {
+                (height, width)
+            } else {
+                (width, height)
+            };
             (width >= 2 && height >= 2).then_some(VideoInfo { width, height, rate })
         }
         None => None,
@@ -98,6 +110,24 @@ fn picture_stream(input: &format::context::Input) -> Option<ff::format::stream::
         .streams()
         .best(Type::Video)
         .filter(|s| !s.disposition().contains(format::stream::Disposition::ATTACHED_PIC))
+}
+
+/// Quarter turns clockwise needed to show the stream upright.
+fn quarter_turns(stream: &ff::format::stream::Stream) -> u8 {
+    unsafe {
+        let par = stream.parameters().as_ptr();
+        let data = ff::ffi::av_packet_side_data_get(
+            (*par).coded_side_data,
+            (*par).nb_coded_side_data,
+            ff::ffi::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
+        );
+        if data.is_null() || (*data).size < 36 {
+            return 0;
+        }
+        // Degrees counterclockwise, NaN for a matrix that is not a rotation.
+        let angle = ff::ffi::av_display_rotation_get((*data).data.cast());
+        ((-angle / 90.0).round() as i32).rem_euclid(4) as u8
+    }
 }
 
 /// One demuxer for one stream.

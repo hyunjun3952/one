@@ -1,14 +1,16 @@
 //! Writes the timeline as an MP4 for YouTube with NVENC.
-use crate::{Cursor, Frame, Mixer, fit};
+use crate::{Canvas, Cursor, Frame, Mixer};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
-    Dictionary, Packet, Rational, codec, color, encoder, format, frame, software, util::channel_layout::ChannelLayout,
+    Dictionary, Packet, Rational, codec, color, encoder, format, frame, util::channel_layout::ChannelLayout,
     util::format::Pixel,
 };
 use ffmpeg_next as ff;
-use one_core::{Project, SECOND};
+use one_core::{Project, SECOND, Transform};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const AUDIO_RATE: u32 = 48_000;
 
@@ -46,14 +48,11 @@ impl Export {
 /// `progress(done, total)` returns false to cancel. The target file only appears when everything worked.
 pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64, i64) -> bool) -> Result<()> {
     ensure!(project.duration() > 0, "the timeline is empty");
-    // Writing over a source would destroy the original recording.
-    if let Ok(target) = settings.path.canonicalize() {
-        for m in &project.media {
-            ensure!(
-                m.path.canonicalize().ok() != Some(target.clone()),
-                "{} is a source file",
-                target.display()
-            );
+    refuse_source(project, &settings.path)?;
+    // Leaving a missing recording out would produce a video that looks finished and is not.
+    for m in &project.media {
+        if project.clips().any(|c| c.media == m.id) {
+            ensure!(m.path.exists(), "{} is missing", m.path.display());
         }
     }
     let mut part = settings.path.as_os_str().to_owned();
@@ -67,65 +66,56 @@ pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64
     result
 }
 
-/// The picture at output frame `n`, or None for black.
-fn picture(project: &Project, cursors: &mut HashMap<u32, Cursor>, n: i64) -> Result<Option<std::sync::Arc<Frame>>> {
-    let t = project.rate.frame_time(n);
-    let Some(clip) = project.visible(t) else {
-        return Ok(None);
-    };
-    let media = project.media(clip.media).context("clip without media")?;
-    let cursor = match cursors.entry(clip.media) {
-        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::hash_map::Entry::Vacant(e) => e.insert(Cursor::open(&media.path)?),
-    };
-    // Half a frame in, so rounding in file time stamps cannot select the previous picture.
-    Ok(Some(cursor.frame_at(
-        t - clip.start + clip.source_in + project.rate.frame_time(1) / 2,
-    )?))
-}
-
-fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
-    let mut f = frame::Video::new(Pixel::NV12, width, height);
-    f.data_mut(0).fill(if full_range { 0 } else { 16 });
-    f.data_mut(1).fill(128);
-    f
-}
-
-/// Letterboxes a source picture into the output size.
-struct Canvas {
-    size: (u32, u32),
-    scaler: Option<((u32, u32), software::scaling::Context)>,
-}
-
-impl Canvas {
-    fn draw(&mut self, source: &Frame) -> Result<frame::Video> {
-        let from = (source.nv12.width(), source.nv12.height());
-        let (x, y, w, h) = fit(from, self.size);
-        if self.scaler.as_ref().is_none_or(|(size, _)| *size != from) {
-            let scaler = software::scaling::Context::get(
-                Pixel::NV12,
-                from.0,
-                from.1,
-                Pixel::NV12,
-                w,
-                h,
-                software::scaling::Flags::BICUBIC,
-            )?;
-            self.scaler = Some((from, scaler));
+/// Writing over a source would destroy the original recording.
+pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
+    if let Ok(target) = target.canonicalize() {
+        for m in &project.media {
+            ensure!(
+                m.path.canonicalize().ok() != Some(target.clone()),
+                "{} is a source file",
+                target.display()
+            );
         }
-        let mut scaled = frame::Video::empty();
-        self.scaler.as_mut().unwrap().1.run(&source.nv12, &mut scaled)?;
-        let mut out = blank(self.size.0, self.size.1, source.full_range);
-        for (plane, rows, top) in [(0, h, y), (1, h / 2, y / 2)] {
-            let (from_stride, to_stride) = (scaled.stride(plane), out.stride(plane));
-            for row in 0..rows as usize {
-                let src = row * from_stride;
-                let dst = (top as usize + row) * to_stride + x as usize;
-                let line = scaled.data(plane)[src..src + w as usize].to_vec();
-                out.data_mut(plane)[dst..dst + w as usize].copy_from_slice(&line);
-            }
+    }
+    Ok(())
+}
+
+/// The decoders of the timeline's pictures, by clip track so that two layers of one file do not fight.
+#[derive(Default)]
+pub(crate) struct Picture {
+    cursors: HashMap<(usize, u32), Cursor>,
+}
+
+impl Picture {
+    /// The layers showing at output frame `n`, bottom first.
+    fn layers(&mut self, project: &Project, n: i64) -> Result<Vec<(Arc<Frame>, Transform)>> {
+        let t = project.rate.frame_time(n);
+        let mut layers = Vec::new();
+        for (depth, clip) in project.layers(t).into_iter().enumerate() {
+            let media = project.media(clip.media).context("clip without media")?;
+            let cursor = match self.cursors.entry((depth, clip.media)) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(Cursor::open(&media.path)?),
+            };
+            // Half a frame in, so rounding in file time stamps cannot select the previous picture.
+            let source = t - clip.start + clip.source_in + project.rate.frame_time(1) / 2;
+            layers.push((cursor.frame_at(source)?, clip.transform));
         }
-        Ok(out)
+        Ok(layers)
+    }
+
+    /// Matrix and range of the output: those of the bottom picture at frame `n`.
+    pub(crate) fn colour(&mut self, project: &Project, n: i64) -> Result<(bool, bool)> {
+        let layers = self.layers(project, n)?;
+        Ok(layers
+            .first()
+            .map_or((project.size.1 >= 720, false), |(f, _)| (f.bt709, f.full_range)))
+    }
+
+    pub(crate) fn at(&mut self, project: &Project, n: i64, canvas: &mut Canvas) -> Result<frame::Video> {
+        let layers = self.layers(project, n)?;
+        let layers: Vec<(&Frame, Transform)> = layers.iter().map(|(f, t)| (f.as_ref(), *t)).collect();
+        canvas.compose(&layers)
     }
 }
 
@@ -149,17 +139,10 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     let size = (project.size.0 & !1, project.size.1 & !1);
     let rate = project.rate;
     let total = rate.frame_at(project.duration() - 1) + 1;
-    let mut cursors = HashMap::new();
-    let (mut bt709, mut full_range) = (size.1 >= 720, false);
-    for n in 0..total {
-        if project.visible(rate.frame_time(n)).is_some() {
-            // The output is tagged like the first picture.
-            // shortcut: sources with a different matrix or range are not converted, convert with the M4 colour pipeline.
-            let f = picture(project, &mut cursors, n)?.context("no picture")?;
-            (bt709, full_range) = (f.bt709, f.full_range);
-            break;
-        }
-    }
+    let mut picture = Picture::default();
+    // The output is tagged like the first picture; the others are converted to match.
+    let first = (0..total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
+    let (bt709, full_range) = picture.colour(project, first.unwrap_or(0))?;
 
     let mut octx = format::output_as(part, "mp4")?;
     let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
@@ -235,7 +218,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     options.set("movflags", "faststart");
     octx.write_header_with(options)?;
 
-    let mut canvas = Canvas { size, scaler: None };
+    let mut canvas = Canvas::new(size, bt709, full_range);
     let mut mixer = Mixer::new(AUDIO_RATE);
     let total_samples = (project.duration() as i128 * AUDIO_RATE as i128 / SECOND as i128) as i64;
     let block = aenc.frame_size().max(1024) as usize;
@@ -245,22 +228,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
         if !progress(n, total) {
             bail!("cancelled");
         }
-        let mut out = match picture(project, &mut cursors, n)? {
-            Some(f) if (f.nv12.width(), f.nv12.height()) == size => {
-                // Same size: hand the decoded planes over as they are.
-                let mut copy = frame::Video::new(Pixel::NV12, size.0, size.1);
-                for (plane, rows) in [(0, size.1), (1, size.1 / 2)] {
-                    let (from, to) = (f.nv12.stride(plane), copy.stride(plane));
-                    for row in 0..rows as usize {
-                        copy.data_mut(plane)[row * to..row * to + size.0 as usize]
-                            .copy_from_slice(&f.nv12.data(plane)[row * from..row * from + size.0 as usize]);
-                    }
-                }
-                copy
-            }
-            Some(f) => canvas.draw(&f)?,
-            None => blank(size.0, size.1, full_range),
-        };
+        let mut out = picture.at(project, n, &mut canvas)?;
         out.set_pts(Some(n));
         venc.send_frame(&out)?;
         drain(&mut venc, &mut octx, video_stream, video_time)?;
@@ -270,6 +238,9 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
         while sample < reached.min(total_samples) {
             let count = block.min((total_samples - sample) as usize);
             let mixed = mixer.mix(project, sample, count)?;
+            if let Some(failure) = mixer.take_failure() {
+                bail!("{failure}");
+            }
             let mut f = frame::Audio::new(samples, count, ChannelLayout::STEREO);
             f.set_rate(AUDIO_RATE);
             for channel in 0..2 {

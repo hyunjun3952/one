@@ -2,14 +2,19 @@
 
 mod editor;
 mod gpu;
+mod inspector;
+mod keys;
+mod media_panel;
 mod playback;
 mod timeline;
 
 use editor::Editor;
-use eframe::egui::{self, Color32, Key, Modifiers, vec2};
-use one_core::{Project, SECOND, Time, TrackKind, load};
-use one_media::{Codec, Export, fit};
-use playback::{Errors, Player, Preview};
+use eframe::egui::{self, Color32, vec2};
+use keys::{Action, Keymap};
+use media_panel::Job;
+use one_core::{Edge, Project, SECOND, Time, TrackKind, load};
+use one_media::{Codec, Export};
+use playback::{Errors, Player, Preview, Proxies};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
@@ -17,12 +22,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use timeline::{Peaks, Timeline};
-
-/// Results of background work on imported media.
-enum Job {
-    Thumbnail(u32, egui::ColorImage),
-    Peaks(u32, u32, Vec<u8>),
-}
 
 struct Running {
     done: Arc<AtomicI64>,
@@ -38,9 +37,22 @@ struct App {
     timeline: Timeline,
     playhead: Time,
     player: Option<Player>,
+    /// Speed to go back to once a drag that stopped playback ends.
+    resume: Option<i32>,
     preview: Preview,
     /// What the preview was last asked for.
     requested: Option<(u64, i64)>,
+    keys: Keymap,
+    /// The action waiting for its new shortcut.
+    rebinding: Option<Action>,
+    keys_window: bool,
+    proxies: Proxies,
+    use_proxies: bool,
+    /// Media whose proxy is being made.
+    making: std::collections::HashSet<u32>,
+    /// Threads that hold video decoders, waited for on exit.
+    decoding: Vec<std::thread::JoinHandle<()>>,
+    quitting: Arc<AtomicBool>,
     errors: Errors,
     message: String,
     jobs: (Sender<Job>, Receiver<Job>),
@@ -58,11 +70,20 @@ impl App {
         let (editor, error) = Editor::restore(&data);
         let errors: Errors = Arc::new(Mutex::new(error));
         Self {
+            keys: Keymap::load(&data),
+            rebinding: None,
+            keys_window: false,
+            proxies: Default::default(),
+            use_proxies: true,
+            making: Default::default(),
+            decoding: Vec::new(),
+            quitting: Default::default(),
             data,
             editor,
             timeline: Timeline::default(),
             playhead: 0,
             player: None,
+            resume: None,
             preview: Preview::new(ctx.clone(), errors.clone()),
             requested: None,
             errors,
@@ -81,89 +102,63 @@ impl App {
         *self.errors.lock().unwrap() = Some(message);
     }
 
-    /// Adds files to the media list. The first file of an empty timeline goes straight onto it.
-    fn import(&mut self, paths: Vec<PathBuf>) {
-        for path in paths {
-            let path = stored_path(path);
-            match one_media::probe(&path) {
-                Ok(info) => self.editor.edit(|p| {
-                    let empty = p.duration() == 0;
-                    let id = p.add_media(path, info.duration, info.video, info.audio_streams);
-                    if empty {
-                        p.append(id);
-                    }
-                }),
-                Err(e) => self.fail(format!("가져올 수 없습니다: {e:#}")),
-            }
-        }
-    }
-
-    /// Thumbnails and waveforms are made in the background, once per file.
-    fn analyze(&mut self, ctx: &egui::Context) {
-        for m in &self.editor.project.media {
-            if !self.analyzed.insert((m.id, m.path.clone())) {
-                continue;
-            }
-            let (m, jobs, ctx, errors) = (m.clone(), self.jobs.0.clone(), ctx.clone(), self.errors.clone());
-            std::thread::spawn(move || {
-                if !m.path.exists() {
-                    *errors.lock().unwrap() = Some(format!("파일이 없습니다: {}", m.path.display()));
-                    return;
-                }
-                if m.video.is_some()
-                    && let Ok((w, h, rgb)) = one_media::thumbnail(&m.path)
-                {
-                    let _ = jobs.send(Job::Thumbnail(
-                        m.id,
-                        egui::ColorImage::from_rgb([w as usize, h as usize], &rgb),
-                    ));
-                    ctx.request_repaint();
-                }
-                for stream in 0..m.audio_streams {
-                    if let Ok(peaks) = one_media::peaks(&m.path, stream) {
-                        let _ = jobs.send(Job::Peaks(m.id, stream, peaks));
-                        ctx.request_repaint();
-                    }
-                }
-            });
-        }
-        while let Ok(job) = self.jobs.1.try_recv() {
-            match job {
-                Job::Thumbnail(id, image) => {
-                    self.thumbnails
-                        .insert(id, ctx.load_texture(format!("thumb{id}"), image, Default::default()));
-                }
-                Job::Peaks(media, stream, peaks) => {
-                    self.peaks.insert((media, stream), peaks);
-                }
-            }
-        }
-    }
-
     fn pause(&mut self) {
         self.player = None;
+        self.resume = None;
     }
 
-    fn play(&mut self) {
-        if self.editor.project.duration() == 0 {
+    /// Playback holds a copy of the project: an edit made while playing restarts it.
+    fn follow_edits(&mut self, seen: u64) {
+        if seen != self.editor.revision {
+            self.playhead = self.editor.clamp(self.playhead);
+            let speed = self.player.as_ref().map(|p| p.speed).or(self.resume);
+            if speed.is_some() {
+                self.pause();
+                self.resume = speed;
+            }
+        }
+        // A drag changes the project on every frame: do not reopen the audio device each time.
+        if !self.editor.dragging()
+            && let Some(speed) = self.resume.take()
+        {
+            self.play(speed);
+        }
+    }
+
+    fn play(&mut self, speed: i32) {
+        let duration = self.editor.project.duration();
+        if duration == 0 {
             return;
         }
-        if self.playhead >= self.editor.project.duration() - self.editor.project.rate.frame_time(1) {
+        if speed > 0 && self.playhead >= duration - self.editor.project.rate.frame_time(1) {
             self.playhead = 0;
         }
         self.player = Some(Player::start(
             self.editor.snapshot.clone(),
             self.playhead,
+            speed,
             self.errors.clone(),
         ));
     }
 
+    fn speed(&self) -> i32 {
+        self.player.as_ref().map_or(0, |p| p.speed)
+    }
+
+    fn toggle_play(&mut self) {
+        if self.player.is_some() {
+            self.pause()
+        } else {
+            self.play(1)
+        }
+    }
+
     fn seek(&mut self, t: Time) {
-        let playing = self.player.is_some();
+        let speed = self.speed();
         self.pause();
         self.playhead = self.editor.clamp(self.editor.project.rate.snap(t.max(0)));
-        if playing {
-            self.play();
+        if speed != 0 {
+            self.play(speed);
         }
     }
 
@@ -175,29 +170,234 @@ impl App {
             .clamp(rate.frame_time(rate.frame_at(self.playhead) + frames));
     }
 
-    fn selected_group(&self) -> Option<u32> {
+    /// The clip clicked or chosen last.
+    fn selected_clip(&self) -> Option<u32> {
+        let p = &self.editor.project;
         self.timeline
             .selected
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| p.clip(id).is_some())
+    }
+
+    fn selected_group(&self) -> Option<u32> {
+        self.selected_clip()
             .and_then(|id| self.editor.project.clip(id))
             .map(|c| c.group)
     }
 
-    fn split(&mut self) {
-        let t = self.playhead;
-        self.editor.edit(|p| {
-            p.split(t, None);
-        });
+    /// What slip, slide and roll act on: the selection, else the picture under the playhead.
+    fn target(&self) -> Option<u32> {
+        self.selected_clip()
+            .or_else(|| self.editor.project.visible(self.playhead).map(|c| c.id))
+    }
+
+    /// Selects the clips under the playhead one after another, top picture first.
+    fn select_at_playhead(&mut self) {
+        let p = &self.editor.project;
+        let video = p.layers(self.playhead).into_iter().rev();
+        let audio = p
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .filter_map(|t| t.clip_at(self.playhead));
+        let mut groups = Vec::new();
+        let under: Vec<(u32, u32)> = video
+            .chain(audio)
+            .filter(|c| {
+                let new = !groups.contains(&c.group);
+                groups.push(c.group);
+                new
+            })
+            .map(|c| (c.id, c.group))
+            .collect();
+        let next = under
+            .iter()
+            .position(|c| Some(c.1) == self.selected_group())
+            .map_or(0, |i| i + 1);
+        self.timeline.selected = under.get(next % under.len().max(1)).map(|c| c.0).into_iter().collect();
     }
 
     fn delete(&mut self, ripple: bool) {
-        let Some(group) = self.selected_group() else { return };
-        let start = self.editor.project.group(group).map(|c| c.start).min();
+        let p = &self.editor.project;
+        let mut groups: Vec<u32> = self
+            .timeline
+            .selected
+            .iter()
+            .filter_map(|&id| Some(p.clip(id)?.group))
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        // Latest first, so that closing one gap does not move the ones still to go.
+        groups.sort_by_key(|&g| std::cmp::Reverse(p.group(g).map(|c| c.start).min()));
+        let Some(start) = groups.last().and_then(|&g| p.group(g).map(|c| c.start).min()) else {
+            return;
+        };
         self.editor.edit(|p| {
-            p.delete(group, ripple);
+            for group in groups {
+                p.delete(group, ripple);
+            }
         });
-        self.timeline.selected = None;
-        if let Some(start) = start.filter(|_| ripple) {
+        self.timeline.selected.clear();
+        if ripple {
             self.seek(start);
+        }
+    }
+
+    /// The nearest point before or after the playhead.
+    fn jump(&mut self, points: impl Iterator<Item = Time>, forward: bool) {
+        let here = self.playhead;
+        let found = if forward {
+            points.filter(|&t| t > here).min()
+        } else {
+            points.filter(|&t| t < here).max()
+        };
+        if let Some(t) = found {
+            self.seek(t);
+        }
+    }
+
+    /// Moves the cut of the target clip that is nearest to the playhead onto it.
+    fn roll_here(&mut self) {
+        let t = self.playhead;
+        let Some(clip) = self.target().and_then(|id| self.editor.project.clip(id)) else {
+            return;
+        };
+        let (id, start, end) = (clip.id, clip.start, clip.end());
+        let edge = if (t - start).abs() <= (t - end).abs() {
+            Edge::Start
+        } else {
+            Edge::End
+        };
+        self.editor.edit(|p| {
+            p.roll(id, edge, t);
+        });
+    }
+
+    /// Everything a shortcut or a button can do.
+    fn run(&mut self, action: Action) {
+        let t = self.playhead;
+        let rate = self.editor.project.rate;
+        let frame = rate.frame_time(1);
+        let second = ((rate.num + rate.den / 2) / rate.den) as i64;
+        let (group, target) = (self.selected_group(), self.target());
+        let cuts = || self.editor.project.clips().flat_map(|c| [c.start, c.end()]);
+        match action {
+            Action::PlayPause => self.toggle_play(),
+            Action::Forward | Action::Backward => {
+                let speed = faster(self.speed(), if action == Action::Forward { 1 } else { -1 });
+                if self.player.is_some() {
+                    self.pause();
+                }
+                self.play(speed);
+            }
+            Action::Stop => self.pause(),
+            Action::StepBack => self.step(-1),
+            Action::StepForward => self.step(1),
+            Action::SecondBack => self.step(-second),
+            Action::SecondForward => self.step(second),
+            Action::PreviousCut | Action::NextCut => {
+                let points: Vec<Time> = cuts().chain([0]).collect();
+                self.jump(points.into_iter(), action == Action::NextCut);
+            }
+            Action::PreviousMarker | Action::NextMarker => {
+                let points = self.editor.project.markers.clone();
+                self.jump(points.into_iter(), action == Action::NextMarker);
+            }
+            Action::Home => self.seek(0),
+            Action::End => self.seek(self.editor.project.duration()),
+            Action::Split => self.editor.edit(|p| {
+                p.split(t, None);
+            }),
+            Action::TrimStart | Action::TrimEnd => {
+                let side = if action == Action::TrimStart {
+                    Edge::Start
+                } else {
+                    Edge::End
+                };
+                let mut from = None;
+                self.pause();
+                self.editor.edit(|p| from = p.ripple_trim(t, side));
+                if let Some(from) = from {
+                    self.timeline.selected.clear();
+                    self.seek(from);
+                }
+            }
+            Action::SelectAtPlayhead => self.select_at_playhead(),
+            Action::RippleDelete => self.delete(true),
+            Action::Delete => self.delete(false),
+            Action::Roll => self.roll_here(),
+            Action::SlipBack | Action::SlipForward => {
+                let by = if action == Action::SlipBack { -frame } else { frame };
+                if let Some(id) = target {
+                    self.editor.edit(|p| {
+                        p.slip(id, by);
+                    });
+                }
+            }
+            Action::SlideBack | Action::SlideForward => {
+                let by = if action == Action::SlideBack { -frame } else { frame };
+                if let Some(id) = target {
+                    self.editor.edit(|p| {
+                        p.slide(id, by);
+                    });
+                }
+            }
+            Action::LayerUp | Action::LayerDown => {
+                let by = if action == Action::LayerUp { 1 } else { -1 };
+                if let Some(group) = group {
+                    self.editor.edit(|p| {
+                        p.shift_track(group, by);
+                    });
+                }
+            }
+            Action::Link => {
+                let clips = self.timeline.selected.clone();
+                self.editor.edit(|p| {
+                    p.link(&clips);
+                });
+            }
+            Action::Unlink => {
+                if let Some(group) = group {
+                    self.editor.edit(|p| {
+                        p.unlink(group);
+                    });
+                }
+            }
+            Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
+            Action::ZoomIn => self.timeline.zoom_by(1.25),
+            Action::ZoomOut => self.timeline.zoom_by(0.8),
+            Action::Undo => {
+                self.pause();
+                self.editor.undo();
+            }
+            Action::Redo => {
+                self.pause();
+                self.editor.redo();
+            }
+            Action::Save => self.save(),
+            Action::SaveFrame => self.save_frame(),
+        }
+    }
+
+    fn save_frame(&mut self) {
+        let duration = self.editor.project.duration();
+        if duration == 0 {
+            return;
+        }
+        self.pause();
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .set_file_name("frame.png")
+            .save_file()
+        else {
+            return;
+        };
+        let t = self.playhead.min(duration - 1);
+        match one_media::still(&self.editor.project, t, &path) {
+            Ok(()) => self.message = format!("저장했습니다: {}", path.display()),
+            Err(e) => self.fail(format!("저장하지 못했습니다: {e:#}")),
         }
     }
 
@@ -216,6 +416,8 @@ impl App {
         self.thumbnails.clear();
         self.peaks.clear();
         self.analyzed.clear();
+        self.proxies = Default::default();
+        self.making.clear();
     }
 
     fn project_dialog(&self) -> rfd::FileDialog {
@@ -365,59 +567,83 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.export.is_some() {
+        if let Some(action) = self.rebinding {
+            let pressed = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*modifiers, *key)),
+                    _ => None,
+                })
+            });
+            if let Some((modifiers, key)) = pressed {
+                ctx.input_mut(|i| i.consume_key(modifiers, key));
+                self.rebinding = None;
+                if key != egui::Key::Escape {
+                    self.keys.bind(action, (modifiers, key));
+                    self.save_keys();
+                }
+            }
             return;
         }
-        let key = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // Shift variants first: a plain shortcut also matches with Shift held.
-        if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || key(Modifiers::COMMAND, Key::Y) {
-            self.pause();
-            self.editor.redo();
+        // An edit in the middle of a drag would be applied twice by the drag.
+        if ctx.egui_wants_keyboard_input() || self.export.is_some() || ctx.input(|i| i.pointer.primary_down()) {
+            return;
         }
-        if key(Modifiers::COMMAND, Key::Z) {
-            self.pause();
-            self.editor.undo();
-        }
-        if key(Modifiers::COMMAND, Key::S) {
-            self.save();
-        }
-        if key(Modifiers::NONE, Key::Space) {
-            if self.player.is_some() {
-                self.pause()
-            } else {
-                self.play()
+        for (action, (modifiers, key)) in self.keys.by_specificity() {
+            if ctx.input_mut(|i| i.consume_key(modifiers, key)) {
+                self.run(action);
             }
         }
-        if key(Modifiers::NONE, Key::S) {
-            self.split();
+    }
+
+    fn save_keys(&mut self) {
+        if let Err(e) = self.keys.save(&self.data) {
+            self.fail(format!("단축키를 저장하지 못했습니다: {e}"));
         }
-        if key(Modifiers::SHIFT, Key::Delete) || key(Modifiers::SHIFT, Key::Backspace) {
-            self.delete(false);
+    }
+
+    fn keys_ui(&mut self, ctx: &egui::Context) {
+        if !self.keys_window {
+            self.rebinding = None;
+            return;
         }
-        if key(Modifiers::NONE, Key::Delete) || key(Modifiers::NONE, Key::Backspace) {
-            self.delete(true);
-        }
-        let second = (self.editor.project.rate.num / self.editor.project.rate.den) as i64;
-        for (k, direction) in [(Key::ArrowLeft, -1), (Key::ArrowRight, 1)] {
-            if key(Modifiers::SHIFT, k) {
-                self.step(direction * second);
-            }
-            if key(Modifiers::NONE, k) {
-                self.step(direction);
-            }
-        }
-        if key(Modifiers::NONE, Key::Home) {
-            self.seek(0);
-        }
-        if key(Modifiers::NONE, Key::End) {
-            self.seek(self.editor.project.duration());
-        }
-        if key(Modifiers::NONE, Key::Equals) || key(Modifiers::NONE, Key::Plus) {
-            self.timeline.zoom_by(1.25);
-        }
-        if key(Modifiers::NONE, Key::Minus) {
-            self.timeline.zoom_by(0.8);
-        }
+        let mut open = true;
+        egui::Window::new("단축키")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
+                if ui.button("처음 값으로").clicked() {
+                    self.keys = Keymap::default();
+                    self.save_keys();
+                }
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    egui::Grid::new("keys").striped(true).show(ui, |ui| {
+                        for &action in Action::ALL {
+                            ui.label(action.label());
+                            let text = if self.rebinding == Some(action) {
+                                "키를 누르세요".to_owned()
+                            } else {
+                                let names: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
+                                if names.is_empty() {
+                                    "없음".to_owned()
+                                } else {
+                                    names.join(", ")
+                                }
+                            };
+                            if ui.button(text).clicked() {
+                                self.rebinding = Some(action);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        self.keys_window = open;
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -446,135 +672,41 @@ impl App {
                 self.export_window = Some((usual.codec, usual.bit_rate as f32 / 1e6));
             }
             ui.separator();
-            if ui.button("실행 취소").on_hover_text("Ctrl+Z").clicked() {
-                self.pause();
-                self.editor.undo();
-            }
-            if ui.button("다시 실행").on_hover_text("Ctrl+Y").clicked() {
-                self.pause();
-                self.editor.redo();
+            let selected = self.selected_group().is_some();
+            for (text, action, enabled) in [
+                ("실행 취소", Action::Undo, true),
+                ("다시 실행", Action::Redo, true),
+                ("자르기", Action::Split, true),
+                ("삭제", Action::RippleDelete, selected),
+                ("묶기", Action::Link, self.timeline.selected.len() > 1),
+                ("풀기", Action::Unlink, selected),
+                ("위 트랙", Action::LayerUp, selected),
+                ("아래 트랙", Action::LayerDown, selected),
+                ("마커", Action::Marker, true),
+                ("장면 저장", Action::SaveFrame, self.editor.project.duration() > 0),
+            ] {
+                let keys: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
+                let hint = format!("{} ({})", action.label(), keys.join(", "));
+                if ui
+                    .add_enabled(enabled, egui::Button::new(text))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.run(action);
+                }
             }
             ui.separator();
             if ui
-                .button("자르기")
-                .on_hover_text("S: 재생 위치에서 모든 트랙 자르기")
-                .clicked()
+                .checkbox(&mut self.use_proxies, "프록시 보기")
+                .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
+                .changed()
             {
-                self.split();
+                self.refresh_proxies();
             }
-            let selected = self.selected_group().is_some();
-            if ui
-                .add_enabled(selected, egui::Button::new("삭제"))
-                .on_hover_text("Delete: 지우고 뒤를 당기기, Shift+Delete: 빈자리 남기기")
-                .clicked()
-            {
-                self.delete(true);
+            if ui.button("단축키").clicked() {
+                self.keys_window ^= true;
             }
         });
-    }
-
-    fn media_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading("미디어");
-        if self.editor.project.media.is_empty() {
-            ui.label("영상을 창에 끌어다 놓거나 \"가져오기\"를 누르세요.");
-        }
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
-        let mut add = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for m in self.editor.project.search_media(&self.search) {
-                ui.group(|ui| {
-                    if let Some(t) = self.thumbnails.get(&m.id) {
-                        ui.add(egui::Image::new(t).max_width(160.0));
-                    }
-                    let seconds = m.duration / SECOND;
-                    ui.add(egui::Label::new(m.path.file_name().unwrap_or_default().to_string_lossy()).truncate());
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
-                        if ui.button("타임라인에 추가").clicked() {
-                            add = Some(m.id);
-                        }
-                    });
-                });
-            }
-        });
-        if let Some(id) = add {
-            self.editor.edit(|p| {
-                p.append(id);
-            });
-        }
-    }
-
-    /// Volume and fades of the selected audio clip.
-    fn sound_controls(&mut self, ui: &mut egui::Ui) {
-        let Some(group) = self.selected_group() else { return };
-        let p = &self.editor.project;
-        // The selected clip if it is audio, else the first audio clip linked to it.
-        let audio: Vec<u32> = p
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Audio)
-            .flat_map(|t| &t.clips)
-            .filter(|c| c.group == group)
-            .map(|c| c.id)
-            .collect();
-        let Some(id) = self
-            .timeline
-            .selected
-            .filter(|id| audio.contains(id))
-            .or_else(|| audio.first().copied())
-        else {
-            return;
-        };
-        let c = p.clip(id).unwrap();
-        let number = p
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Audio)
-            .position(|t| t.clips.iter().any(|c| c.id == id))
-            .unwrap_or(0)
-            + 1;
-        let (mut percent, mut fade_in, mut fade_out) = (
-            c.volume * 100.0,
-            c.fade_in as f32 / SECOND as f32,
-            c.fade_out as f32 / SECOND as f32,
-        );
-        let longest = (c.duration as f32 / SECOND as f32).min(30.0);
-        ui.separator();
-        ui.label(format!("A{number}"));
-        let responses = [
-            ui.add(
-                egui::Slider::new(&mut percent, 0.0..=200.0)
-                    .suffix("%")
-                    .text("볼륨")
-                    .fixed_decimals(0),
-            ),
-            ui.add(
-                egui::DragValue::new(&mut fade_in)
-                    .range(0.0..=longest)
-                    .speed(0.05)
-                    .prefix("페이드 인 ")
-                    .suffix("초"),
-            ),
-            ui.add(
-                egui::DragValue::new(&mut fade_out)
-                    .range(0.0..=longest)
-                    .speed(0.05)
-                    .prefix("페이드 아웃 ")
-                    .suffix("초"),
-            ),
-        ];
-        if responses.iter().any(|r| r.changed()) {
-            self.pause();
-            let ticks = |s: f32| (s as f64 * SECOND as f64) as Time;
-            self.editor
-                .gesture(|p| p.set_sound(id, percent / 100.0, ticks(fade_in), ticks(fade_out)));
-        }
-        if responses
-            .iter()
-            .any(|r| r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus()))
-        {
-            self.editor.finish_gesture();
-        }
     }
 
     fn transport(&mut self, ui: &mut egui::Ui) {
@@ -588,14 +720,10 @@ impl App {
                 } else {
                     "재생"
                 })
-                .on_hover_text("Space")
+                .on_hover_text("Space, J, K, L")
                 .clicked()
             {
-                if self.player.is_some() {
-                    self.pause()
-                } else {
-                    self.play()
-                }
+                self.toggle_play();
             }
             let rate = self.editor.project.rate;
             let code = |t: Time| {
@@ -613,7 +741,9 @@ impl App {
                 code(self.playhead),
                 code(self.editor.project.duration())
             ));
-            self.sound_controls(ui);
+            if !matches!(self.speed(), 0 | 1) {
+                ui.monospace(format!("{}x", self.speed()));
+            }
         });
     }
 
@@ -623,14 +753,9 @@ impl App {
         let scale = (area.width() / w as f32).min(area.height() / h as f32);
         let canvas = egui::Rect::from_center_size(area.center(), vec2(w as f32, h as f32) * scale);
         ui.painter().rect_filled(canvas, 0.0, Color32::BLACK);
-        if let Some(frame) = self.preview.frame() {
-            // Same placement as the export.
-            let (x, y, fw, fh) = fit((frame.nv12.width(), frame.nv12.height()), (w, h));
-            let inside = egui::Rect::from_min_size(
-                canvas.min + vec2(x as f32, y as f32) * scale,
-                vec2(fw as f32, fh as f32) * scale,
-            );
-            gpu::paint(ui.painter(), inside, frame);
+        let layers = self.preview.layers();
+        if !layers.is_empty() {
+            gpu::paint(ui.painter(), canvas, (w, h), layers);
         }
     }
 }
@@ -648,8 +773,8 @@ impl eframe::App for App {
         let revision = self.editor.revision;
         if let Some(player) = &self.player {
             let t = player.now();
-            if t >= self.editor.project.duration() {
-                self.playhead = self.editor.project.duration();
+            if t >= self.editor.project.duration() || t <= 0 && player.speed < 0 {
+                self.playhead = self.editor.clamp(t);
                 self.pause();
             } else {
                 self.playhead = t;
@@ -698,30 +823,27 @@ impl eframe::App for App {
         egui::Panel::left("media")
             .default_size(190.0)
             .show(ui, |ui| self.media_list(ui));
+        if self.selected_group().is_some() {
+            egui::Panel::right("inspector")
+                .default_size(220.0)
+                .show(ui, |ui| self.inspector(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| self.viewer(ui));
+        self.keys_ui(&ctx);
         self.export_ui(&ctx);
 
-        // Playback holds a copy of the project: an edit made while playing restarts it.
-        if revision != self.editor.revision {
-            self.playhead = self.editor.clamp(self.playhead);
-            if self.player.is_some() {
-                self.pause();
-                // A drag changes the project on every frame: do not reopen the audio device each time.
-                if !self.editor.dragging() {
-                    self.play();
-                }
-            }
-        }
+        self.follow_edits(revision);
         // Ask for the picture one frame ahead while playing, it is on screen by then.
         let rate = self.editor.project.rate;
-        let wanted = rate.frame_at(self.playhead) + self.player.is_some() as i64;
-        let wanted = wanted.min(rate.frame_at((self.editor.project.duration() - 1).max(0)));
+        let wanted = rate.frame_at(self.playhead) + self.speed().signum() as i64;
+        let wanted = wanted.clamp(0, rate.frame_at((self.editor.project.duration() - 1).max(0)));
         if self.requested != Some((self.editor.revision, wanted)) {
             self.requested = Some((self.editor.revision, wanted));
             self.preview.request(
                 self.editor.snapshot.clone(),
+                self.proxies.clone(),
                 rate.frame_time(wanted),
-                self.player.is_some(),
+                self.speed() > 0,
             );
         }
 
@@ -734,6 +856,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.quitting.store(true, Relaxed);
+        for thread in self.decoding.drain(..) {
+            let _ = thread.join();
+        }
         if let Some(mut running) = self.export.take() {
             // Let the export remove its partial file.
             running.cancel.store(true, Relaxed);
@@ -747,6 +873,15 @@ impl eframe::App for App {
         {
             eprintln!("save: {e:#}");
         }
+    }
+}
+
+/// J and L: start at normal speed, then double up to four times. The other key turns around.
+fn faster(speed: i32, direction: i32) -> i32 {
+    if speed.signum() == direction {
+        (speed * 2).clamp(-4, 4)
+    } else {
+        direction
     }
 }
 
@@ -869,5 +1004,89 @@ mod tests {
             "the old work is saved"
         );
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    fn app(name: &str) -> App {
+        let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        app.editor.edit(|p| {
+            let id = p.add_media("a.mp4".into(), 10 * SECOND, None, 1);
+            p.append(id);
+        });
+        app
+    }
+
+    #[test]
+    fn a_cut_edit_needs_only_the_keyboard() {
+        let mut app = app("keys");
+        app.playhead = 4 * SECOND;
+        app.run(Action::Split);
+        app.playhead = 7 * SECOND;
+        app.run(Action::TrimStart);
+        assert_eq!((app.playhead, app.editor.project.duration()), (4 * SECOND, 7 * SECOND));
+        app.run(Action::PreviousCut);
+        assert_eq!(app.playhead, 0);
+        app.run(Action::SelectAtPlayhead);
+        app.run(Action::RippleDelete);
+        assert_eq!(app.editor.project.duration(), 3 * SECOND);
+        app.run(Action::Marker);
+        assert_eq!(app.editor.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn jkl_changes_speed_in_steps() {
+        assert_eq!(faster(0, 1), 1);
+        assert_eq!(faster(1, 1), 2);
+        assert_eq!(faster(4, 1), 4);
+        assert_eq!(faster(4, -1), -1);
+        assert_eq!(faster(-1, -1), -2);
+    }
+
+    #[test]
+    fn shortcuts_wait_while_the_mouse_is_held() {
+        let mut app = app("held");
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: egui::pos2(5.0, 5.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::M,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
+        output.textures_delta.clear();
+        assert!(app.editor.project.markers.is_empty());
+    }
+
+    #[test]
+    fn playback_resumes_after_a_drag() {
+        let mut app = app("resume");
+        app.play(1);
+        let before = app.editor.revision;
+        app.editor.gesture(|p| p.toggle_marker(SECOND));
+        app.follow_edits(before);
+        assert_eq!(app.speed(), 0, "no sound device churn during the drag");
+        app.editor.finish_gesture();
+        app.follow_edits(app.editor.revision);
+        assert_eq!(app.speed(), 1);
+    }
+
+    #[test]
+    fn a_second_is_thirty_frames_at_ntsc_rate() {
+        let mut app = app("ntsc");
+        app.editor.edit(|p| p.rate = one_core::Rate { num: 30000, den: 1001 });
+        app.run(Action::SecondForward);
+        assert_eq!(app.editor.project.rate.frame_at(app.playhead), 30);
     }
 }

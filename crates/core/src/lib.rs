@@ -7,6 +7,7 @@ mod edit;
 mod file;
 #[cfg(test)]
 mod tests;
+mod timing;
 
 pub use edit::Edge;
 pub use file::{History, load, save};
@@ -58,6 +59,9 @@ pub struct Media {
     pub video: Option<VideoInfo>,
     /// OBS writes one stream per source (game, microphone, ...).
     pub audio_streams: u32,
+    /// Folder in the media list. Empty means none.
+    #[serde(default)]
+    pub bin: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,6 +84,34 @@ pub struct Clip {
     pub volume: f32,
     pub fade_in: Time,
     pub fade_out: Time,
+    #[serde(default)]
+    pub transform: Transform,
+}
+
+/// How a picture sits on the canvas. The default fills it, keeping the shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Transform {
+    /// Offset of the centre, as a fraction of the canvas.
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    /// Degrees, clockwise.
+    pub rotate: f32,
+    /// Fraction of the picture cut away: left, top, right, bottom.
+    pub crop: [f32; 4],
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            rotate: 0.0,
+            crop: [0.0; 4],
+        }
+    }
 }
 
 impl Clip {
@@ -123,6 +155,9 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub rate: Rate,
     pub size: (u32, u32),
+    /// Marked times, sorted.
+    #[serde(default)]
+    pub markers: Vec<Time>,
     next_id: u32,
 }
 
@@ -137,6 +172,7 @@ impl Default for Project {
             }],
             rate: Rate { num: 60, den: 1 },
             size: (1920, 1080),
+            markers: Vec::new(),
             next_id: 1,
         }
     }
@@ -162,6 +198,15 @@ impl Project {
 
     pub fn clip(&self, id: u32) -> Option<&Clip> {
         self.clips().find(|c| c.id == id)
+    }
+
+    /// Every picture at `t`, bottom first.
+    pub fn layers(&self, t: Time) -> Vec<&Clip> {
+        self.tracks
+            .iter()
+            .filter(|tr| tr.kind == TrackKind::Video && !tr.muted)
+            .filter_map(|tr| tr.clip_at(t))
+            .collect()
     }
 
     /// The picture at `t`: the highest unmuted video track that has a clip there.

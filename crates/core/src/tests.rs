@@ -83,6 +83,7 @@ fn ripple_never_desyncs_or_overlaps() {
         volume: 1.0,
         fade_in: 0,
         fade_out: 0,
+        transform: Transform::default(),
     };
     let late = Clip {
         id: 902,
@@ -200,4 +201,239 @@ fn media_search_ignores_case_and_matches_the_file_name_only() {
     assert_eq!(found("boss"), [1]);
     assert_eq!(found("보스"), [4]);
     assert_eq!(found("  "), [1, 2, 3, 4]);
+}
+
+#[test]
+fn unlink_frees_every_clip_and_link_joins_them_again() {
+    let (mut p, a, _) = project();
+    assert!(p.unlink(a));
+    let ids: Vec<u32> = p.tracks.iter().map(|t| t.clips[0].id).collect();
+    let groups: std::collections::HashSet<u32> = p.tracks.iter().map(|t| t.clips[0].group).collect();
+    assert_eq!(groups.len(), 3);
+    assert!(p.link(&ids));
+    assert_eq!(p.group(p.tracks[0].clips[0].group).count(), 3);
+    assert!(!p.link(&ids), "already one group");
+}
+
+#[test]
+fn roll_moves_the_cut_and_keeps_the_length() {
+    let (mut p, ..) = project();
+    p.split(4 * S, None);
+    let right = p.tracks[0].clips[1].id;
+    assert!(p.roll(right, Edge::Start, 6 * S));
+    for t in 0..3 {
+        assert_eq!(spans(&p, t), [(0, 6), (6, 10), (10, 20)]);
+        assert_eq!(p.tracks[t].clips[1].source_in, 6 * S);
+    }
+    // Between two recordings: the left one has no more source, the right one none before its start.
+    let b = p.tracks[0].clips[2].id;
+    assert!(!p.roll(b, Edge::Start, 12 * S));
+    assert!(!p.roll(b, Edge::Start, 8 * S));
+}
+
+#[test]
+fn slip_changes_what_is_shown_but_not_where() {
+    let (mut p, ..) = project();
+    p.split(2 * S, None);
+    p.split(6 * S, None);
+    let middle = p.tracks[0].clips[1].id;
+    assert!(p.slip(middle, 100 * S));
+    for t in 0..3 {
+        assert_eq!(spans(&p, t)[1], (2, 6));
+        assert_eq!(p.tracks[t].clips[1].source_in, 6 * S);
+    }
+    assert!(p.slip(middle, -100 * S));
+    assert_eq!(p.tracks[0].clips[1].source_in, 0);
+    assert!(!p.slip(middle, -S));
+}
+
+#[test]
+fn slide_moves_a_clip_and_trims_its_neighbours() {
+    let (mut p, ..) = project();
+    p.split(2 * S, None);
+    p.split(6 * S, None);
+    let middle = p.tracks[0].clips[1].id;
+    assert!(p.slide(middle, S));
+    for t in 0..3 {
+        assert_eq!(spans(&p, t), [(0, 3), (3, 7), (7, 10), (10, 20)]);
+        assert_eq!(p.tracks[t].clips[1].source_in, 2 * S);
+        assert_eq!(p.tracks[t].clips[2].source_in, 7 * S);
+    }
+}
+
+#[test]
+fn ripple_trim_cuts_from_the_playhead_to_the_nearest_cut() {
+    let (mut p, ..) = project();
+    assert_eq!(p.ripple_trim(3 * S, Edge::Start), Some(0));
+    assert_eq!(spans(&p, 0), [(0, 7), (7, 17)]);
+    assert_eq!(p.tracks[0].clips[0].source_in, 3 * S);
+    assert_eq!(p.ripple_trim(5 * S, Edge::End), Some(5 * S));
+    assert_eq!(spans(&p, 0), [(0, 5), (5, 15)]);
+    assert_eq!(p.tracks[2].clips[1].start, 5 * S);
+}
+
+#[test]
+fn markers_stay_sorted_toggle_and_follow_ripple_deletes() {
+    let (mut p, a, _) = project();
+    p.toggle_marker(15 * S);
+    p.toggle_marker(5 * S);
+    p.toggle_marker(12 * S);
+    p.toggle_marker(12 * S);
+    assert_eq!(p.markers, [5 * S, 15 * S]);
+    p.delete(a, true);
+    assert_eq!(p.markers, [5 * S], "the one inside goes, the later one moves");
+}
+
+#[test]
+fn overlay_uses_a_free_track_above() {
+    let (mut p, a, _) = project();
+    let media = p.tracks[0].clips[0].media;
+    let g = p.overlay(media, S).unwrap();
+    assert_ne!(g, a);
+    let videos: Vec<_> = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).collect();
+    assert_eq!(videos.len(), 2);
+    assert_eq!(videos[1].clips[0].start, S);
+    assert_eq!(p.layers(2 * S).len(), 2);
+    assert!(p.layers(2 * S)[0].group == a, "bottom first");
+    assert_eq!(p.group(g).count(), 3);
+    assert_eq!(p.clips().count(), 9);
+}
+
+#[test]
+fn shift_track_moves_a_picture_up_and_down() {
+    let (mut p, a, _) = project();
+    assert!(p.shift_track(a, 1));
+    assert_eq!(p.tracks.iter().filter(|t| t.kind == TrackKind::Video).count(), 2);
+    assert!(p.shift_track(a, -1));
+    assert!(!p.shift_track(a, -1), "nothing below V1");
+    assert_eq!(spans(&p, 0), [(0, 10), (10, 20)]);
+}
+
+#[test]
+fn relink_needs_a_file_that_covers_the_clips() {
+    let (mut p, ..) = project();
+    let id = p.media[0].id;
+    let info = p.media[0].video.clone();
+    assert!(p.relink(id, "short.mkv".into(), 5 * S, info.clone(), 2).is_err());
+    assert!(p.relink(id, "mono.mkv".into(), 10 * S, info.clone(), 1).is_err());
+    assert!(p.relink(id, "sound.wav".into(), 10 * S, None, 2).is_err());
+    p.relink(id, "moved.mkv".into(), 10 * S, info, 2).unwrap();
+    assert_eq!(p.media[0].path.to_str(), Some("moved.mkv"));
+}
+
+#[test]
+fn version_one_files_still_open() {
+    let dir = std::env::temp_dir().join(format!("one-core-v1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("old.one.json");
+    std::fs::write(
+        &path,
+        r#"{"version":1,"project":{"media":[{"id":1,"path":"a.mp4","duration":705600000,"video":null,"audio_streams":1}],
+        "tracks":[{"kind":"Audio","muted":false,"clips":[{"id":3,"media":1,"stream":0,"group":2,"start":0,"source_in":0,
+        "duration":705600000,"volume":1.0,"fade_in":0,"fade_out":0}]}],"rate":{"num":60,"den":1},"size":[1920,1080],"next_id":4}}"#,
+    )
+    .unwrap();
+    let p = load(&path).unwrap();
+    assert_eq!(p.clip(3).unwrap().transform, Transform::default());
+    assert!(p.markers.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A recording whose length is not a whole number of frames, trimmed out to its very end.
+fn off_grid() -> (Project, u32) {
+    let mut p = Project::default();
+    let id = p.add_media("a.wav".into(), 10 * S + S / 200, None, 1);
+    p.append(id);
+    let clip = p.tracks[1].clips[0].id;
+    assert!(p.trim(clip, Edge::End, 20 * S));
+    (p, id)
+}
+
+fn no_overlap(p: &Project) -> bool {
+    p.tracks
+        .iter()
+        .all(|t| t.clips.windows(2).all(|w| w[0].end() <= w[1].start))
+}
+
+#[test]
+fn append_never_overlaps_an_end_between_frames() {
+    let (mut p, id) = off_grid();
+    p.append(id);
+    assert!(no_overlap(&p));
+}
+
+#[test]
+fn ripple_trim_up_to_an_off_grid_cut_keeps_what_is_after_it() {
+    let (mut p, id) = off_grid();
+    let cut = p.duration();
+    p.overlay(id, 5 * S);
+    assert_eq!(p.ripple_trim(8 * S, Edge::End), Some(8 * S));
+    assert!(no_overlap(&p));
+    let tail = &p.tracks[2].clips[1];
+    assert_eq!(
+        (tail.start, tail.source_in),
+        (8 * S, cut - 5 * S),
+        "only the removed stretch goes"
+    );
+}
+
+#[test]
+fn slide_stops_on_a_frame() {
+    let mut p = Project::default();
+    let id = p.add_media("a.wav".into(), 10 * S + S / 200, None, 1);
+    p.append(id);
+    p.split(2 * S, None);
+    p.split(4 * S, None);
+    let first = p.tracks[1].clips[0].id;
+    // Shorten the third so the middle has room to move and the first has little source to give.
+    let middle = p.tracks[1].clips[1].id;
+    assert!(p.slip(first, 8 * S + S / 200));
+    assert!(p.slide(middle, S) || p.tracks[1].clips[1].start == 2 * S);
+    assert_eq!(p.tracks[1].clips[1].start % (S / 60), 0);
+}
+
+#[test]
+fn an_overlay_avoids_muted_tracks() {
+    let (mut p, ..) = project();
+    let media = p.media[0].id;
+    p.overlay(media, 30 * S);
+    let top = p.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap();
+    p.tracks[top].muted = true;
+    let g = p.overlay(media, S).unwrap();
+    assert!(p.layers(2 * S).iter().any(|c| c.group == g));
+    assert!(
+        p.tracks
+            .iter()
+            .filter(|t| t.muted)
+            .all(|t| t.clips.iter().all(|c| c.group != g))
+    );
+}
+
+#[test]
+fn load_rejects_ids_and_rates_that_would_break_later_edits() {
+    let dir = std::env::temp_dir().join(format!("one-core-bad-{}", std::process::id()));
+    let path = dir.join("p.one.json");
+    let (p, ..) = project();
+    let rejected = |bad: &Project| {
+        save(bad, &path).unwrap();
+        load(&path).is_err()
+    };
+    let mut bad = p.clone();
+    bad.tracks[0].clips[0].group = 9999;
+    assert!(rejected(&bad), "a group id a later edit would hand out again");
+    for rate in [
+        Rate {
+            num: 1,
+            den: 4_000_000_000,
+        },
+        Rate {
+            num: u32::MAX,
+            den: u32::MAX,
+        },
+    ] {
+        let mut bad = p.clone();
+        bad.rate = rate;
+        assert!(rejected(&bad), "{rate:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

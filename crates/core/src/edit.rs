@@ -1,4 +1,5 @@
-use crate::{Clip, Media, Project, Time, Track, TrackKind, VideoInfo};
+use crate::{Clip, Media, Project, Time, Track, TrackKind, Transform, VideoInfo};
+use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,6 +20,7 @@ impl Project {
             duration,
             video,
             audio_streams,
+            bin: String::new(),
         });
         id
     }
@@ -36,7 +38,13 @@ impl Project {
             self.rate = v.rate;
             self.size = (v.width & !1, v.height & !1);
         }
-        let start = self.rate.snap(self.duration());
+        // The first frame boundary at or after the end: rounding to the nearest would overlap.
+        let end = self.duration();
+        let start = if end == 0 {
+            0
+        } else {
+            self.rate.frame_time(self.rate.frame_at(end - 1) + 1)
+        };
         let duration = self
             .rate
             .frame_time(self.rate.frame_at(m.duration))
@@ -53,6 +61,7 @@ impl Project {
             volume: 1.0,
             fade_in: 0,
             fade_out: 0,
+            transform: Default::default(),
         };
         if m.video.is_some() {
             let c = clip(self, 0);
@@ -87,7 +96,11 @@ impl Project {
 
     /// Cuts every clip under `t`, or only those of one group. Right halves form new groups.
     pub fn split(&mut self, t: Time, only: Option<u32>) -> bool {
-        let t = self.rate.snap(t);
+        self.split_at(self.rate.snap(t), only)
+    }
+
+    /// Like `split`, at exactly `t`.
+    pub(crate) fn split_at(&mut self, t: Time, only: Option<u32>) -> bool {
         let mut new_groups: Vec<(u32, u32)> = Vec::new();
         let mut next_id = self.next_id;
         let mut take = || {
@@ -155,12 +168,31 @@ impl Project {
             shift = shift.min(later.start - floor.max(from));
         }
         let shift = shift.max(0);
+        self.shift_markers(to, shift);
         for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
             if clip.start >= to {
                 clip.start -= shift;
             }
         }
         true
+    }
+
+    /// Markers at `from` or later move earlier by `by`; the ones in the removed stretch go.
+    pub(crate) fn shift_markers(&mut self, from: Time, by: Time) {
+        self.markers.retain(|&m| m < from - by || m >= from);
+        for m in &mut self.markers {
+            if *m >= from {
+                *m -= by;
+            }
+        }
+    }
+
+    pub fn toggle_marker(&mut self, t: Time) {
+        let t = self.rate.snap(t.max(0));
+        match self.markers.binary_search(&t) {
+            Ok(i) => drop(self.markers.remove(i)),
+            Err(i) => self.markers.insert(i, t),
+        }
     }
 
     fn fits(&self, group: u32, delta: Time) -> bool {
@@ -287,6 +319,7 @@ impl Project {
             .filter(|c| Some(c.group) != skip_group)
             .flat_map(|c| [c.start, c.end()])
             .chain(extra.iter().copied())
+            .chain(self.markers.iter().copied())
             .chain([0])
             .filter(|p| (p - t).abs() <= within)
             .min_by_key(|p| (p - t).abs())
@@ -295,6 +328,45 @@ impl Project {
 }
 
 impl Project {
+    pub fn set_transform(&mut self, clip: u32, to: Transform) {
+        if let Some(c) = self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == clip) {
+            c.transform = to.clamped();
+        }
+    }
+
+    pub fn set_bin(&mut self, media: u32, bin: &str) {
+        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+            m.bin = bin.trim().to_owned();
+        }
+    }
+
+    /// Points a media entry at another file, which must have everything the clips use.
+    pub fn relink(
+        &mut self,
+        media: u32,
+        path: PathBuf,
+        duration: Time,
+        video: Option<VideoInfo>,
+        audio_streams: u32,
+    ) -> Result<()> {
+        for track in &self.tracks {
+            for c in track.clips.iter().filter(|c| c.media == media) {
+                ensure!(
+                    c.source_in + c.duration <= duration,
+                    "the file is shorter than the clips"
+                );
+                match track.kind {
+                    TrackKind::Video => ensure!(video.is_some(), "the file has no picture"),
+                    TrackKind::Audio => ensure!(c.stream < audio_streams, "the file has fewer sound streams"),
+                }
+            }
+        }
+        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+            (m.path, m.duration, m.video, m.audio_streams) = (path, duration, video, audio_streams);
+        }
+        Ok(())
+    }
+
     /// Media whose file name contains `query`, ignoring case. An empty query matches everything.
     pub fn search_media<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Media> {
         let query = query.trim().to_lowercase();

@@ -1,0 +1,302 @@
+//! Puts pictures on the output canvas. The export draws here on the CPU; the preview draws the same
+//! [`Placement`] on the GPU.
+use crate::Frame;
+use anyhow::Result;
+use ff::{frame, software, util::format::Pixel};
+use ffmpeg_next as ff;
+use one_core::Transform;
+
+/// Where a picture goes: a rectangle of `size` canvas pixels around `centre`, turned by `angle` radians.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub centre: [f32; 2],
+    /// The whole picture, before cropping.
+    pub size: [f32; 2],
+    pub angle: f32,
+    pub crop: [f32; 4],
+    /// Quarter turns clockwise the decoded picture needs to stand upright.
+    pub turn: u8,
+}
+
+/// `source` is the size of the decoded picture, before `turn`.
+pub fn place(source: (u32, u32), turn: u8, canvas: (u32, u32), t: &Transform) -> Placement {
+    let (w, h) = if turn % 2 == 1 { (source.1, source.0) } else { source };
+    let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+    let scale = (cw / w as f32).min(ch / h as f32) * t.scale;
+    Placement {
+        centre: [cw * (0.5 + t.x), ch * (0.5 + t.y)],
+        size: [w as f32 * scale, h as f32 * scale],
+        angle: t.rotate.to_radians(),
+        crop: t.crop,
+        turn,
+    }
+}
+
+impl Placement {
+    /// Position in the upright picture (0..1) to position in the decoded one.
+    fn decoded(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+        match self.turn % 4 {
+            0 => [u, v],
+            1 => [v, 1.0 - u],
+            2 => [1.0 - u, 1.0 - v],
+            _ => [1.0 - v, u],
+        }
+    }
+
+    /// The visible part as (canvas position, texture position): top left, top right, bottom left, bottom right.
+    pub fn corners(&self) -> [([f32; 2], [f32; 2]); 4] {
+        let [l, t, r, b] = self.crop;
+        let (sin, cos) = self.angle.sin_cos();
+        [[l, t], [1.0 - r, t], [l, 1.0 - b], [1.0 - r, 1.0 - b]].map(|[u, v]| {
+            let (x, y) = ((u - 0.5) * self.size[0], (v - 0.5) * self.size[1]);
+            let at = [self.centre[0] + x * cos - y * sin, self.centre[1] + x * sin + y * cos];
+            (at, self.decoded([u, v]))
+        })
+    }
+
+    /// The texture position showing at a canvas position, if the picture covers it.
+    fn sample(&self, x: f32, y: f32, (sin, cos): (f32, f32)) -> Option<[f32; 2]> {
+        let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
+        let u = (dx * cos + dy * sin) / self.size[0] + 0.5;
+        let v = (dy * cos - dx * sin) / self.size[1] + 0.5;
+        let [l, t, r, b] = self.crop;
+        (u >= l && u < 1.0 - r && v >= t && v < 1.0 - b).then(|| self.decoded([u, v]))
+    }
+}
+
+pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
+    let mut f = frame::Video::new(Pixel::NV12, width, height);
+    f.data_mut(0).fill(if full_range { 0 } else { 16 });
+    f.data_mut(1).fill(128);
+    f
+}
+
+/// (Kr, Kb) of the two matrices.
+fn weights(bt709: bool) -> (f32, f32) {
+    if bt709 { (0.2126, 0.0722) } else { (0.299, 0.114) }
+}
+
+/// Y'CbCr code values to R'G'B' in 0..1.
+fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
+    let (y, cb, cr) = if full {
+        (y / 255.0, (cb - 128.0) / 255.0, (cr - 128.0) / 255.0)
+    } else {
+        ((y - 16.0) / 219.0, (cb - 128.0) / 224.0, (cr - 128.0) / 224.0)
+    };
+    let (kr, kb) = weights(bt709);
+    let r = y + 2.0 * (1.0 - kr) * cr;
+    let b = y + 2.0 * (1.0 - kb) * cb;
+    [r, (y - kr * r - kb * b) / (1.0 - kr - kb), b]
+}
+
+fn from_rgb([r, g, b]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
+    let (kr, kb) = weights(bt709);
+    let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+    let (cb, cr) = ((b - y) / (2.0 * (1.0 - kb)), (r - y) / (2.0 * (1.0 - kr)));
+    if full {
+        [y * 255.0, cb * 255.0 + 128.0, cr * 255.0 + 128.0]
+    } else {
+        [y * 219.0 + 16.0, cb * 224.0 + 128.0, cr * 224.0 + 128.0]
+    }
+}
+
+fn byte(v: f32) -> u8 {
+    (v + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// The same picture expressed in another matrix and range.
+fn recolour(f: &frame::Video, from: (bool, bool), to: (bool, bool)) -> frame::Video {
+    // The conversion is affine: find it once from four points.
+    let convert = |p| from_rgb(to_rgb(p, from.0, from.1), to.0, to.1);
+    let zero = convert([0.0; 3]);
+    let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| {
+        let p = convert(axis);
+        [p[0] - zero[0], p[1] - zero[1], p[2] - zero[2]]
+    });
+    let apply = |row: usize, y: f32, cb: f32, cr: f32| {
+        byte(zero[row] + columns[0][row] * y + columns[1][row] * cb + columns[2][row] * cr)
+    };
+    let (w, h) = (f.width() as usize, f.height() as usize);
+    let mut out = frame::Video::new(Pixel::NV12, f.width(), f.height());
+    let (ys, uvs) = (f.stride(0), f.stride(1));
+    let (out_ys, out_uvs) = (out.stride(0), out.stride(1));
+    for row in 0..h {
+        for x in 0..w {
+            let at = row / 2 * uvs + x / 2 * 2;
+            let (cb, cr) = (f.data(1)[at] as f32, f.data(1)[at + 1] as f32);
+            out.data_mut(0)[row * out_ys + x] = apply(0, f.data(0)[row * ys + x] as f32, cb, cr);
+        }
+    }
+    for row in 0..h.div_ceil(2) {
+        for x in 0..w.div_ceil(2) {
+            let (cb, cr) = (
+                f.data(1)[row * uvs + x * 2] as f32,
+                f.data(1)[row * uvs + x * 2 + 1] as f32,
+            );
+            let y = f.data(0)[(row * 2).min(h - 1) * ys + (x * 2).min(w - 1)] as f32;
+            out.data_mut(1)[row * out_uvs + x * 2] = apply(1, y, cb, cr);
+            out.data_mut(1)[row * out_uvs + x * 2 + 1] = apply(2, y, cb, cr);
+        }
+    }
+    out
+}
+
+/// Interleaved RGB of an NV12 picture.
+pub fn rgb(f: &frame::Video, bt709: bool, full_range: bool) -> Vec<u8> {
+    let (w, h) = (f.width() as usize, f.height() as usize);
+    let mut out = Vec::with_capacity(w * h * 3);
+    for row in 0..h {
+        for x in 0..w {
+            let at = row / 2 * f.stride(1) + x / 2 * 2;
+            let yuv = [
+                f.data(0)[row * f.stride(0) + x] as f32,
+                f.data(1)[at] as f32,
+                f.data(1)[at + 1] as f32,
+            ];
+            out.extend(to_rgb(yuv, bt709, full_range).map(|c| byte(c * 255.0)));
+        }
+    }
+    out
+}
+
+/// One plane of a source, sampled bilinearly. `step` is the number of bytes per pixel.
+struct Plane<'a> {
+    data: &'a [u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+    step: usize,
+}
+
+impl Plane<'_> {
+    fn sample(&self, [u, v]: [f32; 2], channel: usize) -> u8 {
+        let x = (u * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let y = (v * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let at = |x: usize, y: usize| self.data[y * self.stride + x * self.step + channel] as f32;
+        let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+        let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+        byte(top + (bottom - top) * fy)
+    }
+}
+
+/// Draws one plane of one layer, on all cores. `step` is both the bytes per pixel and the subsampling.
+fn draw_plane(out: &mut [u8], stride: usize, size: (usize, usize), step: usize, from: &Plane, p: &Placement) {
+    let turn = p.angle.sin_cos();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let band = size.1.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (i, rows) in out[..stride * size.1].chunks_mut(stride * band).enumerate() {
+            scope.spawn(move || {
+                for (j, line) in rows.chunks_mut(stride).enumerate() {
+                    // The centre of this output sample, in luma pixels.
+                    let y = ((i * band + j) as f32 + 0.5) * step as f32;
+                    for x in 0..size.0 {
+                        if let Some(uv) = p.sample((x as f32 + 0.5) * step as f32, y, turn) {
+                            for channel in 0..step {
+                                line[x * step + channel] = from.sample(uv, channel);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+type Scaler = ((u32, u32), (u32, u32), software::scaling::Context);
+
+/// An output picture of one size and colour description.
+pub struct Canvas {
+    size: (u32, u32),
+    bt709: bool,
+    full_range: bool,
+    scaler: Option<Scaler>,
+}
+
+impl Canvas {
+    pub fn new(size: (u32, u32), bt709: bool, full_range: bool) -> Self {
+        Self {
+            size,
+            bt709,
+            full_range,
+            scaler: None,
+        }
+    }
+
+    /// The layers drawn bottom first over black.
+    pub fn compose(&mut self, layers: &[(&Frame, Transform)]) -> Result<frame::Video> {
+        let mut out = blank(self.size.0, self.size.1, self.full_range);
+        for &(source, transform) in layers {
+            let converted;
+            let picture = if (source.bt709, source.full_range) == (self.bt709, self.full_range) {
+                &source.nv12
+            } else {
+                converted = recolour(
+                    &source.nv12,
+                    (source.bt709, source.full_range),
+                    (self.bt709, self.full_range),
+                );
+                &converted
+            };
+            let from = (picture.width(), picture.height());
+            if transform == Transform::default() && source.turn == 0 {
+                self.letterbox(&mut out, picture, from)?;
+                continue;
+            }
+            let p = place(from, source.turn, self.size, &transform);
+            let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+            for (index, step) in [(0, 1), (1, 2)] {
+                let stride = out.stride(index);
+                let plane = Plane {
+                    data: picture.data(index),
+                    stride: picture.stride(index),
+                    width: from.0.div_ceil(step as u32) as usize,
+                    height: from.1.div_ceil(step as u32) as usize,
+                    step,
+                };
+                draw_plane(out.data_mut(index), stride, (w / step, h / step), step, &plane, &p);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The common case, a picture that only needs fitting: swscale, or a plain copy at the same size.
+    fn letterbox(&mut self, out: &mut frame::Video, picture: &frame::Video, from: (u32, u32)) -> Result<()> {
+        let (x, y, w, h) = crate::fit(from, self.size);
+        let mut scaled = frame::Video::empty();
+        let source = if from == (w, h) {
+            picture
+        } else {
+            if self.scaler.as_ref().is_none_or(|s| (s.0, s.1) != (from, (w, h))) {
+                let scaler = software::scaling::Context::get(
+                    Pixel::NV12,
+                    from.0,
+                    from.1,
+                    Pixel::NV12,
+                    w,
+                    h,
+                    software::scaling::Flags::BICUBIC,
+                )?;
+                self.scaler = Some((from, (w, h), scaler));
+            }
+            self.scaler.as_mut().unwrap().2.run(picture, &mut scaled)?;
+            &scaled
+        };
+        for (plane, rows, top) in [(0, h, y), (1, h / 2, y / 2)] {
+            let (from_stride, to_stride) = (source.stride(plane), out.stride(plane));
+            for row in 0..rows as usize {
+                let src = row * from_stride;
+                let dst = (top as usize + row) * to_stride + x as usize;
+                out.data_mut(plane)[dst..dst + w as usize].copy_from_slice(&source.data(plane)[src..src + w as usize]);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "compose_tests.rs"]
+mod tests;

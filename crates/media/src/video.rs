@@ -1,4 +1,5 @@
-use crate::{Demux, open, picture_stream};
+use crate::{Canvas, rgb};
+use crate::{Demux, open, picture_stream, quarter_turns};
 use anyhow::{Context as _, Result, bail};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -12,6 +13,8 @@ pub struct Frame {
     pub nv12: frame::Video,
     pub bt709: bool,
     pub full_range: bool,
+    /// Quarter turns clockwise needed to show it upright.
+    pub turn: u8,
 }
 
 /// Where a `src` picture goes inside a `dst` canvas keeping its shape: (x, y, width, height), all even.
@@ -28,6 +31,7 @@ pub struct Cursor {
     demux: Demux,
     decoder: decoder::Video,
     pub hardware: bool,
+    turn: u8,
     scaler: Option<software::scaling::Context>,
     current: Option<Arc<Frame>>,
     next: Option<Arc<Frame>>,
@@ -39,6 +43,14 @@ pub struct Cursor {
 unsafe impl Send for Cursor {}
 
 impl Cursor {
+    /// A proxy keeps the source's frame times, so its container start must not count as zero.
+    pub fn open_proxy(path: &Path) -> Result<Self> {
+        let mut cursor = Self::open(path)?;
+        cursor.demux.origin = 0;
+        cursor.restart(0)?;
+        Ok(cursor)
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         // NVDEC rejects some formats (10-bit H.264) only once it sees data: try, then fall back.
         let mut hardware = Self::with(path, true)?;
@@ -56,6 +68,7 @@ impl Cursor {
         let input = open(path)?;
         let stream = picture_stream(&input).context("no video stream")?;
         let (index, id) = (stream.index(), stream.parameters().id());
+        let turn = quarter_turns(&stream);
         let demux = Demux::new(input, index);
         let nvdec = match id {
             codec::Id::H264 => Some("h264_cuvid"),
@@ -68,7 +81,7 @@ impl Cursor {
             && let Some(codec) = nvdec.and_then(decoder::find_by_name)
             && let Ok(decoder) = demux.context()?.decoder().open_as(codec).and_then(|o| o.video())
         {
-            return Ok(Self::new(demux, decoder, true));
+            return Ok(Self::new(demux, decoder, true, turn));
         }
         let mut context = demux.context()?;
         context.set_threading(codec::threading::Config {
@@ -76,14 +89,15 @@ impl Cursor {
             count: 0,
         });
         let decoder = context.decoder().video()?;
-        Ok(Self::new(demux, decoder, false))
+        Ok(Self::new(demux, decoder, false, turn))
     }
 
-    fn new(demux: Demux, decoder: decoder::Video, hardware: bool) -> Self {
+    fn new(demux: Demux, decoder: decoder::Video, hardware: bool, turn: u8) -> Self {
         Self {
             demux,
             decoder,
             hardware,
+            turn,
             scaler: None,
             current: None,
             next: None,
@@ -146,6 +160,7 @@ impl Cursor {
             nv12,
             bt709,
             full_range,
+            turn: self.turn,
         })))
     }
 
@@ -162,6 +177,16 @@ impl Cursor {
         self.from = first.pts.min(t);
         self.next = self.decode()?;
         Ok(())
+    }
+
+    /// The picture after the current one, for reading a file from start to end.
+    pub fn advance(&mut self) -> Result<Option<Arc<Frame>>> {
+        let Some(next) = self.next.take() else {
+            return Ok(None);
+        };
+        (self.from, self.current) = (next.pts, Some(next.clone()));
+        self.next = self.decode()?;
+        Ok(Some(next))
     }
 
     /// True when `t` is reachable without seeking.
@@ -191,19 +216,12 @@ impl Cursor {
 /// A small RGB picture for the media list: (width, height, pixels).
 pub fn thumbnail(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     let frame = Cursor::open(path)?.frame_at(SECOND)?;
-    let (w, h) = (frame.nv12.width(), frame.nv12.height());
+    let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
+    if frame.turn % 2 == 1 {
+        (w, h) = (h, w);
+    }
     let (_, _, tw, th) = fit((w, h), (160, 90));
-    let mut scaler = software::scaling::Context::get(
-        Pixel::NV12,
-        w,
-        h,
-        Pixel::RGB24,
-        tw,
-        th,
-        software::scaling::Flags::BILINEAR,
-    )?;
-    let mut out = frame::Video::empty();
-    scaler.run(&frame.nv12, &mut out)?;
-    let rows = out.data(0).chunks(out.stride(0)).take(th as usize);
-    Ok((tw, th, rows.flat_map(|r| &r[..tw as usize * 3]).copied().collect()))
+    let mut canvas = Canvas::new((tw, th), frame.bt709, frame.full_range);
+    let small = canvas.compose(&[(&frame, Default::default())])?;
+    Ok((tw, th, rgb(&small, frame.bt709, frame.full_range)))
 }

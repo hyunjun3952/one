@@ -24,13 +24,27 @@ enum Drag {
         clip: u32,
         edge: Edge,
     },
+    /// The next three keep the time under the pointer when grabbed.
+    Roll {
+        clip: u32,
+        edge: Edge,
+    },
+    Slip {
+        clip: u32,
+        from: Time,
+    },
+    Slide {
+        clip: u32,
+        from: Time,
+    },
 }
 
 pub struct Timeline {
     /// Pixels per second.
     pub zoom: f32,
     pub scroll: Time,
-    pub selected: Option<u32>,
+    /// Clip ids; the last one clicked is last.
+    pub selected: Vec<u32>,
     drag: Option<Drag>,
 }
 
@@ -39,7 +53,7 @@ impl Default for Timeline {
         Self {
             zoom: 40.0,
             scroll: 0,
-            selected: None,
+            selected: Vec::new(),
             drag: None,
         }
     }
@@ -155,7 +169,7 @@ impl Timeline {
         playhead: &mut Time,
     ) {
         if let Some(p) = response.hover_pos()
-            && (matches!(self.drag, Some(Drag::Trim { .. }))
+            && (matches!(self.drag, Some(Drag::Trim { .. } | Drag::Roll { .. }))
                 || (self.drag.is_none() && self.hit(area, rows, editor, p).is_some_and(|h| h.1.is_some())))
         {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -178,18 +192,40 @@ impl Timeline {
             // Anything still open (a volume slider) is its own undo step.
             editor.finish_gesture();
             let hit = self.hit(area, rows, editor, p);
-            self.selected = hit
-                .map(|h| h.0)
-                .or(if p.y < area.top() + RULER { self.selected } else { None });
+            let modifiers = ui.input(|i| i.modifiers);
+            let in_header = p.x < area.left() + HEADER;
+            match hit {
+                // Shift adds a clip to the selection or takes it out.
+                Some((clip, _)) if modifiers.shift => {
+                    let Some(group) = editor.project.clip(clip).map(|c| c.group) else {
+                        return;
+                    };
+                    let before = self.selected.len();
+                    self.selected
+                        .retain(|&id| editor.project.clip(id).is_some_and(|c| c.group != group));
+                    if self.selected.len() == before {
+                        self.selected.push(clip);
+                    }
+                    self.drag = None;
+                    return;
+                }
+                Some((clip, _)) => self.selected = vec![clip],
+                None if p.y >= area.top() + RULER => self.selected.clear(),
+                None => {}
+            }
+            let from = self.time(area, p.x);
             self.drag = match hit {
-                _ if p.x < area.left() + HEADER => None,
+                _ if in_header => None,
+                Some((clip, Some(edge))) if modifiers.command => Some(Drag::Roll { clip, edge }),
                 Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge }),
+                Some((clip, None)) if modifiers.alt => Some(Drag::Slip { clip, from }),
+                Some((clip, None)) if modifiers.command => Some(Drag::Slide { clip, from }),
                 Some((clip, None)) => {
                     let c = editor.project.clip(clip).unwrap();
                     Some(Drag::Move {
                         group: c.group,
                         start: c.start,
-                        offset: self.time(area, p.x) - c.start,
+                        offset: from - c.start,
                     })
                 }
                 None => Some(Drag::Scrub),
@@ -225,6 +261,16 @@ impl Timeline {
                     });
                 }
                 Drag::Move { .. } => {}
+                Drag::Roll { clip, edge } => editor.gesture(|project| {
+                    project.roll(clip, edge, t);
+                }),
+                Drag::Slip { clip, from } => editor.gesture(|project| {
+                    // The picture follows the pointer, so dragging left shows later material.
+                    project.slip(clip, from - t);
+                }),
+                Drag::Slide { clip, from } => editor.gesture(|project| {
+                    project.slide(clip, t - from);
+                }),
                 Drag::Trim { clip, edge } => {
                     let head = *playhead;
                     editor.gesture(|project| {
@@ -355,8 +401,8 @@ impl Timeline {
                 }
                 let selected = self
                     .selected
-                    .and_then(|id| editor.project.clip(id))
-                    .is_some_and(|s| s.group == c.group);
+                    .iter()
+                    .any(|&id| editor.project.clip(id).is_some_and(|s| s.group == c.group));
                 let border = if selected {
                     Stroke::new(2.0, Color32::YELLOW)
                 } else {
@@ -364,6 +410,10 @@ impl Timeline {
                 };
                 body.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
             }
+        }
+        for &marker in &editor.project.markers {
+            let at = pos2(self.x(area, marker), area.top() + RULER - 5.0);
+            body.circle_filled(at, 4.0, Color32::from_rgb(240, 200, 60));
         }
         let x = self.x(area, playhead);
         body.vline(x, area.y_range(), Stroke::new(2.0, Color32::from_rgb(255, 80, 60)));
@@ -383,6 +433,7 @@ mod tests {
         editor: Editor,
         playhead: Time,
         time: f64,
+        modifiers: Modifiers,
     }
 
     impl Bench {
@@ -404,6 +455,7 @@ mod tests {
                 editor,
                 playhead: 0,
                 time: 0.0,
+                modifiers: Modifiers::NONE,
             };
             b.frame(vec![]);
             b
@@ -411,6 +463,8 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.1;
+            let mut events = events;
+            events.insert(0, Event::ModifiersChanged(self.modifiers));
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0))),
                 time: Some(self.time),
@@ -428,11 +482,16 @@ mod tests {
         }
 
         fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.drag_with(Modifiers::NONE, from, to);
+        }
+
+        fn drag_with(&mut self, modifiers: Modifiers, from: Pos2, to: Pos2) {
+            self.modifiers = modifiers;
             let button = |pressed, pos| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
                 pressed,
-                modifiers: Modifiers::NONE,
+                modifiers,
             };
             self.frame(vec![Event::PointerMoved(from)]);
             self.frame(vec![button(true, from)]);
@@ -478,7 +537,7 @@ mod tests {
         b.drag(pos2(at(4.0).x, RULER / 2.0), pos2(at(6.0).x, RULER / 2.0));
         assert_eq!(b.playhead, 6 * SECOND);
         b.drag(at(2.0), at(2.0));
-        assert!(b.timeline.selected.is_some());
+        assert_eq!(b.timeline.selected.len(), 1);
         assert_eq!(b.video(), (0.0, 10.0));
     }
 
@@ -490,5 +549,49 @@ mod tests {
         b.drag(at(5.0), at(8.0));
         assert_eq!(b.video(), (3.0, 13.0));
         assert_eq!(b.editor.project.clip(sound).unwrap().volume, 0.5);
+    }
+
+    /// The 10 s clip cut at 2 s and 6 s.
+    fn three() -> Bench {
+        let mut b = Bench::new();
+        b.editor.edit(|p| {
+            p.split(2 * SECOND, None);
+            p.split(6 * SECOND, None);
+        });
+        b
+    }
+
+    fn picture(b: &Bench, i: usize) -> (i64, i64, i64) {
+        let c = &b.editor.project.tracks[0].clips[i];
+        (c.start / SECOND, c.end() / SECOND, c.source_in / SECOND)
+    }
+
+    #[test]
+    fn alt_drag_slips() {
+        let mut b = three();
+        b.drag_with(Modifiers::ALT, at(4.0), at(3.0));
+        assert_eq!(picture(&b, 1), (2, 6, 3));
+    }
+
+    #[test]
+    fn ctrl_drag_slides_the_middle_and_rolls_an_edge() {
+        let mut b = three();
+        b.drag_with(Modifiers::COMMAND, at(4.0), at(5.0));
+        assert_eq!(
+            (picture(&b, 0), picture(&b, 1), picture(&b, 2)),
+            ((0, 3, 0), (3, 7, 2), (7, 10, 7))
+        );
+        b.drag_with(Modifiers::COMMAND, at(3.0) + vec2(2.0, 0.0), at(4.0));
+        assert_eq!((picture(&b, 0), picture(&b, 1)), ((0, 4, 0), (4, 7, 3)));
+    }
+
+    #[test]
+    fn shift_click_selects_several() {
+        let mut b = three();
+        b.drag(at(1.0), at(1.0));
+        b.drag_with(Modifiers::SHIFT, at(8.0), at(8.0));
+        assert_eq!(b.timeline.selected.len(), 2);
+        b.drag_with(Modifiers::SHIFT, at(8.0), at(8.0));
+        assert_eq!(b.timeline.selected.len(), 1);
     }
 }

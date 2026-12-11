@@ -32,16 +32,21 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 **`crates/core`** is the timeline model, edits, undo and project files, with no UI or FFmpeg dependency.
 - `Time` is an `i64` in flicks (`SECOND = 705_600_000`), so common frame and sample rates are exact. Do not use floats for timeline positions.
 - Track invariant: clips are sorted by start, never overlap and have positive length. Every edit keeps it, and `file.rs::check` rejects a loaded file that breaks it.
-- Clips imported from one file share a `group` id. Edits act on the group, which keeps picture and the several audio streams of a recording together. A ripple delete shifts every track by the same amount so they stay in sync.
+- `Project.layers(t)` is every picture at `t`, bottom first. Cut edits that move boundaries are in `timing.rs`.
+- Clips imported from one file share a `group` id. Linking and unlinking only change that id. Edits act on the group, which keeps picture and the several audio streams of a recording together. A ripple delete shifts every track by the same amount so they stay in sync.
 - Undo is a stack of whole `Project` snapshots.
 
 **`crates/media`** holds all FFmpeg code.
-- Preview and export must show and sound the same, so both go through `Cursor` (which frame is due at time t, which also covers variable frame rate), `Mixer` (the audio sum at a sample position) and `fit` (letterbox placement). A change in how something looks or sounds belongs in these, not in only one caller.
+- Preview and export must show and sound the same, so both go through `Cursor` (which frame is due at time t, which also covers variable frame rate), `Mixer` (the audio sum at a sample position) and `place`/`fit` (where a picture goes: transform, crop, phone rotation). The export draws a `Placement` on the CPU (`compose.rs`), the preview on the GPU (`gpu.rs`). A change in how something looks or sounds belongs in these, not in only one caller.
 - Decoding uses NVDEC and falls back to software. Frames are NV12 and carry their color matrix and range.
+- `Mixer` keeps playing past an unreadable file and reports it through `take_failure`; export treats that as an error.
+- Proxies are preview only. Open them with `Cursor::open_proxy`, which keeps the source's frame times.
 - Export writes `<target>.part` and renames it on success, and refuses a target that is one of the source files.
 
 **`crates/app`** is the egui UI on wgpu.
 - Every project change goes through `Editor::edit` (one undo step) or `Editor::gesture` + `finish_gesture` (a drag: re-applied each frame to the state from before the drag, recorded as one step). This is what drives autosave, `revision` and the `snapshot` handed to other threads.
+- Every keyboard action is an `Action` in `keys.rs` and runs through `App::run`; toolbar buttons use the same path.
+- Threads that hold a video decoder must be joined before the process exits (`Preview` on drop, `App.decoding` in `on_exit`), or CUDA teardown crashes it.
 - Threads: `Preview` decodes only the newest requested time and prepares a second decoder ahead of each cut, because seeking at a cut stalls playback. `Player` mixes audio, and its device sample count is the playback clock. Thumbnails, waveforms and export run on their own threads.
 - `gpu.rs` converts NV12 to RGB in a shader inside an egui paint callback.
 - A project file that fails to load is left untouched and a new file is used instead.

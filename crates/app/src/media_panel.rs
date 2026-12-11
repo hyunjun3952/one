@@ -1,0 +1,256 @@
+//! The media list: import, folders, search, proxies and finding moved files.
+use crate::{App, stored_path};
+use eframe::egui::{self, Color32};
+use one_core::{Media, SECOND};
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+/// Results of background work on imported media.
+pub enum Job {
+    Thumbnail(u32, egui::ColorImage),
+    Peaks(u32, u32, Vec<u8>),
+    Proxy(u32),
+}
+
+/// Where the proxy of a file lives. A file that changes gets a new one.
+fn proxy_path(data: &Path, source: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(source).ok()?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (source, meta.len(), meta.modified().ok()).hash(&mut hash);
+    Some(data.join("proxies").join(format!("{:016x}.mp4", hash.finish())))
+}
+
+enum Click {
+    Append(u32),
+    Overlay(u32),
+    Proxy(u32),
+    Relink(u32),
+    Bin(u32, String),
+}
+
+impl App {
+    /// Adds files to the media list. The first file of an empty timeline goes straight onto it.
+    pub fn import(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            let path = stored_path(path);
+            match one_media::probe(&path) {
+                Ok(info) => self.editor.edit(|p| {
+                    let empty = p.duration() == 0;
+                    let id = p.add_media(path, info.duration, info.video, info.audio_streams);
+                    if empty {
+                        p.append(id);
+                    }
+                }),
+                Err(e) => self.fail(format!("가져올 수 없습니다: {e:#}")),
+            }
+        }
+    }
+
+    fn relink(&mut self, media: u32, path: PathBuf) {
+        let path = stored_path(path);
+        let mut result = one_media::probe(&path).map(|_| ());
+        if result.is_ok() {
+            self.pause();
+            self.editor.edit(|p| {
+                result = one_media::probe(&path)
+                    .and_then(|i| p.relink(media, path.clone(), i.duration, i.video, i.audio_streams));
+            });
+        }
+        match result {
+            Ok(()) => self.message = format!("다시 연결했습니다: {}", path.display()),
+            Err(e) => self.fail(format!("다시 연결할 수 없습니다: {e:#}")),
+        }
+    }
+
+    /// Which media the preview shows through a proxy.
+    pub fn refresh_proxies(&mut self) {
+        let found = self.editor.project.media.iter().filter_map(|m| {
+            let proxy = proxy_path(&self.data, &m.path)?;
+            (self.use_proxies && proxy.exists()).then_some((m.id, proxy))
+        });
+        self.proxies = Arc::new(found.collect());
+        self.requested = None;
+    }
+
+    fn make_proxy(&mut self, ctx: &egui::Context, media: u32) {
+        let Some(source) = self.editor.project.media(media).map(|m| m.path.clone()) else {
+            return;
+        };
+        let Some(target) = proxy_path(&self.data, &source) else {
+            return;
+        };
+        self.making.insert(media);
+        let quitting = self.quitting.clone();
+        let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
+        self.decoding.push(std::thread::spawn(move || {
+            let result = std::fs::create_dir_all(target.parent().unwrap())
+                .map_err(anyhow::Error::from)
+                .and_then(|()| one_media::make_proxy(&source, &target, |_| !quitting.load(Relaxed)));
+            if let Err(e) = result
+                && !quitting.load(Relaxed)
+            {
+                *errors.lock().unwrap() = Some(format!("프록시를 만들지 못했습니다: {e:#}"));
+            }
+            let _ = jobs.send(Job::Proxy(media));
+            ctx.request_repaint();
+        }));
+    }
+
+    /// Thumbnails and waveforms are made in the background, once per file.
+    pub fn analyze(&mut self, ctx: &egui::Context) {
+        let mut new = false;
+        for m in &self.editor.project.media {
+            if !self.analyzed.insert((m.id, m.path.clone())) {
+                continue;
+            }
+            new = true;
+            let (m, jobs, ctx, errors) = (m.clone(), self.jobs.0.clone(), ctx.clone(), self.errors.clone());
+            if !m.path.exists() {
+                *errors.lock().unwrap() = Some(format!("파일이 없습니다: {}", m.path.display()));
+                continue;
+            }
+            if m.video.is_some() {
+                let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
+                self.decoding.push(std::thread::spawn(move || {
+                    if let Ok((w, h, rgb)) = one_media::thumbnail(&path) {
+                        let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
+                        let _ = jobs.send(Job::Thumbnail(id, image));
+                        ctx.request_repaint();
+                    }
+                }));
+            }
+            // Sound only, no video decoder: may outlive the window.
+            std::thread::spawn(move || {
+                for stream in 0..m.audio_streams {
+                    if let Ok(peaks) = one_media::peaks(&m.path, stream) {
+                        let _ = jobs.send(Job::Peaks(m.id, stream, peaks));
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+        while let Ok(job) = self.jobs.1.try_recv() {
+            match job {
+                Job::Thumbnail(id, image) => {
+                    self.thumbnails
+                        .insert(id, ctx.load_texture(format!("thumb{id}"), image, Default::default()));
+                }
+                Job::Peaks(media, stream, peaks) => {
+                    self.peaks.insert((media, stream), peaks);
+                }
+                Job::Proxy(media) => {
+                    self.making.remove(&media);
+                    new = true;
+                }
+            }
+        }
+        if new {
+            self.refresh_proxies();
+        }
+    }
+
+    fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
+        ui.group(|ui| {
+            if let Some(t) = self.thumbnails.get(&m.id) {
+                ui.add(egui::Image::new(t).max_width(160.0));
+            }
+            let name = m.path.file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(name).truncate())
+                .on_hover_text(m.path.display().to_string());
+            if !m.path.exists() {
+                ui.colored_label(Color32::LIGHT_RED, "파일 없음");
+                if ui.button("다시 연결").clicked() {
+                    *click = Some(Click::Relink(m.id));
+                }
+                return;
+            }
+            let seconds = m.duration / SECOND;
+            ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("끝에 추가").clicked() {
+                    *click = Some(Click::Append(m.id));
+                }
+                if ui
+                    .button("겹치기")
+                    .on_hover_text("재생 위치의 위 트랙에 올리기")
+                    .clicked()
+                {
+                    *click = Some(Click::Overlay(m.id));
+                }
+                if m.video.is_none() {
+                } else if self.making.contains(&m.id) {
+                    ui.spinner();
+                } else if proxy_path(&self.data, &m.path).is_some_and(|p| p.exists()) {
+                    ui.weak("프록시 있음");
+                } else if ui
+                    .button("프록시")
+                    .on_hover_text("탐색이 느린 영상을 위한 작은 복사본 만들기")
+                    .clicked()
+                {
+                    *click = Some(Click::Proxy(m.id));
+                }
+            });
+            // The typed folder name is kept aside until Enter, so the entry does not jump while typing.
+            let id = ui.scope_id().with(("bin", m.id));
+            let mut bin = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| m.bin.clone());
+            let field = ui.add(egui::TextEdit::singleline(&mut bin).hint_text("폴더"));
+            if field.lost_focus() && bin != m.bin {
+                *click = Some(Click::Bin(m.id, bin.clone()));
+            }
+            if field.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, bin));
+            } else {
+                ui.data_mut(|d| d.remove_temp::<String>(id));
+            }
+        });
+    }
+
+    pub fn media_list(&mut self, ui: &mut egui::Ui) {
+        ui.heading("미디어");
+        if self.editor.project.media.is_empty() {
+            ui.label("영상을 창에 끌어다 놓거나 \"가져오기\"를 누르세요.");
+        }
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
+        let mut click = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();
+            for m in self.editor.project.search_media(&self.search) {
+                bins.entry(&m.bin).or_default().push(m);
+            }
+            for (bin, media) in bins {
+                let mut entries = |ui: &mut egui::Ui| {
+                    for &m in &media {
+                        self.media_entry(ui, m, &mut click);
+                    }
+                };
+                if bin.is_empty() {
+                    entries(ui);
+                } else {
+                    egui::CollapsingHeader::new(bin).default_open(true).show(ui, entries);
+                }
+            }
+        });
+        match click {
+            Some(Click::Append(id)) => self.editor.edit(|p| {
+                p.append(id);
+            }),
+            Some(Click::Overlay(id)) => {
+                let at = self.playhead;
+                self.editor.edit(|p| {
+                    p.overlay(id, at);
+                });
+            }
+            Some(Click::Proxy(id)) => self.make_proxy(ui.ctx(), id),
+            Some(Click::Relink(id)) => {
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    self.relink(id, path);
+                }
+            }
+            Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
+            None => {}
+        }
+    }
+}

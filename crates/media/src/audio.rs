@@ -2,8 +2,8 @@ use crate::{Demux, open};
 use anyhow::{Context as _, Result};
 use ff::{decoder, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
-use one_core::{Project, SECOND, Time, TrackKind};
-use std::collections::{HashMap, VecDeque};
+use one_core::{Clip, Project, SECOND, Time, TrackKind};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 const CHANNELS: usize = 2;
@@ -111,6 +111,9 @@ pub struct Mixer {
     rate: u32,
     /// clip id -> (decoder, next output sample it will produce)
     sources: HashMap<u32, (Source, i64)>,
+    /// Clips whose file could not be read. They stay silent instead of stopping everything.
+    broken: HashSet<u32>,
+    failure: Option<String>,
 }
 
 impl Mixer {
@@ -118,7 +121,32 @@ impl Mixer {
         Self {
             rate,
             sources: HashMap::new(),
+            broken: HashSet::new(),
+            failure: None,
         }
+    }
+
+    /// Adds output samples `begin .. end` of one clip.
+    fn add(&mut self, project: &Project, clip: &Clip, begin: i64, end: i64, out: &mut [f32]) -> Result<()> {
+        if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
+            let media = project.media(clip.media).context("clip without media")?;
+            let at = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start + clip.source_in;
+            self.sources
+                .insert(clip.id, (Source::open(&media.path, clip.stream, self.rate, at)?, begin));
+        }
+        let (source, next) = self.sources.get_mut(&clip.id).unwrap();
+        for (i, sample) in source.read((end - begin) as usize)?.enumerate() {
+            let n = begin + (i / CHANNELS) as i64;
+            let t = (n as i128 * SECOND as i128 / self.rate as i128) as Time;
+            out[i] += sample * clip.gain(t);
+        }
+        *next = end;
+        Ok(())
+    }
+
+    /// The first read error since the last call.
+    pub fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
     }
 
     fn sample_of(&self, t: Time) -> i64 {
@@ -137,22 +165,16 @@ impl Mixer {
             if begin >= end {
                 continue;
             }
+            if self.broken.contains(&clip.id) {
+                continue;
+            }
             used.push(clip.id);
-            if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
-                let media = project.media(clip.media).context("clip without media")?;
-                let at = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start + clip.source_in;
-                self.sources
-                    .insert(clip.id, (Source::open(&media.path, clip.stream, self.rate, at)?, begin));
-            }
-            let (source, next) = self.sources.get_mut(&clip.id).unwrap();
-            let count = (end - begin) as usize;
             let offset = (begin - from) as usize * CHANNELS;
-            for (i, sample) in source.read(count)?.enumerate() {
-                let n = begin + (i / CHANNELS) as i64;
-                let t = (n as i128 * SECOND as i128 / self.rate as i128) as Time;
-                out[offset + i] += sample * clip.gain(t);
+            if let Err(e) = self.add(project, clip, begin, end, &mut out[offset..]) {
+                self.broken.insert(clip.id);
+                self.sources.remove(&clip.id);
+                self.failure.get_or_insert(format!("{e:#}"));
             }
-            *next = end;
         }
         self.sources.retain(|id, _| used.contains(id));
         for sample in &mut out {

@@ -2,12 +2,15 @@
 use anyhow::{Context as _, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
-use one_core::{Project, SECOND, Time};
+use one_core::{Clip, Project, SECOND, Time, Transform};
 use one_media::{Cursor, Frame, Mixer};
 use ringbuf::{HeapRb, traits::*};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub type Errors = Arc<Mutex<Option<String>>>;
@@ -20,11 +23,12 @@ struct Position {
     latency: Duration,
 }
 
-/// Playing from `start` until dropped.
+/// Playing from `start` until dropped. `speed` is 1, 2 or 4, negative for backwards.
 pub struct Player {
     _stream: Option<cpal::Stream>,
     position: Arc<Mutex<Position>>,
     start: Time,
+    pub speed: i32,
     started: Instant,
     rate: u32,
     stop: Arc<AtomicBool>,
@@ -38,16 +42,20 @@ impl Drop for Player {
 
 impl Player {
     /// Without a usable audio device the picture still plays, timed by the system clock.
-    pub fn start(project: Arc<Project>, start: Time, errors: Errors) -> Self {
+    pub fn start(project: Arc<Project>, start: Time, speed: i32, errors: Errors) -> Self {
         let mut player = Self {
             _stream: None,
             position: Default::default(),
             start,
+            speed,
             started: Instant::now(),
             rate: 0,
             stop: Default::default(),
         };
-        if let Err(e) = player.open_audio(project, errors.clone()) {
+        // shortcut: backwards is silent, reading sound in reverse needs a block cache in the mixer.
+        if speed > 0
+            && let Err(e) = player.open_audio(project, errors.clone())
+        {
             *errors.lock().unwrap() = Some(format!("소리를 재생할 수 없습니다: {e:#}"));
         }
         player
@@ -71,19 +79,24 @@ impl Player {
             self.stop.clone(),
             (self.start as i128 * rate as i128 / SECOND as i128) as i64,
         );
+        let speed = self.speed as usize;
         let end = (project.duration() as i128 * rate as i128 / SECOND as i128) as i64;
         std::thread::spawn(move || {
             let mut mixer = Mixer::new(rate);
             let mut sample = from;
             let mut block = Vec::new();
             while sample < end && !stop.load(Relaxed) {
-                let stereo = mixer.mix(&project, sample, 1024).unwrap_or_else(|e| {
+                // Faster than real time: mix that much more and keep every `speed`th sample (the pitch rises).
+                let stereo = mixer.mix(&project, sample, 1024 * speed).unwrap_or_else(|e| {
                     *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {e:#}"));
-                    vec![0.0; 2048]
+                    vec![0.0; 2048 * speed]
                 });
-                sample += 1024;
+                if let Some(failure) = mixer.take_failure() {
+                    *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {failure}"));
+                }
+                sample += 1024 * speed as i64;
                 block.clear();
-                for pair in stereo.chunks(2) {
+                for pair in stereo.chunks(2).step_by(speed) {
                     // Mono devices get the average, surround devices play the first two.
                     match channels {
                         1 => block.push((pair[0] + pair[1]) / 2.0),
@@ -135,53 +148,107 @@ impl Player {
             });
             (p.frames as f64 / self.rate as f64 + since).max(0.0)
         };
-        self.start + (seconds * SECOND as f64) as Time
+        self.start + (seconds * self.speed as f64 * SECOND as f64) as Time
     }
 }
 
+/// Media id to the proxy file shown in its place.
+pub type Proxies = Arc<HashMap<u32, PathBuf>>;
+
+/// The pictures of one moment, bottom first.
+pub type Layers = Vec<(Arc<Frame>, Transform)>;
+
 struct Request {
     project: Arc<Project>,
+    proxies: Proxies,
     t: Time,
     playing: bool,
 }
 
 /// Decodes the picture for the newest requested time on its own thread.
 pub struct Preview {
-    requests: Sender<Request>,
-    latest: Arc<Mutex<Option<Arc<Frame>>>>,
+    /// None once the thread was told to end.
+    requests: Option<Sender<Request>>,
+    thread: Option<JoinHandle<()>>,
+    latest: Arc<Mutex<Layers>>,
 }
 
 impl Preview {
     pub fn new(ctx: egui::Context, errors: Errors) -> Self {
         let (requests, inbox) = channel();
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
-        std::thread::spawn(move || Worker::new().run(inbox, out, ctx, errors));
-        Self { requests, latest }
+        let thread = std::thread::spawn(move || Worker::new().run(inbox, out, ctx, errors));
+        Self {
+            requests: Some(requests),
+            thread: Some(thread),
+            latest,
+        }
     }
 
-    pub fn request(&self, project: Arc<Project>, t: Time, playing: bool) {
-        let _ = self.requests.send(Request { project, t, playing });
+    pub fn request(&self, project: Arc<Project>, proxies: Proxies, t: Time, playing: bool) {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(Request {
+                project,
+                proxies,
+                t,
+                playing,
+            });
+        }
     }
 
-    /// None means black.
-    pub fn frame(&self) -> Option<Arc<Frame>> {
+    /// Empty means black.
+    pub fn layers(&self) -> Layers {
         self.latest.lock().unwrap().clone()
+    }
+}
+
+/// A decoder still being torn down when the process exits crashes it, so wait for the thread.
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 /// How far ahead the decoder for the next cut is prepared.
 const AHEAD: Time = 2 * SECOND;
 
-/// Media id and its decoder, or None if preparing it failed.
-type Prepared = (u32, Option<Cursor>);
+/// A decoder and the file it reads, or None if preparing it failed.
+type Prepared = (PathBuf, Option<Cursor>);
 
 struct Worker {
-    /// (media id, decoder), most recently used last.
-    pool: Vec<(u32, Cursor)>,
+    /// Decoders by file, most recently used last.
+    pool: Vec<(PathBuf, Cursor)>,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
-    /// Clip whose decoder is being prepared or was prepared last.
-    preparing: Option<u32>,
+    /// Clip and source time whose decoder is being prepared or was prepared last.
+    preparing: Option<(u32, Time)>,
+    /// Time of the last request, to notice going back.
+    last: Time,
+    preparation: Option<JoinHandle<()>>,
+}
+
+/// The file to decode for a clip, and whether it is a proxy.
+fn file_of(r: &Request, clip: &Clip) -> Option<(PathBuf, bool)> {
+    match r.proxies.get(&clip.media) {
+        Some(proxy) => Some((proxy.clone(), true)),
+        None => Some((r.project.media(clip.media)?.path.clone(), false)),
+    }
+}
+
+fn open(path: &Path, proxy: bool) -> Result<Cursor> {
+    if proxy {
+        Cursor::open_proxy(path)
+    } else {
+        Cursor::open(path)
+    }
+}
+
+/// The source time of a clip at timeline time `t`.
+fn source_time(project: &Project, clip: &Clip, t: Time) -> Time {
+    t - clip.start + clip.source_in + project.rate.frame_time(1) / 2
 }
 
 impl Worker {
@@ -190,108 +257,116 @@ impl Worker {
             pool: Vec::new(),
             prepared: channel(),
             preparing: None,
+            last: 0,
+            preparation: None,
         }
     }
 
-    fn run(
-        mut self,
-        inbox: Receiver<Request>,
-        out: Arc<Mutex<Option<Arc<Frame>>>>,
-        ctx: egui::Context,
-        errors: Errors,
-    ) {
+    fn run(mut self, inbox: Receiver<Request>, out: Arc<Mutex<Layers>>, ctx: egui::Context, errors: Errors) {
         while let Ok(mut request) = inbox.recv() {
             while let Ok(newer) = inbox.try_recv() {
                 request = newer;
             }
-            while let Ok((media, cursor)) = self.prepared.1.try_recv() {
-                self.pool.extend(cursor.map(|c| (media, c)));
+            while let Ok((path, cursor)) = self.prepared.1.try_recv() {
+                self.pool.extend(cursor.map(|c| (path, c)));
             }
-            let frame = self.picture(&request).unwrap_or_else(|e| {
-                *errors.lock().unwrap() = Some(format!("영상을 읽을 수 없습니다: {e:#}"));
-                None
-            });
-            *out.lock().unwrap() = frame;
+            let layers = self.picture(&request, &errors);
+            let shown = layers.len();
+            *out.lock().unwrap() = layers;
             ctx.request_repaint();
+            // Going back, or stopping, leaves the prepared decoder behind: the cut needs one again.
+            if !request.playing || request.t < self.last {
+                self.preparing = None;
+            }
+            self.last = request.t;
             if request.playing {
                 self.prepare(&request);
             }
             // Each NVDEC session holds video memory.
-            while self.pool.len() > 4 {
+            while self.pool.len() > (shown + 2).max(4) {
                 self.pool.remove(0);
             }
         }
+        if let Some(thread) = self.preparation.take() {
+            let _ = thread.join();
+        }
     }
 
-    /// The decoder that reaches `source` soonest without seeking, if any does.
-    fn nearest(&self, media: u32, source: Time) -> Option<usize> {
-        (0..self.pool.len())
-            .filter(|&i| self.pool[i].0 == media && self.pool[i].1.is_near(source))
+    /// One layer. The last `taken` decoders already serve other layers of this picture.
+    fn decode(&mut self, path: PathBuf, proxy: bool, source: Time, taken: usize) -> Result<Arc<Frame>> {
+        let idle = self.pool.len() - taken;
+        // The decoder that reaches `source` soonest without seeking, else any of this file.
+        let found = (0..idle)
+            .filter(|&i| self.pool[i].0 == path && self.pool[i].1.is_near(source))
             .min_by_key(|&i| (source - self.pool[i].1.position()).abs())
-    }
-
-    fn picture(&mut self, r: &Request) -> Result<Option<Arc<Frame>>> {
-        let Some(clip) = r.project.visible(r.t) else {
-            return Ok(None);
-        };
-        let media = r.project.media(clip.media).context("clip without media")?;
-        let source = r.t - clip.start + clip.source_in + r.project.rate.frame_time(1) / 2;
-        let i = match self
-            .nearest(media.id, source)
-            .or_else(|| self.pool.iter().position(|p| p.0 == media.id))
-        {
-            Some(i) => i,
+            .or_else(|| (0..idle).find(|&i| self.pool[i].0 == path));
+        let entry = match found {
+            Some(i) => self.pool.remove(i),
             None => {
-                self.pool.push((media.id, Cursor::open(&media.path)?));
-                self.pool.len() - 1
+                let cursor = open(&path, proxy)?;
+                (path, cursor)
             }
         };
-        let entry = self.pool.remove(i);
         self.pool.push(entry);
-        Ok(Some(self.pool.last_mut().unwrap().1.frame_at(source)?))
+        self.pool.last_mut().unwrap().1.frame_at(source)
+    }
+
+    /// A layer that cannot be read is left out and reported; the others still show.
+    fn picture(&mut self, r: &Request, errors: &Errors) -> Layers {
+        let mut layers = Layers::new();
+        for clip in r.project.layers(r.t) {
+            let Some((path, proxy)) = file_of(r, clip) else {
+                continue;
+            };
+            match self.decode(path, proxy, source_time(&r.project, clip, r.t), layers.len()) {
+                Ok(frame) => layers.push((frame, clip.transform)),
+                Err(e) => *errors.lock().unwrap() = Some(format!("영상을 읽을 수 없습니다: {e:#}")),
+            }
+        }
+        layers
     }
 
     /// Seeking at a cut would stall playback, so a second decoder gets there first.
     fn prepare(&mut self, r: &Request) {
         let next = r
             .project
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .map(|c| c.start)
-            .chain(r.project.clips().map(|c| c.end()))
+            .clips()
+            .flat_map(|c| [c.start, c.end()])
             .filter(|&at| at > r.t && at <= r.t + AHEAD)
             .min();
-        let Some((at, clip)) = next.and_then(|at| Some((at, r.project.visible(at)?))) else {
+        let Some(at) = next else { return };
+        let now = r.project.layers(r.t);
+        // The first layer after the cut that no decoder showing now simply plays into.
+        let Some(clip) = r.project.layers(at).into_iter().find(|next| {
+            !now.iter().any(|n| {
+                n.media == next.media
+                    && ((at - next.start + next.source_in) - (at - n.start + n.source_in)).abs() < SECOND / 10
+            })
+        }) else {
             return;
         };
-        if self.preparing == Some(clip.id) {
+        // One at a time: the next request tries again.
+        let source = source_time(&r.project, clip, at);
+        if self.preparing == Some((clip.id, source)) || self.preparation.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
-        let source = at - clip.start + clip.source_in;
-        let continues = r.project.visible(r.t).is_some_and(|now| {
-            now.media == clip.media && (source - (at - now.start + now.source_in)).abs() < SECOND / 10
-        });
-        if continues {
-            return;
-        }
-        let Some(path) = r.project.media(clip.media).map(|m| m.path.clone()) else {
+        let Some((path, proxy)) = file_of(r, clip) else {
             return;
         };
-        self.preparing = Some(clip.id);
-        // Reuse an idle decoder of this file, never the one showing now (it is last).
-        let shown = self.pool.len().saturating_sub(1);
-        let spare = (0..shown)
-            .find(|&i| self.pool[i].0 == clip.media)
+        self.preparing = Some((clip.id, source));
+        // Reuse an idle decoder of this file, never one showing now (they are last).
+        let idle = self.pool.len().saturating_sub(now.len());
+        let spare = (0..idle)
+            .find(|&i| self.pool[i].0 == path)
             .map(|i| self.pool.remove(i).1);
-        let (media, done) = (clip.media, self.prepared.0.clone());
-        std::thread::spawn(move || {
-            let cursor = spare.map_or_else(|| Cursor::open(&path), Ok).and_then(|mut c| {
+        let done = self.prepared.0.clone();
+        self.preparation = Some(std::thread::spawn(move || {
+            let cursor = spare.map_or_else(|| open(&path, proxy), Ok).and_then(|mut c| {
                 c.frame_at(source)?;
                 Ok(c)
             });
-            let _ = done.send((media, cursor.ok()));
-        });
+            let _ = done.send((path, cursor.ok()));
+        }));
     }
 }
 
@@ -336,7 +411,7 @@ mod tests {
         let project = Arc::new(project);
 
         let preview = Preview::new(egui::Context::default(), Default::default());
-        preview.request(project.clone(), 0, false);
+        preview.request(project.clone(), Default::default(), 0, false);
         std::thread::sleep(Duration::from_millis(500));
 
         let frame = project.rate.frame_time(1);
@@ -344,15 +419,30 @@ mod tests {
         let mut tick = Instant::now();
         for n in 0..360 {
             let t = project.rate.frame_time(n);
-            preview.request(project.clone(), t, true);
+            preview.request(project.clone(), Default::default(), t, true);
             tick += Duration::from_micros(16_667);
             std::thread::sleep(tick.saturating_duration_since(Instant::now()));
             let want = if n < 180 { t } else { t + 8 * SECOND };
-            let behind = (want - preview.frame().expect("a picture").pts) / frame;
+            let behind = (want - preview.layers().first().expect("a picture").0.pts) / frame;
             worst = worst.max(behind.abs());
             late += (behind.abs() > 1) as u32;
         }
         println!("worst {worst} frames off, {late} of 360 ticks more than one frame off");
+        // Back to the start and over the same cut again.
+        let mut again = 0;
+        preview.request(project.clone(), Default::default(), 0, false);
+        std::thread::sleep(Duration::from_millis(500));
+        for n in 0..240 {
+            let t = project.rate.frame_time(n);
+            preview.request(project.clone(), Default::default(), t, true);
+            tick = Instant::now() + Duration::from_micros(16_667);
+            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+            let want = if n < 180 { t } else { t + 8 * SECOND };
+            let behind = (want - preview.layers().first().expect("a picture").0.pts) / frame;
+            again = again.max(behind.abs());
+        }
+        println!("second pass: worst {again} frames off");
+        assert!(again <= 3, "the picture stalled the second time");
         std::fs::remove_file(path).unwrap();
         assert!(worst <= 3, "the picture stalled");
     }
@@ -367,7 +457,7 @@ mod tests {
         project.append(id);
         project.tracks[1].muted = true;
         let long = Arc::new(project);
-        let player = Player::start(long, 0, errors.clone());
+        let player = Player::start(long, 0, 1, errors.clone());
         assert_eq!(*errors.lock().unwrap(), None);
         std::thread::sleep(Duration::from_secs(1));
         let first = player.now();

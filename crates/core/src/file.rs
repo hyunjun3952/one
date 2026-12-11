@@ -3,7 +3,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 
-const VERSION: u32 = 1;
+/// 2 added transforms, markers and folders. 1 opens unchanged; an older build refuses 2 instead of dropping them.
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct File<P> {
@@ -33,7 +34,7 @@ pub fn load(path: &Path) -> Result<Project> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let file: File<serde_json::Value> = serde_json::from_slice(&bytes).context("not a one project file")?;
     ensure!(
-        file.version == VERSION,
+        (1..=VERSION).contains(&file.version),
         "project version {} is not supported",
         file.version
     );
@@ -45,8 +46,13 @@ pub fn load(path: &Path) -> Result<Project> {
 /// The file is outside input: reject anything that breaks what the edits rely on.
 fn check(p: &Project) -> Result<()> {
     const LIMIT: i64 = i64::MAX / 8;
-    ensure!(p.rate.num > 0 && p.rate.den > 0, "bad frame rate");
-    ensure!(p.rate.num / p.rate.den.max(1) <= 1000, "bad frame rate");
+    // 1 to 1000 fps, both parts small enough for FFmpeg's i32 fractions.
+    let (num, den) = (p.rate.num, p.rate.den);
+    ensure!(
+        den > 0 && num >= den && num / den <= 1000 && num <= i32::MAX as u32,
+        "bad frame rate"
+    );
+    ensure!(p.next_id < u32::MAX / 2, "bad id counter");
     ensure!(
         (2..=16384).contains(&p.size.0) && (2..=16384).contains(&p.size.1),
         "bad frame size"
@@ -63,14 +69,20 @@ fn check(p: &Project) -> Result<()> {
         for c in &track.clips {
             ensure!(ids.insert(c.id) && c.id < p.next_id, "duplicate clip id");
             ensure!(p.media(c.media).is_some(), "clip without media");
+            ensure!(c.group < p.next_id, "bad clip group");
             ensure!(
                 c.start >= end && (1..LIMIT).contains(&c.duration) && c.start < LIMIT,
                 "overlapping clips"
             );
             ensure!((0..LIMIT).contains(&c.source_in) && c.volume.is_finite(), "bad clip");
+            ensure!(c.transform == c.transform.clamped(), "bad clip transform");
             end = c.end();
         }
     }
+    ensure!(
+        p.markers.is_sorted() && p.markers.iter().all(|m| (0..LIMIT).contains(m)),
+        "bad markers"
+    );
     Ok(())
 }
 
