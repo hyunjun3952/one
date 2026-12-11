@@ -121,9 +121,12 @@ impl App {
     pub fn analyze(&mut self, ctx: &egui::Context) {
         let mut new = false;
         for m in self.editor.project.media.iter().filter(|m| m.generated.is_none()) {
-            if !self.analyzed.insert((m.id, m.path.clone())) {
+            if self.analyzed.insert(m.id, m.path.clone()).as_ref() == Some(&m.path) {
                 continue;
             }
+            // The id had another file before: after a relink, or an undo and a new import.
+            self.thumbnails.remove(&m.id);
+            self.peaks.retain(|key, _| key.0 != m.id);
             new = true;
             let (m, jobs, ctx, errors) = (m.clone(), self.jobs.0.clone(), ctx.clone(), self.errors.clone());
             if !m.path.exists() {
@@ -202,11 +205,13 @@ impl App {
                 return;
             }
             ui.horizontal(|ui| {
-                if ui.button("끝에 추가").clicked() {
+                let add = egui::Button::new(egui::RichText::new("타임라인에 추가").color(Color32::WHITE))
+                    .fill(crate::chrome::ACCENT);
+                if ui.add(add).on_hover_text("타임라인 끝에 붙이기").clicked() {
                     *click = Some(Click::Append(m.id));
                 }
                 if ui
-                    .button("겹치기")
+                    .button("위에 겹치기")
                     .on_hover_text("재생 위치의 위 트랙에 올리기")
                     .clicked()
                 {
@@ -253,7 +258,9 @@ impl App {
         if self.editor.project.media.is_empty() {
             ui.label("영상을 창에 끌어다 놓거나 \"가져오기\"를 누르세요.");
         }
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
+        if !self.editor.project.media.is_empty() {
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
+        }
         let mut click = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();

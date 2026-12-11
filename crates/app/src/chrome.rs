@@ -71,7 +71,36 @@ const PLAY: Groups = &[
     &[Marker, PreviousMarker, NextMarker],
     &[Record],
 ];
-const VIEW: Groups = &[&[ZoomIn, ZoomOut]];
+const VIEW: Groups = &[&[Fullscreen], &[ZoomIn, ZoomOut]];
+
+/// Whether an action only looks at the video, so it is safe with the timeline out of sight.
+pub fn watches(action: Action) -> bool {
+    matches!(
+        action,
+        PlayPause
+            | Backward
+            | Stop
+            | Forward
+            | StepBack
+            | StepForward
+            | SecondBack
+            | SecondForward
+            | PreviousCut
+            | NextCut
+            | PreviousMarker
+            | NextMarker
+            | Home
+            | End
+            | Fullscreen
+    )
+}
+
+/// The frame of the menu and transport rows.
+pub fn bar(fill: Color32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+}
 
 /// Every action by menu; each inner slice is separated from the next by a line.
 #[cfg(test)]
@@ -140,7 +169,11 @@ impl App {
     fn tool(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let button = egui::Button::new(text);
-        if ui.add_enabled(self.can(action), button).on_hover_text(hint).clicked() {
+        let mut response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
+        if matches!(action, RippleDelete) {
+            response = response.on_disabled_hover_text("지울 클립이나 자막을 먼저 고르세요");
+        }
+        if response.clicked() {
             self.run(action);
         }
     }
@@ -253,7 +286,10 @@ impl App {
                 let export = egui::Button::new(egui::RichText::new("내보내기").color(Color32::WHITE))
                     .fill(ACCENT)
                     .min_size(size);
-                if ui.add_enabled(filled, export).clicked() {
+                let export = ui
+                    .add_enabled(filled, export)
+                    .on_disabled_hover_text("타임라인에 영상을 올리면 내보낼 수 있습니다");
+                if export.clicked() {
                     self.open_export();
                 }
                 let fill = ui.ctx().global_style().visuals.widgets.inactive.weak_bg_fill;
@@ -304,39 +340,59 @@ impl App {
 
     /// Playback controls and the time, centred under the picture.
     pub fn transport(&mut self, ui: &mut egui::Ui) {
+        // Five playback buttons and the full screen one, all of one width, so the row can be centred.
+        let (width, gap) = (36.0, 4.0);
+        let buttons = 6.0 * width + 5.0 * gap;
+        // In a narrow window the buttons get a row of their own under the time.
+        if ui.available_width() < buttons + 230.0 {
+            ui.horizontal(|ui| self.clock(ui));
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - buttons).max(0.0) / 2.0);
+                self.playback_buttons(ui, width, gap);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                let (left, full) = (ui.cursor().left(), ui.available_width());
+                self.clock(ui);
+                // Under the middle of the picture, or after the time when there is no room for that.
+                let centred = left + (full - buttons) / 2.0;
+                ui.add_space((centred - ui.cursor().left()).max(0.0));
+                self.playback_buttons(ui, width, gap);
+            });
+        }
+    }
+
+    fn clock(&self, ui: &mut egui::Ui) {
         let rate = self.editor.project.rate;
-        let code = |t: Time| timecode(rate, t);
-        ui.horizontal(|ui| {
-            // Five buttons of one width, so that the row can be centred.
-            let (width, gap) = (36.0, 4.0);
-            let (left, full) = (ui.cursor().left(), ui.available_width());
-            digits(ui, &code(self.playhead), 18.0, PLAYHEAD);
-            let quiet = ui.visuals().weak_text_color();
-            let total = format!("/ {}", code(self.editor.project.duration()));
-            digits(ui, &total, 13.0, quiet);
-            if !matches!(self.speed(), 0 | 1) {
-                ui.monospace(format!("{}x", self.speed()));
+        digits(ui, &timecode(rate, self.playhead), 18.0, PLAYHEAD);
+        let quiet = ui.visuals().weak_text_color();
+        let total = format!("/ {}", timecode(rate, self.editor.project.duration()));
+        digits(ui, &total, 13.0, quiet);
+        if !matches!(self.speed(), 0 | 1) {
+            ui.monospace(format!("{}x", self.speed()));
+        }
+    }
+
+    fn playback_buttons(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) {
+        ui.spacing_mut().item_spacing.x = gap;
+        for action in [Home, StepBack, PlayPause, StepForward, End, Fullscreen] {
+            let hint = format!("{} ({})", action.label(), self.keys_text(action));
+            let button = ui.add(egui::Button::new("").min_size(vec2(width, 28.0)));
+            let color = ui.style().interact(&button).fg_stroke.color;
+            let on = match action {
+                Fullscreen => self.fullscreen,
+                _ => self.player.is_some(),
+            };
+            glyph(ui.painter(), button.rect.center(), action, on, color);
+            if button.on_hover_text(hint).clicked() {
+                self.run(action);
             }
-            // Under the middle of the picture, or after the time when there is no room for that.
-            let centred = left + (full - (5.0 * width + 4.0 * gap)) / 2.0;
-            ui.add_space((centred - ui.cursor().left()).max(0.0));
-            ui.spacing_mut().item_spacing.x = gap;
-            for action in [Home, StepBack, PlayPause, StepForward, End] {
-                let hint = format!("{} ({})", action.label(), self.keys_text(action));
-                let button = ui.add(egui::Button::new("").min_size(vec2(width, 28.0)));
-                let color = ui.style().interact(&button).fg_stroke.color;
-                let playing = self.player.is_some();
-                glyph(ui.painter(), button.rect.center(), action, playing, color);
-                if button.on_hover_text(hint).clicked() {
-                    self.run(action);
-                }
-            }
-        });
+        }
     }
 }
 
 /// The transport symbols, drawn here: the font's media characters come out as coloured emoji.
-fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, playing: bool, color: Color32) {
+fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color: Color32) {
     let at = |x: f32, y: f32| c + vec2(x, y);
     // A triangle with its flat side at `base` and its tip at `tip`.
     let triangle = |base: f32, tip: f32| {
@@ -357,12 +413,24 @@ fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, playing: bool, 
             triangle(5.0, -4.0);
         }
         StepBack => chevron(2.5, -2.5),
-        PlayPause if playing => {
+        PlayPause if on => {
             bar(-3.0, 3.0);
             bar(3.0, 3.0);
         }
         PlayPause => triangle(-4.0, 6.0),
         StepForward => chevron(-2.5, 2.5),
+        // Four corners, pointing out to fill the screen and in to leave it.
+        Fullscreen => {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let (corner, arm) = if on { (2.5, 4.0) } else { (6.5, -4.0) };
+                let points = vec![
+                    at(x * (corner + arm), y * corner),
+                    at(x * corner, y * corner),
+                    at(x * corner, y * (corner + arm)),
+                ];
+                painter.add(egui::Shape::line(points, Stroke::new(1.8, color)));
+            }
+        }
         _ => {
             triangle(-5.0, 4.0);
             bar(5.0, 2.0);

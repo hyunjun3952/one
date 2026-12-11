@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 /// A slider or drag value was let go: the change is one finished undo step.
 pub(crate) fn finished(r: &egui::Response) -> bool {
-    r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())
+    // A colour picker changes while the button is held without its own button being dragged.
+    let idle = !r.dragged() && !r.has_focus() && !r.ctx.input(|i| i.pointer.any_down());
+    r.drag_stopped() || r.lost_focus() || (r.changed() && idle)
 }
 
 impl App {
@@ -67,7 +69,7 @@ impl App {
         section(ui, "속도");
         let value = ui.add_enabled(!freeze, egui::DragValue::new(&mut percent).range(10..=800).suffix("%"));
         let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
-            | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생 (소리 없음)"))
+            | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생"))
                 .changed();
         if let Some(end) = ramp
             && !toggled

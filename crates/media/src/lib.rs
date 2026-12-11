@@ -85,6 +85,8 @@ pub fn probe(path: &Path) -> Result<Info> {
 
 /// Variable frame rate recordings report odd averages: take the nearest usual rate.
 fn standard_rate(fps: f64) -> Rate {
+    // Some files do not say, and one frame a second would be the worst guess.
+    let fps = if fps >= 1.0 { fps } else { 30.0 };
     const USUAL: [(u32, u32); 11] = [
         (24000, 1001),
         (24, 1),
@@ -103,14 +105,7 @@ fn standard_rate(fps: f64) -> Rate {
         .into_iter()
         .min_by(|a, b| (value(*a) - fps).abs().total_cmp(&(value(*b) - fps).abs()))
         .filter(|&r| (value(r) - fps).abs() / value(r) < 0.0005)
-        .unwrap_or((
-            if fps.is_finite() {
-                fps.round().clamp(1.0, 240.0) as u32
-            } else {
-                30
-            },
-            1,
-        ));
+        .unwrap_or((fps.round().min(240.0) as u32, 1));
     Rate { num, den }
 }
 
@@ -209,5 +204,16 @@ impl Demux {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_gives_no_frame_rate_is_taken_as_thirty() {
+        assert_eq!(standard_rate(0.0), Rate { num: 30, den: 1 });
+        assert_eq!(standard_rate(29.97), Rate { num: 30000, den: 1001 });
     }
 }

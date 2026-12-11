@@ -59,11 +59,25 @@ fn save_dialog(codec: Codec) -> Option<PathBuf> {
     for extension in extensions {
         dialog = dialog.add_filter(extension.to_uppercase(), &[extension]);
     }
-    let path = dialog.save_file()?;
-    Some(match path.extension() {
-        Some(_) => path,
-        None => path.with_extension(extensions[0]),
-    })
+    Some(named(dialog.save_file()?, codec))
+}
+
+/// The chosen path with an extension of the format. "v1.2" is a name, not a format, and a file that the
+/// dialog did not ask about is not overwritten.
+fn named(path: PathBuf, codec: Codec) -> PathBuf {
+    let extensions = codec.extensions();
+    let given = path.extension().and_then(|e| e.to_str());
+    if given.is_some_and(|g| extensions.iter().any(|e| e.eq_ignore_ascii_case(g))) {
+        return path;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut full = path.with_file_name(format!("{name}.{}", extensions[0]));
+    let mut n = 2;
+    while full.exists() {
+        full = path.with_file_name(format!("{name} ({n}).{}", extensions[0]));
+        n += 1;
+    }
+    full
 }
 
 impl App {
@@ -256,5 +270,13 @@ mod tests {
         p.append(id);
         let t = one_core::SECOND + 5;
         assert_eq!(ranged(&p, (Some(t), Some(2 * t))), (p.rate.snap(t), p.rate.snap(2 * t)));
+    }
+
+    #[test]
+    fn a_dot_in_the_name_is_not_taken_for_the_format() {
+        let name = |p: &str| named(p.into(), Codec::H264);
+        assert_eq!(name("v1.2"), PathBuf::from("v1.2.mp4"));
+        assert_eq!(name("a"), PathBuf::from("a.mp4"));
+        assert_eq!(name("a.MKV"), PathBuf::from("a.MKV"));
     }
 }

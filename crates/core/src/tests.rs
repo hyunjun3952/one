@@ -445,3 +445,38 @@ fn load_rejects_ids_and_rates_that_would_break_later_edits() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_new_speed_leaves_a_linked_title_alone() {
+    let mut p = Project::default();
+    let media = p.add_media("a.mp4".into(), 10 * S, None, 1);
+    let sound = p.append(media).unwrap();
+    let title = p.add_title(0, 3 * S, Title::default()).unwrap();
+    let clip = p.group(sound).next().unwrap().id;
+    assert!(p.link(&[clip, title]));
+    let group = p.clip(title).unwrap().group;
+    assert!(p.set_speed(group, 200));
+    let title = p.clip(title).unwrap();
+    assert_eq!((title.speed, title.duration), (0, 3 * S));
+    assert_eq!(p.clip(clip).unwrap().duration, 5 * S);
+}
+
+#[test]
+fn two_subtitles_of_one_moment_are_both_kept() {
+    let mut p = Project::default();
+    let cue = |text: &str| Cue {
+        start: S,
+        duration: S,
+        text: text.to_owned(),
+    };
+    p.set_cues(vec![cue("안녕"), cue("Hello")]);
+    assert_eq!(p.subtitles.len(), 1);
+    assert_eq!(p.subtitles[0].text, "안녕\nHello");
+}
+
+#[test]
+fn an_srt_blank_line_with_spaces_still_separates_entries() {
+    let text = "1\n00:00:01,000 --> 00:00:02,000\na\n  \n2\n00:00:03,000 --> 00:00:04,000\nb\n";
+    let cues = srt::parse(text).unwrap();
+    assert_eq!(cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+}

@@ -160,6 +160,15 @@ impl Project {
     pub fn set_cues(&mut self, mut cues: Vec<Cue>) {
         cues.retain(|c| c.start >= 0 && c.duration > 0 && c.start < CUE_LIMIT && c.duration < CUE_LIMIT);
         cues.sort_by_key(|c| c.start);
+        // Two lines of one moment, as in a file with two languages, are one cue of two lines.
+        cues.dedup_by(|next, first| {
+            let same = next.start == first.start;
+            if same {
+                first.text = format!("{}\n{}", first.text, next.text);
+                first.duration = first.duration.max(next.duration);
+            }
+            same
+        });
         for i in 1..cues.len() {
             let next = cues[i].start;
             let previous = &mut cues[i - 1];
@@ -193,6 +202,9 @@ pub mod srt {
 
     pub fn parse(text: &str) -> Result<Vec<Cue>> {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        // A line of only spaces separates entries too.
+        let lines: Vec<&str> = text.lines().map(|l| if l.trim().is_empty() { "" } else { l }).collect();
+        let text = lines.join("\n");
         let mut cues: Vec<Cue> = Vec::new();
         for block in text.split("\n\n") {
             let mut lines = block.lines().skip_while(|l| !l.contains("-->"));

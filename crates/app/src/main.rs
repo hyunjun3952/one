@@ -29,6 +29,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use timeline::{Peaks, Timeline};
 
+/// What an empty preview asks the user to do.
+#[derive(Debug, PartialEq)]
+enum NextStep {
+    Import,
+    /// Put this file on the empty timeline.
+    Add(u32),
+}
+
 struct App {
     data: PathBuf,
     editor: Editor,
@@ -58,7 +66,7 @@ struct App {
     peaks: Peaks,
     search: String,
     /// Media whose thumbnail and waveform were already asked for.
-    analyzed: std::collections::HashSet<(u32, PathBuf)>,
+    analyzed: HashMap<u32, PathBuf>,
     export_window: Option<Form>,
     export: Option<Running>,
     queue: Queue,
@@ -74,6 +82,10 @@ struct App {
     scope_images: Option<[egui::TextureHandle; 2]>,
     /// Which curve the inspector shows: all, red, green, blue.
     curve: usize,
+    /// Only the picture and the transport, over the whole screen.
+    fullscreen: bool,
+    /// What the window was last told.
+    fullscreen_sent: bool,
 }
 
 impl App {
@@ -116,6 +128,8 @@ impl App {
             scopes: false,
             scope_images: None,
             curve: 0,
+            fullscreen: false,
+            fullscreen_sent: false,
         }
     }
 
@@ -141,6 +155,7 @@ impl App {
         // A drag changes the project on every frame: do not reopen the audio device each time.
         if !self.editor.dragging()
             && let Some(speed) = self.resume.take()
+            && (speed < 0 || !self.at_end())
         {
             self.play(speed);
         }
@@ -151,7 +166,7 @@ impl App {
         if duration == 0 {
             return;
         }
-        if speed > 0 && self.playhead >= duration - self.editor.project.rate.frame_time(1) {
+        if speed > 0 && self.at_end() {
             self.playhead = 0;
         }
         self.player = Some(Player::start(
@@ -174,11 +189,16 @@ impl App {
         }
     }
 
+    /// On the last frame or past it: playing forwards from here would start over.
+    fn at_end(&self) -> bool {
+        self.playhead >= self.editor.project.duration() - self.editor.project.rate.frame_time(1)
+    }
+
     fn seek(&mut self, t: Time) {
         let speed = self.speed();
         self.pause();
         self.playhead = self.editor.clamp(self.editor.project.rate.snap(t.max(0)));
-        if speed != 0 {
+        if speed < 0 || speed > 0 && !self.at_end() {
             self.play(speed);
         }
     }
@@ -423,6 +443,7 @@ impl App {
             Action::Nest => self.nest(),
             Action::Unnest => self.unnest(),
             Action::Record => self.toggle_recording(),
+            Action::Fullscreen => self.fullscreen ^= true,
         }
     }
 
@@ -465,6 +486,8 @@ impl App {
         self.thumbnails.clear();
         self.peaks.clear();
         self.analyzed.clear();
+        // Work still running for the old project answers to nobody: its media ids mean other files now.
+        self.jobs = channel();
         self.proxies = Default::default();
         self.making.clear();
         self.listening = None;
@@ -503,8 +526,24 @@ impl App {
 
     fn save_as(&mut self) {
         if let Some(path) = self.project_dialog().set_file_name("project.one.json").save_file() {
-            self.editor.path = path;
-            self.save();
+            self.save_as_at(path);
+        }
+    }
+
+    fn save_as_at(&mut self, path: PathBuf) {
+        let old = std::mem::replace(&mut self.editor.path, path);
+        if let Err(e) = self.editor.save_now(&self.data) {
+            self.editor.path = old;
+            self.fail(format!("저장하지 못했습니다: {e:#}"));
+        } else {
+            self.message = format!("저장했습니다: {}", self.editor.path.display());
+        }
+    }
+
+    /// Ends an undo step whose control was let go without saying so, as a colour picker does.
+    fn release_gesture(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
+            self.editor.finish_gesture();
         }
     }
 
@@ -538,11 +577,19 @@ impl App {
             }
             return;
         }
+        // Before anything that holds keys back: leaving full screen must always work.
+        if self.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.fullscreen = false;
+        }
         // An edit in the middle of a drag would be applied twice by the drag.
         if ctx.egui_wants_keyboard_input() || self.export.is_some() || ctx.input(|i| i.pointer.primary_down()) {
             return;
         }
         for (action, (modifiers, key)) in self.keys.by_specificity() {
+            // The timeline is out of sight in full screen: only watching keys work there.
+            if self.fullscreen && !chrome::watches(action) {
+                continue;
+            }
             if ctx.input_mut(|i| i.consume_key(modifiers, key)) {
                 self.run(action);
             }
@@ -595,8 +642,47 @@ impl App {
         self.keys_window = open;
     }
 
+    fn next_step(&self) -> Option<NextStep> {
+        let p = &self.editor.project;
+        if p.duration() > 0 {
+            return None;
+        }
+        let file = p.media.iter().find(|m| m.generated.is_none());
+        Some(file.map_or(NextStep::Import, |m| NextStep::Add(m.id)))
+    }
+
+    /// The one thing to do next, in the middle of an empty preview.
+    fn next_step_ui(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {
+        let Some(step) = self.next_step() else { return };
+        let (text, note) = match step {
+            NextStep::Import => ("영상 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
+            NextStep::Add(_) => ("타임라인에 추가", "가져온 영상을 타임라인에 올리면 편집할 수 있습니다"),
+        };
+        let button = egui::Button::new(egui::RichText::new(text).size(16.0).color(Color32::WHITE)).fill(chrome::ACCENT);
+        let at = egui::Rect::from_center_size(canvas.center(), vec2(200.0, 40.0));
+        if ui.put(at, button).clicked() {
+            match step {
+                NextStep::Import => self.import_dialog(),
+                NextStep::Add(id) => self.editor.edit(|p| {
+                    p.append(id);
+                }),
+            }
+        }
+        ui.painter().text(
+            at.center_bottom() + vec2(0.0, 12.0),
+            egui::Align2::CENTER_TOP,
+            note,
+            egui::FontId::proportional(13.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+
     fn viewer(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
+        let picture = ui.interact(area, ui.scope_id().with("viewer"), egui::Sense::click());
+        if picture.double_clicked() {
+            self.run(Action::Fullscreen);
+        }
         let (w, h) = self.editor.project.size;
         let scale = (area.width() / w as f32).min(area.height() / h as f32);
         let canvas = egui::Rect::from_center_size(area.center(), vec2(w as f32, h as f32) * scale);
@@ -606,51 +692,35 @@ impl App {
             gpu::paint(ui.painter(), canvas, (w, h), layers);
         }
         self.paint_subtitle(ui, canvas);
+        self.next_step_ui(ui, canvas);
     }
-}
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
-        if !dropped.is_empty() {
-            self.import(dropped);
-        }
-        self.keyboard(&ctx);
-        self.analyze(&ctx);
-
-        let revision = self.editor.revision;
-        if let Some(player) = &self.player {
-            let t = player.now();
-            if t >= self.editor.project.duration() || t <= 0 && player.speed < 0 {
-                self.playhead = self.editor.clamp(t);
-                self.pause();
-            } else {
-                self.playhead = t;
-                ctx.request_repaint();
-            }
-        }
-
-        let bar = |fill| {
-            egui::Frame::new()
-                .fill(fill)
-                .inner_margin(egui::Margin::symmetric(12, 8))
+    /// The transport with the picture above it.
+    fn stage(&mut self, ui: &mut egui::Ui) {
+        // Black around the picture in full screen, like a player.
+        let (behind, margin) = if self.fullscreen {
+            (Color32::BLACK, 0)
+        } else {
+            (chrome::WELL, 12)
         };
-        egui::Panel::top("menu")
-            .frame(bar(chrome::PANEL))
-            .show(ui, |ui| self.menu_bar(ui));
-        // Only errors take a row of their own; other notes sit in the menu bar.
-        let error = self.errors.lock().unwrap().clone();
-        if let Some(e) = error {
-            egui::Panel::bottom("status").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("닫기").clicked() {
-                        *self.errors.lock().unwrap() = None;
-                    }
-                    ui.colored_label(Color32::LIGHT_RED, e);
-                });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(behind))
+            .show(ui, |ui| {
+                egui::Panel::bottom("transport")
+                    .frame(chrome::bar(chrome::PANEL))
+                    .show(ui, |ui| self.transport(ui));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(behind).inner_margin(margin))
+                    .show(ui, |ui| self.viewer(ui));
             });
-        }
+    }
+
+    /// Menus, timeline and side panels.
+    fn workspace(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("menu")
+            .frame(chrome::bar(chrome::PANEL))
+            .show(ui, |ui| self.menu_bar(ui));
+        self.error_bar(ui);
         egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(260.0)
@@ -681,16 +751,56 @@ impl eframe::App for App {
         egui::Panel::right("inspector")
             .default_size(300.0)
             .show(ui, |ui| self.inspector(ui));
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(chrome::WELL))
-            .show(ui, |ui| {
-                egui::Panel::bottom("transport")
-                    .frame(bar(chrome::PANEL))
-                    .show(ui, |ui| self.transport(ui));
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(chrome::WELL).inner_margin(12))
-                    .show(ui, |ui| self.viewer(ui));
+    }
+
+    // Only errors take a row of their own; other notes sit in the menu bar.
+    fn error_bar(&mut self, ui: &mut egui::Ui) {
+        let error = self.errors.lock().unwrap().clone();
+        if let Some(e) = error {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("닫기").clicked() {
+                        *self.errors.lock().unwrap() = None;
+                    }
+                    ui.colored_label(Color32::LIGHT_RED, e);
+                });
             });
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        if !dropped.is_empty() {
+            self.import(dropped);
+        }
+        self.keyboard(&ctx);
+        self.analyze(&ctx);
+
+        let revision = self.editor.revision;
+        if let Some(player) = &self.player {
+            let t = player.now();
+            if t >= self.editor.project.duration() || t <= 0 && player.speed < 0 {
+                self.playhead = self.editor.clamp(t);
+                self.pause();
+            } else {
+                self.playhead = t;
+                ctx.request_repaint();
+            }
+        }
+
+        if self.fullscreen {
+            self.error_bar(ui);
+        } else {
+            self.workspace(ui);
+        }
+        self.stage(ui);
+        if self.fullscreen != self.fullscreen_sent {
+            self.fullscreen_sent = self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
         self.keys_ui(&ctx);
         self.export_ui(&ctx);
         self.mixer_ui(&ctx);
@@ -699,6 +809,7 @@ impl eframe::App for App {
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
 
+        self.release_gesture(&ctx);
         self.follow_edits(revision);
         // Ask for the picture one frame ahead while playing, it is on screen by then.
         let rate = self.editor.project.rate;
@@ -1198,6 +1309,202 @@ mod tests {
         let clip = app.editor.project.group(group).next().unwrap();
         assert_eq!((clip.start, clip.duration), (3 * SECOND, 2 * SECOND));
         std::fs::remove_file(file).unwrap();
+    }
+
+    fn press(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn full_screen_is_for_watching_and_escape_leaves_it() {
+        let mut app = app("fullscreen");
+        let ctx = egui::Context::default();
+        press(&mut app, &ctx, egui::Key::F);
+        assert!(app.fullscreen);
+        // The timeline is out of sight: nothing may change it.
+        app.playhead = SECOND;
+        press(&mut app, &ctx, egui::Key::S);
+        assert_eq!(app.editor.project.clips().count(), 1);
+        press(&mut app, &ctx, egui::Key::ArrowRight);
+        assert!(app.playhead > SECOND, "playback keys still work");
+        press(&mut app, &ctx, egui::Key::Escape);
+        assert!(!app.fullscreen);
+    }
+
+    #[test]
+    fn a_double_click_on_the_picture_fills_the_screen() {
+        let mut app = app("double");
+        let ctx = egui::Context::default();
+        for (frame, pressed) in [None, Some(true), Some(false), Some(true), Some(false)]
+            .into_iter()
+            .enumerate()
+        {
+            let pos = egui::pos2(400.0, 300.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                time: Some(frame as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.viewer(ui));
+            output.textures_delta.clear();
+        }
+        assert!(app.fullscreen);
+    }
+
+    #[test]
+    fn an_empty_preview_names_the_next_step() {
+        let mut app = app("next");
+        assert_eq!(app.next_step(), None);
+        app.editor.edit(|p| *p = Project::default());
+        assert_eq!(app.next_step(), Some(NextStep::Import));
+        app.editor.edit(|p| {
+            p.add_media("a.mp4".into(), SECOND, None, 1);
+        });
+        assert_eq!(app.next_step(), Some(NextStep::Add(app.editor.project.media[0].id)));
+    }
+
+    #[test]
+    fn what_was_asked_for_the_old_project_does_not_reach_the_new_one() {
+        let mut app = app("jobs");
+        let old = app.jobs.0.clone();
+        app.replace(Editor::new(Project::default(), app.data.join("other.one.json")));
+        let _ = old.send(Job::Peaks(1, 0, vec![1]));
+        app.analyze(&egui::Context::default());
+        assert!(app.peaks.is_empty());
+        std::fs::remove_dir_all(&app.data).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_changes_loses_its_old_pictures() {
+        let mut app = app("stale-art");
+        let ctx = egui::Context::default();
+        app.analyze(&ctx);
+        let id = app.editor.project.media[0].id;
+        app.peaks.insert((id, 0), vec![9]);
+        app.editor.edit(|p| p.media[0].path = "b.mp4".into());
+        app.analyze(&ctx);
+        assert!(app.peaks.is_empty());
+    }
+
+    #[test]
+    fn going_to_the_end_while_playing_stays_there() {
+        let mut app = app("end");
+        app.play(1);
+        app.run(Action::End);
+        assert_eq!((app.playhead, app.speed()), (10 * SECOND, 0));
+        app.playhead = 5 * SECOND;
+        app.play(1);
+        let before = app.editor.revision;
+        app.playhead = 10 * SECOND;
+        app.editor
+            .edit(|p| p.remove_ranges(&[(8 * SECOND, 10 * SECOND)]).then_some(()).unwrap());
+        app.follow_edits(before);
+        assert_eq!((app.playhead, app.speed()), (8 * SECOND, 0));
+    }
+
+    #[test]
+    fn a_missing_last_project_is_not_silently_replaced() {
+        let data = std::env::temp_dir().join(format!("one-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let gone = data.join("elsewhere").join("film.one.json");
+        std::fs::write(data.join("last.txt"), gone.to_string_lossy().as_bytes()).unwrap();
+        let (editor, message) = Editor::restore(&data);
+        assert_ne!(editor.path, gone);
+        assert!(message.is_some());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_as_keeps_the_old_file() {
+        let mut app = app("save-as");
+        std::fs::create_dir_all(&app.data).unwrap();
+        std::fs::write(app.data.join("file"), b"").unwrap();
+        let old = app.editor.path.clone();
+        app.save_as_at(app.data.join("file").join("p.one.json"));
+        assert_eq!(app.editor.path, old);
+        std::fs::remove_dir_all(&app.data).unwrap();
+    }
+
+    #[test]
+    fn a_control_let_go_ends_its_undo_step_and_not_before() {
+        let mut app = app("release");
+        let ctx = egui::Context::default();
+        let held = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(5.0, 5.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        app.adjust(|p| p.toggle_marker(SECOND));
+        let mut output = ctx.run_ui(held, |ui| {
+            app.release_gesture(ui.ctx());
+            let mut changed = ui.button("x");
+            changed.mark_changed();
+            assert!(!inspector::finished(&changed), "a colour is still being dragged");
+        });
+        output.textures_delta.clear();
+        assert!(app.editor.dragging());
+        let let_go = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(5.0, 5.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(let_go, |ui| app.release_gesture(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(!app.editor.dragging());
+    }
+
+    #[test]
+    fn escape_leaves_full_screen_during_an_export() {
+        let mut app = app("export-esc");
+        app.fullscreen = true;
+        app.export = Some(Running {
+            done: Default::default(),
+            total: Default::default(),
+            cancel: Default::default(),
+            result: Default::default(),
+            thread: None,
+        });
+        press(&mut app, &egui::Context::default(), egui::Key::Escape);
+        assert!(!app.fullscreen);
+    }
+
+    #[test]
+    fn silences_are_found_when_a_file_is_missing() {
+        let mut app = app("gone-wave");
+        assert_eq!(app.found_silences(&sound::Silence::default()), Some(Vec::new()));
+        app.editor.edit(|p| p.media[0].path = env!("CARGO_MANIFEST_DIR").into());
+        assert_eq!(
+            app.found_silences(&sound::Silence::default()),
+            None,
+            "still being analysed"
+        );
     }
 
     #[test]

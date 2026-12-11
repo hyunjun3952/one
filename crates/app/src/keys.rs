@@ -78,6 +78,7 @@ actions! {
     Nest, "선택한 클립을 하나로 중첩", [(CTRL, Key::G)];
     Unnest, "중첩 풀기", [(CTRL_SHIFT, Key::G)];
     Record, "내레이션 녹음 시작, 끝", [(NONE, Key::R)];
+    Fullscreen, "전체화면 (Esc로 나가기)", [(NONE, Key::F)];
 }
 
 /// One spelling per key press: Windows and Linux report Ctrl as both `ctrl` and `command`.

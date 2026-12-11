@@ -82,6 +82,17 @@ pub type Thumbnails = HashMap<u32, Vec<egui::TextureHandle>>;
 /// The strip of a clip that holds its name.
 const TITLE: f32 = 16.0;
 
+/// Where to scroll so that the playhead stays on screen: the next screenful in the way it is going.
+fn follow(scroll: Time, span: Time, playhead: Time) -> Time {
+    if (scroll..scroll + span).contains(&playhead) {
+        scroll
+    } else if playhead < scroll {
+        (playhead - span).max(0)
+    } else {
+        playhead
+    }
+}
+
 impl Timeline {
     fn x(&self, area: Rect, t: Time) -> f32 {
         area.left() + HEADER + ((t - self.scroll) as f64 / SECOND as f64) as f32 * self.zoom
@@ -154,8 +165,8 @@ impl Timeline {
             }
             self.scroll -= self.span(wheel.x + wheel.y);
         }
-        if playing && !(self.scroll..self.scroll + self.span(width)).contains(playhead) {
-            self.scroll = *playhead;
+        if playing {
+            self.scroll = follow(self.scroll, self.span(width), *playhead);
         }
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
@@ -659,6 +670,14 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_follows_playback_a_screen_at_a_time_either_way() {
+        let span = 10 * SECOND;
+        assert_eq!(follow(0, span, 5 * SECOND), 0);
+        assert_eq!(follow(0, span, 11 * SECOND), 11 * SECOND);
+        assert_eq!(follow(20 * SECOND, span, 19 * SECOND), 9 * SECOND);
+    }
     use egui::{Event, Modifiers, PointerButton, RawInput};
     use one_core::Project;
 

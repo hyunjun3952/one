@@ -1,6 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
-use crate::{Clip, Project, Time, TrackKind, Transform};
+use crate::{Clip, Generated, Project, Time, TrackKind, Transform};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -641,11 +641,15 @@ impl Project {
     fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {
         // The speed that takes the same time over the same source.
         let mean = ramp.map_or(speed.abs(), |end| (speed + end) / 2);
-        let mut starts: Vec<Time> = self
-            .group(group)
-            .filter(|c| (c.speed, c.ramp) != (speed, ramp))
-            .map(|c| c.start)
-            .collect();
+        // A title or an adjustment linked to the clip is a still: it has no speed and no source to scale.
+        let moves = |p: &Project, c: &Clip| {
+            let still = matches!(
+                p.media(c.media).and_then(|m| m.generated.as_ref()),
+                Some(Generated::Title(_) | Generated::Adjustment)
+            );
+            !still && (c.speed, c.ramp) != (speed, ramp)
+        };
+        let mut starts: Vec<Time> = self.group(group).filter(|c| moves(self, c)).map(|c| c.start).collect();
         // Latest first, so that moving what follows one member does not move the members still to go.
         starts.sort_unstable_by_key(|&s| std::cmp::Reverse(s));
         starts.dedup();
@@ -655,7 +659,7 @@ impl Project {
         for &start in &starts {
             let sources: Vec<(u32, Time)> = self
                 .group(group)
-                .filter(|c| c.start == start && (c.speed, c.ramp) != (speed, ramp))
+                .filter(|c| c.start == start && moves(self, c))
                 .map(|c| (c.id, self.source_length(c.media)))
                 .collect();
             let (mut first_end, mut last_end, mut grow) = (Time::MAX, 0, Time::MIN);

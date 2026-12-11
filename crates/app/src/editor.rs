@@ -35,12 +35,13 @@ impl Editor {
         let fallback = data.join("project.one.json");
         let last = std::fs::read_to_string(data.join("last.txt"))
             .map(PathBuf::from)
-            .unwrap_or(fallback);
-        if !last.exists() {
+            .unwrap_or_else(|_| fallback.clone());
+        if !last.exists() && last == fallback {
             return (Self::new(Project::default(), last), None);
         }
         match load(&last) {
             Ok(p) => (Self::new(p, last), None),
+            // Missing as well as damaged: a drive that comes back must not find a new project over the old.
             Err(e) => {
                 let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
                 let fresh = data.join(format!("project-{seconds}.one.json"));

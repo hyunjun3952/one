@@ -110,7 +110,11 @@ impl App {
             .clips
             .iter()
             // Titles and nested sequences have no waveform of their own, so nothing in them counts as silent.
-            .filter(|c| p.media(c.media).is_some_and(|m| m.generated.is_none()))
+            // Nor does a missing file ever get one: waiting for it would never end.
+            .filter(|c| {
+                p.media(c.media)
+                    .is_some_and(|m| m.generated.is_none() && m.path.exists())
+            })
             .all(|c| self.peaks.contains_key(&(c.media, c.stream)));
         let ticks = |seconds: f32| (seconds as f64 * SECOND as f64) as Time;
         let level = (10f32.powf(s.threshold_db / 20.0) * 255.0).round().clamp(1.0, 255.0) as u8;

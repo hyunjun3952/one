@@ -170,11 +170,16 @@ impl App {
             let heard = self.heard();
             self.pause();
             // Stopped before anything was heard: kept as it is.
-            let written = running.drain(Some(heard.flatten())).and_then(|()| running.wav.finish());
-            return match written {
+            let drained = running.drain(Some(heard.flatten()));
+            // Even after a failed write the take is closed, or what was recorded cannot be read.
+            match running.wav.finish() {
                 Ok(()) => self.place_recording(running.path, running.start),
-                Err(e) => self.fail(format!("녹음을 저장하지 못했습니다: {e:#}")),
-            };
+                Err(e) => return self.fail(format!("녹음을 저장하지 못했습니다: {e:#}")),
+            }
+            if let Err(e) = drained {
+                self.fail(format!("녹음 끝부분을 저장하지 못했습니다: {e:#}"));
+            }
+            return;
         }
         self.pause();
         let path = take_path(&self.editor.path);
