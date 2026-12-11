@@ -1,0 +1,241 @@
+//! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
+use crate::{Project, Time};
+use serde::{Deserialize, Serialize};
+
+/// No cue starts or lasts beyond this; edits and the file check agree on it.
+pub(crate) const CUE_LIMIT: Time = Time::MAX / 16;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cue {
+    pub start: Time,
+    pub duration: Time,
+    pub text: String,
+}
+
+impl Cue {
+    pub fn end(&self) -> Time {
+        self.start + self.duration
+    }
+}
+
+/// Lengths are fractions, so the look is the same at every output size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStyle {
+    /// A font file. Empty uses the system's Korean font.
+    pub font: String,
+    /// Line height as a fraction of the picture height.
+    pub size: f32,
+    pub color: [u8; 3],
+    pub outline_color: [u8; 3],
+    /// Outline width as a fraction of the line height.
+    pub outline: f32,
+    /// Shadow offset as a fraction of the line height.
+    pub shadow: f32,
+    /// Opacity of the box behind the text, 0 for none.
+    pub background: f32,
+    /// Where the bottom of the text sits, from the top of the picture.
+    pub bottom: f32,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self {
+            font: String::new(),
+            size: 0.065,
+            color: [255, 255, 255],
+            outline_color: [0, 0, 0],
+            outline: 0.07,
+            shadow: 0.0,
+            background: 0.0,
+            bottom: 0.93,
+        }
+    }
+}
+
+impl SubtitleStyle {
+    pub fn presets() -> [(&'static str, Self); 4] {
+        let base = Self::default();
+        [
+            ("기본 (외곽선)", base.clone()),
+            (
+                "노란 글자",
+                Self {
+                    color: [255, 225, 60],
+                    ..base.clone()
+                },
+            ),
+            (
+                "검은 상자",
+                Self {
+                    outline: 0.0,
+                    background: 0.65,
+                    ..base.clone()
+                },
+            ),
+            (
+                "그림자",
+                Self {
+                    outline: 0.03,
+                    shadow: 0.08,
+                    ..base
+                },
+            ),
+        ]
+    }
+
+    pub fn clamped(&self) -> Self {
+        let or = |v: f32, default: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { default };
+        Self {
+            size: or(self.size, 0.065, 0.02, 0.3),
+            outline: or(self.outline, 0.0, 0.0, 0.2),
+            shadow: or(self.shadow, 0.0, 0.0, 0.2),
+            background: or(self.background, 0.0, 0.0, 1.0),
+            bottom: or(self.bottom, 0.93, 0.0, 1.0),
+            ..self.clone()
+        }
+    }
+}
+
+impl Project {
+    pub fn subtitle_at(&self, t: Time) -> Option<&Cue> {
+        let i = self.subtitles.partition_point(|c| c.start <= t);
+        self.subtitles.get(i.checked_sub(1)?).filter(|c| t < c.end())
+    }
+
+    /// A new cue at `at`, cut short at the next one. None where there already is one.
+    pub fn add_cue(&mut self, at: Time, duration: Time, text: &str) -> Option<usize> {
+        let start = self.rate.snap(at.max(0));
+        if self.subtitle_at(start).is_some() {
+            return None;
+        }
+        let i = self.subtitles.partition_point(|c| c.start < start);
+        let room = self.subtitles.get(i).map_or(CUE_LIMIT, |c| c.start - start);
+        let duration = self.rate.snap(duration).max(self.rate.frame_time(1)).min(room);
+        self.subtitles.insert(
+            i,
+            Cue {
+                start,
+                duration,
+                text: text.to_owned(),
+            },
+        );
+        Some(i)
+    }
+
+    /// New times and text for one cue, kept between its neighbours.
+    pub fn set_cue(&mut self, index: usize, start: Time, end: Time, text: &str) {
+        let frame = self.rate.frame_time(1);
+        if index >= self.subtitles.len() {
+            return;
+        }
+        let low = index.checked_sub(1).map_or(0, |i| self.subtitles[i].end());
+        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start);
+        let start = self.rate.snap(start).min(high - frame).max(low);
+        let end = self.rate.snap(end).min(high).max(start + frame).min(high);
+        self.subtitles[index] = Cue {
+            start,
+            duration: end - start,
+            text: text.to_owned(),
+        };
+    }
+
+    /// Moves a cue, as near to `to` as its neighbours allow. Returns its new start.
+    pub fn move_cue(&mut self, index: usize, to: Time) -> Option<Time> {
+        let length = self.subtitles.get(index)?.duration;
+        let low = index.checked_sub(1).map_or(0, |i| self.subtitles[i].end());
+        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start - length);
+        let start = self.rate.snap(to.max(0)).min(high).max(low);
+        self.subtitles[index].start = start;
+        Some(start)
+    }
+
+    pub fn remove_cue(&mut self, index: usize) {
+        if index < self.subtitles.len() {
+            self.subtitles.remove(index);
+        }
+    }
+
+    /// Replaces all cues, from outside: puts them in order and cuts each short at the next.
+    pub fn set_cues(&mut self, mut cues: Vec<Cue>) {
+        cues.retain(|c| c.start >= 0 && c.duration > 0 && c.start < CUE_LIMIT && c.duration < CUE_LIMIT);
+        cues.sort_by_key(|c| c.start);
+        for i in 1..cues.len() {
+            let next = cues[i].start;
+            let previous = &mut cues[i - 1];
+            previous.duration = previous.duration.min(next - previous.start);
+        }
+        cues.retain(|c| c.duration > 0);
+        self.subtitles = cues;
+    }
+}
+
+/// SubRip text.
+pub mod srt {
+    use super::Cue;
+    use crate::{SECOND, Time};
+    use anyhow::{Result, ensure};
+
+    fn time(s: &str) -> Option<Time> {
+        let (clock, millis) = s.trim().split_once([',', '.'])?;
+        let mut parts = clock
+            .split(':')
+            .map(|p| p.parse::<i64>().ok().filter(|v| (0..100_000).contains(v)));
+        let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+        let millis = millis
+            .split_whitespace()
+            .next()?
+            .parse::<i64>()
+            .ok()
+            .filter(|v| (0..1000).contains(v))?;
+        Some((h * 3600 + m * 60 + s) * SECOND + millis * SECOND / 1000)
+    }
+
+    pub fn parse(text: &str) -> Result<Vec<Cue>> {
+        let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        let mut cues: Vec<Cue> = Vec::new();
+        for block in text.split("\n\n") {
+            let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
+            let Some((from, to)) = lines.next().and_then(|l| l.split_once("-->")) else {
+                continue;
+            };
+            let (Some(start), Some(end)) = (time(from), time(to)) else {
+                continue;
+            };
+            cues.push(Cue {
+                start,
+                duration: (end - start).max(0),
+                text: lines.collect::<Vec<_>>().join("\n").trim().to_owned(),
+            });
+        }
+        ensure!(!cues.is_empty(), "no subtitles in the file");
+        Ok(cues)
+    }
+
+    pub fn format(cues: &[Cue]) -> String {
+        let clock = |t: Time| {
+            let ms = (t as i128 * 1000 + SECOND as i128 / 2) / SECOND as i128;
+            format!(
+                "{:02}:{:02}:{:02},{:03}",
+                ms / 3_600_000,
+                ms / 60_000 % 60,
+                ms / 1000 % 60,
+                ms % 1000
+            )
+        };
+        cues.iter()
+            .enumerate()
+            .map(|(i, c)| {
+                // A blank line would end the entry early.
+                let text: Vec<&str> = c.text.lines().filter(|l| !l.trim().is_empty()).collect();
+                format!(
+                    "{}\n{} --> {}\n{}\n\n",
+                    i + 1,
+                    clock(c.start),
+                    clock(c.end()),
+                    text.join("\n")
+                )
+            })
+            .collect()
+    }
+}

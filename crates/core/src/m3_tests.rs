@@ -1,0 +1,178 @@
+use crate::*;
+
+const S: Time = SECOND;
+
+/// One 20 s recording with picture and one sound stream.
+fn project() -> Project {
+    let mut p = Project::default();
+    let info = Some(VideoInfo {
+        width: 1920,
+        height: 1080,
+        rate: Rate { num: 60, den: 1 },
+    });
+    let a = p.add_media("a.mkv".into(), 20 * S, info, 1);
+    p.append(a);
+    p
+}
+
+fn cues(p: &Project) -> Vec<(i64, i64, &str)> {
+    p.subtitles
+        .iter()
+        .map(|c| (c.start / S, c.end() / S, c.text.as_str()))
+        .collect()
+}
+
+#[test]
+fn subtitles_stay_sorted_and_never_overlap() {
+    let mut p = project();
+    assert_eq!(p.add_cue(5 * S, 2 * S, "둘"), Some(0));
+    assert_eq!(p.add_cue(S, 10 * S, "하나"), Some(0), "cut short at the next one");
+    assert_eq!(p.add_cue(2 * S, S, "안"), None, "already a subtitle here");
+    assert_eq!(cues(&p), [(1, 5, "하나"), (5, 7, "둘")]);
+    p.set_cue(0, 0, 9 * S, "고침");
+    assert_eq!(cues(&p), [(0, 5, "고침"), (5, 7, "둘")]);
+    assert_eq!(p.subtitle_at(6 * S).map(|c| c.text.as_str()), Some("둘"));
+    assert!(p.subtitle_at(7 * S).is_none());
+    p.remove_cue(0);
+    assert_eq!(cues(&p), [(5, 7, "둘")]);
+}
+
+#[test]
+fn srt_goes_out_and_comes_back() {
+    let text = "\u{feff}1\r\n00:00:01,500 --> 00:00:03,000\r\n첫 줄\r\n둘째 줄\r\n\r\n2\r\n01:02:03,004 --> 01:02:04.000\r\n끝\r\n";
+    let parsed = srt::parse(text).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].text, "첫 줄\n둘째 줄");
+    assert_eq!((parsed[0].start, parsed[0].duration), (S * 3 / 2, S * 3 / 2));
+    assert_eq!(parsed[1].start, 3723 * S + S * 4 / 1000);
+    assert_eq!(srt::parse(&srt::format(&parsed)).unwrap(), parsed);
+    assert!(srt::parse("not subtitles").is_err());
+}
+
+#[test]
+fn imported_subtitles_are_put_in_order_without_overlap() {
+    let mut p = project();
+    let cue = |start, duration, text: &str| Cue {
+        start,
+        duration,
+        text: text.into(),
+    };
+    p.set_cues(vec![cue(4 * S, 4 * S, "b"), cue(0, 6 * S, "a"), cue(9 * S, 0, "empty")]);
+    assert_eq!(cues(&p), [(0, 4, "a"), (4, 8, "b")]);
+}
+
+#[test]
+fn removing_stretches_closes_every_gap_and_moves_subtitles_and_markers() {
+    let mut p = project();
+    p.add_cue(S, 2 * S, "stays");
+    p.add_cue(5 * S, 4 * S, "shortened");
+    p.add_cue(11 * S, S, "gone");
+    p.add_cue(15 * S, S, "moves");
+    p.toggle_marker(11 * S);
+    p.toggle_marker(16 * S);
+    assert!(p.remove_ranges(&[(7 * S, 8 * S), (10 * S, 13 * S)]));
+    assert_eq!(p.duration(), 16 * S);
+    assert_eq!(cues(&p), [(1, 3, "stays"), (5, 8, "shortened"), (11, 12, "moves")]);
+    assert_eq!(p.markers, [12 * S]);
+    for track in &p.tracks {
+        assert_eq!(track.clips.len(), 3);
+        assert_eq!(track.clips[2].source_in, 13 * S);
+    }
+}
+
+#[test]
+fn ripple_edits_take_subtitles_along() {
+    let mut p = project();
+    p.add_cue(12 * S, S, "later");
+    p.split(4 * S, None);
+    p.ripple_trim(6 * S, Edge::Start);
+    assert_eq!(cues(&p), [(10, 11, "later")]);
+}
+
+#[test]
+fn quiet_stretches_of_a_voice_track_are_found() {
+    let p = project();
+    // 10 ms bins: loud, then quiet from 5 s to 9 s, loud again, and a short pause at 15 s.
+    let mut peaks = vec![200u8; 2000];
+    peaks[500..900].fill(2);
+    peaks[1500..1520].fill(2);
+    let track = 1;
+    let found = p.silences(track, |_, _| Some(&peaks), 10, S, S / 2);
+    assert_eq!(found, [(S * 11 / 2, S * 17 / 2)]);
+}
+
+#[test]
+fn chapters_list_the_markers_for_youtube() {
+    let mut p = project();
+    p.toggle_marker(5 * S);
+    p.toggle_marker(15 * S);
+    assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 챕터 2\n00:15 챕터 3\n");
+}
+
+#[test]
+fn track_settings_are_clamped_and_saved() {
+    let mut p = project();
+    p.set_mix(
+        1,
+        TrackMix {
+            volume: 9.0,
+            pan: -3.0,
+            mid: f32::NAN,
+            duck: true,
+            ..Default::default()
+        },
+    );
+    let mix = p.tracks[1].mix;
+    assert_eq!((mix.volume, mix.pan, mix.mid, mix.duck), (4.0, -1.0, 0.0, true));
+    p.add_cue(S, S, "자막");
+    p.style.size = 0.1;
+    let path = std::env::temp_dir().join(format!("one-m3-{}.json", std::process::id()));
+    save(&p, &path).unwrap();
+    assert_eq!(load(&path).unwrap(), p);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// 0.1.0 could save a clip that started a fraction of a frame before the previous one ended.
+#[test]
+fn a_file_overlapped_by_the_first_version_opens() {
+    let mut p = project();
+    p.split(4 * S, None);
+    for track in &mut p.tracks {
+        track.clips[0].duration += Rate { num: 60, den: 1 }.frame_time(1) / 2;
+    }
+    let path = std::env::temp_dir().join(format!("one-overlap-{}.json", std::process::id()));
+    let write = |version: u32| {
+        let file = serde_json::json!({ "version": version, "project": &p });
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    };
+    write(1);
+    assert_eq!(load(&path).unwrap().tracks[0].clips[0].end(), 4 * S);
+    write(2);
+    assert!(load(&path).is_err(), "later versions never wrote that");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_moved_subtitle_keeps_its_length_between_its_neighbours() {
+    let mut p = project();
+    p.add_cue(0, 2 * S, "a");
+    p.add_cue(4 * S, 2 * S, "b");
+    p.add_cue(10 * S, 2 * S, "c");
+    assert_eq!(p.move_cue(1, 0), Some(2 * S));
+    assert_eq!(p.move_cue(1, 15 * S), Some(8 * S));
+    assert_eq!(cues(&p), [(0, 2, "a"), (8, 10, "b"), (10, 12, "c")]);
+}
+
+#[test]
+fn a_file_with_a_subtitle_beyond_what_edits_allow_is_refused() {
+    let mut p = project();
+    p.subtitles.push(Cue {
+        start: Time::MAX / 12,
+        duration: S,
+        text: String::new(),
+    });
+    let path = std::env::temp_dir().join(format!("one-far-{}.json", std::process::id()));
+    save(&p, &path).unwrap();
+    assert!(load(&path).is_err());
+    std::fs::remove_file(path).unwrap();
+}

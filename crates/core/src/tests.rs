@@ -95,6 +95,7 @@ fn ripple_never_desyncs_or_overlaps() {
     p.tracks.push(Track {
         kind: TrackKind::Audio,
         muted: false,
+        mix: Default::default(),
         clips: vec![long, late],
     });
     p.delete(a, true);

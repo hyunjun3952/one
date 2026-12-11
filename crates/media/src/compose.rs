@@ -1,6 +1,6 @@
 //! Puts pictures on the output canvas. The export draws here on the CPU; the preview draws the same
 //! [`Placement`] on the GPU.
-use crate::Frame;
+use crate::{Bitmap, Frame};
 use anyhow::Result;
 use ff::{frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -261,6 +261,50 @@ impl Canvas {
             }
         }
         Ok(out)
+    }
+
+    /// Draws a bitmap over a composed picture, clipped to it.
+    pub fn overlay(&self, out: &mut frame::Video, b: &Bitmap) {
+        let (w, h) = (out.width() as i32, out.height() as i32);
+        let (bt709, full) = (self.bt709, self.full_range);
+        // Colour and opacity of the bitmap at a canvas position.
+        let at = |x: i32, y: i32| {
+            let (bx, by) = (x - b.x, y - b.y);
+            if bx < 0 || by < 0 || bx >= b.width as i32 || by >= b.height as i32 {
+                return ([0.0; 3], 0.0);
+            }
+            let p = &b.rgba[(by as usize * b.width + bx as usize) * 4..][..4];
+            let rgb = [p[0], p[1], p[2]].map(|v| v as f32 / 255.0);
+            (from_rgb(rgb, bt709, full), p[3] as f32 / 255.0)
+        };
+        let (left, right) = (b.x.max(0), (b.x + b.width as i32).min(w));
+        let (top, bottom) = (b.y.max(0), (b.y + b.height as i32).min(h));
+        let stride = out.stride(0);
+        let luma = out.data_mut(0);
+        for y in top..bottom {
+            for x in left..right {
+                let (yuv, a) = at(x, y);
+                let p = &mut luma[y as usize * stride + x as usize];
+                *p = byte(*p as f32 * (1.0 - a) + yuv[0] * a);
+            }
+        }
+        let stride = out.stride(1);
+        let chroma = out.data_mut(1);
+        for y in top / 2..(bottom + 1) / 2 {
+            for x in left / 2..(right + 1) / 2 {
+                // One chroma sample covers four pixels.
+                let (mut sum, mut alpha) = ([0.0f32; 2], 0.0);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (yuv, a) = at(x * 2 + dx, y * 2 + dy);
+                    sum = [sum[0] + yuv[1] * a, sum[1] + yuv[2] * a];
+                    alpha += a;
+                }
+                let p = &mut chroma[y as usize * stride + x as usize * 2..][..2];
+                for k in 0..2 {
+                    p[k] = byte(p[k] as f32 * (1.0 - alpha / 4.0) + sum[k] / 4.0);
+                }
+            }
+        }
     }
 
     /// The common case, a picture that only needs fitting: swscale, or a plain copy at the same size.

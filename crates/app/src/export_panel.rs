@@ -1,0 +1,220 @@
+//! The export window, the queue of exports, and chapter text.
+use crate::App;
+use eframe::egui;
+use one_core::{Project, Time};
+use one_media::{Codec, Export, YOUTUBE_LOUDNESS};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+pub struct Running {
+    pub done: Arc<AtomicI64>,
+    pub total: Arc<AtomicI64>,
+    pub cancel: Arc<AtomicBool>,
+    pub result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    pub thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Form {
+    codec: Codec,
+    mbps: f32,
+    level: bool,
+    marked_only: bool,
+}
+
+/// One export waiting its turn, with the timeline as it was when it was added.
+pub struct Queued {
+    project: Arc<Project>,
+    settings: Export,
+}
+
+pub type Queue = VecDeque<Queued>;
+
+/// The timeline between the marks, or all of it.
+pub fn ranged(project: &Project, (from, to): (Option<Time>, Option<Time>)) -> Project {
+    let mut p = project.clone();
+    let end = p.duration();
+    let to = to.unwrap_or(end).min(end);
+    let from = from.unwrap_or(0).min(to);
+    p.remove_ranges(&[(to, end), (0, from)]);
+    p
+}
+
+impl App {
+    pub fn open_export(&mut self) {
+        if self.export_window.is_some() {
+            return;
+        }
+        let usual = Export::youtube(&self.editor.project, PathBuf::new());
+        self.export_window = Some(Form {
+            codec: usual.codec,
+            mbps: usual.bit_rate as f32 / 1e6,
+            level: usual.loudness.is_some(),
+            marked_only: self.timeline.marks != (None, None),
+        });
+    }
+
+    pub(crate) fn queue_export(&mut self, form: Form, path: PathBuf) {
+        let project = if form.marked_only {
+            Arc::new(ranged(&self.editor.project, self.timeline.marks))
+        } else {
+            self.editor.snapshot.clone()
+        };
+        let settings = Export {
+            path,
+            codec: form.codec,
+            bit_rate: (form.mbps * 1e6) as usize,
+            loudness: form.level.then_some(YOUTUBE_LOUDNESS),
+        };
+        self.queue.push_back(Queued { project, settings });
+    }
+
+    fn start_next(&mut self, ctx: &egui::Context) {
+        if self.export.is_some() {
+            return;
+        }
+        let Some(Queued { project, settings }) = self.queue.pop_front() else {
+            return;
+        };
+        self.pause();
+        let (done, total, cancel) = (
+            Arc::new(AtomicI64::new(0)),
+            Arc::new(AtomicI64::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let result = Arc::new(Mutex::new(None));
+        let (d, t, c, r, ctx) = (done.clone(), total.clone(), cancel.clone(), result.clone(), ctx.clone());
+        let thread = std::thread::spawn(move || {
+            let outcome = one_media::export(&project, &settings, |n, all| {
+                d.store(n, Relaxed);
+                t.store(all, Relaxed);
+                ctx.request_repaint();
+                !c.load(Relaxed)
+            });
+            let outcome = outcome.map(|()| settings.path).map_err(|e| format!("{e:#}"));
+            *r.lock().unwrap() = Some(outcome);
+            ctx.request_repaint();
+        });
+        self.export = Some(Running {
+            done,
+            total,
+            cancel,
+            result,
+            thread: Some(thread),
+        });
+    }
+
+    fn collect_finished(&mut self) {
+        let finished = self
+            .export
+            .as_ref()
+            .and_then(|r| Some((r.result.lock().unwrap().take()?, r.cancel.load(Relaxed))));
+        if let Some((result, cancelled)) = finished {
+            match result {
+                Ok(path) => self.message = format!("내보냈습니다: {}", path.display()),
+                Err(e) if cancelled => self.message = format!("내보내기를 취소했습니다 ({e})"),
+                Err(e) => self.fail(format!("내보내지 못했습니다: {e}")),
+            }
+            self.export = None;
+            if self.queue.is_empty() {
+                self.export_window = None;
+            }
+        }
+    }
+
+    fn save_chapters(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("텍스트", &["txt"])
+            .set_file_name("chapters.txt")
+            .save_file()
+        {
+            self.save_text(&path, &self.editor.project.chapters());
+        }
+    }
+
+    pub fn export_ui(&mut self, ctx: &egui::Context) {
+        self.collect_finished();
+        self.start_next(ctx);
+        let Some(mut form) = self.export_window else {
+            return;
+        };
+        let mut open = true;
+        let (mut start, mut chapters, mut clear) = (false, false, false);
+        egui::Window::new("내보내기")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if let Some(running) = &self.export {
+                    let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                            .show_percentage()
+                            .desired_width(320.0),
+                    );
+                    if ui.button("취소").clicked() {
+                        running.cancel.store(true, Relaxed);
+                    }
+                    if !self.queue.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("대기 {}개", self.queue.len()));
+                            clear = ui.button("대기열 비우기").clicked();
+                        });
+                    }
+                    ui.separator();
+                }
+                let p = &self.editor.project;
+                ui.label(format!(
+                    "{}x{}, {:.2}fps, MP4 (AAC 320kbps)",
+                    p.size.0,
+                    p.size.1,
+                    p.rate.num as f64 / p.rate.den as f64
+                ));
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut form.codec, Codec::H264, "H.264");
+                    ui.radio_value(&mut form.codec, Codec::Hevc, "HEVC");
+                });
+                ui.add(
+                    egui::Slider::new(&mut form.mbps, 4.0..=80.0)
+                        .suffix(" Mbps")
+                        .text("비트레이트"),
+                );
+                ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
+                if self.timeline.marks == (None, None) {
+                    form.marked_only = false;
+                    ui.weak("구간만 내보내려면 타임라인에서 I, O로 표시하세요.");
+                } else {
+                    ui.checkbox(&mut form.marked_only, "표시한 구간만");
+                }
+                let label = if self.export.is_some() {
+                    "저장 위치 고르고 대기열에 추가"
+                } else {
+                    "저장 위치 고르고 시작"
+                };
+                start = ui.button(label).clicked();
+                chapters = ui
+                    .button("챕터 텍스트 저장")
+                    .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")
+                    .clicked();
+            });
+        // Closing the window does not stop a running export.
+        self.export_window = open.then_some(form);
+        if clear {
+            self.queue.clear();
+        }
+        if chapters {
+            self.save_chapters();
+        }
+        if start
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("MP4", &["mp4"])
+                .set_file_name("video.mp4")
+                .save_file()
+        {
+            self.queue_export(form, path);
+            self.start_next(ctx);
+        }
+    }
+}

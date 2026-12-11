@@ -1,35 +1,30 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod editor;
+mod export_panel;
 mod gpu;
 mod inspector;
 mod keys;
 mod media_panel;
 mod playback;
+mod sound;
+mod subtitles;
 mod timeline;
 
 use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
+use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
 use media_panel::Job;
 use one_core::{Edge, Project, SECOND, Time, TrackKind, load};
-use one_media::{Codec, Export};
 use playback::{Errors, Player, Preview, Proxies};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use timeline::{Peaks, Timeline};
-
-struct Running {
-    done: Arc<AtomicI64>,
-    total: Arc<AtomicI64>,
-    cancel: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
 
 struct App {
     data: PathBuf,
@@ -61,8 +56,15 @@ struct App {
     search: String,
     /// Media whose thumbnail and waveform were already asked for.
     analyzed: std::collections::HashSet<(u32, PathBuf)>,
-    export_window: Option<(Codec, f32)>,
+    export_window: Option<Form>,
     export: Option<Running>,
+    queue: Queue,
+    overlay: subtitles::Overlay,
+    listening: Option<subtitles::Listening>,
+    mixer_window: bool,
+    /// A colour of the subtitles is being dragged in the picker.
+    picking: bool,
+    silence_window: Option<sound::Silence>,
 }
 
 impl App {
@@ -95,6 +97,12 @@ impl App {
             analyzed: Default::default(),
             export_window: None,
             export: None,
+            queue: Default::default(),
+            overlay: Default::default(),
+            listening: None,
+            mixer_window: false,
+            picking: false,
+            silence_window: None,
         }
     }
 
@@ -220,6 +228,9 @@ impl App {
     }
 
     fn delete(&mut self, ripple: bool) {
+        if self.timeline.cue.is_some() && self.timeline.selected.is_empty() {
+            return self.delete_cue();
+        }
         let p = &self.editor.project;
         let mut groups: Vec<u32> = self
             .timeline
@@ -378,6 +389,16 @@ impl App {
             }
             Action::Save => self.save(),
             Action::SaveFrame => self.save_frame(),
+            Action::AddSubtitle => self.timeline.add_cue(&mut self.editor, t),
+            Action::MarkIn => {
+                let out = self.timeline.marks.1.filter(|&o| o > t);
+                self.timeline.marks = (Some(t), out);
+            }
+            Action::MarkOut => {
+                let start = self.timeline.marks.0.filter(|&i| i < t);
+                self.timeline.marks = (start, (t > 0).then_some(t));
+            }
+            Action::ClearMarks => self.timeline.marks = (None, None),
         }
     }
 
@@ -418,6 +439,7 @@ impl App {
         self.analyzed.clear();
         self.proxies = Default::default();
         self.making.clear();
+        self.listening = None;
     }
 
     fn project_dialog(&self) -> rfd::FileDialog {
@@ -462,107 +484,6 @@ impl App {
         match self.editor.save_now(&self.data) {
             Ok(()) => self.message = format!("저장했습니다: {}", self.editor.path.display()),
             Err(e) => self.fail(format!("저장하지 못했습니다: {e:#}")),
-        }
-    }
-
-    fn start_export(&mut self, codec: Codec, mbps: f32, path: PathBuf, ctx: &egui::Context) {
-        self.pause();
-        let project = self.editor.snapshot.clone();
-        let (done, total, cancel) = (
-            Arc::new(AtomicI64::new(0)),
-            Arc::new(AtomicI64::new(1)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let result = Arc::new(Mutex::new(None));
-        let (d, t, c, r, ctx) = (done.clone(), total.clone(), cancel.clone(), result.clone(), ctx.clone());
-        let thread = std::thread::spawn(move || {
-            let settings = Export {
-                path: path.clone(),
-                codec,
-                bit_rate: (mbps * 1e6) as usize,
-            };
-            let outcome = one_media::export(&project, &settings, |n, all| {
-                d.store(n, Relaxed);
-                t.store(all, Relaxed);
-                ctx.request_repaint();
-                !c.load(Relaxed)
-            });
-            *r.lock().unwrap() = Some(outcome.map(|()| path).map_err(|e| format!("{e:#}")));
-            ctx.request_repaint();
-        });
-        self.export = Some(Running {
-            done,
-            total,
-            cancel,
-            result,
-            thread: Some(thread),
-        });
-    }
-
-    fn export_ui(&mut self, ctx: &egui::Context) {
-        let finished = self
-            .export
-            .as_ref()
-            .and_then(|r| Some((r.result.lock().unwrap().take()?, r.cancel.load(Relaxed))));
-        if let Some((result, cancelled)) = finished {
-            match result {
-                Ok(path) => self.message = format!("내보냈습니다: {}", path.display()),
-                Err(e) if cancelled => self.message = format!("내보내기를 취소했습니다 ({e})"),
-                Err(e) => self.fail(format!("내보내지 못했습니다: {e}")),
-            }
-            self.export = None;
-            self.export_window = None;
-            return;
-        }
-        let Some((mut codec, mut mbps)) = self.export_window else {
-            return;
-        };
-        let mut open = true;
-        let mut start = false;
-        egui::Window::new("내보내기")
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                if let Some(running) = &self.export {
-                    let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
-                    ui.add(
-                        egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                            .show_percentage()
-                            .desired_width(320.0),
-                    );
-                    if ui.button("취소").clicked() {
-                        running.cancel.store(true, Relaxed);
-                    }
-                    return;
-                }
-                let p = &self.editor.project;
-                ui.label(format!(
-                    "{}x{}, {:.2}fps, MP4 (AAC 320kbps)",
-                    p.size.0,
-                    p.size.1,
-                    p.rate.num as f64 / p.rate.den as f64
-                ));
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut codec, Codec::H264, "H.264");
-                    ui.radio_value(&mut codec, Codec::Hevc, "HEVC");
-                });
-                ui.add(
-                    egui::Slider::new(&mut mbps, 4.0..=80.0)
-                        .suffix(" Mbps")
-                        .text("비트레이트"),
-                );
-                start = ui.button("저장 위치 고르고 시작").clicked();
-            });
-        // Closing the window does not stop a running export.
-        self.export_window = (open || self.export.is_some()).then_some((codec, mbps));
-        if start
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("MP4", &["mp4"])
-                .set_file_name("video.mp4")
-                .save_file()
-        {
-            self.start_export(codec, mbps, path, ctx);
         }
     }
 
@@ -666,10 +587,39 @@ impl App {
             if ui
                 .add_enabled(self.editor.project.duration() > 0, egui::Button::new("내보내기"))
                 .clicked()
-                && self.export_window.is_none()
             {
-                let usual = Export::youtube(&self.editor.project, PathBuf::new());
-                self.export_window = Some((usual.codec, usual.bit_rate as f32 / 1e6));
+                self.open_export();
+            }
+            ui.separator();
+            if ui.button("자막 가져오기").clicked() {
+                self.import_subtitles();
+            }
+            if ui
+                .add_enabled(
+                    !self.editor.project.subtitles.is_empty(),
+                    egui::Button::new("자막 내보내기"),
+                )
+                .clicked()
+            {
+                self.export_subtitles();
+            }
+            if ui
+                .add_enabled(
+                    self.editor.project.duration() > 0 && self.listening.is_none(),
+                    egui::Button::new("자동 자막"),
+                )
+                .clicked()
+            {
+                self.recognise_speech(ui.ctx());
+            }
+            if ui.button("믹서").clicked() {
+                self.mixer_window ^= true;
+            }
+            if ui.button("무음 삭제").clicked() {
+                self.silence_window = match self.silence_window {
+                    Some(_) => None,
+                    None => Some(Default::default()),
+                };
             }
             ui.separator();
             let selected = self.selected_group().is_some();
@@ -677,7 +627,8 @@ impl App {
                 ("실행 취소", Action::Undo, true),
                 ("다시 실행", Action::Redo, true),
                 ("자르기", Action::Split, true),
-                ("삭제", Action::RippleDelete, selected),
+                ("삭제", Action::RippleDelete, selected || self.timeline.cue.is_some()),
+                ("자막 넣기", Action::AddSubtitle, true),
                 ("묶기", Action::Link, self.timeline.selected.len() > 1),
                 ("풀기", Action::Unlink, selected),
                 ("위 트랙", Action::LayerUp, selected),
@@ -757,6 +708,7 @@ impl App {
         if !layers.is_empty() {
             gpu::paint(ui.painter(), canvas, (w, h), layers);
         }
+        self.paint_subtitle(ui, canvas);
     }
 }
 
@@ -823,7 +775,7 @@ impl eframe::App for App {
         egui::Panel::left("media")
             .default_size(190.0)
             .show(ui, |ui| self.media_list(ui));
-        if self.selected_group().is_some() {
+        if self.selected_group().is_some() || self.timeline.cue.is_some() {
             egui::Panel::right("inspector")
                 .default_size(220.0)
                 .show(ui, |ui| self.inspector(ui));
@@ -831,6 +783,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| self.viewer(ui));
         self.keys_ui(&ctx);
         self.export_ui(&ctx);
+        self.mixer_ui(&ctx);
+        self.silence_ui(&ctx);
+        self.listening_ui(&ctx);
 
         self.follow_edits(revision);
         // Ask for the picture one frame ahead while playing, it is on screen by then.
@@ -857,6 +812,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.quitting.store(true, Relaxed);
+        self.queue.clear();
         for thread in self.decoding.drain(..) {
             let _ = thread.join();
         }
@@ -900,11 +856,9 @@ fn data_dir() -> PathBuf {
 }
 
 fn korean_font(ctx: &egui::Context) {
-    let candidates = [
-        "C:/Windows/Fonts/malgun.ttf",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    ];
-    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(Path::new(p)).ok()) else {
+    let regular = std::fs::read("C:/Windows/Fonts/malgun.ttf")
+        .or_else(|_| std::fs::read("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"));
+    let Some(bytes) = regular.ok().or_else(one_media::system_font) else {
         eprintln!("no Korean font found");
         return;
     };
@@ -1031,6 +985,122 @@ mod tests {
         assert_eq!(app.editor.project.duration(), 3 * SECOND);
         app.run(Action::Marker);
         assert_eq!(app.editor.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn a_subtitle_is_added_and_deleted_from_the_keyboard() {
+        let mut app = app("cue");
+        app.playhead = SECOND;
+        app.run(Action::AddSubtitle);
+        assert_eq!(
+            (app.editor.project.subtitles.len(), app.timeline.cue),
+            (1, Some(SECOND))
+        );
+        app.run(Action::RippleDelete);
+        assert!(app.editor.project.subtitles.is_empty());
+        assert_eq!(app.editor.project.duration(), 10 * SECOND, "no clip was touched");
+    }
+
+    #[test]
+    fn a_control_dragged_while_playing_does_not_stop_playback_for_good() {
+        let mut app = app("adjust");
+        app.play(1);
+        let before = app.editor.revision;
+        app.adjust(|p| p.set_mix(1, Default::default()));
+        app.adjust(|p| p.toggle_marker(SECOND));
+        app.follow_edits(before);
+        app.editor.finish_gesture();
+        app.follow_edits(app.editor.revision);
+        assert_eq!(app.speed(), 1);
+    }
+
+    #[test]
+    fn only_the_marked_stretch_is_exported() {
+        let mut app = app("range");
+        app.playhead = 2 * SECOND;
+        app.run(Action::MarkIn);
+        app.playhead = 5 * SECOND;
+        app.run(Action::MarkOut);
+        let part = export_panel::ranged(&app.editor.project, app.timeline.marks);
+        let clip = &part.tracks[1].clips[0];
+        assert_eq!(
+            (part.duration(), clip.start, clip.source_in),
+            (3 * SECOND, 0, 2 * SECOND)
+        );
+        assert_eq!(app.editor.project.duration(), 10 * SECOND);
+        app.run(Action::ClearMarks);
+        assert_eq!(app.timeline.marks, (None, None));
+    }
+
+    #[test]
+    fn silent_stretches_are_cut_from_the_whole_timeline() {
+        let mut app = app("silence");
+        let mut wave = vec![200u8; 1000];
+        wave[300..600].fill(0);
+        app.peaks.insert((app.editor.project.media[0].id, 0), wave);
+        let found = app.found_silences(&sound::Silence::default()).unwrap();
+        assert_eq!(found.len(), 1);
+        app.remove_silences(&found);
+        assert!((app.editor.project.duration() - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30);
+        app.editor.undo();
+        assert_eq!(app.editor.project.duration(), 10 * SECOND);
+    }
+
+    /// Recognised and imported times fall between frames.
+    #[test]
+    fn typing_in_a_subtitle_that_is_off_the_frame_grid_keeps_it_selected() {
+        let mut app = app("typing");
+        let start = SECOND + 1234;
+        app.editor.edit(|p| {
+            p.set_cues(vec![one_core::Cue {
+                start,
+                duration: SECOND,
+                text: "a".into(),
+            }])
+        });
+        app.timeline.cue = Some(start);
+        app.set_cue_text(start, "ab");
+        let cue = &app.editor.project.subtitles[0];
+        assert_eq!((cue.start, cue.text.as_str()), (start, "ab"));
+    }
+
+    #[test]
+    fn a_colour_dragged_in_the_picker_is_one_undo_step() {
+        let mut app = app("colour");
+        for red in [10, 20, 30] {
+            let style = one_core::SubtitleStyle {
+                color: [red, 0, 0],
+                ..Default::default()
+            };
+            app.pick(Some(style), true);
+        }
+        app.pick(None, false);
+        assert!(!app.editor.dragging());
+        app.editor.undo();
+        assert_eq!(app.editor.project.style, Default::default());
+    }
+
+    #[test]
+    fn recognised_speech_does_not_land_on_a_changed_timeline() {
+        let mut app = app("stale");
+        let heard = app.editor.snapshot.clone();
+        let cues = vec![one_core::Cue {
+            start: SECOND,
+            duration: SECOND,
+            text: "말".into(),
+        }];
+        app.editor.edit(|p| p.style.size = 0.1);
+        app.recognised(&heard, cues.clone());
+        assert_eq!(app.editor.project.subtitles, cues, "the look is not timing");
+        app.editor.edit(|p| {
+            p.set_cues(Vec::new());
+            p.remove_ranges(&[(0, SECOND)]);
+        });
+        app.recognised(&heard, cues.clone());
+        assert!(app.editor.project.subtitles.is_empty());
+        let saved = std::fs::read_to_string(app.data.join("speech.srt")).unwrap();
+        assert_eq!(one_core::srt::parse(&saved).unwrap(), cues);
+        std::fs::remove_dir_all(&app.data).unwrap();
     }
 
     #[test]

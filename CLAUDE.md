@@ -41,6 +41,8 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 - Decoding uses NVDEC and falls back to software. Frames are NV12 and carry their color matrix and range.
 - `Mixer` keeps playing past an unreadable file and reports it through `take_failure`; export treats that as an error.
 - Proxies are preview only. Open them with `Cursor::open_proxy`, which keeps the source's frame times.
+- Subtitles are one bitmap (`text.rs`) used by both the preview and the export. Speech recognition runs the external `whisper-cli` (`speech.rs`), found in a `whisper` folder next to the executable or in the data folder.
+- The mixer keeps equalizer, compressor and ducking memory and resets it when the position jumps. Loudness normalisation is an extra pass in export only.
 - Export writes `<target>.part` and renames it on success, and refuses a target that is one of the source files.
 
 **`crates/app`** is the egui UI on wgpu.

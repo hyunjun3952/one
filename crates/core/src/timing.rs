@@ -208,15 +208,7 @@ impl Project {
             return None;
         }
         // Exactly there: a cut between frames must not drag its neighbour into the removed stretch.
-        self.split_at(from, None);
-        self.split_at(to, None);
-        for track in &mut self.tracks {
-            track.clips.retain(|c| c.end() <= from || c.start >= to);
-            for c in track.clips.iter_mut().filter(|c| c.start >= to) {
-                c.start -= to - from;
-            }
-        }
-        self.shift_markers(to, to - from);
+        self.remove_ranges(&[(from, to)]);
         Some(from)
     }
 
@@ -244,6 +236,7 @@ impl Project {
             kind,
             muted: false,
             clips: Vec::new(),
+            mix: Default::default(),
         });
         self.tracks.len() - 1
     }

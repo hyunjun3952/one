@@ -1,16 +1,22 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
-use one_core::{SECOND, Time, TrackKind, Transform};
+use one_core::{Project, SECOND, Time, TrackKind, Transform};
 
 /// A slider or drag value was let go: the change is one finished undo step.
-fn finished(r: &egui::Response) -> bool {
+pub(crate) fn finished(r: &egui::Response) -> bool {
     r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())
 }
 
 impl App {
+    /// One frame of dragging a control. Playback stops by itself and comes back when the drag ends.
+    pub(crate) fn adjust(&mut self, change: impl FnOnce(&mut Project)) {
+        self.editor.gesture(change);
+    }
+
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
+            self.subtitle_controls(ui);
             self.picture_controls(ui);
             self.sound_controls(ui);
         });
@@ -60,8 +66,7 @@ impl App {
         if reset {
             self.editor.edit(|p| p.set_transform(id, Transform::default()));
         } else if responses.iter().any(|r| r.changed()) {
-            self.pause();
-            self.editor.gesture(|p| p.set_transform(id, t));
+            self.adjust(|p| p.set_transform(id, t));
         }
         if responses.iter().any(finished) {
             self.editor.finish_gesture();
@@ -99,10 +104,8 @@ impl App {
             ui.add(fade(&mut fade_out, "페이드 아웃 ")),
         ];
         if responses.iter().any(|r| r.changed()) {
-            self.pause();
             let ticks = |s: f32| (s as f64 * SECOND as f64) as Time;
-            self.editor
-                .gesture(|p| p.set_sound(id, percent / 100.0, ticks(fade_in), ticks(fade_out)));
+            self.adjust(|p| p.set_sound(id, percent / 100.0, ticks(fade_in), ticks(fade_out)));
         }
         if responses.iter().any(finished) {
             self.editor.finish_gesture();

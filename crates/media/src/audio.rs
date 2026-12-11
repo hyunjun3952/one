@@ -1,6 +1,7 @@
+use crate::dsp::{Ducker, Limiter, Strip};
 use crate::{Demux, open};
 use anyhow::{Context as _, Result};
-use ff::{decoder, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
+use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
 use one_core::{Clip, Project, SECOND, Time, TrackKind};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -13,6 +14,10 @@ struct Source {
     demux: Demux,
     decoder: decoder::Audio,
     resampler: Option<software::resampling::Context>,
+    /// Noise reduction between the resampler and the queue.
+    denoise: Option<filter::Graph>,
+    /// Samples handed to the filter, its clock; and the file time of the first of them.
+    filtered: (i64, Option<Time>),
     rate: u32,
     /// Where the next block read must begin; samples before it are dropped, a late start is padded.
     start: Option<Time>,
@@ -20,7 +25,7 @@ struct Source {
 }
 
 impl Source {
-    fn open(path: &Path, stream: u32, rate: u32, start: Time) -> Result<Self> {
+    fn open(path: &Path, stream: u32, rate: u32, start: Time, denoise: bool) -> Result<Self> {
         let input = open(path)?;
         let index = input
             .streams()
@@ -37,6 +42,8 @@ impl Source {
             demux,
             decoder,
             resampler: None,
+            denoise: denoise.then(|| noise_filter(rate)).transpose()?,
+            filtered: (0, None),
             rate,
             start: Some(start),
             fifo: VecDeque::new(),
@@ -51,6 +58,15 @@ impl Source {
                 break;
             }
             if !self.demux.feed(&mut self.decoder)? {
+                // What the filter still holds.
+                if let Some(graph) = &mut self.denoise
+                    && self.filtered.1.is_some()
+                {
+                    graph.get("in").context("filter")?.source().flush()?;
+                    self.drain_filter()?;
+                    self.denoise = None;
+                    return Ok(true);
+                }
                 return Ok(false);
             }
         }
@@ -72,15 +88,45 @@ impl Source {
         let capacity = raw.samples() * self.rate as usize / raw.rate().max(1) as usize + 256;
         let mut out = frame::Audio::new(format, capacity, ChannelLayout::STEREO);
         resampler.run(&raw, &mut out)?;
-        let bytes = &out.data(0)[..out.samples() * CHANNELS * 4];
+        let pts = raw.timestamp().map(|t| self.demux.time(t)).or(self.start).unwrap_or(0);
+        let Some(graph) = &mut self.denoise else {
+            self.queue(&out, pts);
+            return Ok(true);
+        };
+        if out.samples() > 0 {
+            self.filtered.1.get_or_insert(pts);
+            out.set_rate(self.rate);
+            out.set_pts(Some(self.filtered.0));
+            self.filtered.0 += out.samples() as i64;
+            graph.get("in").context("filter")?.source().add(&out)?;
+            self.drain_filter()?;
+        }
+        Ok(true)
+    }
+
+    fn drain_filter(&mut self) -> Result<()> {
+        let mut out = frame::Audio::empty();
+        while let Some(graph) = &mut self.denoise
+            && graph.get("out").context("filter")?.sink().frame(&mut out).is_ok()
+        {
+            let at = out.pts().unwrap_or(0);
+            let pts = self.filtered.1.unwrap_or(0) + (at as i128 * SECOND as i128 / self.rate as i128) as Time
+                - DENOISE_DELAY;
+            self.queue(&out, pts);
+        }
+        Ok(())
+    }
+
+    /// Appends a block of packed stereo that begins at file time `pts`, honouring the start position.
+    fn queue(&mut self, block: &frame::Audio, pts: Time) {
+        let bytes = &block.data(0)[..block.samples() * CHANNELS * 4];
         let mut samples = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_ne_bytes(*b));
         if let Some(start) = self.start {
-            let pts = raw.timestamp().map_or(start, |t| self.demux.time(t));
             let offset = (pts - start) as i128 * self.rate as i128 / SECOND as i128;
             if offset < 0 {
                 let skip = (-offset) as usize * CHANNELS;
-                if skip >= out.samples() * CHANNELS {
-                    return Ok(true); // entirely before the start, keep looking
+                if skip >= block.samples() * CHANNELS {
+                    return; // entirely before the start, keep looking
                 }
                 samples.nth(skip - 1);
             } else {
@@ -92,7 +138,6 @@ impl Source {
             self.start = None;
         }
         self.fifo.extend(samples);
-        Ok(true)
     }
 
     /// Exactly `frames` stereo frames, silence after the end.
@@ -106,6 +151,22 @@ impl Source {
     }
 }
 
+/// afftdn hands its input back this much late, under unchanged time stamps.
+const DENOISE_DELAY: Time = SECOND / 40;
+
+fn noise_filter(rate: u32) -> Result<filter::Graph> {
+    let mut graph = filter::Graph::new();
+    let input = format!("sample_rate={rate}:sample_fmt=flt:channel_layout=stereo:time_base=1/{rate}");
+    graph.add(&filter::find("abuffer").context("abuffer")?, "in", &input)?;
+    graph.add(&filter::find("abuffersink").context("abuffersink")?, "out", "")?;
+    graph
+        .output("in", 0)?
+        .input("out", 0)?
+        .parse("afftdn=nr=20:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo")?;
+    graph.validate()?;
+    Ok(graph)
+}
+
 /// Sums the audio clips of a project. Playback and export use the same mix.
 pub struct Mixer {
     rate: u32,
@@ -114,6 +175,13 @@ pub struct Mixer {
     /// Clips whose file could not be read. They stay silent instead of stopping everything.
     broken: HashSet<u32>,
     failure: Option<String>,
+    /// Equalizer and compressor memory, by track.
+    strips: HashMap<usize, Strip>,
+    ducker: Ducker,
+    limiter: Limiter,
+    master: f32,
+    /// Where the memory above stops being valid.
+    next: i64,
 }
 
 impl Mixer {
@@ -123,16 +191,39 @@ impl Mixer {
             sources: HashMap::new(),
             broken: HashSet::new(),
             failure: None,
+            strips: HashMap::new(),
+            ducker: Ducker::new(rate),
+            limiter: Limiter::new(rate, 1.0),
+            master: 1.0,
+            next: 0,
+        }
+    }
+
+    /// A gain on the whole mix, with peaks held under `ceiling`.
+    pub fn with_master(rate: u32, gain: f32, ceiling: f32) -> Self {
+        Self {
+            master: gain,
+            limiter: Limiter::new(rate, ceiling),
+            ..Self::new(rate)
         }
     }
 
     /// Adds output samples `begin .. end` of one clip.
-    fn add(&mut self, project: &Project, clip: &Clip, begin: i64, end: i64, out: &mut [f32]) -> Result<()> {
+    fn add(
+        &mut self,
+        project: &Project,
+        clip: &Clip,
+        denoise: bool,
+        (begin, end): (i64, i64),
+        out: &mut [f32],
+    ) -> Result<()> {
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
             let media = project.media(clip.media).context("clip without media")?;
             let at = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start + clip.source_in;
-            self.sources
-                .insert(clip.id, (Source::open(&media.path, clip.stream, self.rate, at)?, begin));
+            self.sources.insert(
+                clip.id,
+                (Source::open(&media.path, clip.stream, self.rate, at, denoise)?, begin),
+            );
         }
         let (source, next) = self.sources.get_mut(&clip.id).unwrap();
         for (i, sample) in source.read((end - begin) as usize)?.enumerate() {
@@ -156,30 +247,52 @@ impl Mixer {
     /// Interleaved stereo for output samples `from .. from + frames`.
     pub fn mix(&mut self, project: &Project, from: i64, frames: usize) -> Result<Vec<f32>> {
         let to = from + frames as i64;
-        let mut out = vec![0.0f32; frames * CHANNELS];
+        // A jump: filters and levels start over.
+        if from != self.next {
+            self.strips.clear();
+            self.ducker = Ducker::new(self.rate);
+        }
+        self.next = to;
+        let mut voice = vec![0.0f32; frames * CHANNELS];
+        let mut background = voice.clone();
+        let mut sound = voice.clone();
         let mut used = Vec::new();
-        let tracks = project.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.muted);
-        for clip in tracks.flat_map(|t| &t.clips) {
-            let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
-            let (begin, end) = (first.max(from), last.min(to));
-            if begin >= end {
-                continue;
+        let tracks = project.tracks.iter().enumerate();
+        for (index, track) in tracks.filter(|(_, t)| t.kind == TrackKind::Audio && !t.muted) {
+            sound.fill(0.0);
+            for clip in &track.clips {
+                let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
+                let (begin, end) = (first.max(from), last.min(to));
+                if begin >= end || self.broken.contains(&clip.id) {
+                    continue;
+                }
+                used.push(clip.id);
+                let offset = (begin - from) as usize * CHANNELS;
+                if let Err(e) = self.add(project, clip, track.mix.denoise, (begin, end), &mut sound[offset..]) {
+                    self.broken.insert(clip.id);
+                    self.sources.remove(&clip.id);
+                    self.failure.get_or_insert(format!("{e:#}"));
+                }
             }
-            if self.broken.contains(&clip.id) {
-                continue;
-            }
-            used.push(clip.id);
-            let offset = (begin - from) as usize * CHANNELS;
-            if let Err(e) = self.add(project, clip, begin, end, &mut out[offset..]) {
-                self.broken.insert(clip.id);
-                self.sources.remove(&clip.id);
-                self.failure.get_or_insert(format!("{e:#}"));
+            // Run on silence too, so the memory fades out as it would.
+            let rate = self.rate;
+            self.strips
+                .entry(index)
+                .or_insert_with(|| Strip::new(rate, track.mix))
+                .run(&mut sound);
+            let bus = if track.mix.duck { &mut background } else { &mut voice };
+            for (sum, s) in bus.iter_mut().zip(&sound) {
+                *sum += s;
             }
         }
         self.sources.retain(|id, _| used.contains(id));
-        for sample in &mut out {
-            *sample = sample.clamp(-1.0, 1.0);
-        }
+        self.ducker.run(&voice, &mut background);
+        let mut out: Vec<f32> = voice
+            .iter()
+            .zip(&background)
+            .map(|(v, b)| (v + b) * self.master)
+            .collect();
+        self.limiter.run(&mut out);
         Ok(out)
     }
 }
@@ -187,7 +300,7 @@ impl Mixer {
 /// Loudest sample of every 10 ms, 0..=255, for drawing waveforms.
 pub fn peaks(path: &Path, stream: u32) -> Result<Vec<u8>> {
     const RATE: u32 = 8000;
-    let mut source = Source::open(path, stream, RATE, 0)?;
+    let mut source = Source::open(path, stream, RATE, 0, false)?;
     let step = (RATE / 100) as usize * CHANNELS;
     let mut peaks = Vec::new();
     let mut more = true;

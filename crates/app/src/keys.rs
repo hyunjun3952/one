@@ -69,6 +69,10 @@ actions! {
     Redo, "다시 실행", [(CTRL, Key::Y), (CTRL_SHIFT, Key::Z)];
     Save, "저장", [(CTRL, Key::S)];
     SaveFrame, "지금 장면을 그림으로 저장", [(CTRL, Key::E)];
+    AddSubtitle, "재생 위치에 자막 넣기", [(NONE, Key::T)];
+    MarkIn, "내보낼 구간 시작", [(NONE, Key::I)];
+    MarkOut, "내보낼 구간 끝", [(NONE, Key::O)];
+    ClearMarks, "구간 지우기", [(NONE, Key::X)];
 }
 
 /// One spelling per key press: Windows and Linux report Ctrl as both `ctrl` and `command`.

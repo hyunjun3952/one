@@ -86,6 +86,7 @@ impl Project {
                 kind,
                 muted: false,
                 clips: Vec::new(),
+                mix: Default::default(),
             });
         }
     }
@@ -168,23 +169,13 @@ impl Project {
             shift = shift.min(later.start - floor.max(from));
         }
         let shift = shift.max(0);
-        self.shift_markers(to, shift);
+        self.cut_time(to - shift, to);
         for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
             if clip.start >= to {
                 clip.start -= shift;
             }
         }
         true
-    }
-
-    /// Markers at `from` or later move earlier by `by`; the ones in the removed stretch go.
-    pub(crate) fn shift_markers(&mut self, from: Time, by: Time) {
-        self.markers.retain(|&m| m < from - by || m >= from);
-        for m in &mut self.markers {
-            if *m >= from {
-                *m -= by;
-            }
-        }
     }
 
     pub fn toggle_marker(&mut self, t: Time) {

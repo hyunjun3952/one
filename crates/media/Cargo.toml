@@ -7,3 +7,4 @@ edition.workspace = true
 one-core = { path = "../core" }
 ffmpeg-next = "9.1.0"
 anyhow = "1"
+ab_glyph = "0.2"

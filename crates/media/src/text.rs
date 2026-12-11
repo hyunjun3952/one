@@ -1,0 +1,265 @@
+//! Subtitles as pictures. The export and the preview draw the same bitmap.
+use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
+use anyhow::{Context as _, Result};
+use one_core::SubtitleStyle;
+use std::path::Path;
+use std::sync::Arc;
+
+/// A system font with Korean letters, for the UI and for subtitles without a chosen font.
+pub fn system_font() -> Option<Vec<u8>> {
+    [
+        "C:/Windows/Fonts/malgunbd.ttf",
+        "C:/Windows/Fonts/malgun.ttf",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok())
+}
+
+/// The path comes from the project file: only a file of a sensible size is read.
+fn read_font(path: &Path) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(path).ok()?;
+    (meta.is_file() && meta.len() < 64 << 20)
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+}
+
+/// Straight-alpha RGBA, to be put at (`x`, `y`) of the canvas.
+pub struct Bitmap {
+    pub x: i32,
+    pub y: i32,
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// Splits into lines no wider than `width`, between words where possible.
+fn wrap<F: Font>(font: &impl ScaleFont<F>, text: &str, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for source in text.lines() {
+        let (mut line, mut used) = (String::new(), 0.0);
+        for c in source.chars() {
+            let advance = font.h_advance(font.glyph_id(c));
+            if used + advance > width && !line.is_empty() {
+                let rest = match line.rfind(' ') {
+                    Some(space) if c != ' ' => line.split_off(space + 1),
+                    _ => String::new(),
+                };
+                lines.push(line.trim_end().to_owned());
+                used = rest.chars().map(|c| font.h_advance(font.glyph_id(c))).sum();
+                line = rest;
+            }
+            line.push(c);
+            used += advance;
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// The outline: the letters grown by a disk. Glyphs may reach the border of the bitmap.
+fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
+    let mut edge = fill.to_vec();
+    if radius <= 0 {
+        return edge;
+    }
+    let disk: Vec<(isize, isize)> = (-radius..=radius)
+        .flat_map(|y| (-radius..=radius).map(move |x| (x, y)))
+        .filter(|(x, y)| x * x + y * y <= radius * radius + radius)
+        .collect();
+    let height = fill.len() / width;
+    for (i, &coverage) in fill.iter().enumerate() {
+        if coverage == 0.0 {
+            continue;
+        }
+        let (x, y) = ((i % width) as isize, (i / width) as isize);
+        for &(dx, dy) in &disk {
+            let (x, y) = (x + dx, y + dy);
+            if (0..width as isize).contains(&x) && (0..height as isize).contains(&y) {
+                let at = &mut edge[y as usize * width + x as usize];
+                *at = at.max(coverage);
+            }
+        }
+    }
+    edge
+}
+
+fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -> Option<Bitmap> {
+    let size = style.size * canvas.1 as f32;
+    // PxScale is the height from ascent to descent.
+    let scaled = font.as_scaled(PxScale::from(size));
+    let lines = wrap(&scaled, text.trim(), canvas.0 as f32 * 0.92);
+    let widths: Vec<f32> = lines
+        .iter()
+        .map(|l| l.chars().map(|c| scaled.h_advance(scaled.glyph_id(c))).sum())
+        .collect();
+    let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
+    if widest <= 0.0 {
+        return None;
+    }
+    let line_height = scaled.height() + scaled.line_gap();
+    let outline = (style.outline * size).round() as isize;
+    let shadow = (style.shadow * size).round() as isize;
+    let pad = outline + shadow + (size * 0.25) as isize;
+    let width = widest.ceil() as usize + 2 * pad as usize;
+    let height = (line_height * lines.len() as f32).ceil() as usize + 2 * pad as usize;
+
+    let mut fill = vec![0.0f32; width * height];
+    for (i, (line, w)) in lines.iter().zip(&widths).enumerate() {
+        let mut x = pad as f32 + (widest - w) / 2.0;
+        let baseline = pad as f32 + i as f32 * line_height + scaled.ascent();
+        for c in line.chars() {
+            let mut glyph = scaled.scaled_glyph(c);
+            glyph.position = point(x, baseline);
+            x += scaled.h_advance(glyph.id);
+            if let Some(g) = font.outline_glyph(glyph) {
+                let bounds = g.px_bounds();
+                g.draw(|gx, gy, coverage| {
+                    let (px, py) = (bounds.min.x as isize + gx as isize, bounds.min.y as isize + gy as isize);
+                    if (0..width as isize).contains(&px) && (0..height as isize).contains(&py) {
+                        let at = &mut fill[py as usize * width + px as usize];
+                        *at = at.max(coverage);
+                    }
+                });
+            }
+        }
+    }
+
+    let edge = grow(&fill, width, outline);
+
+    let colour = |c: [u8; 3]| c.map(|v| v as f32);
+    let mut rgba = vec![0u8; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            let (mut c, mut a) = ([0.0f32; 3], style.background);
+            // Source over what is already there.
+            let mut over = |top: [f32; 3], alpha: f32| {
+                let out = alpha + a * (1.0 - alpha);
+                if out > 0.0 {
+                    for k in 0..3 {
+                        c[k] = (top[k] * alpha + c[k] * a * (1.0 - alpha)) / out;
+                    }
+                }
+                a = out;
+            };
+            if shadow > 0 && x as isize >= shadow && y as isize >= shadow {
+                over([0.0; 3], 0.6 * edge[i - shadow as usize * width - shadow as usize]);
+            }
+            if outline > 0 {
+                over(colour(style.outline_color), edge[i]);
+            }
+            over(colour(style.color), fill[i]);
+            rgba[i * 4..i * 4 + 4].copy_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, (a * 255.0 + 0.5) as u8]);
+        }
+    }
+    Some(Bitmap {
+        x: (canvas.0 as i32 - width as i32) / 2,
+        y: (style.bottom * canvas.1 as f32) as i32 - height as i32 + pad as i32,
+        width,
+        height,
+        rgba,
+    })
+}
+
+type Key = (String, SubtitleStyle, (u32, u32));
+
+/// Draws cues, keeping the last one: a cue stays on screen for many frames.
+#[derive(Default)]
+pub struct Subtitles {
+    font: Option<(String, FontArc)>,
+    last: Option<(Key, Option<Arc<Bitmap>>)>,
+}
+
+impl Subtitles {
+    /// The chosen font, or the system's when that cannot be used (a project moved to another PC).
+    fn font(&mut self, path: &str) -> Result<FontArc> {
+        if self.font.as_ref().is_none_or(|(p, _)| p != path) {
+            let parse = |bytes| FontVec::try_from_vec_and_index(bytes, 0).ok();
+            let font = match read_font(Path::new(path)).and_then(parse) {
+                Some(font) => font,
+                None => parse(system_font().context("no Korean font found")?).context("unusable system font")?,
+            };
+            self.font = Some((path.to_owned(), font.into()));
+        }
+        Ok(self.font.as_ref().unwrap().1.clone())
+    }
+
+    /// None when there is nothing to see.
+    pub fn bitmap(&mut self, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -> Result<Option<Arc<Bitmap>>> {
+        let key = (text.to_owned(), style.clone(), canvas);
+        if self.last.as_ref().is_none_or(|l| l.0 != key) {
+            let font = self.font(&style.font)?;
+            let bitmap = draw(&font, text, style, canvas).map(Arc::new);
+            self.last = Some((key, bitmap));
+        }
+        Ok(self.last.as_ref().unwrap().1.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixels(b: &Bitmap, rgb: [u8; 3]) -> usize {
+        b.rgba.chunks(4).filter(|p| p[..3] == rgb && p[3] == 255).count()
+    }
+
+    #[test]
+    fn korean_text_sits_centred_above_the_bottom_line_with_its_outline() {
+        let mut s = Subtitles::default();
+        let style = SubtitleStyle::default();
+        let b = s.bitmap("안녕하세요", &style, (1280, 720)).unwrap().unwrap();
+        assert!(pixels(&b, [255, 255, 255]) > 500, "letters");
+        assert!(pixels(&b, [0, 0, 0]) > 200, "outline");
+        assert_eq!(b.rgba[3], 0, "no box by default");
+        assert!((b.x * 2 + b.width as i32 - 1280).abs() <= 1);
+        let text_bottom = (style.bottom * 720.0) as i32;
+        assert!(b.y < text_bottom && (b.y + b.height as i32) < 720 + 40);
+        assert!(s.bitmap("  ", &style, (1280, 720)).unwrap().is_none());
+    }
+
+    /// Some glyphs reach past the padding, up to the edge of the bitmap.
+    #[test]
+    fn an_outline_at_the_edge_of_the_bitmap_stays_inside_it() {
+        let mut fill = vec![0.0; 12];
+        fill[0] = 1.0;
+        fill[11] = 1.0;
+        let edge = grow(&fill, 4, 1);
+        assert_eq!((edge[1], edge[4], edge[10], edge[7]), (1.0, 1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_font_that_cannot_be_used_gives_way_to_the_system_one() {
+        let mut s = Subtitles::default();
+        for font in ["/no/such/font.ttf", "/dev/zero", "/etc/hostname"] {
+            let style = SubtitleStyle {
+                font: font.into(),
+                ..Default::default()
+            };
+            assert!(s.bitmap("글", &style, (640, 360)).unwrap().is_some(), "{font}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_wrapped_inside_the_picture() {
+        let mut s = Subtitles::default();
+        let style = SubtitleStyle {
+            background: 0.5,
+            ..Default::default()
+        };
+        let one = s.bitmap("짧게", &style, (640, 360)).unwrap().unwrap();
+        let long = s
+            .bitmap(&"아주 긴 자막 ".repeat(12), &style, (640, 360))
+            .unwrap()
+            .unwrap();
+        assert!(
+            long.width <= 640 && long.height >= one.height + 20,
+            "{}x{}",
+            long.width,
+            long.height
+        );
+        assert_eq!(one.rgba[3], 128, "the box fills the corner");
+    }
+}

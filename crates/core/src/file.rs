@@ -1,10 +1,12 @@
 use crate::Project;
+use crate::subtitle::CUE_LIMIT;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 
-/// 2 added transforms, markers and folders. 1 opens unchanged; an older build refuses 2 instead of dropping them.
-const VERSION: u32 = 2;
+/// 2 added transforms, markers and folders, 3 subtitles and track settings. Older files open unchanged;
+/// an older build refuses a newer file instead of dropping what it does not know.
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct File<P> {
@@ -38,9 +40,32 @@ pub fn load(path: &Path) -> Result<Project> {
         "project version {} is not supported",
         file.version
     );
-    let p: Project = serde_json::from_value(file.project).context("damaged project file")?;
+    let mut p: Project = serde_json::from_value(file.project).context("damaged project file")?;
+    if file.version == 1 {
+        repair_overlaps(&mut p);
+    }
     check(&p)?;
     Ok(p)
+}
+
+/// 0.1.0 could append a clip a fraction of a frame early. Ends the clip before it there.
+fn repair_overlaps(p: &mut Project) {
+    if p.rate.num == 0 || p.rate.den == 0 {
+        return;
+    }
+    let frame = p.rate.frame_time(1);
+    for track in &mut p.tracks {
+        for i in 1..track.clips.len() {
+            let next = track.clips[i].start;
+            let c = &mut track.clips[i - 1];
+            let over = c.start.saturating_add(c.duration).saturating_sub(next);
+            if over > 0 && over < frame && over < c.duration {
+                c.duration -= over;
+                c.fade_in = c.fade_in.min(c.duration);
+                c.fade_out = c.fade_out.min(c.duration);
+            }
+        }
+    }
 }
 
 /// The file is outside input: reject anything that breaks what the edits rely on.
@@ -64,7 +89,17 @@ fn check(p: &Project) -> Result<()> {
             "bad media entry"
         );
     }
+    let mut end = 0;
+    for c in &p.subtitles {
+        ensure!(
+            c.start >= end && (1..CUE_LIMIT).contains(&c.duration) && c.start < CUE_LIMIT,
+            "bad subtitles"
+        );
+        end = c.end();
+    }
+    ensure!(p.style == p.style.clamped(), "bad subtitle style");
     for track in &p.tracks {
+        ensure!(track.mix == track.mix.clamped(), "bad track settings");
         let mut end = 0;
         for c in &track.clips {
             ensure!(ids.insert(c.id) && c.id < p.next_id, "duplicate clip id");

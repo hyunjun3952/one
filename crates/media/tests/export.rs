@@ -97,7 +97,10 @@ fn cut_and_export_keeps_the_right_frames_and_sound() {
     assert!((148..=151).contains(&frames), "{frames} frames");
 
     let out = dir.join("out.mp4");
-    let settings = Export::youtube(&p, out.clone());
+    let settings = Export {
+        loudness: None,
+        ..Export::youtube(&p, out.clone())
+    };
     let mut calls = 0;
     export(&p, &settings, |_, _| {
         calls += 1;

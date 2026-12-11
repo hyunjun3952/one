@@ -6,11 +6,16 @@
 mod edit;
 mod file;
 #[cfg(test)]
+mod m3_tests;
+mod ranges;
+mod subtitle;
+#[cfg(test)]
 mod tests;
 mod timing;
 
 pub use edit::Edge;
 pub use file::{History, load, save};
+pub use subtitle::{Cue, SubtitleStyle, srt};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -141,6 +146,54 @@ pub struct Track {
     pub kind: TrackKind,
     pub muted: bool,
     pub clips: Vec<Clip>,
+    /// How an audio track sounds. Unused on video tracks.
+    #[serde(default)]
+    pub mix: TrackMix,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackMix {
+    pub volume: f32,
+    /// -1 left .. 1 right.
+    pub pan: f32,
+    /// Equalizer gains in dB: below 200 Hz, around 1.5 kHz, above 5 kHz.
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub compress: bool,
+    pub denoise: bool,
+    /// Gets quieter while the other tracks (the voice) are loud.
+    pub duck: bool,
+}
+
+impl Default for TrackMix {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pan: 0.0,
+            low: 0.0,
+            mid: 0.0,
+            high: 0.0,
+            compress: false,
+            denoise: false,
+            duck: false,
+        }
+    }
+}
+
+impl TrackMix {
+    pub fn clamped(self) -> Self {
+        let or = |v: f32, default: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { default };
+        Self {
+            volume: or(self.volume, 1.0, 0.0, 4.0),
+            pan: or(self.pan, 0.0, -1.0, 1.0),
+            low: or(self.low, 0.0, -12.0, 12.0),
+            mid: or(self.mid, 0.0, -12.0, 12.0),
+            high: or(self.high, 0.0, -12.0, 12.0),
+            ..self
+        }
+    }
 }
 
 impl Track {
@@ -158,6 +211,11 @@ pub struct Project {
     /// Marked times, sorted.
     #[serde(default)]
     pub markers: Vec<Time>,
+    /// Sorted by start, never overlapping.
+    #[serde(default)]
+    pub subtitles: Vec<Cue>,
+    #[serde(default)]
+    pub style: SubtitleStyle,
     next_id: u32,
 }
 
@@ -169,10 +227,13 @@ impl Default for Project {
                 kind: TrackKind::Video,
                 muted: false,
                 clips: Vec::new(),
+                mix: TrackMix::default(),
             }],
             rate: Rate { num: 60, den: 1 },
             size: (1920, 1080),
             markers: Vec::new(),
+            subtitles: Vec::new(),
+            style: SubtitleStyle::default(),
             next_id: 1,
         }
     }
@@ -216,6 +277,12 @@ impl Project {
             .rev()
             .filter(|tr| tr.kind == TrackKind::Video && !tr.muted)
             .find_map(|tr| tr.clip_at(t))
+    }
+
+    pub fn set_mix(&mut self, track: usize, mix: TrackMix) {
+        if let Some(t) = self.tracks.get_mut(track) {
+            t.mix = mix.clamped();
+        }
     }
 
     fn id(&mut self) -> u32 {

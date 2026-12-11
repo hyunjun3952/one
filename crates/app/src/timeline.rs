@@ -37,6 +37,12 @@ enum Drag {
         clip: u32,
         from: Time,
     },
+    /// A subtitle, named by where it started. `offset` is from there to the pointer.
+    Cue {
+        start: Time,
+        edge: Option<Edge>,
+        offset: Time,
+    },
 }
 
 pub struct Timeline {
@@ -45,6 +51,10 @@ pub struct Timeline {
     pub scroll: Time,
     /// Clip ids; the last one clicked is last.
     pub selected: Vec<u32>,
+    /// Start of the selected subtitle.
+    pub cue: Option<Time>,
+    /// In and out points for export.
+    pub marks: (Option<Time>, Option<Time>),
     drag: Option<Drag>,
 }
 
@@ -54,6 +64,8 @@ impl Default for Timeline {
             zoom: 40.0,
             scroll: 0,
             selected: Vec::new(),
+            cue: None,
+            marks: (None, None),
             drag: None,
         }
     }
@@ -107,7 +119,7 @@ impl Timeline {
 
     pub fn show(&mut self, ui: &mut egui::Ui, editor: &mut Editor, peaks: &Peaks, playhead: &mut Time, playing: bool) {
         let rows = Self::rows(editor);
-        let height = RULER + rows.len() as f32 * ROW + 4.0;
+        let height = RULER + (rows.len() + 1) as f32 * ROW + 4.0;
         let (area, response) = ui.allocate_exact_size(
             vec2(ui.available_width(), height.max(ui.available_height())),
             Sense::click_and_drag(),
@@ -132,7 +144,10 @@ impl Timeline {
         }
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
-        self.interact(ui, &response, area, &rows, editor, playhead);
+        let top = Self::cue_row(area, rows.len());
+        if !self.interact_cues(ui, &response, area, top, editor) {
+            self.interact(ui, &response, area, &rows, editor, playhead);
+        }
         self.paint(ui, area, &rows, editor, peaks, *playhead);
     }
 
@@ -157,6 +172,122 @@ impl Timeline {
                 (c.id, edge)
             })
         })
+    }
+
+    /// The y of the subtitle row, below the tracks.
+    fn cue_row(area: Rect, rows: usize) -> f32 {
+        area.top() + RULER + rows as f32 * ROW
+    }
+
+    /// The subtitle under the pointer and the edge if the pointer is on one.
+    fn hit_cue(&self, area: Rect, editor: &Editor, p: Pos2) -> Option<(Time, Option<Edge>)> {
+        editor.project.subtitles.iter().find_map(|c| {
+            let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
+            let grab = GRAB.min((right - left) / 3.0);
+            (p.x >= left && p.x < right).then(|| {
+                let edge = if p.x < left + grab {
+                    Some(Edge::Start)
+                } else if p.x > right - grab {
+                    Some(Edge::End)
+                } else {
+                    None
+                };
+                (c.start, edge)
+            })
+        })
+    }
+
+    /// Presses and drags on the subtitle row. True when they were for it.
+    fn interact_cues(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        top: f32,
+        editor: &mut Editor,
+    ) -> bool {
+        // A drag begun on the tracks is theirs to the end, wherever the button comes up.
+        if self.drag.is_some_and(|d| !matches!(d, Drag::Cue { .. })) {
+            return false;
+        }
+        let on_row = |p: Pos2| p.y >= top && p.y < top + ROW && p.x >= area.left() + HEADER;
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        let pointer = response.interact_pointer_pos();
+        if (response.drag_started() || response.clicked() || response.double_clicked())
+            && let Some(p) = pressed.or(pointer)
+        {
+            if !on_row(p) {
+                self.cue = None;
+                return false;
+            }
+            editor.finish_gesture();
+            self.selected.clear();
+            let from = self.time(area, p.x);
+            match self.hit_cue(area, editor, p) {
+                Some((start, edge)) => {
+                    self.cue = Some(start);
+                    self.drag = response.drag_started().then_some(Drag::Cue {
+                        start,
+                        edge,
+                        offset: from - start,
+                    });
+                }
+                None => {
+                    self.cue = None;
+                    self.drag = None;
+                    if response.double_clicked() {
+                        self.add_cue(editor, from);
+                    }
+                }
+            }
+        }
+        let Some(Drag::Cue { start, edge, offset }) = self.drag else {
+            return pressed.or(pointer).is_some_and(on_row);
+        };
+        if let Some(p) = pointer
+            && (response.dragged() || response.drag_stopped())
+        {
+            let (t, near) = (self.time(area, p.x), self.span(SNAP));
+            let mut now = start;
+            editor.gesture(|project| {
+                let Some(i) = project.subtitles.iter().position(|c| c.start == start) else {
+                    return;
+                };
+                let cue = project.subtitles[i].clone();
+                match edge {
+                    None => {
+                        now = project
+                            .move_cue(i, project.snap(t - offset, near, None, &[]))
+                            .unwrap_or(start)
+                    }
+                    Some(edge) => {
+                        let to = project.snap(t, near, None, &[]);
+                        let (from, until) = match edge {
+                            Edge::Start => (to, cue.end()),
+                            Edge::End => (cue.start, to),
+                        };
+                        project.set_cue(i, from, until, &cue.text);
+                        now = project.subtitles[i].start;
+                    }
+                }
+            });
+            self.cue = Some(now);
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+            editor.finish_gesture();
+        }
+        true
+    }
+
+    /// A two-second subtitle at `at`, selected.
+    pub fn add_cue(&mut self, editor: &mut Editor, at: Time) {
+        let mut added = None;
+        editor.edit(|p| added = p.add_cue(at, 2 * SECOND, "자막").map(|i| p.subtitles[i].start));
+        if added.is_some() {
+            self.cue = added;
+            self.selected.clear();
+        }
     }
 
     fn interact(
@@ -261,6 +392,8 @@ impl Timeline {
                     });
                 }
                 Drag::Move { .. } => {}
+                // Handled by `interact_cues`.
+                Drag::Cue { .. } => {}
                 Drag::Roll { clip, edge } => editor.gesture(|project| {
                     project.roll(clip, edge, t);
                 }),
@@ -411,6 +544,46 @@ impl Timeline {
                 body.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
             }
         }
+        let top = Self::cue_row(area, rows.len());
+        painter.hline(area.x_range(), top, Stroke::new(1.0, Color32::from_gray(45)));
+        text(
+            &painter,
+            pos2(area.left() + 8.0, top + ROW / 2.0),
+            "자막".to_owned(),
+            Color32::LIGHT_GRAY,
+        );
+        for c in &editor.project.subtitles {
+            let rect = Rect::from_min_max(
+                pos2(self.x(area, c.start), top + 2.0),
+                pos2(self.x(area, c.end()), top + ROW - 2.0),
+            );
+            if rect.right() < area.left() + HEADER || rect.left() > area.right() {
+                continue;
+            }
+            body.rect_filled(rect, 3.0, Color32::from_rgb(120, 80, 140));
+            text(
+                &body.with_clip_rect(rect.intersect(body.clip_rect())),
+                pos2(rect.left().max(area.left() + HEADER) + 4.0, rect.center().y),
+                c.text.lines().next().unwrap_or_default().to_owned(),
+                Color32::WHITE,
+            );
+            let border = if self.cue == Some(c.start) {
+                Stroke::new(2.0, Color32::YELLOW)
+            } else {
+                Stroke::new(1.0, Color32::BLACK)
+            };
+            body.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
+        }
+        // The marked stretch, on the ruler.
+        if self.marks != (None, None) {
+            let from = self.marks.0.unwrap_or(0);
+            let to = self.marks.1.unwrap_or(editor.project.duration());
+            body.hline(
+                self.x(area, from)..=self.x(area, to),
+                area.top() + RULER - 2.0,
+                Stroke::new(3.0, Color32::from_rgb(90, 170, 255)),
+            );
+        }
         for &marker in &editor.project.markers {
             let at = pos2(self.x(area, marker), area.top() + RULER - 5.0);
             body.circle_filled(at, 4.0, Color32::from_rgb(240, 200, 60));
@@ -520,6 +693,40 @@ mod tests {
         assert_eq!(b.editor.project.tracks[1].clips[0].start, 3 * SECOND);
         b.editor.undo();
         assert_eq!(b.video(), (0.0, 10.0));
+    }
+
+    #[test]
+    fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
+        let mut b = Bench::new();
+        b.editor.edit(|p| {
+            p.add_cue(SECOND, 2 * SECOND, "a");
+        });
+        // The subtitle row is below the video and the audio track.
+        let on = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
+        b.drag(on(2.0), on(2.0));
+        assert_eq!(b.timeline.cue, Some(SECOND));
+        b.drag(on(2.0), on(5.0));
+        let cue = |b: &Bench| {
+            let c = &b.editor.project.subtitles[0];
+            (c.start / SECOND, c.end() / SECOND)
+        };
+        assert_eq!((cue(&b), b.timeline.cue), ((4, 6), Some(4 * SECOND)));
+        b.drag(on(6.0) - vec2(2.0, 0.0), on(9.0));
+        assert_eq!(cue(&b), (4, 9));
+        b.editor.undo();
+        assert_eq!(cue(&b), (4, 6), "one step per drag");
+        assert_eq!(b.video(), (0.0, 10.0), "clips did not move");
+        b.drag(at(2.0), at(2.0));
+        assert_eq!(b.timeline.cue, None);
+    }
+
+    #[test]
+    fn a_trim_released_on_the_subtitle_row_ends_there() {
+        let mut b = Bench::new();
+        b.drag(at(10.0) - vec2(2.0, 0.0), at(8.0) + vec2(0.0, 2.0 * ROW));
+        assert!(!b.editor.dragging());
+        b.drag(at(3.0), at(3.0));
+        assert_eq!(b.video(), (0.0, 8.0));
     }
 
     #[test]

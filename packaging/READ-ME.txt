@@ -6,6 +6,12 @@ one 사용법 (Windows 11, NVIDIA 그래픽카드 필요)
 2. 눈금을 눌러 위치를 옮기고, S로 자르고, 필요 없는 조각을 눌러 Delete로 지웁니다.
 3. "내보내기"를 눌러 MP4로 저장합니다.
 
+자막
+  "자막" 줄을 두 번 누르거나 T로 넣고, 오른쪽에서 글을 고칩니다.
+  자동 자막을 쓰려면 one.exe 옆에 whisper 폴더를 만들고
+  whisper.cpp 배포본(https://github.com/ggml-org/whisper.cpp/releases)의
+  whisper-cli.exe와 DLL, 모델 파일(ggml-*.bin)을 넣으세요.
+
 단축키
   Space          재생, 일시정지
   S              재생 위치에서 자르기
@@ -14,6 +20,8 @@ one 사용법 (Windows 11, NVIDIA 그래픽카드 필요)
   ← →            한 프레임 이동 (Shift와 함께 1초)
   Home, End      처음, 끝
   Ctrl+Z, Ctrl+Y 실행 취소, 다시 실행
+  T              자막 넣기
+  I, O, X        내보낼 구간 시작, 끝, 지우기
   Ctrl+S         지금 저장 (평소에도 자동 저장됩니다)
   + -            타임라인 확대, 축소 (Ctrl+휠도 가능)
 
