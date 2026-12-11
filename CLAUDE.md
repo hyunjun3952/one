@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```sh
 ./check.sh                       # fmt check, clippy -D warnings, all tests
-git config core.hooksPath .husky # once per clone: pre-commit runs check.sh (plain git hook, no Node)
+git config core.hooksPath .husky # once per clone (plain git hooks, no Node)
 cargo fmt --all
 cargo test -p one-core           # one crate (packages: one-core, one-media, one)
 cargo test -p one-core ripple    # tests whose name matches
@@ -22,6 +22,8 @@ ONE_DATA_DIR=/tmp/x cargo run --release -- clip.mkv --shot shot.ppm   # save the
 - The build needs FFmpeg 9 development libraries. The `one-media` tests also need the `ffmpeg` command and an NVIDIA GPU (they use NVENC).
 - Always set `ONE_DATA_DIR` when running the app for a check. Without it the app opens and autosaves the real project.
 - Cross-building for Windows needs `mingw-w64-gcc`, the `x86_64-pc-windows-gnu` target and a shared win64 FFmpeg build in `ffmpeg-win/`. The required `BINDGEN_EXTRA_CLANG_ARGS` are in `package-windows.sh`; use the same environment to run clippy for the Windows target.
+
+Hooks in `.husky/`: `pre-commit` runs `check.sh`; `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `check.sh` plus the timing checks.
 
 ## Architecture
 

@@ -1,0 +1,11 @@
+#!/bin/sh
+# One more verification before anything leaves this machine, including the timing checks
+# (they need an NVIDIA GPU, an audio device and the ffmpeg command).
+set -e
+cd "$(git rev-parse --show-toplevel)"
+if [ -n "$(git status --porcelain)" ]; then
+    echo "pre-push: uncommitted changes, so the checks would not test what is being pushed" >&2
+    exit 1
+fi
+./check.sh
+cargo test --release -p one -- --ignored

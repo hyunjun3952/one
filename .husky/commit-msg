@@ -1,0 +1,3 @@
+#!/bin/sh
+# Commits in this repository carry no Claude attribution lines. Human co-authors stay.
+sed -i -e '/^Co-Authored-By:.*\(Claude\|anthropic\.com\)/Id' -e '/^Claude-Session:/Id' "$1"
