@@ -35,7 +35,9 @@ fn export_note(done: i64, total: i64, queued: usize) -> String {
 
 pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
 /// The playhead, and the time it stands at.
-pub const PLAYHEAD: Color32 = Color32::from_rgb(255, 92, 72);
+pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
+/// The record button.
+const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
 pub const PANEL: Color32 = Color32::from_rgb(30, 31, 34);
 /// Behind the picture and the timeline.
 pub const WELL: Color32 = Color32::from_rgb(19, 20, 22);
@@ -569,10 +571,10 @@ fn tool_glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, 
             painter.add(egui::Shape::convex_polygon(flag, color, Stroke::NONE));
         }
         Record if on => {
-            painter.rect_filled(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, PLAYHEAD);
+            painter.rect_filled(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, RECORD);
         }
         _ => {
-            painter.circle_filled(c, 5.5, PLAYHEAD);
+            painter.circle_filled(c, 5.5, RECORD);
         }
     }
 }
