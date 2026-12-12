@@ -230,7 +230,7 @@ impl App {
             let seconds = m.duration / SECOND;
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let length = format!("{}:{:02}", seconds / 60, seconds % 60);
+                    let length = crate::chrome::min_sec(seconds);
                     crate::chrome::digits(ui, &length, 12.0, ui.visuals().weak_text_color());
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(name).truncate())

@@ -29,7 +29,7 @@ impl App {
                         .desired_rows(2)
                         .hint_text("제목 (줄바꿈 가능)"),
                 );
-                save = crate::chrome::footer(ui, |ui| ui.button("저장").clicked());
+                save = crate::chrome::footer(ui, |ui| ui.add(crate::chrome::primary("저장")).clicked());
             });
         if save {
             self.save_thumbnail(&title);

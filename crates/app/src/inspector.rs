@@ -12,10 +12,7 @@ fn summary(p: &Project) -> Vec<(&'static str, String)> {
     let mut lines = vec![
         ("해상도", format!("{}x{}", p.size.0, p.size.1)),
         ("프레임", format!("{:.2}fps", p.rate.num as f64 / p.rate.den as f64)),
-        (
-            "길이",
-            format!("{}:{:02}:{:02}", length / 3600, length / 60 % 60, length % 60),
-        ),
+        ("길이", crate::chrome::min_sec(length)),
         ("클립", count(p.clips().count())),
         ("트랙", count(p.tracks.len())),
         ("미디어", count(p.media.len())),
@@ -59,7 +56,7 @@ impl App {
         heading: &str,
         add: impl FnOnce(&mut Self, &mut egui::Ui),
     ) {
-        ui.add_space(4.0);
+        ui.add_space(12.0);
         let open = !self.closed.iter().any(|c| c == name);
         let header = egui::CollapsingHeader::new(egui::RichText::new(heading).size(15.0).strong())
             .id_salt(name)
@@ -130,7 +127,7 @@ impl App {
             ui.add_space(8.0);
             egui::Grid::new("summary")
                 .num_columns(2)
-                .spacing([16.0, 4.0])
+                .spacing([16.0, 8.0])
                 .show(ui, |ui| {
                     for (name, value) in summary(p) {
                         ui.weak(name);
@@ -538,7 +535,7 @@ pub(crate) fn slider(
 pub(crate) fn row<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         let column = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(104.0, 24.0), column, |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(104.0, 28.0), column, |ui| {
             ui.set_min_width(104.0);
             ui.label(name);
         });
@@ -573,5 +570,13 @@ mod summary_tests {
         let mut p = Project::default();
         p.add_media("a.mp4".into(), SECOND, None, 1);
         assert_eq!(summary(&p)[5], ("미디어", "1개".into()));
+    }
+
+    #[test]
+    fn length_reads_as_it_does_on_the_media_card() {
+        let mut p = Project::default();
+        let media = p.add_media("a.mkv".into(), 3725 * SECOND, None, 1);
+        p.append(media);
+        assert_eq!(summary(&p)[2], ("길이", "62:05".to_owned()));
     }
 }

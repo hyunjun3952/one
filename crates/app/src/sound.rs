@@ -198,7 +198,7 @@ impl App {
                 Some(found) => {
                     let total: Time = found.iter().map(|r| r.1 - r.0).sum();
                     ui.label(format!("{}곳, 모두 {:.1}초", found.len(), total as f64 / SECOND as f64));
-                    let button = egui::Button::new("모든 트랙에서 잘라내고 당기기");
+                    let button = crate::chrome::primary("모든 트랙에서 잘라내고 당기기");
                     if crate::chrome::footer(ui, |ui| ui.add_enabled(!found.is_empty(), button).clicked()) {
                         cut = Some(found);
                     }

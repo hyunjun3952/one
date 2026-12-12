@@ -125,6 +125,10 @@ pub fn shown(shortcut: Shortcut) -> String {
         Key::Minus => "-",
         Key::Comma => ",",
         Key::Period => ".",
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
         _ => return name(shortcut),
     };
     spelled(shortcut, sign)
@@ -223,6 +227,10 @@ mod tests {
         assert_eq!(shown((NONE, Key::Comma)), ",");
         assert_eq!(shown((NONE, Key::Space)), "Space");
         assert_eq!(shown((CTRL, Key::K)), "Ctrl+K");
+        assert_eq!(shown((NONE, Key::ArrowLeft)), "←");
+        assert_eq!(shown((NONE, Key::ArrowRight)), "→");
+        assert_eq!(shown((NONE, Key::ArrowUp)), "↑");
+        assert_eq!(shown((Modifiers::SHIFT, Key::ArrowDown)), "Shift+↓");
         assert_eq!(name((NONE, Key::Equals)), "Equals");
         assert_eq!(parse(&name((NONE, Key::Equals))), Some((NONE, Key::Equals)));
     }

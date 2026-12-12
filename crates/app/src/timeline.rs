@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub const HEADER: f32 = 120.0;
 pub const RULER: f32 = 24.0;
 /// The least height of a track, which holds everything in its header, and the most.
-pub const ROW: f32 = 48.0;
+pub const ROW: f32 = 56.0;
 pub const ROW_MAX: f32 = 144.0;
 /// Height of the scroll bar under the tracks.
 const BAR: f32 = 10.0;
@@ -980,7 +980,7 @@ impl Timeline {
     /// The on/off switch in the header of the track in row `row`.
     fn switch(&self, area: Rect, row: usize) -> Rect {
         let top = area.top() + RULER + row as f32 * self.row;
-        Rect::from_min_size(pos2(area.left() + 38.0, top + 4.0), vec2(26.0, 22.0))
+        Rect::from_min_size(pos2(area.left() + 38.0, top + 6.0), vec2(26.0, 24.0))
     }
 
     /// The master meter in the corner of the ruler: the whole mix, not one track.
@@ -1000,8 +1000,8 @@ impl Timeline {
     fn volume_bar(&self, area: Rect, row: usize) -> Rect {
         let top = area.top() + RULER + row as f32 * self.row;
         Rect::from_min_max(
-            pos2(area.left() + 8.0, top + 31.0),
-            pos2(area.left() + HEADER - 8.0, top + 37.0),
+            pos2(area.left() + 8.0, top + 36.0),
+            pos2(area.left() + HEADER - 8.0, top + 42.0),
         )
     }
 
@@ -1066,7 +1066,7 @@ impl Timeline {
                 let x = self.x(area, second * SECOND + step * SECOND * quarter / 4);
                 body.vline(x, area.top() + RULER - 3.0..=area.top() + RULER, Stroke::new(1.0, LINE));
             }
-            let label = format!("{}:{:02}", second / 60, second % 60);
+            let label = crate::chrome::min_sec(second);
             let (at, flip) = ruler_label_x(x, area.right(), 7.0 * label.len() as f32);
             let align = if flip {
                 egui::Align2::RIGHT_CENTER
@@ -1132,13 +1132,7 @@ impl Timeline {
                     (Color32::from_gray(46), Color32::from_gray(170))
                 };
                 painter.rect_filled(solo, 4.0, fill);
-                painter.text(
-                    solo.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "S",
-                    egui::FontId::proportional(12.0),
-                    ink,
-                );
+                headphones(&painter, solo.center(), ink);
                 let bar = self.volume_bar(area, row);
                 painter.rect_filled(bar, 3.0, WELL);
                 let shown = Self::volume_fill(track.mix.volume);
@@ -1339,6 +1333,20 @@ impl Timeline {
             painter.rect_stroke(back, 4.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
             painter.galley(at + vec2(6.0, 3.0), galley, Color32::WHITE);
         }
+    }
+}
+
+/// Solo: only this track is heard.
+fn headphones(painter: &egui::Painter, c: Pos2, ink: Color32) {
+    let band = (0..=8)
+        .map(|i| {
+            let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+            c + vec2(6.0 * a.cos(), 6.0 * a.sin() + 0.5)
+        })
+        .collect();
+    painter.add(egui::Shape::line(band, Stroke::new(1.5, ink)));
+    for x in [-6.0, 6.0] {
+        painter.rect_filled(Rect::from_center_size(c + vec2(x, 3.0), vec2(3.0, 6.0)), 1.0, ink);
     }
 }
 

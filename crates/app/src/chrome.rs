@@ -57,6 +57,11 @@ pub(crate) fn timecode(rate: Rate, t: Time) -> String {
     )
 }
 
+/// Minutes and seconds, for a length.
+pub(crate) fn min_sec(seconds: i64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 /// A time in the interface font, with every digit in a cell of one width so that it does not shake
 /// while it runs.
 pub fn digits(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
@@ -138,7 +143,7 @@ pub fn watches(action: Action) -> bool {
 pub fn bar(fill: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
-        .inner_margin(egui::Margin::symmetric(12, 8))
+        .inner_margin(egui::Margin::symmetric(16, 12))
 }
 
 /// egui's menu look, with room around each name so that the hover fill is not tight on the text.
@@ -155,6 +160,11 @@ fn menus() -> egui::MenuBar {
             roomy(s);
             s.spacing.item_spacing.x = 0.0;
         })
+}
+
+/// The one button that goes ahead: the accent, as on 내보내기.
+pub fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(ACCENT)
 }
 
 /// A window that asks or tells something: in the middle of the screen until moved, the size of what is in it.
@@ -175,7 +185,7 @@ pub fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 
 /// The frame of the side panels: the same edge as the bars.
 pub fn side() -> egui::Frame {
-    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12))
+    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))
 }
 
 /// Every action by menu; each inner slice is separated from the next by a line.
@@ -186,15 +196,15 @@ const MENUS: &[Groups] = &[FILE, EDIT, CLIP, PLAY, VIEW];
 pub fn theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = vec2(8.0, 4.0);
+        s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 4.0);
         // Also the width of the number boxes, so that they line up.
-        s.spacing.interact_size = vec2(48.0, 24.0);
+        s.spacing.interact_size = vec2(48.0, 28.0);
         s.spacing.slider_width = 96.0;
         s.text_styles
             .insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
         s.spacing.menu_margin = egui::Margin::same(8);
-        s.spacing.window_margin = egui::Margin::same(12);
+        s.spacing.window_margin = egui::Margin::same(16);
         let v = &mut s.visuals;
         // Text in three steps: controls, labels, notes.
         v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(200, 201, 206);
@@ -216,7 +226,8 @@ pub fn theme(ctx: &egui::Context) {
             (&mut w.inactive, Color32::from_rgb(46, 48, 53)),
             (&mut w.hovered, Color32::from_rgb(60, 63, 70)),
             (&mut w.active, Color32::from_rgb(72, 76, 85)),
-            (&mut w.open, Color32::from_rgb(60, 63, 70)),
+            // Also the title bar of the front window, so it stays close to the panel.
+            (&mut w.open, Color32::from_rgb(38, 40, 44)),
         ] {
             state.weak_bg_fill = fill;
             state.bg_fill = fill;
@@ -299,8 +310,8 @@ impl App {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let button = egui::Button::new(text);
         let mut response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
-        if matches!(action, RippleDelete) {
-            response = response.on_disabled_hover_text("지울 클립이나 자막을 먼저 고르세요");
+        if let Some(why) = why_not(action) {
+            response = response.on_disabled_hover_text(why);
         }
         if response.clicked() {
             self.run(action);
@@ -311,32 +322,11 @@ impl App {
     fn tool_icon(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let enabled = self.can(action);
-        let font = egui::FontId::proportional(13.0);
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
-        let (icon, pad) = (14.0, 10.0);
-        let size = vec2(pad * 2.0 + icon + 6.0 + galley.size().x, 24.0);
-        let sense = if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        };
-        let (rect, response) = ui.allocate_exact_size(size, sense);
-        let style = *ui.style().interact(&response);
-        let mut response = response.on_hover_text(hint);
-        if matches!(action, RippleDelete) {
-            response = response.on_disabled_hover_text("지울 클립이나 자막을 먼저 고르세요");
-        }
-        let ink = if enabled {
-            style.fg_stroke.color
-        } else {
-            ui.visuals().weak_text_color().gamma_multiply(0.6)
-        };
-        ui.painter().rect_filled(rect, style.corner_radius, style.weak_bg_fill);
-        let centre = egui::pos2(rect.left() + pad + icon / 2.0, rect.center().y);
         let on = matches!(action, Record) && self.recording();
-        tool_glyph(ui.painter(), centre, action, on, ink);
-        let at = egui::pos2(rect.left() + pad + icon + 6.0, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, ink);
+        let mut response = icon_button(ui, text, action, enabled, on).on_hover_text(hint);
+        if let Some(why) = why_not(action) {
+            response = response.on_disabled_hover_text(why);
+        }
         if enabled && response.clicked() {
             self.run(action);
         }
@@ -361,15 +351,18 @@ impl App {
         }
     }
 
+    /// The entry of the menu bar, which draws its own arrow.
     fn title_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("제목", |ui| {
-            for (i, (name, _)) in one_core::Title::templates().iter().enumerate() {
-                if ui.button(*name).clicked() {
-                    self.add_title(i);
-                    ui.close();
-                }
+        ui.menu_button("제목 추가", |ui| self.title_templates(ui));
+    }
+
+    fn title_templates(&mut self, ui: &mut egui::Ui) {
+        for (i, (name, _)) in one_core::Title::templates().iter().enumerate() {
+            if ui.button(*name).clicked() {
+                self.add_title(i);
+                ui.close();
             }
-        });
+        }
     }
 
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -503,9 +496,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let size = vec2(92.0, 28.0);
-                let export = egui::Button::new(egui::RichText::new("내보내기").color(Color32::WHITE))
-                    .fill(ACCENT)
-                    .min_size(size);
+                let export = primary("내보내기").min_size(size);
                 let export = ui
                     .add_enabled(filled, export)
                     .on_disabled_hover_text("타임라인에 영상을 올리면 내보낼 수 있습니다");
@@ -565,30 +556,34 @@ impl App {
 
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
-        // The panel's own margin makes this 12x8, as on the other rows.
-        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 6));
+        // Air above and below, between the picture and the tracks.
+        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 12));
         // Wraps to a second row in a narrow window, instead of running off the edge.
         margin.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                self.tool_icon(ui, "실행 취소", Undo);
-                self.tool_icon(ui, "다시 실행", Redo);
+                // Arrows everyone knows: no names, so that the row stays one.
+                self.tool_icon(ui, "", Undo);
+                self.tool_icon(ui, "", Redo);
                 ui.separator();
                 self.tool_icon(ui, "자르기", Split);
                 self.tool_icon(ui, "삭제", RippleDelete);
                 self.tool_icon(ui, "마커", Marker);
                 ui.separator();
-                self.title_menu(ui);
-                self.tool(ui, "자막", AddSubtitle);
+                let title = icon_button(ui, "제목 추가 ⏷", AddTitle, true, false);
+                egui::Popup::menu(&title).show(|ui| self.title_templates(ui));
+                self.tool_icon(ui, "자막 추가", AddSubtitle);
                 let record = if self.recording() { "녹음 끝" } else { "녹음" };
                 self.tool_icon(ui, record, Record);
                 ui.separator();
                 // In line with the rest: pinned to the right it would lie over them in a narrow window.
+                magnifier(ui);
                 self.tool(ui, "−", ZoomOut);
                 let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
                     .logarithmic(true)
                     .show_value(false);
                 ui.add(zoom);
                 self.tool(ui, "+", ZoomIn);
+                self.tool(ui, "전체 보기", ZoomFit);
             })
         });
     }
@@ -639,11 +634,62 @@ impl App {
                 _ => self.player.is_some(),
             };
             glyph(ui.painter(), button.rect.center(), action, on, color);
-            if button.on_hover_text(hint).clicked() {
+            // Above, so that it does not cover the tool strip.
+            let mut tip = egui::Tooltip::for_enabled(&button);
+            tip.popup = tip.popup.align(egui::RectAlign::TOP);
+            tip.show(|ui| ui.label(hint));
+            if button.clicked() {
                 self.run(action);
             }
         }
     }
+}
+
+/// What to do before a greyed out tool works.
+fn why_not(action: Action) -> Option<&'static str> {
+    match action {
+        RippleDelete => Some("지울 클립이나 자막을 먼저 고르세요"),
+        Split => Some("재생 위치를 클립 안으로 옮기세요"),
+        Undo => Some("되돌릴 작업이 없습니다"),
+        Redo => Some("다시 실행할 작업이 없습니다"),
+        _ => None,
+    }
+}
+
+/// Says that the slider and its buttons are the timeline's zoom.
+fn magnifier(ui: &mut egui::Ui) {
+    let (rect, response) = ui.allocate_exact_size(vec2(14.0, 28.0), egui::Sense::hover());
+    response.on_hover_text("타임라인 확대, 축소");
+    let pen = Stroke::new(1.5, ui.visuals().weak_text_color());
+    let c = rect.center() - vec2(1.5, 1.5);
+    ui.painter().circle_stroke(c, 4.5, pen);
+    ui.painter().line_segment([c + vec2(3.2, 3.2), c + vec2(7.0, 7.0)], pen);
+}
+
+fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on: bool) -> egui::Response {
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let (icon, pad) = (14.0, 10.0);
+    let gap = if text.is_empty() { 0.0 } else { 6.0 };
+    let size = vec2(pad * 2.0 + icon + gap + galley.size().x, 28.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let style = *ui.style().interact(&response);
+    let ink = if enabled {
+        style.fg_stroke.color
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.6)
+    };
+    ui.painter().rect_filled(rect, style.corner_radius, style.weak_bg_fill);
+    let centre = egui::pos2(rect.left() + pad + icon / 2.0, rect.center().y);
+    tool_glyph(ui.painter(), centre, action, on, ink);
+    let at = egui::pos2(rect.left() + pad + icon + 6.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, ink);
+    response
 }
 
 /// The tool strip symbols, in a 14 pixel square around `c`.
@@ -664,14 +710,24 @@ fn tool_glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, 
     match action {
         Undo => turn(1.0),
         Redo => turn(-1.0),
+        // Scissors: two blades crossing above their rings.
         Split => {
-            line(vec![at(0.0, -7.0), at(0.0, 7.0)]);
-            let tip = |s: f32| {
-                let points = vec![at(s * 7.0, -3.0), at(s * 2.5, 0.0), at(s * 7.0, 3.0)];
-                painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-            };
-            tip(-1.0);
-            tip(1.0);
+            for s in [-1.0, 1.0] {
+                line(vec![at(s * 4.5, -7.0), at(-s * 2.0, 2.5)]);
+                painter.circle_stroke(at(-s * 3.5, 4.5), 2.3, pen);
+            }
+        }
+        AddTitle => {
+            line(vec![at(-5.5, -3.5), at(-5.5, -6.0), at(5.5, -6.0), at(5.5, -3.5)]);
+            line(vec![at(0.0, -6.0), at(0.0, 6.0)]);
+            line(vec![at(-2.5, 6.0), at(2.5, 6.0)]);
+        }
+        // A screen with two lines of words at the bottom.
+        AddSubtitle => {
+            let screen = egui::Rect::from_center_size(c, vec2(14.0, 12.0));
+            painter.rect_stroke(screen, 2.0, pen, egui::StrokeKind::Inside);
+            line(vec![at(-4.0, 0.5), at(4.0, 0.5)]);
+            line(vec![at(-4.0, 3.5), at(1.5, 3.5)]);
         }
         RippleDelete => {
             line(vec![at(-6.0, -4.5), at(6.0, -4.5)]);
@@ -713,13 +769,20 @@ fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color
             bar(-5.0, 2.0);
             triangle(5.0, -4.0);
         }
-        StepBack => chevron(2.5, -2.5),
+        // One frame: a step up to a line, unlike the filled jumps to the ends.
+        StepBack => {
+            bar(-3.5, 1.8);
+            chevron(3.5, -0.5);
+        }
         PlayPause if on => {
             bar(-3.0, 3.0);
             bar(3.0, 3.0);
         }
         PlayPause => triangle(-4.0, 6.0),
-        StepForward => chevron(-2.5, 2.5),
+        StepForward => {
+            bar(3.5, 1.8);
+            chevron(-3.5, 0.5);
+        }
         // Four corners, pointing out to fill the screen and in to leave it.
         Fullscreen => {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -759,6 +822,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn controls_have_air_between_them() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let s = ctx.global_style().spacing.clone();
+        assert_eq!((s.item_spacing.y, s.interact_size.y), (8.0, 28.0));
+        assert_eq!(s.window_margin, egui::Margin::same(16));
+    }
 
     #[test]
     fn the_status_line_shows_export_progress_and_the_queue() {

@@ -740,6 +740,14 @@ impl App {
         if self.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.fullscreen = false;
         }
+        // Escape in a text field or an open list is theirs first.
+        if !ctx.egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && self.close_window()
+        {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
         // An edit in the middle of a drag would be applied twice by the drag.
         if ctx.egui_wants_keyboard_input() || self.export.is_some() || ctx.input(|i| i.pointer.primary_down()) {
             return;
@@ -753,6 +761,21 @@ impl App {
                 self.run(action);
             }
         }
+    }
+
+    /// Closes one dialog or tool window. False when none is open.
+    // shortcut: a fixed order, not the window in front; follow the layers if people keep several open.
+    fn close_window(&mut self) -> bool {
+        fn shut(open: &mut bool) -> bool {
+            std::mem::take(open)
+        }
+        self.export_window.take().is_some()
+            || self.thumbnail_title.take().is_some()
+            || self.silence_window.take().is_some()
+            || self.versions_name.take().is_some()
+            || shut(&mut self.keys_window)
+            || shut(&mut self.mixer_window)
+            || shut(&mut self.scopes)
     }
 
     fn save_keys(&mut self) {
@@ -1504,6 +1527,16 @@ mod tests {
     }
 
     #[test]
+    fn the_add_buttons_say_that_they_add() {
+        let mut app = with_a_clip("strip");
+        let ctx = egui::Context::default();
+        let drawn = texts(&ctx, |ui| app.tool_strip(ui));
+        for name in ["제목 추가 ⏷", "자막 추가", "전체 보기"] {
+            assert!(drawn.iter().any(|t| t.0 == name), "{name}: {drawn:?}");
+        }
+    }
+
+    #[test]
     fn a_section_is_put_back_and_a_folded_one_stays_folded() {
         let mut app = with_a_clip("reset");
         let audio = app.editor.project.tracks[1].clips[0].id;
@@ -1790,6 +1823,18 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn escape_closes_one_window_at_a_time() {
+        let mut app = with_a_clip("escape");
+        let ctx = egui::Context::default();
+        app.open_export();
+        app.mixer_window = true;
+        press(&mut app, &ctx, egui::Key::Escape);
+        assert!(app.export_window.is_none() && app.mixer_window);
+        press(&mut app, &ctx, egui::Key::Escape);
+        assert!(!app.mixer_window);
     }
 
     #[test]

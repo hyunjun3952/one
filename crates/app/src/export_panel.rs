@@ -237,7 +237,7 @@ impl App {
                 ui.weak(problem);
             }
             crate::chrome::footer(ui, |ui| {
-                start = ui.button(label).clicked();
+                start = ui.add(crate::chrome::primary(label)).clicked();
                 chapters = ui
                     .button("챕터 텍스트 저장")
                     .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")
