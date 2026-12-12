@@ -58,6 +58,9 @@ actions! {
     SlideForward, "슬라이드 한 프레임 앞", [(NONE, Key::Period)];
     LayerUp, "위 영상 트랙으로", [(CTRL, Key::ArrowUp)];
     LayerDown, "아래 영상 트랙으로", [(CTRL, Key::ArrowDown)];
+    AddVideoTrack, "영상 트랙 추가", [(CTRL_SHIFT, Key::V)];
+    AddAudioTrack, "소리 트랙 추가", [(CTRL_SHIFT, Key::B)];
+    RemoveEmptyTracks, "빈 트랙 지우기", [(CTRL_SHIFT, Key::D)];
     Link, "선택한 클립 묶기", [(CTRL, Key::L)];
     Unlink, "묶음 풀기", [(CTRL_SHIFT, Key::L)];
     Marker, "마커 넣기, 지우기", [(NONE, Key::M)];

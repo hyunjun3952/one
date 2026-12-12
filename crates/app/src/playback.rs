@@ -6,7 +6,7 @@ use eframe::egui;
 use one_core::{Blend, Media, Project, SECOND, Time, Transform};
 use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, smaller};
 use ringbuf::{HeapRb, traits::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -15,6 +15,19 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub type Errors = Arc<Mutex<Option<String>>>;
+
+/// Per block the mixer made: the samples it covers (first, past the last) and the peak of each
+/// sound track. Oldest first. Backwards the blocks still cover their samples forwards.
+type Blocks = VecDeque<(i64, i64, Vec<(usize, f32)>)>;
+
+/// The peaks of the block that is being heard at sample `heard`.
+fn heard_peaks(blocks: &Blocks, heard: i64) -> Vec<(usize, f32)> {
+    blocks
+        .iter()
+        .find(|b| b.0 <= heard && heard < b.1)
+        .map(|b| b.2.clone())
+        .unwrap_or_default()
+}
 
 #[derive(Default)]
 struct Position {
@@ -33,6 +46,7 @@ pub struct Player {
     started: Instant,
     rate: u32,
     stop: Arc<AtomicBool>,
+    blocks: Arc<Mutex<Blocks>>,
 }
 
 impl Drop for Player {
@@ -52,6 +66,7 @@ impl Player {
             started: Instant::now(),
             rate: 0,
             stop: Default::default(),
+            blocks: Default::default(),
         };
         if speed != 0
             && let Err(e) = player.open_audio(project, errors.clone())
@@ -73,14 +88,24 @@ impl Player {
             (self.start as i128 * rate as i128 / SECOND as i128) as i64,
         );
         let speed = self.speed;
+        let blocks = self.blocks.clone();
         std::thread::spawn(move || {
             let mut mixer = Mixer::new(rate);
             let mut sample = from;
             let mut block = Vec::new();
             while !stop.load(Relaxed) {
+                let first = sample;
                 let Some(mixed) = next_block(&mut mixer, &project, &mut sample, speed) else {
                     break;
                 };
+                {
+                    let mut blocks = blocks.lock().unwrap();
+                    blocks.push_back((first.min(sample), first.max(sample), mixer.levels().to_vec()));
+                    // The ring holds half a second; this is more than that at any speed.
+                    while blocks.len() > 128 {
+                        blocks.pop_front();
+                    }
+                }
                 let stereo = mixed.unwrap_or_else(|e| {
                     *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {e:#}"));
                     vec![0.0; 2048]
@@ -134,6 +159,16 @@ impl Player {
         let at = p.at.filter(|_| p.frames > 0)?;
         let before = Duration::from_secs_f64(p.frames as f64 / self.rate as f64);
         (at + p.latency).checked_sub(before)
+    }
+
+    /// The peak of each sound track (track index, linear) in what is being heard now, and of the whole
+    /// mix under `MASTER`.
+    pub fn peaks(&self) -> Vec<(usize, f32)> {
+        if self.rate == 0 {
+            return Vec::new();
+        }
+        let heard = (self.now() as i128 * self.rate as i128 / SECOND as i128) as i64;
+        heard_peaks(&self.blocks.lock().unwrap(), heard)
     }
 
     /// The timeline time being heard now.
@@ -552,6 +587,25 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_meter_shows_the_block_being_heard_not_the_ones_queued_ahead() {
+        let mut blocks: super::Blocks = [
+            (0, 1024, vec![(1, 0.1)]),
+            (1024, 2048, vec![(1, 0.5)]),
+            (2048, 3072, vec![(1, 0.9)]),
+        ]
+        .into();
+        assert!(super::heard_peaks(&blocks, -5).is_empty(), "nothing heard yet");
+        assert_eq!(super::heard_peaks(&blocks, 1000), [(1, 0.1)]);
+        assert_eq!(super::heard_peaks(&blocks, 1500), [(1, 0.5)]);
+        assert_eq!(super::heard_peaks(&blocks, 3071), [(1, 0.9)]);
+        assert!(super::heard_peaks(&blocks, 3072).is_empty(), "past the last block");
+        // Played backwards the blocks are visited from the last one, and the same lookup finds them.
+        assert_eq!(super::heard_peaks(&blocks, 1024), [(1, 0.5)]);
+        blocks.clear();
+        assert!(super::heard_peaks(&blocks, 0).is_empty());
+    }
+
     use super::Quality;
 
     #[test]

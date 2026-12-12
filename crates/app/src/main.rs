@@ -441,6 +441,22 @@ impl App {
                     });
                 }
             }
+            Action::AddVideoTrack | Action::AddAudioTrack if self.can(action) => {
+                let kind = if action == Action::AddVideoTrack {
+                    TrackKind::Video
+                } else {
+                    TrackKind::Audio
+                };
+                self.editor.edit(|p| {
+                    p.add_track(kind);
+                });
+            }
+            Action::AddVideoTrack | Action::AddAudioTrack => self.message = "트랙은 종류마다 16개까지입니다.".into(),
+            Action::RemoveEmptyTracks => {
+                self.editor.edit(|p| {
+                    p.remove_empty_tracks();
+                });
+            }
             Action::Link => {
                 let clips = self.timeline.selected.clone();
                 self.editor.edit(|p| {
@@ -835,6 +851,10 @@ impl eframe::App for App {
         self.analyze(&ctx);
 
         let revision = self.editor.revision;
+        let peaks = self.player.as_ref().map(Player::peaks).unwrap_or_default();
+        if self.timeline.hear(&peaks) {
+            ctx.request_repaint();
+        }
         if let Some(player) = &self.player {
             let t = player.now();
             if t >= self.editor.project.duration() || t <= 0 && player.speed < 0 {

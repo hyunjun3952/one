@@ -102,6 +102,7 @@ fn ripple_never_desyncs_or_overlaps() {
     p.tracks.push(Track {
         kind: TrackKind::Audio,
         muted: false,
+        solo: false,
         mix: Default::default(),
         clips: vec![long, late],
     });
@@ -315,6 +316,43 @@ fn shift_track_moves_a_picture_up_and_down() {
     assert!(p.shift_track(a, -1));
     assert!(!p.shift_track(a, -1), "nothing below V1");
     assert_eq!(spans(&p, 0), [(0, 10), (10, 20)]);
+}
+
+#[test]
+fn tracks_stay_until_removed_and_v1_always_stays() {
+    let (mut p, a, _) = project();
+    let v2 = p.add_track(TrackKind::Video);
+    p.add_track(TrackKind::Audio);
+    assert!(p.shift_track(a, 1));
+    assert_eq!(p.tracks[v2].clips.len(), 1);
+    assert!(p.shift_track(a, -1));
+    // The emptied V2 is not dropped behind the user's back.
+    assert_eq!(p.tracks_of(TrackKind::Video).len(), 2);
+    assert!(p.remove_empty_tracks());
+    assert_eq!(p.tracks_of(TrackKind::Video).len(), 1);
+    assert_eq!(p.tracks_of(TrackKind::Audio).len(), 2, "the used sound tracks stay");
+    assert!(!p.remove_empty_tracks());
+    let mut empty = Project::default();
+    assert!(!empty.remove_empty_tracks(), "V1 stays when empty");
+}
+
+#[test]
+fn an_empty_track_with_settings_is_not_thrown_away() {
+    let (mut p, ..) = project();
+    let tuned = p.add_track(TrackKind::Audio);
+    p.tracks[tuned].mix.volume = 0.5;
+    let muted = p.add_track(TrackKind::Audio);
+    p.tracks[muted].muted = true;
+    let soloed = p.add_track(TrackKind::Audio);
+    p.tracks[soloed].solo = true;
+    p.add_track(TrackKind::Audio);
+    assert!(p.remove_empty_tracks());
+    assert_eq!(
+        p.tracks_of(TrackKind::Audio).len(),
+        2 + 3,
+        "only the plain empty one went"
+    );
+    assert!(!p.remove_empty_tracks());
 }
 
 #[test]

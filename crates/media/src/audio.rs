@@ -257,6 +257,9 @@ fn noise_filter(rate: u32) -> Result<filter::Graph> {
     Ok(graph)
 }
 
+/// The key of the whole mix among `Mixer::levels`; the others are track indices.
+pub const MASTER: usize = usize::MAX;
+
 /// Sums the audio clips of a project. Playback and export use the same mix.
 pub struct Mixer {
     rate: u32,
@@ -272,6 +275,8 @@ pub struct Mixer {
     ducker: Ducker,
     limiter: Limiter,
     master: f32,
+    /// Track index and peak of the last block, after the track's own volume and filters.
+    levels: Vec<(usize, f32)>,
     /// Where the memory above stops being valid.
     next: i64,
 }
@@ -288,8 +293,14 @@ impl Mixer {
             ducker: Ducker::new(rate),
             limiter: Limiter::new(rate, 1.0),
             master: 1.0,
+            levels: Vec::new(),
             next: -1,
         }
+    }
+
+    /// The peak of each sound track in the last `mix`, and of the whole mix under `MASTER`, for level meters.
+    pub fn levels(&self) -> &[(usize, f32)] {
+        &self.levels
     }
 
     pub fn rate(&self) -> u32 {
@@ -423,7 +434,10 @@ impl Mixer {
         }
         self.next = from + frames as i64;
         let mixed = self.sum(project, start, count)?;
-        Ok(self.limiter.run(&mixed))
+        let out = self.limiter.run(&mixed);
+        self.levels
+            .push((MASTER, out.iter().fold(0.0, |m, s| f32::max(m, s.abs()))));
+        Ok(out)
     }
 
     /// The mix before the limiter.
@@ -433,8 +447,10 @@ impl Mixer {
         let mut background = voice.clone();
         let mut sound = voice.clone();
         let mut used = Vec::new();
+        self.levels.clear();
         let tracks = project.tracks.iter().enumerate();
-        for (index, track) in tracks.filter(|(_, t)| t.kind == TrackKind::Audio && !t.muted) {
+        let solo = project.tracks.iter().any(|t| t.kind == TrackKind::Audio && t.solo);
+        for (index, track) in tracks.filter(|(_, t)| t.kind == TrackKind::Audio && !t.muted && (t.solo || !solo)) {
             sound.fill(0.0);
             for clip in &track.clips {
                 let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
@@ -457,6 +473,8 @@ impl Mixer {
                 .entry(index)
                 .or_insert_with(|| Strip::new(rate, track.mix))
                 .run(&mut sound);
+            self.levels
+                .push((index, sound.iter().fold(0.0, |m, s| f32::max(m, s.abs()))));
             let bus = if track.mix.duck { &mut background } else { &mut voice };
             for (sum, s) in bus.iter_mut().zip(&sound) {
                 *sum += s;
@@ -510,6 +528,44 @@ mod tests {
         let id = p.add_media(path.clone(), info.duration, None, 1);
         let group = p.append(id).unwrap();
         (p, group, path)
+    }
+
+    #[test]
+    fn each_sound_track_reports_its_peak_after_the_mix() {
+        let (mut p, _, path) = project("levels", &vec![0.5; 48_000]);
+        p.tracks[1].mix.volume = 0.5;
+        let other = p.add_track(TrackKind::Audio);
+        let mut mixer = Mixer::new(48_000);
+        mixer.mix(&p, 0, 4800).unwrap();
+        let levels = mixer.levels();
+        let level = |track| levels.iter().find(|l| l.0 == track).map(|l| l.1);
+        // 0.5 at half volume, and a mono source is spread over two channels at -3 dB.
+        assert!(
+            (level(1).unwrap() - 0.25 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01,
+            "{levels:?}"
+        );
+        assert_eq!(level(other), Some(0.0), "an empty track is silent, not missing");
+        assert!(
+            level(MASTER).unwrap() >= level(1).unwrap(),
+            "the whole mix is at least as loud"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_solo_track_silences_the_others() {
+        let (mut p, _, path) = project("solo", &vec![0.5; 48_000]);
+        let loudest = |p: &Project| {
+            let mix = Mixer::new(48_000).mix(p, 0, 24_000).unwrap();
+            mix.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        assert!(loudest(&p) > 0.1);
+        let other = p.add_track(TrackKind::Audio);
+        p.tracks[other].solo = true;
+        assert_eq!(loudest(&p), 0.0, "A1 is not solo");
+        p.tracks[1].solo = true;
+        assert!(loudest(&p) > 0.1);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

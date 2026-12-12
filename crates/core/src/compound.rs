@@ -122,7 +122,7 @@ impl Project {
         video
             .get(first_free..)
             .and_then(|above| above.iter().copied().find(|&i| !self.tracks[i].muted))
-            .unwrap_or_else(|| self.new_track(TrackKind::Video))
+            .unwrap_or_else(|| self.add_track(TrackKind::Video))
     }
 
     /// A still picture of any length on top of what is there. Returns the clip.
@@ -185,6 +185,8 @@ impl Project {
                 continue;
             }
             track.muted = self.tracks[i].muted;
+            // Solo belongs to the track it was set on, not to what is nested.
+            track.solo = false;
             for c in &mut track.clips {
                 c.start -= from;
             }
@@ -216,7 +218,7 @@ impl Project {
                     let t = &self.tracks[i];
                     !t.muted && t.mix == Default::default() && self.free(i, from, to, group)
                 })
-                .unwrap_or_else(|| self.new_track(TrackKind::Audio));
+                .unwrap_or_else(|| self.add_track(TrackKind::Audio));
             let id = self.id();
             self.insert(track, Clip::new(id, media, 0, group, from, duration));
         }
@@ -264,7 +266,7 @@ impl Project {
                     .tracks_of(kind)
                     .into_iter()
                     .find(|i| next.is_some_and(|n| *i >= n) && span(i, self))
-                    .unwrap_or_else(|| self.new_track(kind));
+                    .unwrap_or_else(|| self.add_track(kind));
                 next = Some(index + 1);
                 if kind == TrackKind::Audio && self.tracks[index].clips.is_empty() {
                     self.tracks[index].mix = track.mix;

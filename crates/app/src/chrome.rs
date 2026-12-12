@@ -80,6 +80,9 @@ pub fn digits(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     }
 }
 
+/// Per kind: more rows would not fit the timeline anyway.
+const MAX_TRACKS: usize = 16;
+
 type Groups = &'static [&'static [Action]];
 
 use Action::*;
@@ -92,6 +95,7 @@ const EDIT: Groups = &[
 ];
 const CLIP: Groups = &[
     &[Link, Unlink, LayerUp, LayerDown],
+    &[AddVideoTrack, AddAudioTrack, RemoveEmptyTracks],
     &[Nest, Unnest],
     &[AddTitle, AddAdjustment, AddSubtitle],
 ];
@@ -184,13 +188,15 @@ pub fn theme(ctx: &egui::Context) {
 }
 
 impl App {
-    fn can(&self, action: Action) -> bool {
+    pub fn can(&self, action: Action) -> bool {
         let selected = self.selected_group().is_some();
         match action {
             RippleDelete | Delete => selected || self.timeline.cue.is_some(),
             Link => self.timeline.selected.len() > 1,
             Unlink | LayerUp | LayerDown | Nest => selected,
             Unnest => self.selected_sequence(),
+            AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
+            AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
             SaveFrame => self.editor.project.duration() > 0,
             _ => true,
         }

@@ -75,6 +75,7 @@ impl Project {
             self.tracks.push(Track {
                 kind,
                 muted: false,
+                solo: false,
                 clips: Vec::new(),
                 mix: Default::default(),
             });

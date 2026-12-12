@@ -175,6 +175,9 @@ impl Clip {
 pub struct Track {
     pub kind: TrackKind,
     pub muted: bool,
+    /// Sound tracks only: while any track is solo, only solo tracks are heard.
+    #[serde(default)]
+    pub solo: bool,
     pub clips: Vec<Clip>,
     /// How an audio track sounds. Unused on video tracks.
     #[serde(default)]
@@ -256,6 +259,7 @@ impl Default for Project {
             tracks: vec![Track {
                 kind: TrackKind::Video,
                 muted: false,
+                solo: false,
                 clips: Vec::new(),
                 mix: TrackMix::default(),
             }],

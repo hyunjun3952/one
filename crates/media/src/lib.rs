@@ -14,7 +14,7 @@ mod text;
 mod video;
 mod wav;
 
-pub use audio::{Mixer, peaks};
+pub use audio::{MASTER, Mixer, peaks};
 pub use compose::{Canvas, Item, Placement, place, rgb};
 pub use dsp::Loudness;
 pub use export::{Codec, Export, YOUTUBE_LOUDNESS, export};

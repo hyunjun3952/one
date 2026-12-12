@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeK
 use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom};
 use std::collections::HashMap;
 
-pub const HEADER: f32 = 72.0;
+pub const HEADER: f32 = 120.0;
 pub const RULER: f32 = 24.0;
 pub const ROW: f32 = 48.0;
 /// Pointer distance that counts as grabbing a clip edge, and as snapping.
@@ -46,6 +46,10 @@ enum Drag {
         edge: Option<Edge>,
         offset: Time,
     },
+    /// The volume bar in the header of a sound track.
+    Volume {
+        track: usize,
+    },
 }
 
 /// What was chosen from the clip menu. The app does it, because it knows the playhead and the sound.
@@ -69,6 +73,8 @@ pub struct Timeline {
     /// In and out points for export.
     pub marks: (Option<Time>, Option<Time>),
     drag: Option<Drag>,
+    /// What the level meters show, by track index. Linear peaks that fall back after a loud moment.
+    meters: HashMap<usize, f32>,
 }
 
 impl Default for Timeline {
@@ -81,6 +87,7 @@ impl Default for Timeline {
             cue: None,
             marks: (None, None),
             drag: None,
+            meters: HashMap::new(),
         }
     }
 }
@@ -210,7 +217,25 @@ impl Timeline {
             let id = ui.scope_id().with(("switch", row));
             ui.interact(Self::switch(area, row), id, Sense::hover())
                 .on_hover_text(hint);
+            if t.kind == TrackKind::Audio {
+                let solo = if t.solo {
+                    "솔로를 끕니다"
+                } else {
+                    "이 트랙만 듣습니다 (솔로)"
+                };
+                ui.interact(Self::solo(area, row), ui.scope_id().with(("solo", row)), Sense::hover())
+                    .on_hover_text(solo);
+                let volume = format!("볼륨 {:.0}% (끌어서 조절, 100%에 붙습니다)", t.mix.volume * 100.0);
+                ui.interact(
+                    Self::volume_bar(area, row),
+                    ui.scope_id().with(("volume", row)),
+                    Sense::hover(),
+                )
+                .on_hover_text(volume);
+            }
         }
+        ui.interact(Self::master_bar(area), ui.scope_id().with("master"), Sense::hover())
+            .on_hover_text("전체 소리 크기 (재생 중)");
         if editor.project.duration() == 0 {
             let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + ROW / 2.0);
             let (font, ink) = (egui::FontId::proportional(13.0), ui.visuals().weak_text_color());
@@ -421,6 +446,43 @@ impl Timeline {
             }
             return;
         }
+        let sound_row = |p: Pos2, rect: fn(Rect, usize) -> Rect, grow: f32| {
+            (0..rows.len()).find(|&row| {
+                editor.project.tracks[rows[row].0].kind == TrackKind::Audio && rect(area, row).expand(grow).contains(p)
+            })
+        };
+        // The solo button of a sound track.
+        if response.clicked()
+            && let Some(row) = response
+                .interact_pointer_pos()
+                .and_then(|p| sound_row(p, Self::solo, 0.0))
+        {
+            let track = rows[row].0;
+            editor.edit(|project| project.tracks[track].solo ^= true);
+            return;
+        }
+        // The volume bar: the press sets the level, a drag goes on from there.
+        if (response.drag_started() || response.clicked())
+            && let Some(p) = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos())
+            && let Some(row) = sound_row(p, Self::volume_bar, 3.0)
+        {
+            let track = rows[row].0;
+            editor.finish_gesture();
+            let volume = Self::volume_at(Self::volume_bar(area, row), p.x);
+            editor.gesture(|project| {
+                let mut mix = project.tracks[track].mix;
+                mix.volume = volume;
+                project.set_mix(track, mix);
+            });
+            self.drag = Some(Drag::Volume { track });
+            if response.clicked() {
+                self.drag = None;
+                editor.finish_gesture();
+            }
+            return;
+        }
         // The switch in a track header turns the track off and on.
         if response.clicked()
             && let Some(row) = response.interact_pointer_pos().and_then(switch_at)
@@ -508,6 +570,17 @@ impl Timeline {
                 Drag::Move { .. } => {}
                 // Handled by `interact_cues`.
                 Drag::Cue { .. } => {}
+                Drag::Volume { track } => {
+                    let Some(row) = rows.iter().position(|r| r.0 == track) else {
+                        return;
+                    };
+                    let volume = Self::volume_at(Self::volume_bar(area, row), p.x);
+                    editor.gesture(|project| {
+                        let mut mix = project.tracks[track].mix;
+                        mix.volume = volume;
+                        project.set_mix(track, mix);
+                    });
+                }
                 Drag::Roll { clip, edge } => editor.gesture(|project| {
                     project.roll(clip, edge, t);
                 }),
@@ -534,10 +607,86 @@ impl Timeline {
         }
     }
 
+    /// Takes the peaks of what is heard now (none when nothing plays). A meter rises at once and falls slowly.
+    /// Whether any meter still moves, so the caller keeps repainting until they are down.
+    pub fn hear(&mut self, peaks: &[(usize, f32)]) -> bool {
+        self.meters.retain(|_, level| {
+            *level *= 0.93;
+            *level > 0.001
+        });
+        for &(track, peak) in peaks {
+            let level = self.meters.entry(track).or_insert(0.0);
+            *level = level.max(peak);
+        }
+        !self.meters.is_empty()
+    }
+
+    /// The meter of `key` (a track index or `MASTER`) in `slot`: an empty well, filled while it sounds.
+    fn paint_meter(&self, painter: &egui::Painter, slot: Rect, key: usize) {
+        painter.rect_filled(slot, 2.0, WELL);
+        if let Some(&peak) = self.meters.get(&key) {
+            let (full, color) = Self::meter(peak);
+            let filled = Rect::from_min_size(slot.min, vec2(slot.width() * full, slot.height()));
+            painter.rect_filled(filled, 2.0, color);
+        }
+    }
+
+    /// How full the meter is for a linear peak (-60 dB to 0 dB), and its colour.
+    fn meter(peak: f32) -> (f32, Color32) {
+        let db = 20.0 * peak.max(1e-6).log10();
+        let color = match db {
+            d if d >= -1.0 => Color32::from_rgb(220, 70, 60),
+            d if d >= -9.0 => Color32::from_rgb(230, 190, 60),
+            _ => Color32::from_rgb(60, 170, 120),
+        };
+        (((db + 60.0) / 60.0).clamp(0.0, 1.0), color)
+    }
+
     /// The on/off switch in the header of the track in row `row`.
     fn switch(area: Rect, row: usize) -> Rect {
         let top = area.top() + RULER + row as f32 * ROW;
-        Rect::from_min_size(pos2(area.left() + 40.0, top + 12.0), vec2(26.0, 24.0))
+        Rect::from_min_size(pos2(area.left() + 38.0, top + 4.0), vec2(26.0, 22.0))
+    }
+
+    /// The master meter in the corner of the ruler: the whole mix, not one track.
+    fn master_bar(area: Rect) -> Rect {
+        Rect::from_min_max(
+            pos2(area.left() + 38.0, area.top() + RULER / 2.0 - 2.0),
+            pos2(area.left() + HEADER - 8.0, area.top() + RULER / 2.0 + 2.0),
+        )
+    }
+
+    /// The solo button, right of the switch. Sound tracks only.
+    fn solo(area: Rect, row: usize) -> Rect {
+        Self::switch(area, row).translate(vec2(30.0, 0.0))
+    }
+
+    /// The volume bar under the switches: the left end is silence, the right end 200 %.
+    fn volume_bar(area: Rect, row: usize) -> Rect {
+        let top = area.top() + RULER + row as f32 * ROW;
+        Rect::from_min_max(
+            pos2(area.left() + 8.0, top + 31.0),
+            pos2(area.left() + HEADER - 8.0, top + 37.0),
+        )
+    }
+
+    /// The volume the pointer at `x` asks for. Near 100 % it snaps there.
+    fn volume_at(bar: Rect, x: f32) -> f32 {
+        let f = ((x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+        // The left half is 0 to 100 %, the right half 100 to 400 %, the most the mixer takes.
+        let v = if f <= 0.5 { f * 2.0 } else { 1.0 + (f - 0.5) * 6.0 };
+        // Snapping is by distance along the bar, so it is as easy on either side.
+        if (f - 0.5).abs() < 0.03 { 1.0 } else { v }
+    }
+
+    /// How far along the bar a volume sits: the inverse of `volume_at`.
+    fn volume_fill(volume: f32) -> f32 {
+        if volume <= 1.0 {
+            volume / 2.0
+        } else {
+            0.5 + (volume - 1.0) / 6.0
+        }
+        .clamp(0.0, 1.0)
     }
 
     fn paint(
@@ -585,6 +734,17 @@ impl Timeline {
             second += step;
         }
 
+        // The whole mix, in the corner of the ruler.
+        let master = Self::master_bar(area);
+        painter.text(
+            pos2(area.left() + 8.0, master.center().y),
+            egui::Align2::LEFT_CENTER,
+            "전체",
+            egui::FontId::proportional(10.0),
+            Color32::from_gray(150),
+        );
+        self.paint_meter(&painter, master, one_media::MASTER);
+
         for (row, (track, name)) in rows.iter().enumerate() {
             let track = &editor.project.tracks[*track];
             let top = area.top() + RULER + row as f32 * ROW;
@@ -594,7 +754,12 @@ impl Timeline {
             } else {
                 Color32::from_gray(220)
             };
-            text(&painter, pos2(area.left() + 8.0, top + ROW / 2.0), name.clone(), color);
+            text(
+                &painter,
+                pos2(area.left() + 8.0, Self::switch(area, row).center().y),
+                name.clone(),
+                color,
+            );
             // An eye for a picture track and a speaker for a sound track, struck through when off.
             let switch = Self::switch(area, row);
             let (fill, ink) = if track.muted {
@@ -604,6 +769,31 @@ impl Timeline {
             };
             painter.rect_filled(switch, 4.0, fill);
             switch_icon(&painter, switch.center(), track.kind, track.muted, ink);
+            if track.kind == TrackKind::Audio {
+                let solo = Self::solo(area, row);
+                let (fill, ink) = if track.solo {
+                    (Color32::from_gray(200), Color32::from_gray(25))
+                } else {
+                    (Color32::from_gray(46), Color32::from_gray(170))
+                };
+                painter.rect_filled(solo, 4.0, fill);
+                painter.text(
+                    solo.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "S",
+                    egui::FontId::proportional(12.0),
+                    ink,
+                );
+                let bar = Self::volume_bar(area, row);
+                painter.rect_filled(bar, 3.0, WELL);
+                let shown = Self::volume_fill(track.mix.volume);
+                let filled = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
+                painter.rect_filled(filled, 3.0, Color32::from_gray(if track.muted { 70 } else { 120 }));
+                // The 100 % tick.
+                painter.vline(bar.center().x, bar.y_range(), Stroke::new(1.0, Color32::from_gray(200)));
+                let slot = Rect::from_min_size(pos2(bar.left(), bar.bottom() + 2.0), vec2(bar.width(), 4.0));
+                self.paint_meter(&painter, slot, rows[row].0);
+            }
             for c in &track.clips {
                 let rect = Rect::from_min_max(
                     pos2(self.x(area, c.start), top + 2.0),
@@ -1046,6 +1236,58 @@ mod tests {
         assert!(muted(&b));
         b.drag(switch.center(), switch.center());
         assert!(!muted(&b));
+    }
+
+    #[test]
+    fn solo_and_volume_in_a_sound_track_header() {
+        let mut b = Bench::new();
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0));
+        let sound = |b: &Bench| b.editor.project.tracks[1].clone();
+        let solo = Timeline::solo(area, 1);
+        b.drag(solo.center(), solo.center());
+        assert!(sound(&b).solo);
+        b.drag(solo.center(), solo.center());
+        assert!(!sound(&b).solo);
+        // The picture track has no solo: the same place does nothing.
+        let none = Timeline::solo(area, 0);
+        b.drag(none.center(), none.center());
+        assert!(!b.editor.project.tracks[0].solo);
+        let bar = Timeline::volume_bar(area, 1);
+        let y = bar.center().y;
+        b.drag(pos2(bar.left() + 2.0, y), pos2(bar.left() + bar.width() * 0.25, y));
+        assert!((sound(&b).mix.volume - 0.5).abs() < 0.05, "{}", sound(&b).mix.volume);
+        b.drag(pos2(bar.center().x + 1.0, y), pos2(bar.center().x + 1.0, y));
+        assert_eq!(sound(&b).mix.volume, 1.0, "a click near the middle snaps to 100 %");
+        b.editor.undo();
+        assert!((sound(&b).mix.volume - 0.5).abs() < 0.05, "one undo step per press");
+    }
+
+    #[test]
+    fn the_volume_bar_reaches_400_percent_and_shows_it() {
+        let bar = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 6.0));
+        assert_eq!(Timeline::volume_at(bar, -5.0), 0.0);
+        assert_eq!(Timeline::volume_at(bar, 50.0), 1.0);
+        assert_eq!(Timeline::volume_at(bar, 100.0), 4.0);
+        for v in [0.0, 0.3, 1.0, 2.0, 3.5, 4.0] {
+            let x = Timeline::volume_fill(v) * 100.0;
+            assert!((Timeline::volume_at(bar, x) - v).abs() < 0.06, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_meter_rises_at_once_and_falls_back_to_nothing() {
+        let mut t = Timeline::default();
+        t.hear(&[(1, 0.5)]);
+        assert_eq!(t.meters[&1], 0.5);
+        t.hear(&[(1, 0.1)]);
+        assert!(t.meters[&1] > 0.4, "a quieter block does not drop it at once");
+        for _ in 0..100 {
+            t.hear(&[]);
+        }
+        assert!(t.meters.is_empty(), "silence clears it");
+        let (quiet, _) = Timeline::meter(0.001);
+        let (loud, color) = Timeline::meter(1.0);
+        assert!(quiet < 0.4 && loud == 1.0 && color.r() > 200 && color.g() < 100);
     }
 
     #[test]

@@ -211,20 +211,34 @@ impl Project {
             .all(|c| c.group == ignore || c.end() <= from || c.start >= to)
     }
 
-    pub(crate) fn tracks_of(&self, kind: TrackKind) -> Vec<usize> {
+    pub fn tracks_of(&self, kind: TrackKind) -> Vec<usize> {
         (0..self.tracks.len())
             .filter(|&i| self.tracks[i].kind == kind)
             .collect()
     }
 
-    pub(crate) fn new_track(&mut self, kind: TrackKind) -> usize {
+    pub fn add_track(&mut self, kind: TrackKind) -> usize {
         self.tracks.push(Track {
             kind,
             muted: false,
+            solo: false,
             clips: Vec::new(),
             mix: Default::default(),
         });
         self.tracks.len() - 1
+    }
+
+    /// Drops every track without clips except the first video track, and except a track the user set up
+    /// (a mix, mute or solo): that is work, not clutter. Whether anything went.
+    pub fn remove_empty_tracks(&mut self) -> bool {
+        let first = self.tracks_of(TrackKind::Video).first().copied();
+        let before = self.tracks.len();
+        let mut i = 0;
+        self.tracks.retain(|t| {
+            i += 1;
+            !t.clips.is_empty() || Some(i - 1) == first || t.muted || t.solo || t.mix != Default::default()
+        });
+        self.tracks.len() != before
     }
 
     pub(crate) fn insert(&mut self, track: usize, clip: Clip) {
@@ -251,7 +265,7 @@ impl Project {
                 .into_iter()
                 .skip(1)
                 .find(|&i| self.open_for(i, start, end, group))
-                .unwrap_or_else(|| self.new_track(TrackKind::Video));
+                .unwrap_or_else(|| self.add_track(TrackKind::Video));
             self.insert(track, c);
         }
         let mut used = Vec::new();
@@ -262,7 +276,7 @@ impl Project {
                 .into_iter()
                 // Not under the music: a track that ducks would turn the new sound down.
                 .find(|i| !used.contains(i) && !self.tracks[*i].mix.duck && self.open_for(*i, start, end, group))
-                .unwrap_or_else(|| self.new_track(TrackKind::Audio));
+                .unwrap_or_else(|| self.add_track(TrackKind::Audio));
             used.push(track);
             self.insert(track, c);
         }
@@ -291,19 +305,11 @@ impl Project {
         }
         for (id, from, to) in moves {
             while to >= video.len() {
-                video.push(self.new_track(TrackKind::Video));
+                video.push(self.add_track(TrackKind::Video));
             }
             let i = self.tracks[from].clips.iter().position(|c| c.id == id).unwrap();
             let clip = self.tracks[from].clips.remove(i);
             self.insert(video[to], clip);
-        }
-        // Empty video tracks on top are of no use.
-        while self.tracks_of(TrackKind::Video).len() > 1 {
-            let top = *self.tracks_of(TrackKind::Video).last().unwrap();
-            if !self.tracks[top].clips.is_empty() {
-                break;
-            }
-            self.tracks.remove(top);
         }
         true
     }
