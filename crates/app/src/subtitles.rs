@@ -25,6 +25,15 @@ pub struct Listening {
     result: Arc<Mutex<Option<Recognised>>>,
     /// Looking for hesitations to cut, not making subtitles.
     words: bool,
+    /// The words are for the script window, not for cutting at once.
+    script: bool,
+}
+
+/// The words of the speech, to read and cut out: the timeline they were heard on, and which are marked.
+pub struct Script {
+    heard: Arc<Project>,
+    words: Vec<Cue>,
+    marked: Vec<bool>,
 }
 
 impl Drop for Listening {
@@ -299,23 +308,110 @@ impl App {
 
     pub fn recognise_speech(&mut self, ctx: &egui::Context) {
         if let Some(whisper) = self.find_whisper() {
-            self.start_listening(whisper, ctx, false);
+            self.start_listening(whisper, ctx, false, false);
         }
     }
 
     /// Finds the "음" and "어" of the speech, to cut them out.
     pub fn find_fillers(&mut self, ctx: &egui::Context) {
         if let Some(whisper) = self.find_whisper() {
-            self.start_listening(whisper, ctx, true);
+            self.start_listening(whisper, ctx, true, false);
         }
     }
 
-    pub(crate) fn start_listening(&mut self, whisper: Whisper, ctx: &egui::Context, words: bool) {
+    /// Listens for every word, then shows them to pick the ones to cut.
+    pub fn open_script(&mut self, ctx: &egui::Context) {
+        if let Some(whisper) = self.find_whisper() {
+            self.start_listening(whisper, ctx, true, true);
+        }
+    }
+
+    pub fn script_ui(&mut self, ctx: &egui::Context) {
+        let Some(script) = &mut self.script else { return };
+        let (mut open, mut seek, mut cut) = (true, None, false);
+        egui::Window::new("대본으로 편집")
+            .open(&mut open)
+            .default_size([420.0, 320.0])
+            .show(ctx, |ui| {
+                ui.label("단어를 누르면 그 자리로 가고, 지울 단어는 Ctrl+클릭으로 표시합니다.");
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - 36.0).max(0.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, w) in script.words.iter().enumerate() {
+                                let text = egui::RichText::new(w.text.trim());
+                                let text = if script.marked[i] {
+                                    text.strikethrough().color(Color32::LIGHT_RED)
+                                } else {
+                                    text
+                                };
+                                let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                                if r.clicked() {
+                                    if ui.input(|i| i.modifiers.command) {
+                                        script.marked[i] = !script.marked[i];
+                                    } else {
+                                        seek = Some(w.start);
+                                    }
+                                }
+                            }
+                        });
+                    });
+                let count = script.marked.iter().filter(|&&m| m).count();
+                cut = ui
+                    .add_enabled(count > 0, egui::Button::new(format!("표시한 {count}개 자르기")))
+                    .clicked();
+            });
+        if let Some(t) = seek {
+            self.seek(t);
+        }
+        if cut {
+            self.cut_script();
+        }
+        if !open {
+            self.script = None;
+        }
+    }
+
+    /// Cuts the marked words out of everything and keeps the rest of the script in step with the timeline.
+    fn cut_script(&mut self) {
+        let Some(script) = self.script.take() else { return };
+        if timing(&script.heard) != timing(&self.editor.project) {
+            return self.fail("대본을 만든 뒤 타임라인이 바뀌어 자르지 않았습니다. 다시 열어 주세요".to_owned());
+        }
+        let picked: Vec<Cue> = script
+            .words
+            .iter()
+            .zip(&script.marked)
+            .filter(|p| *p.1)
+            .map(|p| p.0.clone())
+            .collect();
+        let ranges = script.heard.word_ranges(&picked);
+        if ranges.is_empty() {
+            self.script = Some(script);
+            self.message = "자를 구간이 없습니다. 표시한 단어가 너무 짧습니다".to_owned();
+            return;
+        }
+        let total: Time = ranges.iter().map(|r| r.1 - r.0).sum();
+        self.remove_silences(&ranges);
+        let words = one_core::after_cut(&script.words, &ranges);
+        self.message = format!(
+            "{:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
+            total as f64 / one_core::SECOND as f64
+        );
+        self.script = Some(Script {
+            heard: self.editor.snapshot.clone(),
+            marked: vec![false; words.len()],
+            words,
+        });
+    }
+
+    pub(crate) fn start_listening(&mut self, whisper: Whisper, ctx: &egui::Context, words: bool, script: bool) {
         let job = Listening {
             heard: self.editor.snapshot.clone(),
             cancel: Default::default(),
             result: Default::default(),
             words,
+            script,
         };
         let (cancel, result) = (job.cancel.clone(), job.result.clone());
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
@@ -377,10 +473,17 @@ impl App {
         let Some(job) = &self.listening else { return };
         let result = job.result.lock().unwrap().take();
         if let Some(result) = result {
-            let (heard, words) = (job.heard.clone(), job.words);
+            let (heard, words, script) = (job.heard.clone(), job.words, job.script);
             self.listening = None;
             match result {
                 Ok(cues) if cues.is_empty() => self.message = "알아들은 말이 없습니다".to_owned(),
+                Ok(words) if script => {
+                    self.script = Some(Script {
+                        heard,
+                        marked: vec![false; words.len()],
+                        words,
+                    });
+                }
                 Ok(cues) if words => self.cut_fillers(&heard, cues),
                 Ok(cues) => self.recognised(&heard, cues),
                 Err(e) => self.fail(format!("자동 자막을 만들지 못했습니다: {e}")),
@@ -388,7 +491,12 @@ impl App {
             return;
         }
         let mut cancel = false;
-        let (title, text) = if job.words {
+        let (title, text) = if job.script {
+            (
+                "대본으로 편집",
+                "말을 단어로 받아 적는 중입니다. 끝나면 대본 창이 열립니다.",
+            )
+        } else if job.words {
             (
                 "군말 삭제",
                 "군말을 찾는 중입니다. 끝나면 모든 트랙에서 잘라내고 당깁니다.",

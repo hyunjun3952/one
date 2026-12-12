@@ -105,8 +105,15 @@ impl Project {
     /// Stretches of the timeline where one of the `words` (one cue each) is only a hesitation: "음", "어" and
     /// the like. Touching ones are joined, and the ends move inward to whole frames.
     pub fn fillers(&self, words: &[crate::Cue]) -> Vec<(Time, Time)> {
+        let hesitations: Vec<_> = words.iter().filter(|w| is_filler(&w.text)).cloned().collect();
+        self.word_ranges(&hesitations)
+    }
+
+    /// Stretches of the timeline the `words` (sorted, one cue each) fill. Touching ones are joined, and the ends
+    /// move inward to whole frames.
+    pub fn word_ranges(&self, words: &[crate::Cue]) -> Vec<(Time, Time)> {
         let mut found: Vec<(Time, Time)> = Vec::new();
-        for w in words.iter().filter(|w| w.duration > 0 && is_filler(&w.text)) {
+        for w in words.iter().filter(|w| w.duration > 0) {
             let from = self
                 .rate
                 .frame_time(self.rate.frame_at(w.start + self.rate.frame_time(1) - 1));
@@ -175,4 +182,20 @@ fn is_filler(text: &str) -> bool {
     let mut letters = text.chars().filter(|c| c.is_alphanumeric()).peekable();
     // A caption such as "[음악]" is music, not a hesitation: it has letters outside the set.
     letters.peek().is_some() && letters.all(sound)
+}
+
+/// The `words` as they are once the sorted `ranges` are cut out and the rest pulled together: words that touch a
+/// range are gone, the others move up by the length cut before them.
+pub fn after_cut(words: &[crate::Cue], ranges: &[(Time, Time)]) -> Vec<crate::Cue> {
+    words
+        .iter()
+        .filter(|w| !ranges.iter().any(|r| w.start < r.1 && w.end() > r.0))
+        .map(|w| {
+            let gone: Time = ranges.iter().filter(|r| r.1 <= w.start).map(|r| r.1 - r.0).sum();
+            crate::Cue {
+                start: w.start - gone,
+                ..w.clone()
+            }
+        })
+        .collect()
 }

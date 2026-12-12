@@ -77,6 +77,7 @@ struct App {
     queue: Queue,
     overlay: subtitles::Overlay,
     listening: Option<subtitles::Listening>,
+    script: Option<subtitles::Script>,
     mixer_window: bool,
     show_media: bool,
     bundling: Option<bundle::Bundling>,
@@ -143,6 +144,7 @@ impl App {
             queue: Default::default(),
             overlay: Default::default(),
             listening: None,
+            script: None,
             mixer_window: false,
             show_media: true,
             show_inspector: true,
@@ -518,6 +520,7 @@ impl App {
         self.proxies = Default::default();
         self.making.clear();
         self.listening = None;
+        self.script = None;
     }
 
     fn project_dialog(&self) -> rfd::FileDialog {
@@ -844,6 +847,7 @@ impl eframe::App for App {
         self.mixer_ui(&ctx);
         self.silence_ui(&ctx);
         self.listening_ui(&ctx);
+        self.script_ui(&ctx);
         self.bundle_ui(&ctx);
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);

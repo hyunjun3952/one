@@ -28,6 +28,7 @@ pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};
 pub use marker::{Marker, MarkerColor};
+pub use ranges::after_cut;
 pub use subtitle::{Cue, SubtitleStyle, srt};
 pub use zoom::Zoom;
 

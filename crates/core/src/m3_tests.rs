@@ -246,3 +246,21 @@ fn the_word_being_said_follows_the_letters_of_the_cue() {
     };
     assert_eq!(empty.word_at(S), 0);
 }
+
+#[test]
+fn picked_words_are_cut_and_the_rest_move_up() {
+    let p = project();
+    let words = [
+        word(1.0, 1.5, "안녕"),
+        word(2.0, 2.5, "하세요"),
+        word(3.0, 3.5, "여러분"),
+    ];
+    let cut = p.word_ranges(&words[1..2]);
+    assert_eq!(cut, [(2 * S, 5 * S / 2)]);
+    let left = after_cut(&words, &cut);
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[0].start, words[0].start);
+    // The word after the cut starts where the cut began, plus the gap it had.
+    assert_eq!(left[1].start, 5 * S / 2);
+    assert_eq!(left[1].text, "여러분");
+}

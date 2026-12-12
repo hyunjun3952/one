@@ -288,6 +288,9 @@ impl App {
                 if item(ui, "군말 삭제 (음, 어)", filled && self.listening.is_none()) {
                     self.find_fillers(ui.ctx());
                 }
+                if item(ui, "대본으로 편집", filled && self.listening.is_none()) {
+                    self.open_script(ui.ctx());
+                }
                 if item(ui, "소리로 맞추기 (클립 두 개 선택)", self.timeline.selected.len() == 2) {
                     self.sync_sound();
                 }
