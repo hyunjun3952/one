@@ -9,7 +9,11 @@ use std::collections::HashMap;
 
 pub const HEADER: f32 = 120.0;
 pub const RULER: f32 = 24.0;
+/// The least height of a track, which holds everything in its header, and the most.
 pub const ROW: f32 = 48.0;
+pub const ROW_MAX: f32 = 144.0;
+/// Height of the scroll bar under the tracks.
+const BAR: f32 = 10.0;
 /// Pointer distance that counts as grabbing a clip edge, and as snapping.
 const GRAB: f32 = 6.0;
 
@@ -23,6 +27,9 @@ fn ruler_label_x(x: f32, right: f32, width: f32) -> (f32, bool) {
     }
 }
 const SNAP: f32 = 8.0;
+/// The outline of the clip under the pointer, and the bar on an edge that can be dragged.
+const HOVER: Color32 = Color32::from_rgb(170, 172, 178);
+const HANDLE: Color32 = Color32::from_rgb(236, 237, 240);
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -64,6 +71,26 @@ enum Drag {
     Marquee {
         from: Pos2,
     },
+    /// The thumb of the scroll bar, with where it was when grabbed.
+    Pan {
+        scroll: Time,
+        x: f32,
+    },
+    /// The line under the header of row `row`: all tracks share one height.
+    Height {
+        row: usize,
+    },
+}
+
+/// What was right-clicked.
+#[derive(Clone, Copy, Default)]
+enum Menu {
+    Clip,
+    Cue,
+    Ruler,
+    Header(usize),
+    #[default]
+    Empty,
 }
 
 /// What was chosen from the clip menu. The app does it, because it knows the playhead and the sound.
@@ -89,6 +116,13 @@ pub struct Timeline {
     /// In and out points for export.
     pub marks: (Option<Time>, Option<Time>),
     drag: Option<Drag>,
+    /// The clip a drag took and where what it changes stood then, to say how far it has gone.
+    grabbed: Option<(u32, Time)>,
+    menu: Menu,
+    /// Shortcut and availability of the menus' actions, as the app last gave them.
+    pub actions: Vec<(Action, String, bool)>,
+    /// Height of a track.
+    pub row: f32,
     /// The box being dragged over the tracks, as drawn.
     marquee: Option<Rect>,
     /// Where a dragged media entry would land.
@@ -110,6 +144,10 @@ impl Default for Timeline {
             cue: None,
             marks: (None, None),
             drag: None,
+            grabbed: None,
+            menu: Menu::default(),
+            actions: Vec::new(),
+            row: ROW,
             marquee: None,
             drop_at: None,
             width: 800.0,
@@ -217,7 +255,7 @@ impl Timeline {
         playing: bool,
     ) {
         let rows = Self::rows(editor);
-        let height = RULER + (rows.len() + 1) as f32 * ROW + 4.0;
+        let height = RULER + (rows.len() + 1) as f32 * self.row + BAR + 4.0;
         let (area, response) = ui.allocate_exact_size(
             vec2(ui.available_width(), height.max(ui.available_height())),
             Sense::click_and_drag(),
@@ -244,12 +282,27 @@ impl Timeline {
         }
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
-        let top = Self::cue_row(area, rows.len());
-        if !self.interact_cues(ui, &response, area, top, editor) {
+        let top = self.cue_row(area, rows.len());
+        // The scroll bar stays at the bottom of what is in sight, only when the film runs past the view.
+        let bar = Rect::from_min_max(
+            pos2(area.left() + HEADER, area.bottom().min(ui.clip_rect().bottom()) - BAR),
+            pos2(area.right(), area.bottom().min(ui.clip_rect().bottom())),
+        );
+        let bar = (editor.project.duration() > self.span(width)).then_some(bar);
+        if response.secondary_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            self.right_click(area, &rows, editor, playhead, p);
+        } else if !self.interact_bar(ui, &response, bar, editor.project.duration())
+            && !self.interact_cues(ui, &response, area, top, editor)
+        {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
-        response.context_menu(|ui| self.clip_menu(ui));
+        response.context_menu(|ui| self.context_menu(ui, editor));
         self.paint(ui, area, &rows, editor, art, *playhead);
+        if let Some(bar) = bar {
+            self.paint_bar(ui, bar, editor.project.duration());
+        }
         for (row, &(track, _)) in rows.iter().enumerate() {
             let t = &editor.project.tracks[track];
             let hint = match (t.kind, t.muted) {
@@ -259,7 +312,7 @@ impl Timeline {
                 (TrackKind::Audio, true) => "이 트랙의 소리를 다시 켭니다",
             };
             let id = ui.scope_id().with(("switch", row));
-            ui.interact(Self::switch(area, row), id, Sense::hover())
+            ui.interact(self.switch(area, row), id, Sense::hover())
                 .on_hover_text(hint);
             if t.kind == TrackKind::Audio {
                 let solo = if t.solo {
@@ -267,11 +320,11 @@ impl Timeline {
                 } else {
                     "이 트랙만 듣습니다 (솔로)"
                 };
-                ui.interact(Self::solo(area, row), ui.scope_id().with(("solo", row)), Sense::hover())
+                ui.interact(self.solo(area, row), ui.scope_id().with(("solo", row)), Sense::hover())
                     .on_hover_text(solo);
                 let volume = format!("볼륨 {:.0}% (끌어서 조절, 100%에 붙습니다)", t.mix.volume * 100.0);
                 ui.interact(
-                    Self::volume_bar(area, row),
+                    self.volume_bar(area, row),
                     ui.scope_id().with(("volume", row)),
                     Sense::hover(),
                 )
@@ -280,45 +333,211 @@ impl Timeline {
         }
         ui.interact(Self::master_bar(area), ui.scope_id().with("master"), Sense::hover())
             .on_hover_text("전체 소리 크기 (재생 중)");
-        if editor.project.duration() == 0 {
-            let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + ROW / 2.0);
+        // With nothing imported the preview already says what to do.
+        if editor.project.duration() == 0 && !editor.project.media.is_empty() {
+            let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + self.row / 2.0);
             let (font, ink) = (egui::FontId::proportional(13.0), ui.visuals().weak_text_color());
             let hint = "미디어 목록에서 \"타임라인에 추가\"를 누르면 여기에 놓입니다";
             ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, font, ink);
         }
     }
 
-    /// The right-click menu of the selected clips. Nothing selected, nothing to offer.
+    /// Selects what is under the pointer, so that the menu acts on it, and notes what kind of thing it is.
+    fn right_click(&mut self, area: Rect, rows: &[(usize, String)], editor: &Editor, playhead: &mut Time, p: Pos2) {
+        let row = ((p.y - area.top() - RULER) / self.row) as usize;
+        self.menu = if p.y < area.top() + RULER {
+            if p.x >= area.left() + HEADER {
+                let t = editor.project.snap(self.time(area, p.x), self.near(), None, &[]);
+                *playhead = editor.clamp(editor.project.rate.snap(t));
+            }
+            Menu::Ruler
+        } else if p.x < area.left() + HEADER {
+            rows.get(row).map_or(Menu::Empty, |r| Menu::Header(r.0))
+        } else if let Some((clip, _)) = self.hit(area, rows, editor, p) {
+            if !self.selected.contains(&clip) {
+                self.selected = vec![clip];
+            }
+            self.cue = None;
+            Menu::Clip
+        } else if row == rows.len()
+            && let Some((start, _)) = self.hit_cue(area, editor, p)
+        {
+            self.selected.clear();
+            self.cue = Some(start);
+            Menu::Cue
+        } else {
+            self.selected.clear();
+            Menu::Empty
+        };
+    }
+
+    /// A menu item, with the shortcut and greyed out as the app says.
+    fn item(&mut self, ui: &mut egui::Ui, label: &str, what: Pick) {
+        let known = self.actions.iter().find(|a| what == Pick::Do(a.0));
+        let (keys, enabled) = known.map_or((String::new(), true), |a| (a.1.clone(), a.2));
+        let button = egui::Button::new(label).shortcut_text(keys);
+        if ui.add_enabled(enabled, button).clicked() {
+            self.picked = Some(what);
+            ui.close();
+        }
+    }
+
+    fn actions_items(&mut self, ui: &mut egui::Ui, actions: &[Action]) {
+        for &action in actions {
+            self.item(ui, action.label(), Pick::Do(action));
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
+        use Action::*;
+        const TRACKS: [Action; 3] = [AddVideoTrack, AddAudioTrack, RemoveEmptyTracks];
+        match self.menu {
+            Menu::Clip => self.clip_menu(ui),
+            Menu::Cue => self.item(ui, "자막 지우기", Pick::Do(Delete)),
+            Menu::Ruler => self.actions_items(ui, &[Marker, MarkIn, MarkOut, ClearMarks, ZoomFit]),
+            Menu::Header(track) => {
+                let Some(t) = editor.project.tracks.get(track) else {
+                    return ui.close();
+                };
+                let (muted, solo, sound) = (t.muted, t.solo, t.kind == TrackKind::Audio);
+                if ui.button(if muted { "트랙 켜기" } else { "트랙 끄기" }).clicked() {
+                    editor.edit(|p| p.tracks[track].muted ^= true);
+                    ui.close();
+                }
+                if sound {
+                    if ui.button(if solo { "솔로 끄기" } else { "솔로" }).clicked() {
+                        editor.edit(|p| p.tracks[track].solo ^= true);
+                        ui.close();
+                    }
+                    if ui.button("볼륨 100%로").clicked() {
+                        editor.edit(|p| {
+                            let mut mix = p.tracks[track].mix;
+                            mix.volume = 1.0;
+                            p.set_mix(track, mix);
+                        });
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                self.actions_items(ui, &TRACKS);
+            }
+            Menu::Empty => {
+                self.actions_items(ui, &TRACKS);
+                ui.separator();
+                self.actions_items(ui, &[Split, AddSubtitle, Marker, ZoomFit]);
+            }
+        }
+    }
+
+    /// The menu of the selected clips. Nothing selected, nothing to offer.
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
         if self.selected.is_empty() {
             ui.close();
             return;
         }
-        let mut pick = None;
-        let mut item = |ui: &mut egui::Ui, label: &str, what: Pick| {
-            if ui.button(label).clicked() {
-                pick = Some(what);
-                ui.close();
-            }
-        };
-        item(ui, "재생 위치에서 자르기", Pick::Do(Action::Split));
-        item(ui, "삭제하고 당기기", Pick::Do(Action::RippleDelete));
-        item(ui, "빈자리 남기고 삭제", Pick::Do(Action::Delete));
+        self.item(ui, "재생 위치에서 자르기", Pick::Do(Action::Split));
+        self.item(ui, "삭제하고 당기기", Pick::Do(Action::RippleDelete));
+        self.item(ui, "빈자리 남기고 삭제", Pick::Do(Action::Delete));
         ui.separator();
         if self.selected.len() > 1 {
-            item(ui, "묶기", Pick::Do(Action::Link));
+            self.item(ui, "묶기", Pick::Do(Action::Link));
         }
-        item(ui, "묶음 풀기", Pick::Do(Action::Unlink));
+        self.item(ui, "묶음 풀기", Pick::Do(Action::Unlink));
         if self.selected.len() == 2 {
-            item(ui, "소리로 맞추기", Pick::SyncSound);
+            self.item(ui, "소리로 맞추기", Pick::SyncSound);
         }
         ui.separator();
-        item(ui, "천천히 확대", Pick::Zoom(Zoom::SlowIn));
-        item(ui, "천천히 축소", Pick::Zoom(Zoom::SlowOut));
-        item(ui, "강조 확대 (재생 위치부터)", Pick::Zoom(Zoom::Punch));
+        self.item(ui, "천천히 확대", Pick::Zoom(Zoom::SlowIn));
+        self.item(ui, "천천히 축소", Pick::Zoom(Zoom::SlowOut));
+        self.item(ui, "강조 확대 (재생 위치부터)", Pick::Zoom(Zoom::Punch));
         ui.separator();
-        item(ui, "중첩", Pick::Do(Action::Nest));
-        self.picked = pick.or(self.picked);
+        self.item(ui, "중첩", Pick::Do(Action::Nest));
+    }
+
+    /// Where the thumb of the scroll bar stands. The view can start anywhere up to the end of the film, so the
+    /// bar stands for the film and one view after it.
+    fn thumb(&self, bar: Rect, duration: Time) -> Rect {
+        let total = (duration + self.span(self.width)).max(1) as f64;
+        let at = |t: Time| (t as f64 / total) as f32 * bar.width();
+        let width = at(self.span(self.width)).max(24.0);
+        let left = bar.left() + at(self.scroll).min(bar.width() - width);
+        Rect::from_min_size(pos2(left, bar.top() + 2.0), vec2(width, bar.height() - 4.0))
+    }
+
+    /// Drags of the scroll bar; a press beside the thumb brings the view there first. True when it was for it.
+    fn interact_bar(&mut self, ui: &egui::Ui, response: &egui::Response, bar: Option<Rect>, duration: Time) -> bool {
+        let Some(bar) = bar else { return false };
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        let Some(p) = response.interact_pointer_pos() else {
+            return false;
+        };
+        let per_pixel = (duration + self.span(self.width)) as f64 / bar.width() as f64;
+        if (response.drag_started() || response.clicked())
+            && let Some(from) = pressed.or(Some(p))
+            && bar.contains(from)
+        {
+            if !self.thumb(bar, duration).expand2(vec2(0.0, 2.0)).contains(from) {
+                let middle = ((from.x - bar.left()) as f64 * per_pixel) as Time - self.span(self.width) / 2;
+                self.scroll = middle.clamp(0, duration);
+            }
+            self.drag = Some(Drag::Pan {
+                scroll: self.scroll,
+                x: from.x,
+            });
+        }
+        let Some(Drag::Pan { scroll, x }) = self.drag else {
+            return pressed.is_some_and(|p| bar.contains(p));
+        };
+        self.scroll = (scroll + ((p.x - x) as f64 * per_pixel) as Time).clamp(0, duration);
+        if response.drag_stopped() || response.clicked() {
+            self.drag = None;
+        }
+        true
+    }
+
+    fn paint_bar(&self, ui: &egui::Ui, bar: Rect, duration: Time) {
+        let painter = ui.painter();
+        painter.rect_filled(bar, 0.0, crate::chrome::PANEL);
+        let held = matches!(self.drag, Some(Drag::Pan { .. })) || ui.rect_contains_pointer(bar);
+        let fill = if held {
+            ui.visuals().widgets.active.bg_fill
+        } else {
+            ui.visuals().widgets.hovered.bg_fill
+        };
+        painter.rect_filled(self.thumb(bar, duration), 2.0, fill);
+    }
+
+    /// The row whose lower line the pointer is on, in the headers.
+    fn divider(&self, area: Rect, rows: usize, p: Pos2) -> Option<usize> {
+        let below = |row: usize| area.top() + RULER + (row + 1) as f32 * self.row;
+        (p.x < area.left() + HEADER)
+            .then(|| (0..rows).find(|&row| (p.y - below(row)).abs() <= 3.0))
+            .flatten()
+    }
+
+    /// What a drag says beside the pointer: where the thing is now, and how far it has gone.
+    fn readout(&self, editor: &Editor) -> Option<String> {
+        let (id, from) = self.grabbed?;
+        let c = editor.project.clip(id)?;
+        let (now, length) = match self.drag? {
+            Drag::Move { .. } | Drag::Slide { .. } => (c.start, None),
+            Drag::Slip { .. } => (c.source_in, None),
+            Drag::Trim { edge, .. } | Drag::Roll { edge, .. } => {
+                let at = if edge == Edge::Start { c.start } else { c.end() };
+                (at, Some(c.duration))
+            }
+            _ => return None,
+        };
+        let seconds = |t: Time| t as f64 / SECOND as f64;
+        let mut text = format!(
+            "{}  {:+.2}초",
+            crate::chrome::timecode(editor.project.rate, now),
+            seconds(now - from)
+        );
+        if let Some(length) = length {
+            text += &format!("  길이 {:.2}초", seconds(length));
+        }
+        Some(text)
     }
 
     /// The clip under the pointer and the edge if the pointer is on one.
@@ -326,7 +545,7 @@ impl Timeline {
         if p.x < area.left() + HEADER || p.y < area.top() + RULER {
             return None;
         }
-        let (track, _) = rows.get(((p.y - area.top() - RULER) / ROW) as usize)?;
+        let (track, _) = rows.get(((p.y - area.top() - RULER) / self.row) as usize)?;
         editor.project.tracks[*track].clips.iter().find_map(|c| {
             let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
             // On a narrow clip the middle must stay grabbable.
@@ -345,8 +564,8 @@ impl Timeline {
     }
 
     /// The y of the subtitle row, below the tracks.
-    fn cue_row(area: Rect, rows: usize) -> f32 {
-        area.top() + RULER + rows as f32 * ROW
+    fn cue_row(&self, area: Rect, rows: usize) -> f32 {
+        area.top() + RULER + rows as f32 * self.row
     }
 
     /// The subtitle under the pointer and the edge if the pointer is on one.
@@ -380,7 +599,8 @@ impl Timeline {
         if self.drag.is_some_and(|d| !matches!(d, Drag::Cue { .. })) {
             return false;
         }
-        let on_row = |p: Pos2| p.y >= top && p.y < top + ROW && p.x >= area.left() + HEADER;
+        let height = self.row;
+        let on_row = |p: Pos2| p.y >= top && p.y < top + height && p.x >= area.left() + HEADER;
         let pressed = ui.input(|i| i.pointer.press_origin());
         let pointer = response.interact_pointer_pos();
         if (response.drag_started() || response.clicked() || response.double_clicked())
@@ -475,46 +695,14 @@ impl Timeline {
         {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
-        let switch_at = |p: Pos2| (0..rows.len()).find(|&row| Self::switch(area, row).contains(p));
+        let switch_at = |p: Pos2| (0..rows.len()).find(|&row| self.switch(area, row).contains(p));
         if response.hover_pos().is_some_and(|p| switch_at(p).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        // The header controls are drawn, not widgets, so they name themselves here.
-        if let Some(p) = response.hover_pos() {
-            let hint = (0..rows.len()).find_map(|row| {
-                let audio = editor.project.tracks[rows[row].0].kind == TrackKind::Audio;
-                if Self::switch(area, row).contains(p) {
-                    Some(if audio {
-                        "소리 끄기/켜기"
-                    } else {
-                        "화면 끄기/켜기"
-                    })
-                } else if audio && Self::solo(area, row).contains(p) {
-                    Some("솔로: 이 트랙만 듣기")
-                } else if audio && Self::volume_bar(area, row).expand(3.0).contains(p) {
-                    Some("볼륨 (가운데 100%, 오른쪽 끝 400%)")
-                } else {
-                    None
-                }
-            });
-            if let Some(hint) = hint {
-                response.clone().on_hover_text(hint);
-            }
-        }
-        // A right click selects what is under it, so that the menu acts on it.
-        if response.secondary_clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            match self.hit(area, rows, editor, p) {
-                Some((clip, _)) if !self.selected.contains(&clip) => self.selected = vec![clip],
-                Some(_) => {}
-                None => self.selected.clear(),
-            }
-            return;
-        }
-        let sound_row = |p: Pos2, rect: fn(Rect, usize) -> Rect, grow: f32| {
+        let sound_row = |p: Pos2, rect: fn(&Self, Rect, usize) -> Rect, grow: f32| {
             (0..rows.len()).find(|&row| {
-                editor.project.tracks[rows[row].0].kind == TrackKind::Audio && rect(area, row).expand(grow).contains(p)
+                editor.project.tracks[rows[row].0].kind == TrackKind::Audio
+                    && rect(self, area, row).expand(grow).contains(p)
             })
         };
         // The solo button of a sound track.
@@ -536,7 +724,7 @@ impl Timeline {
         {
             let track = rows[row].0;
             editor.finish_gesture();
-            let volume = Self::volume_at(Self::volume_bar(area, row), p.x);
+            let volume = Self::volume_at(self.volume_bar(area, row), p.x);
             editor.gesture(|project| {
                 let mut mix = project.tracks[track].mix;
                 mix.volume = volume;
@@ -556,6 +744,30 @@ impl Timeline {
             let track = rows[row].0;
             editor.edit(|project| project.tracks[track].muted ^= true);
             return;
+        }
+        // The line under a header: drag it to make every track taller or shorter.
+        let pressed_at = ui.input(|i| i.pointer.press_origin());
+        if response.drag_started()
+            && let Some(row) = pressed_at.and_then(|p| self.divider(area, rows.len(), p))
+        {
+            editor.finish_gesture();
+            self.drag = Some(Drag::Height { row });
+        }
+        if let Some(Drag::Height { row }) = self.drag {
+            if let Some(p) = response.interact_pointer_pos() {
+                self.row = ((p.y - area.top() - RULER) / (row + 1) as f32).clamp(ROW, ROW_MAX);
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+            }
+            if response.drag_stopped() {
+                self.drag = None;
+            }
+            return;
+        }
+        if response
+            .hover_pos()
+            .is_some_and(|p| self.divider(area, rows.len(), p).is_some())
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
         // A drag starts where the button went down, not where egui noticed the movement.
         let pressed = ui.input(|i| i.pointer.press_origin());
@@ -604,6 +816,16 @@ impl Timeline {
                 None if response.drag_started() && p.y >= area.top() + RULER => Some(Drag::Marquee { from: p }),
                 None => Some(Drag::Scrub),
             };
+            self.grabbed = self.drag.and_then(|drag| {
+                let id = hit?.0;
+                let c = editor.project.clip(id)?;
+                let from = match drag {
+                    Drag::Trim { edge, .. } | Drag::Roll { edge, .. } if edge == Edge::End => c.end(),
+                    Drag::Slip { .. } => c.source_in,
+                    _ => c.start,
+                };
+                Some((id, from))
+            });
             if response.clicked() && !matches!(self.drag, Some(Drag::Scrub)) {
                 self.drag = None; // a click on a clip only selects it
             }
@@ -640,13 +862,13 @@ impl Timeline {
                     self.marquee = Some(boxed);
                     self.selected = Self::clips_in(self, area, rows, editor, boxed);
                 }
-                // Handled by `interact_cues`.
-                Drag::Cue { .. } => {}
+                // Handled by `interact_cues`, `interact_bar` and above.
+                Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
                 Drag::Volume { track } => {
                     let Some(row) = rows.iter().position(|r| r.0 == track) else {
                         return;
                     };
-                    let volume = Self::volume_at(Self::volume_bar(area, row), p.x);
+                    let volume = Self::volume_at(self.volume_bar(area, row), p.x);
                     editor.gesture(|project| {
                         let mut mix = project.tracks[track].mix;
                         mix.volume = volume;
@@ -705,9 +927,10 @@ impl Timeline {
     /// The clips that the box touches.
     fn clips_in(&self, area: Rect, rows: &[(usize, String)], editor: &Editor, boxed: Rect) -> Vec<u32> {
         let mut found = Vec::new();
-        for (row, &(track, _)) in rows.iter().enumerate() {
-            let top = area.top() + RULER + row as f32 * ROW;
-            if top > boxed.bottom() || top + ROW < boxed.top() {
+        // Bottom row first: the last one selected is what the panels show, and that is the top picture.
+        for (row, &(track, _)) in rows.iter().enumerate().rev() {
+            let top = area.top() + RULER + row as f32 * self.row;
+            if top > boxed.bottom() || top + self.row < boxed.top() {
                 continue;
             }
             for c in &editor.project.tracks[track].clips {
@@ -755,8 +978,8 @@ impl Timeline {
     }
 
     /// The on/off switch in the header of the track in row `row`.
-    fn switch(area: Rect, row: usize) -> Rect {
-        let top = area.top() + RULER + row as f32 * ROW;
+    fn switch(&self, area: Rect, row: usize) -> Rect {
+        let top = area.top() + RULER + row as f32 * self.row;
         Rect::from_min_size(pos2(area.left() + 38.0, top + 4.0), vec2(26.0, 22.0))
     }
 
@@ -769,13 +992,13 @@ impl Timeline {
     }
 
     /// The solo button, right of the switch. Sound tracks only.
-    fn solo(area: Rect, row: usize) -> Rect {
-        Self::switch(area, row).translate(vec2(30.0, 0.0))
+    fn solo(&self, area: Rect, row: usize) -> Rect {
+        self.switch(area, row).translate(vec2(30.0, 0.0))
     }
 
     /// The volume bar under the switches: the left end is silence, the right end 200 %.
-    fn volume_bar(area: Rect, row: usize) -> Rect {
-        let top = area.top() + RULER + row as f32 * ROW;
+    fn volume_bar(&self, area: Rect, row: usize) -> Rect {
+        let top = area.top() + RULER + row as f32 * self.row;
         Rect::from_min_max(
             pos2(area.left() + 8.0, top + 31.0),
             pos2(area.left() + HEADER - 8.0, top + 37.0),
@@ -824,6 +1047,8 @@ impl Timeline {
             );
         };
 
+        // The ruler stands on the panel colour, apart from the tracks.
+        painter.rect_filled(area.with_max_y(area.top() + RULER), 0.0, crate::chrome::PANEL);
         // Ruler: pick a step that keeps labels about 80 pixels apart.
         let step = [1, 2, 5, 10, 30, 60, 300, 600, 1800]
             .into_iter()
@@ -837,6 +1062,10 @@ impl Timeline {
                 area.top() + RULER - 6.0..=area.top() + RULER,
                 Stroke::new(1.0, Color32::GRAY),
             );
+            for quarter in 1..4 {
+                let x = self.x(area, second * SECOND + step * SECOND * quarter / 4);
+                body.vline(x, area.top() + RULER - 3.0..=area.top() + RULER, Stroke::new(1.0, LINE));
+            }
             let label = format!("{}:{:02}", second / 60, second % 60);
             let (at, flip) = ruler_label_x(x, area.right(), 7.0 * label.len() as f32);
             let align = if flip {
@@ -865,9 +1094,15 @@ impl Timeline {
         );
         self.paint_meter(&painter, master, one_media::MASTER);
 
+        // Nothing lights up during a drag: the pointer is busy with what it took.
+        let hovered = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|&p| self.drag.is_none() && ui.rect_contains_pointer(area) && body.clip_rect().contains(p))
+            .and_then(|p| self.hit(area, rows, editor, p));
+
         for (row, (track, name)) in rows.iter().enumerate() {
             let track = &editor.project.tracks[*track];
-            let top = area.top() + RULER + row as f32 * ROW;
+            let top = area.top() + RULER + row as f32 * self.row;
             painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
             let color = if track.muted {
                 Color32::from_gray(120)
@@ -876,12 +1111,12 @@ impl Timeline {
             };
             text(
                 &painter,
-                pos2(area.left() + 8.0, Self::switch(area, row).center().y),
+                pos2(area.left() + 8.0, self.switch(area, row).center().y),
                 name.clone(),
                 color,
             );
             // An eye for a picture track and a speaker for a sound track, struck through when off.
-            let switch = Self::switch(area, row);
+            let switch = self.switch(area, row);
             let (fill, ink) = if track.muted {
                 (Color32::from_rgb(150, 60, 55), Color32::WHITE)
             } else {
@@ -890,7 +1125,7 @@ impl Timeline {
             painter.rect_filled(switch, 4.0, fill);
             switch_icon(&painter, switch.center(), track.kind, track.muted, ink);
             if track.kind == TrackKind::Audio {
-                let solo = Self::solo(area, row);
+                let solo = self.solo(area, row);
                 let (fill, ink) = if track.solo {
                     (Color32::from_gray(200), Color32::from_gray(25))
                 } else {
@@ -904,7 +1139,7 @@ impl Timeline {
                     egui::FontId::proportional(12.0),
                     ink,
                 );
-                let bar = Self::volume_bar(area, row);
+                let bar = self.volume_bar(area, row);
                 painter.rect_filled(bar, 3.0, WELL);
                 let shown = Self::volume_fill(track.mix.volume);
                 let filled = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
@@ -917,7 +1152,7 @@ impl Timeline {
             for c in &track.clips {
                 let rect = Rect::from_min_max(
                     pos2(self.x(area, c.start), top + 2.0),
-                    pos2(self.x(area, c.end()), top + ROW - 2.0),
+                    pos2(self.x(area, c.end()), top + self.row - 2.0),
                 );
                 if rect.right() < area.left() + HEADER || rect.left() > area.right() {
                     continue;
@@ -1001,26 +1236,37 @@ impl Timeline {
                     .selected
                     .iter()
                     .any(|&id| editor.project.clip(id).is_some_and(|s| s.group == c.group));
+                let edge = hovered.filter(|h| h.0 == c.id).map(|h| h.1);
                 let border = if selected {
                     Stroke::new(2.0, Color32::WHITE)
+                } else if edge.is_some() {
+                    Stroke::new(1.0, HOVER)
                 } else {
                     Stroke::new(1.0, Color32::BLACK)
                 };
                 body.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
+                if let Some(Some(edge)) = edge {
+                    let x = match edge {
+                        Edge::Start => rect.left(),
+                        Edge::End => rect.right() - 4.0,
+                    };
+                    let bar = Rect::from_min_size(pos2(x, rect.top()), vec2(4.0, rect.height()));
+                    body.rect_filled(bar, 2.0, HANDLE);
+                }
             }
         }
-        let top = Self::cue_row(area, rows.len());
+        let top = self.cue_row(area, rows.len());
         painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
         text(
             &painter,
-            pos2(area.left() + 8.0, top + ROW / 2.0),
+            pos2(area.left() + 8.0, top + self.row / 2.0),
             "자막".to_owned(),
             Color32::LIGHT_GRAY,
         );
         for c in &editor.project.subtitles {
             let rect = Rect::from_min_max(
                 pos2(self.x(area, c.start), top + 2.0),
-                pos2(self.x(area, c.end()), top + ROW - 2.0),
+                pos2(self.x(area, c.end()), top + self.row - 2.0),
             );
             if rect.right() < area.left() + HEADER || rect.left() > area.right() {
                 continue;
@@ -1071,9 +1317,28 @@ impl Timeline {
         let head = vec![
             pos2(x - 6.0, area.top()),
             pos2(x + 6.0, area.top()),
-            pos2(x, area.top() + 9.0),
+            pos2(x + 6.0, area.top() + 7.0),
+            pos2(x, area.top() + 14.0),
+            pos2(x - 6.0, area.top() + 7.0),
         ];
-        body.add(egui::Shape::convex_polygon(head, red, Stroke::NONE));
+        // Over the header's edge when it stands at the very start, so that it is not cut in half.
+        if x >= area.left() + HEADER - 0.5 {
+            painter.add(egui::Shape::convex_polygon(head, red, Stroke::NONE));
+        }
+        if let Some(text) = self.readout(editor)
+            && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+            let size = galley.size() + vec2(12.0, 6.0);
+            let at = pos2(
+                (p.x + 12.0).min(area.right() - size.x),
+                (p.y - size.y - 8.0).max(area.top()),
+            );
+            let back = Rect::from_min_size(at, size);
+            painter.rect_filled(back, 4.0, crate::chrome::PANEL);
+            painter.rect_stroke(back, 4.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+            painter.galley(at + vec2(6.0, 3.0), galley, Color32::WHITE);
+        }
     }
 }
 
@@ -1121,6 +1386,39 @@ fn switch_icon(painter: &egui::Painter, c: Pos2, kind: TrackKind, off: bool, ink
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_ruler_has_small_ticks_between_the_labels() {
+        let mut b = Bench::new();
+        b.frame(vec![]);
+        // 40 px a second labels every 2 s, so a small tick falls every 20 px.
+        let ticks = b.shapes.iter().filter(|s| {
+            matches!(s, egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x && points[1].y == RULER && points[0].x == HEADER + 20.0)
+        });
+        assert_eq!(ticks.count(), 1);
+    }
+
+    #[test]
+    fn a_clip_lights_up_under_the_pointer_and_shows_the_edge_that_can_be_trimmed() {
+        let mut b = Bench::new();
+        let outlines = |b: &Bench| {
+            let lit = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.stroke.color == HOVER);
+            b.shapes.iter().filter(lit).count()
+        };
+        let handle = |b: &Bench| {
+            let lit = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == HANDLE);
+            b.shapes.iter().filter(lit).map(|s| s.visual_bounding_rect()).next()
+        };
+        b.frame(vec![]);
+        assert_eq!((outlines(&b), handle(&b)), (0, None));
+        b.frame(vec![Event::PointerMoved(pos2(HEADER + 200.0, RULER + 24.0))]);
+        b.frame(vec![]);
+        assert_eq!((outlines(&b), handle(&b)), (1, None));
+        b.frame(vec![Event::PointerMoved(pos2(HEADER + 398.0, RULER + 24.0))]);
+        b.frame(vec![]);
+        assert!((handle(&b).unwrap().right() - (HEADER + 400.0)).abs() < 1.0);
+    }
+
+    #[test]
     fn a_ruler_label_at_the_right_edge_ends_at_its_tick_instead_of_being_cut() {
         assert_eq!(super::ruler_label_x(100.0, 900.0, 24.0), (103.0, false));
         assert_eq!(super::ruler_label_x(890.0, 900.0, 24.0), (887.0, true));
@@ -1146,6 +1444,10 @@ mod tests {
         playhead: Time,
         time: f64,
         modifiers: Modifiers,
+        /// What the last frame drew.
+        shapes: Vec<egui::Shape>,
+        /// The part of the screen each of them may draw in.
+        clips: Vec<Rect>,
     }
 
     impl Bench {
@@ -1168,12 +1470,15 @@ mod tests {
                 playhead: 0,
                 time: 0.0,
                 modifiers: Modifiers::NONE,
+                shapes: Vec::new(),
+                clips: Vec::new(),
             };
             b.frame(vec![]);
             b
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        /// Returns the texts that were drawn.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<String> {
             self.time += 0.1;
             let mut events = events;
             events.insert(0, Event::ModifiersChanged(self.modifiers));
@@ -1196,6 +1501,13 @@ mod tests {
             });
             // Nothing is drawn: there is no GPU to hand the font texture to.
             output.textures_delta.clear();
+            let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            };
+            self.shapes = output.shapes.iter().map(|s| s.shape.clone()).collect();
+            self.clips = output.shapes.iter().map(|s| s.clip_rect).collect();
+            output.shapes.iter().filter_map(text).collect()
         }
 
         fn drag(&mut self, from: Pos2, to: Pos2) {
@@ -1227,6 +1539,98 @@ mod tests {
     /// Screen position of `seconds` on the first row (video).
     fn at(seconds: f32) -> Pos2 {
         pos2(HEADER + seconds * 40.0, RULER + ROW / 2.0)
+    }
+
+    fn button(b: &mut Bench, button: PointerButton, pos: Pos2, pressed: bool) -> Vec<String> {
+        b.frame(vec![Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }])
+    }
+
+    fn right_click(b: &mut Bench, pos: Pos2) -> Vec<String> {
+        b.frame(vec![Event::PointerMoved(pos)]);
+        button(b, PointerButton::Secondary, pos, true);
+        button(b, PointerButton::Secondary, pos, false);
+        b.frame(vec![])
+    }
+
+    #[test]
+    fn an_empty_timeline_only_points_at_the_media_list_once_there_is_media_in_it() {
+        let mut b = Bench::new();
+        let hinted = |texts: Vec<String>| texts.iter().any(|t| t.contains("타임라인에 추가"));
+        b.editor = Editor::new(Project::default(), "unused".into());
+        assert!(!hinted(b.frame(vec![])), "the preview already asks for an import");
+        b.editor.edit(|p| {
+            p.add_media("a.mp4".into(), SECOND, None, 1);
+        });
+        assert!(hinted(b.frame(vec![])));
+    }
+
+    #[test]
+    fn the_playhead_at_the_start_is_drawn_whole() {
+        let mut b = Bench::new();
+        b.frame(vec![]);
+        let head = b
+            .shapes
+            .iter()
+            .zip(&b.clips)
+            .find(|(s, _)| matches!(s, egui::Shape::Path(p) if p.fill == PLAYHEAD))
+            .unwrap();
+        assert!(head.1.left() <= HEADER - 6.0, "{:?}", head.1);
+    }
+
+    #[test]
+    fn a_bar_under_the_tracks_scrolls_a_film_longer_than_the_view() {
+        let mut b = Bench::new();
+        b.timeline.zoom = 400.0;
+        b.frame(vec![]);
+        // 10 s at 400 px a second in a view of 880 px.
+        b.drag(pos2(HEADER + 5.0, 295.0), pos2(HEADER + 445.0, 295.0));
+        let seconds = b.timeline.scroll as f64 / SECOND as f64;
+        assert!(seconds > 3.0, "{seconds}");
+        assert_eq!(b.video(), (0.0, 10.0));
+    }
+
+    #[test]
+    fn dragging_the_line_under_a_track_header_makes_the_tracks_taller() {
+        let mut b = Bench::new();
+        let tallest = |b: &Bench| {
+            let clip = |s: &egui::Shape| match s {
+                egui::Shape::Rect(r) if r.fill == Color32::from_rgb(52, 86, 140) => Some(r.rect.height()),
+                _ => None,
+            };
+            b.shapes.iter().filter_map(clip).fold(0.0, f32::max)
+        };
+        b.frame(vec![]);
+        assert_eq!(tallest(&b), ROW - 4.0);
+        b.drag(pos2(60.0, RULER + ROW), pos2(60.0, RULER + ROW + 40.0));
+        assert_eq!(tallest(&b), ROW + 36.0);
+    }
+
+    #[test]
+    fn a_right_click_offers_something_on_the_ruler_the_headers_and_empty_tracks() {
+        for (pos, offered) in [
+            (pos2(HEADER + 80.0, RULER / 2.0), "마커"),
+            (pos2(20.0, RULER + 14.0), "트랙 끄기"),
+            (pos2(HEADER + 600.0, RULER + 24.0), "영상 트랙 추가"),
+        ] {
+            let mut b = Bench::new();
+            let texts = right_click(&mut b, pos);
+            assert!(texts.iter().any(|t| t.contains(offered)), "{offered}: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_shows_how_far_it_has_gone() {
+        let mut b = Bench::new();
+        b.frame(vec![Event::PointerMoved(at(5.0))]);
+        button(&mut b, PointerButton::Primary, at(5.0), true);
+        b.frame(vec![Event::PointerMoved(at(6.0))]);
+        let texts = b.frame(vec![Event::PointerMoved(at(7.0))]);
+        assert!(texts.iter().any(|t| t.contains("+2.00초")), "{texts:?}");
     }
 
     #[test]
@@ -1440,7 +1844,7 @@ mod tests {
         let name = pos2(10.0, RULER + ROW / 2.0);
         b.drag(name, name);
         assert!(!muted(&b), "the name is not a button");
-        let switch = Timeline::switch(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0)), 0);
+        let switch = Timeline::default().switch(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0)), 0);
         b.drag(switch.center(), switch.center());
         assert!(muted(&b));
         b.drag(switch.center(), switch.center());
@@ -1452,16 +1856,16 @@ mod tests {
         let mut b = Bench::new();
         let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0));
         let sound = |b: &Bench| b.editor.project.tracks[1].clone();
-        let solo = Timeline::solo(area, 1);
+        let solo = Timeline::default().solo(area, 1);
         b.drag(solo.center(), solo.center());
         assert!(sound(&b).solo);
         b.drag(solo.center(), solo.center());
         assert!(!sound(&b).solo);
         // The picture track has no solo: the same place does nothing.
-        let none = Timeline::solo(area, 0);
+        let none = Timeline::default().solo(area, 0);
         b.drag(none.center(), none.center());
         assert!(!b.editor.project.tracks[0].solo);
-        let bar = Timeline::volume_bar(area, 1);
+        let bar = Timeline::default().volume_bar(area, 1);
         let y = bar.center().y;
         b.drag(pos2(bar.left() + 2.0, y), pos2(bar.left() + bar.width() * 0.25, y));
         assert!((sound(&b).mix.volume - 0.5).abs() < 0.05, "{}", sound(&b).mix.volume);
@@ -1507,5 +1911,30 @@ mod tests {
         assert_eq!(b.timeline.selected.len(), 2);
         b.drag_with(Modifiers::SHIFT, at(8.0), at(8.0));
         assert_eq!(b.timeline.selected.len(), 1);
+    }
+
+    #[test]
+    fn the_volume_tooltip_says_the_level() {
+        let mut b = Bench::new();
+        let over = Timeline::default()
+            .volume_bar(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0)), 1)
+            .center();
+        b.frame(vec![Event::PointerMoved(over)]);
+        let mut texts = Vec::new();
+        for _ in 0..20 {
+            texts = b.frame(vec![]);
+        }
+        let tips: Vec<_> = texts.iter().filter(|t| t.starts_with("볼륨")).collect();
+        assert_eq!(tips, ["볼륨 100% (끌어서 조절, 100%에 붙습니다)"]);
+    }
+
+    #[test]
+    fn a_box_over_a_recording_ends_on_its_picture() {
+        let mut b = Bench::new();
+        // From empty space after the clip, over the sound and the picture.
+        b.drag(at(12.0) + vec2(0.0, ROW), at(5.0));
+        let video = b.editor.project.tracks[0].clips[0].id;
+        assert_eq!(b.timeline.selected.len(), 2);
+        assert_eq!(b.timeline.selected.last(), Some(&video));
     }
 }

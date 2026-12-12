@@ -20,10 +20,8 @@ impl App {
             return;
         };
         let (mut open, mut save) = (true, false);
-        egui::Window::new("썸네일 만들기")
+        crate::chrome::dialog(ctx, "썸네일 만들기")
             .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
             .show(ctx, |ui| {
                 ui.label("재생 위치의 장면 위에 제목을 얹어 PNG로 저장합니다.");
                 ui.add(
@@ -31,7 +29,7 @@ impl App {
                         .desired_rows(2)
                         .hint_text("제목 (줄바꿈 가능)"),
                 );
-                save = ui.button("저장").clicked();
+                save = crate::chrome::footer(ui, |ui| ui.button("저장").clicked());
             });
         if save {
             self.save_thumbnail(&title);

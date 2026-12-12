@@ -177,7 +177,7 @@ impl Project {
             subtitles: Vec::new(),
             ..self.clone()
         };
-        let (mut video, mut sounds) = (None, 0);
+        let (mut video, mut sounds, mut solo) = (None, 0, false);
         for i in 0..self.tracks.len() {
             let mut track = self.tracks[i].clone();
             track.clips.retain(|c| picked(c));
@@ -185,7 +185,8 @@ impl Project {
                 continue;
             }
             track.muted = self.tracks[i].muted;
-            // Solo belongs to the track it was set on, not to what is nested.
+            // Solo belongs to the track it was set on: the track that takes the nested sound gets it.
+            solo |= track.kind == TrackKind::Audio && track.solo && !track.muted;
             track.solo = false;
             for c in &mut track.clips {
                 c.start -= from;
@@ -216,9 +217,10 @@ impl Project {
                 .into_iter()
                 .find(|&i| {
                     let t = &self.tracks[i];
-                    !t.muted && t.mix == Default::default() && self.free(i, from, to, group)
+                    !t.muted && t.solo == solo && t.mix == Default::default() && self.free(i, from, to, group)
                 })
                 .unwrap_or_else(|| self.add_track(TrackKind::Audio));
+            self.tracks[track].solo = solo;
             let id = self.id();
             self.insert(track, Clip::new(id, media, 0, group, from, duration));
         }

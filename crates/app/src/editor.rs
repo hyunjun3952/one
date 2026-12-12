@@ -98,6 +98,14 @@ impl Editor {
         }
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
     pub fn undo(&mut self) {
         self.finish_gesture();
         if self.history.undo(&mut self.project) {

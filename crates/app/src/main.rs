@@ -87,6 +87,8 @@ struct App {
     /// Media whose thumbnail and waveform were already asked for.
     analyzed: HashMap<u32, PathBuf>,
     export_window: Option<Form>,
+    /// Inspector sections that were folded away.
+    closed: Vec<String>,
     export: Option<Running>,
     queue: Queue,
     overlay: subtitles::Overlay,
@@ -174,6 +176,7 @@ impl App {
             media_order: Default::default(),
             analyzed: Default::default(),
             export_window: None,
+            closed: Vec::new(),
             export: None,
             queue: Default::default(),
             overlay: Default::default(),
@@ -236,19 +239,26 @@ impl App {
         if speed > 0 && self.at_end() {
             self.playhead = 0;
         }
+        let cycle = self.cycle_for(self.playhead, speed, self.recording.is_some());
         self.player = Some(Player::start(
             self.editor.snapshot.clone(),
             self.playhead,
             speed,
-            cycle(
-                self.looping,
-                self.timeline.marks,
-                self.editor.project.duration(),
-                self.playhead,
-                speed,
-            ),
+            cycle,
             self.errors.clone(),
         ));
+    }
+
+    /// A take is one straight clip, so the picture it is spoken over does not go round.
+    fn cycle_for(&self, start: Time, speed: i32, recording: bool) -> Option<(Time, Time)> {
+        let looping = self.looping && !recording;
+        cycle(
+            looping,
+            self.timeline.marks,
+            self.editor.project.duration(),
+            start,
+            speed,
+        )
     }
 
     fn restart_loop(&mut self) {
@@ -554,13 +564,20 @@ impl App {
             Action::SaveFrame => self.save_frame(),
             Action::AddSubtitle => self.timeline.add_cue(&mut self.editor, t),
             Action::MarkIn => {
+                // The playhead lies between frames while playing.
+                let t = rate.snap(t);
                 let out = self.timeline.marks.1.filter(|&o| o > t);
                 self.timeline.marks = (Some(t), out);
                 self.restart_loop();
             }
             Action::MarkOut => {
+                let t = rate.snap(t);
                 let start = self.timeline.marks.0.filter(|&i| i < t);
                 self.timeline.marks = (start, (t > 0).then_some(t));
+                // Marked while playing: that was the end of the round, go to its start.
+                if self.looping && self.speed() > 0 && t > 0 {
+                    self.playhead = start.unwrap_or(0);
+                }
                 self.restart_loop();
             }
             Action::ClearMarks => {
@@ -611,7 +628,9 @@ impl App {
             return self.fail(format!("저장하지 못해 프로젝트를 바꾸지 않았습니다: {e:#}"));
         }
         self.editor = editor;
+        let (snapping, row) = (self.timeline.snapping, self.timeline.row);
         self.timeline = Timeline::default();
+        (self.timeline.snapping, self.timeline.row) = (snapping, row);
         self.playhead = 0;
         self.requested = None;
         self.thumbnails.clear();
@@ -623,6 +642,11 @@ impl App {
         self.making.clear();
         self.listening = None;
         self.script = None;
+        self.ask_fetch = None;
+        // The download goes on, but what it was for was in the old project.
+        if let Some(job) = &mut self.fetching {
+            job.then = None;
+        }
     }
 
     fn project_dialog(&self) -> rfd::FileDialog {
@@ -743,37 +767,34 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("단축키")
-            .open(&mut open)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
-                if ui.button("처음 값으로").clicked() {
-                    self.keys = Keymap::default();
-                    self.save_keys();
-                }
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    egui::Grid::new("keys").striped(true).show(ui, |ui| {
-                        for &action in Action::ALL {
-                            ui.label(action.label());
-                            let text = if self.rebinding == Some(action) {
-                                "키를 누르세요".to_owned()
+        crate::chrome::dialog(ctx, "단축키").open(&mut open).show(ctx, |ui| {
+            ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                egui::Grid::new("keys").striped(true).show(ui, |ui| {
+                    for &action in Action::ALL {
+                        ui.label(action.label());
+                        let text = if self.rebinding == Some(action) {
+                            "키를 누르세요".to_owned()
+                        } else {
+                            let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
+                            if names.is_empty() {
+                                "없음".to_owned()
                             } else {
-                                let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
-                                if names.is_empty() {
-                                    "없음".to_owned()
-                                } else {
-                                    names.join(", ")
-                                }
-                            };
-                            if ui.button(text).clicked() {
-                                self.rebinding = Some(action);
+                                names.join(", ")
                             }
-                            ui.end_row();
+                        };
+                        if ui.button(text).clicked() {
+                            self.rebinding = Some(action);
                         }
-                    });
+                        ui.end_row();
+                    }
                 });
             });
+            if crate::chrome::footer(ui, |ui| ui.button("처음 값으로").clicked()) {
+                self.keys = Keymap::default();
+                self.save_keys();
+            }
+        });
         self.keys_window = open;
     }
 
@@ -901,6 +922,7 @@ impl App {
             .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)))
             .show(ui, |ui| {
                 self.tool_strip(ui);
+                self.timeline.actions = self.menu_state();
                 let before = self.playhead;
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
@@ -925,15 +947,17 @@ impl App {
         }
         // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
         // window.
-        let (media_on, inspector_on) = side_panels(
+        let (media_width, inspector_width) = side_panels(
             width,
-            (self.show_media, size(1, (width * 0.2).clamp(200.0, 260.0))),
+            (self.show_media, size(1, (width * 0.2).clamp(240.0, 260.0))),
             (self.show_inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
         );
-        if media_on {
+        if let Some(shown) = media_width {
+            // Dragging it wider stops before the middle gets too narrow.
+            let beside = if inspector_width.is_some() { INSPECTOR_MIN } else { 0.0 };
             let media = egui::Panel::left("media")
-                .default_size(size(1, (width * 0.2).clamp(200.0, 260.0)))
-                .min_size(160.0)
+                .default_size(shown)
+                .size_range(MEDIA_MIN..=(width - CENTRE_MIN - beside).max(MEDIA_MIN))
                 .frame(chrome::side())
                 .show(ui, |ui| self.media_list(ui));
             if still {
@@ -941,10 +965,12 @@ impl App {
             }
         }
         // Not hidden by a selection, so that the picture does not jump when something is selected.
-        if inspector_on {
+        if let Some(shown) = inspector_width {
+            // What the media list, already laid out, left over.
+            let most = (ui.available_width() - CENTRE_MIN).max(INSPECTOR_MIN);
             let inspector = egui::Panel::right("inspector")
-                .default_size(size(2, (width * 0.22).clamp(240.0, 300.0)))
-                .min_size(200.0)
+                .default_size(shown)
+                .size_range(INSPECTOR_MIN..=most)
                 .frame(chrome::side())
                 .show(ui, |ui| self.inspector(ui));
             if still {
@@ -972,12 +998,23 @@ impl App {
 /// The least width the picture and its transport need between the side panels.
 const CENTRE_MIN: f32 = 320.0;
 
-/// Which side panels fit in a window `width` wide with their widths, leaving the middle `CENTRE_MIN`. The
-/// media list goes first: the properties panel is dropped when both together are too much.
-fn side_panels(width: f32, media: (bool, f32), inspector: (bool, f32)) -> (bool, bool) {
-    let media_on = media.0 && width - media.1 >= CENTRE_MIN;
-    let taken = if media_on { media.1 } else { 0.0 };
-    (media_on, inspector.0 && width - taken - inspector.1 >= CENTRE_MIN)
+const MEDIA_MIN: f32 = 160.0;
+const INSPECTOR_MIN: f32 = 200.0;
+
+/// The widths the side panels get in a window `width` wide, given whether each is on and the width asked
+/// for, leaving the middle `CENTRE_MIN`. Too wide is narrowed; None when off or when not even the narrowest
+/// fits. The media list goes first, but leaves room for a narrow properties panel.
+fn side_panels(width: f32, media: (bool, f32), inspector: (bool, f32)) -> (Option<f32>, Option<f32>) {
+    let room = width - CENTRE_MIN;
+    let beside = if inspector.0 && room - INSPECTOR_MIN >= MEDIA_MIN {
+        INSPECTOR_MIN
+    } else {
+        0.0
+    };
+    let media = (media.0 && room >= MEDIA_MIN).then(|| media.1.min(room - beside));
+    let room = room - media.unwrap_or(0.0);
+    let inspector = (inspector.0 && room >= INSPECTOR_MIN).then(|| inspector.1.min(room));
+    (media, inspector)
 }
 
 /// The in and out point to go round while playing from `start`, when looping. No out point, an out point
@@ -1152,10 +1189,16 @@ fn main() -> anyhow::Result<()> {
     one_media::init()?;
     let mut files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // --shot FILE saves the window as a picture after a few seconds and quits (for checking the UI).
-    let mut shot = None;
+    // --open a,b after it first selects a clip or opens windows: see `App::open_for_shot`.
+    let (mut shot, mut open) = (None, String::new());
     if let Some(i) = files.iter().position(|a| a == "--shot") {
         let mut rest = files.split_off(i);
         shot = (rest.len() > 1).then(|| rest.remove(1));
+        if rest.get(1).is_some_and(|a| a.as_os_str() == "--open") {
+            open = rest
+                .get(2)
+                .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        }
     }
     // Beside the program, in the data folder for the user's own, and in the source tree.
     let exe = std::env::current_exe()
@@ -1190,6 +1233,7 @@ fn main() -> anyhow::Result<()> {
                 .insert(gpu::Nv12::new(&rs.device, rs.target_format));
             let mut app = App::new(&cc.egui_ctx, data_dir());
             app.import(files);
+            app.open_for_shot(&open);
             if let Some(file) = shot {
                 let ctx = cc.egui_ctx.clone();
                 std::thread::spawn(move || {
@@ -1376,6 +1420,110 @@ mod tests {
     }
 
     #[test]
+    fn actions_with_nothing_to_act_on_are_off() {
+        let data = std::env::temp_dir().join(format!("one-off-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        for action in [Action::Undo, Action::Redo, Action::Split] {
+            assert!(!app.can(action), "{action:?}");
+        }
+        app.editor.edit(|p| {
+            let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
+            p.append(id);
+        });
+        assert!(app.can(Action::Undo));
+        assert!(!app.can(Action::Split), "the playhead is on the first cut");
+        app.playhead = SECOND;
+        assert!(app.can(Action::Split));
+        app.editor.undo();
+        assert!(app.can(Action::Redo));
+    }
+
+    /// The texts drawn in a few frames of `draw`, with where each starts.
+    fn texts(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
+        let mut found = Vec::new();
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, &mut draw);
+            output.textures_delta.clear();
+            found = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+        }
+        found
+    }
+
+    fn with_a_clip(name: &str) -> App {
+        let mut app = app(name);
+        app.editor.edit(|p| {
+            *p = Project::default();
+            let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
+            p.append(id);
+        });
+        app.timeline.selected = vec![app.editor.project.tracks[0].clips[0].id];
+        app
+    }
+
+    #[test]
+    fn every_inspector_section_offers_its_defaults() {
+        let mut app = with_a_clip("defaults");
+        let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+        let offered = drawn.iter().filter(|t| t.0 == "기본값으로").count();
+        assert_eq!(offered, 5, "speed, picture, sound, transition, colour: {drawn:?}");
+    }
+
+    #[test]
+    fn inspector_values_stand_in_one_column_after_their_names() {
+        let mut app = with_a_clip("columns");
+        let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+        let left = |name: &str| drawn.iter().find(|t| t.0 == name).map(|t| t.1.x);
+        for name in ["속도", "크기 %", "볼륨", "페이드 인", "페이드 아웃"] {
+            assert!(left(name).is_some(), "no label {name:?} of its own: {drawn:?}");
+        }
+        assert_eq!(left("페이드 인"), left("크기 %"));
+    }
+
+    #[test]
+    fn a_dialog_opens_in_the_middle_with_its_labels_in_front() {
+        let mut app = with_a_clip("dialog");
+        app.open_export();
+        let ctx = egui::Context::default();
+        let drawn = texts(&ctx, |ui| app.export_ui(ui.ctx()));
+        // The title stands in the middle of its window.
+        let title = drawn.iter().find(|t| t.0 == "내보내기").unwrap().1.x;
+        assert!((440.0..500.0).contains(&title), "{title}");
+        let at = |part: &str| drawn.iter().find(|t| t.0.contains(part)).unwrap().1.x;
+        assert!(at("형식") < at("H.264"), "{drawn:?}");
+    }
+
+    #[test]
+    fn a_section_is_put_back_and_a_folded_one_stays_folded() {
+        let mut app = with_a_clip("reset");
+        let audio = app.editor.project.tracks[1].clips[0].id;
+        app.editor.edit(|p| p.set_sound(audio, 0.5, SECOND, SECOND));
+        app.reset(inspector::Section::Sound);
+        let c = app.editor.project.clip(audio).unwrap();
+        assert_eq!((c.volume, c.fade_in, c.fade_out), (1.0, 0, 0));
+        app.editor.undo();
+        assert_eq!(app.editor.project.clip(audio).unwrap().volume, 0.5);
+
+        let ctx = egui::Context::default();
+        let shown = |app: &mut App| texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨");
+        assert!(shown(&mut app));
+        app.closed = vec!["소리".to_owned()];
+        // A new window, so that the fold is not still on its way.
+        let ctx = egui::Context::default();
+        assert!(!texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨"));
+    }
+
+    #[test]
     fn the_inspector_draws_every_section_without_changing_the_project() {
         let mut app = app("inspector");
         app.editor.edit(|p| {
@@ -1492,12 +1640,23 @@ mod tests {
     #[test]
     fn side_panels_give_way_when_the_middle_would_be_too_narrow() {
         let both = ((true, 236.0), (true, 307.0));
-        assert_eq!(side_panels(1400.0, both.0, both.1), (true, true));
-        // 640 wide: the media list fits (404 left), the properties panel does not.
-        assert_eq!(side_panels(640.0, both.0, both.1), (true, false));
-        assert_eq!(side_panels(500.0, both.0, both.1), (false, false));
+        assert_eq!(side_panels(1400.0, both.0, both.1), (Some(236.0), Some(307.0)));
+        // 640 wide: the media list fits, not even a narrow properties panel does.
+        assert_eq!(side_panels(640.0, both.0, both.1), (Some(236.0), None));
+        assert_eq!(side_panels(470.0, both.0, both.1), (None, None));
         // A panel that is switched off takes no room.
-        assert_eq!(side_panels(640.0, (false, 236.0), both.1), (false, true));
+        assert_eq!(side_panels(640.0, (false, 236.0), both.1), (None, Some(307.0)));
+    }
+
+    #[test]
+    fn a_side_panel_saved_too_wide_is_narrowed_not_hidden() {
+        assert_eq!(side_panels(900.0, (true, 600.0), (false, 0.0)).0, Some(580.0));
+        assert_eq!(side_panels(900.0, (false, 0.0), (true, 800.0)).1, Some(580.0));
+        // The media list leaves room for the narrowest properties panel.
+        assert_eq!(
+            side_panels(900.0, (true, 600.0), (true, 300.0)),
+            (Some(380.0), Some(200.0))
+        );
     }
 
     #[test]
@@ -1820,5 +1979,39 @@ mod tests {
         app.editor.edit(|p| p.rate = one_core::Rate { num: 30000, den: 1001 });
         app.run(Action::SecondForward);
         assert_eq!(app.editor.project.rate.frame_at(app.playhead), 30);
+    }
+
+    #[test]
+    fn another_project_keeps_snapping_off_and_takes_no_pending_speech_request() {
+        let mut app = app("switch");
+        app.timeline.snapping = false;
+        app.ask_fetch = Some((false, false));
+        app.replace(Editor::new(Project::default(), app.data.join("b.one.json")));
+        assert!(!app.timeline.snapping);
+        assert_eq!(app.ask_fetch, None);
+    }
+
+    #[test]
+    fn marking_the_out_point_while_looping_goes_back_to_the_in_point() {
+        let mut app = app("mark-loop");
+        let rate = app.editor.project.rate;
+        app.looping = true;
+        app.timeline.marks = (Some(SECOND), None);
+        // Between two frames, nearer the later one, as the playhead is during playback.
+        app.playhead = 3 * SECOND + rate.frame_time(1) * 6 / 10;
+        let out = rate.snap(app.playhead);
+        app.play(1);
+        app.run(Action::MarkOut);
+        assert_eq!(app.timeline.marks, (Some(SECOND), Some(out)));
+        assert_eq!((app.speed(), app.playhead), (1, SECOND));
+    }
+
+    #[test]
+    fn a_recording_does_not_loop() {
+        let mut app = app("record-loop");
+        app.looping = true;
+        app.timeline.marks = (Some(SECOND), Some(2 * SECOND));
+        assert!(app.cycle_for(0, 1, false).is_some());
+        assert_eq!(app.cycle_for(0, 1, true), None);
     }
 }

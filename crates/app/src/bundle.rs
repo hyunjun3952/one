@@ -147,13 +147,10 @@ impl App {
         }
         let (done, total) = (job.done.load(Relaxed), job.total);
         let mut cancel = false;
-        egui::Window::new("프로젝트 묶기")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).text(format!("{done}/{total}")));
-                cancel = ui.button("취소").clicked();
-            });
+        crate::chrome::dialog(ctx, "프로젝트 묶기").show(ctx, |ui| {
+            ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).text(format!("{done}/{total}")));
+            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
+        });
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
         if cancel {
             self.bundling = None;

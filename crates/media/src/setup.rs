@@ -3,6 +3,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
 
 /// whisper.cpp for Windows with CUDA 12 (its zip carries the CUDA runtime DLLs). The v1.9.x tags carry no
 /// binaries; build tag b5907 does.
@@ -29,7 +31,14 @@ pub fn download(
     progress: &mut Progress,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
+    // A silent server must not hang the download for ever; the whole body may take as long as it takes.
+    let stall = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
     let response = ureq::get(url)
+        .config()
+        .timeout_connect(Some(stall))
+        .timeout_recv_response(Some(stall))
+        .timeout_per_read(Some(stall))
+        .build()
         .call()
         .with_context(|| format!("{url} 에 연결하지 못했습니다"))?;
     let total = response.body().content_length();
@@ -88,6 +97,28 @@ pub fn unzip_flat(zip: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Unpacks aside, then moves into `dir` with whisper-cli.exe last: its presence says the program is complete.
+fn move_in(zip: &Path, dir: &Path) -> Result<()> {
+    let aside = dir.join("unpack");
+    let _ = std::fs::remove_dir_all(&aside);
+    std::fs::create_dir(&aside)?;
+    let moved = (|| {
+        unzip_flat(zip, &aside)?;
+        let program = aside.join("whisper-cli.exe");
+        ensure!(program.is_file(), "받은 묶음에 whisper-cli.exe가 없습니다");
+        for entry in std::fs::read_dir(&aside)? {
+            let from = entry?.path();
+            if from != program {
+                std::fs::rename(&from, dir.join(from.file_name().context("파일 이름이 없습니다")?))?;
+            }
+        }
+        std::fs::rename(&program, dir.join("whisper-cli.exe"))?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&aside);
+    moved
+}
+
 /// Installs the program and the model into `<data>/whisper`, skipping what is already there.
 pub fn install_whisper(
     data: &Path,
@@ -96,6 +127,9 @@ pub fn install_whisper(
     progress: &mut Progress,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
+    // One at a time: a cancelled run that has not returned yet must not delete the next one's files.
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = data.join("whisper");
     std::fs::create_dir_all(&dir)?;
     let program = dir.join("whisper-cli.exe");
@@ -109,10 +143,9 @@ pub fn install_whisper(
             progress,
             cancelled,
         )?;
-        let unpacked = unzip_flat(&zip, &dir);
+        let unpacked = move_in(&zip, &dir);
         let _ = std::fs::remove_file(&zip);
         unpacked?;
-        ensure!(program.is_file(), "받은 묶음에 whisper-cli.exe가 없습니다");
     }
     let model = dir.join(model_url.rsplit('/').next().unwrap_or("model.bin"));
     if !model.is_file() {
@@ -125,6 +158,7 @@ pub fn install_whisper(
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::time::Duration;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("one-setup-{name}-{}", std::process::id()));
@@ -276,5 +310,40 @@ mod tests {
             &|| false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_failed_unpack_leaves_no_program_behind() {
+        let data = temp("unpack");
+        let zip = data.join("src.zip");
+        // The second name is refused, after the program was written.
+        zip_of(&zip, &["bin/whisper-cli.exe", "bin/.."]);
+        let bytes = std::fs::read(&zip).unwrap();
+        let program = serve(bytes.clone(), bytes.len());
+        let result = install_whisper(
+            &data,
+            (&program, &sha(&bytes)),
+            ("http://127.0.0.1:1/m", ""),
+            &mut |_, _, _| {},
+            &|| false,
+        );
+        assert!(result.is_err());
+        assert!(!data.join("whisper/whisper-cli.exe").exists());
+    }
+
+    #[test]
+    fn a_download_that_stalls_gives_up() {
+        let dir = temp("stall");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe");
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let began = std::time::Instant::now();
+        assert!(download(&url, "", &dir.join("s.bin"), "s", &mut |_, _, _| {}, &|| false).is_err());
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 }

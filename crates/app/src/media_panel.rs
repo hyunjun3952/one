@@ -298,6 +298,11 @@ impl App {
 
     pub fn media_list(&mut self, ui: &mut egui::Ui) {
         ui.heading("미디어");
+        // Or the panel shrinks to its heading while there is nothing in it.
+        ui.take_available_width();
+        if self.editor.project.media.is_empty() {
+            ui.weak("가져온 파일이 여기에 모입니다.");
+        }
         if !self.editor.project.media.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
             egui::ComboBox::from_id_salt("media-order")

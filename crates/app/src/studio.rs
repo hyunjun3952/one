@@ -73,52 +73,52 @@ impl App {
         };
         let mut title = title.clone();
         let before = title.clone();
-        crate::inspector::section(ui, "제목");
-        let field = ui.add(egui::TextEdit::multiline(&mut title.text).desired_rows(2));
-        ui.horizontal_wrapped(|ui| {
-            for (name, template) in Title::templates() {
-                if ui.button(name).clicked() {
-                    let font = title.style.font.clone();
-                    title.style = template.style;
-                    title.style.font = font;
+        self.section(ui, "제목", "제목", |app, ui| {
+            let field = ui.add(egui::TextEdit::multiline(&mut title.text).desired_rows(2));
+            ui.horizontal_wrapped(|ui| {
+                for (name, template) in Title::templates() {
+                    if ui.button(name).clicked() {
+                        let font = title.style.font.clone();
+                        title.style = template.style;
+                        title.style.font = font;
+                    }
                 }
+            });
+            if let Some(font) = crate::subtitles::font_picker(ui, "title font", &title.style.font) {
+                title.style.font = font;
+            }
+            let mut responses = Vec::new();
+            slider(ui, &mut responses, &mut title.style.size, 0.03..=0.3, "크기 %", 100.0);
+            slider(ui, &mut responses, &mut title.style.bottom, 0.1..=1.0, "높이 %", 100.0);
+            slider(
+                ui,
+                &mut responses,
+                &mut title.style.outline,
+                0.0..=0.15,
+                "외곽선 %",
+                100.0,
+            );
+            slider(
+                ui,
+                &mut responses,
+                &mut title.style.background,
+                0.0..=1.0,
+                "배경 %",
+                100.0,
+            );
+            ui.horizontal(|ui| {
+                responses.push(ui.color_edit_button_srgb(&mut title.style.color));
+                ui.label("글자색");
+            });
+            if title != before {
+                app.adjust(|p| p.set_title(media, title));
+            }
+            // The colour picker reports no end of a drag: its step ends when the button is up.
+            let released = !ui.input(|i| i.pointer.any_down()) && !field.has_focus();
+            if field.lost_focus() || responses.iter().any(finished) || (released && app.editor.dragging()) {
+                app.editor.finish_gesture();
             }
         });
-        if let Some(font) = crate::subtitles::font_picker(ui, "title font", &title.style.font) {
-            title.style.font = font;
-        }
-        let mut responses = Vec::new();
-        slider(ui, &mut responses, &mut title.style.size, 0.03..=0.3, "크기 %", 100.0);
-        slider(ui, &mut responses, &mut title.style.bottom, 0.1..=1.0, "높이 %", 100.0);
-        slider(
-            ui,
-            &mut responses,
-            &mut title.style.outline,
-            0.0..=0.15,
-            "외곽선 %",
-            100.0,
-        );
-        slider(
-            ui,
-            &mut responses,
-            &mut title.style.background,
-            0.0..=1.0,
-            "배경 %",
-            100.0,
-        );
-        ui.horizontal(|ui| {
-            responses.push(ui.color_edit_button_srgb(&mut title.style.color));
-            ui.label("글자색");
-        });
-        if title != before {
-            self.adjust(|p| p.set_title(media, title));
-        }
-        // The colour picker reports no end of a drag: its step ends when the button is up.
-        let released = !ui.input(|i| i.pointer.any_down()) && !field.has_focus();
-        if field.lost_focus() || responses.iter().any(finished) || (released && self.editor.dragging()) {
-            self.editor.finish_gesture();
-        }
-        ui.separator();
     }
 
     /// How the picture comes in and mixes with what is below.
@@ -128,34 +128,32 @@ impl App {
         };
         let clip = self.editor.project.clip(id).unwrap();
         let (mut enter, mut blend) = (clip.enter, clip.blend);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("등장");
-            for (value, name) in [
+        choose(
+            ui,
+            "등장",
+            &mut enter,
+            &[
                 (Anim::None, "없음"),
                 (Anim::Fade, "페이드"),
                 (Anim::Rise, "떠오름"),
                 (Anim::Pop, "커짐"),
                 (Anim::Reveal, "써 내려감"),
-            ] {
-                if ui.selectable_value(&mut enter, value, name).clicked() {
-                    self.editor.edit(|p| p.set_enter(id, value));
-                }
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("블렌드");
-            for (value, name) in [
+            ],
+        )
+        .then(|| self.editor.edit(|p| p.set_enter(id, enter)));
+        choose(
+            ui,
+            "블렌드",
+            &mut blend,
+            &[
                 (Blend::Normal, "보통"),
                 (Blend::Multiply, "곱하기"),
                 (Blend::Screen, "스크린"),
                 (Blend::Overlay, "오버레이"),
                 (Blend::Add, "더하기"),
-            ] {
-                if ui.selectable_value(&mut blend, value, name).clicked() {
-                    self.editor.edit(|p| p.set_blend(id, value));
-                }
-            }
-        });
+            ],
+        )
+        .then(|| self.editor.edit(|p| p.set_blend(id, blend)));
     }
 
     /// Colour wheels and curves, inside the colour section.
@@ -269,6 +267,22 @@ impl App {
             });
         self.scopes = open;
     }
+}
+
+/// One of a few named values, in the column the sliders use. True when another one was picked.
+fn choose<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, all: &[(T, &str)]) -> bool {
+    let before = *value;
+    let shown = all.iter().find(|a| a.0 == before).map_or("", |a| a.1);
+    crate::inspector::row(ui, name, |ui| {
+        egui::ComboBox::from_id_salt(name)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for &(v, label) in all {
+                    ui.selectable_value(value, v, label);
+                }
+            });
+    });
+    *value != before
 }
 
 /// Where red, green and blue point on a wheel.

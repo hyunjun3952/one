@@ -8,31 +8,28 @@ impl App {
             return;
         };
         let (mut open, mut save, mut restore) = (true, false, None);
-        egui::Window::new("버전")
-            .open(&mut open)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut name).hint_text("이름 (비워도 됩니다)"));
-                    save = ui.button("지금 상태 저장").clicked();
-                });
-                ui.weak("프로젝트 파일 옆의 .versions 폴더에 둡니다. 되돌려도 실행 취소로 돌아올 수 있습니다.");
-                ui.separator();
-                let versions = self.editor.versions();
-                if versions.is_empty() {
-                    ui.label("저장한 버전이 없습니다.");
-                }
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for path in versions {
-                        let label = path
-                            .file_stem()
-                            .map_or(String::new(), |s| s.to_string_lossy().into_owned());
-                        if ui.button(label).on_hover_text("이 버전으로 되돌리기").clicked() {
-                            restore = Some(path);
-                        }
-                    }
-                });
+        crate::chrome::dialog(ctx, "버전").open(&mut open).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("이름 (비워도 됩니다)"));
+                save = ui.button("지금 상태 저장").clicked();
             });
+            ui.weak("프로젝트 파일 옆의 .versions 폴더에 둡니다. 되돌려도 실행 취소로 돌아올 수 있습니다.");
+            ui.separator();
+            let versions = self.editor.versions();
+            if versions.is_empty() {
+                ui.label("저장한 버전이 없습니다.");
+            }
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for path in versions {
+                    let label = path
+                        .file_stem()
+                        .map_or(String::new(), |s| s.to_string_lossy().into_owned());
+                    if ui.button(label).on_hover_text("이 버전으로 되돌리기").clicked() {
+                        restore = Some(path);
+                    }
+                }
+            });
+        });
         if save {
             match self.editor.save_version(&name) {
                 Ok(path) => self.message = format!("버전을 저장했습니다: {}", path.display()),

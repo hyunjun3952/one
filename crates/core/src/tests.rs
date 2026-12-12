@@ -518,3 +518,27 @@ fn an_srt_blank_line_with_spaces_still_separates_entries() {
     let cues = srt::parse(text).unwrap();
     assert_eq!(cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
 }
+
+#[test]
+fn a_soloed_sound_stays_heard_when_nested() {
+    let (mut p, ..) = project();
+    // Not the first sound track, which the nested sound would take by default.
+    p.tracks[2].solo = true;
+    let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+    let group = p.nest(&clips).unwrap();
+    let outer = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.group == group));
+    assert!(outer.unwrap().solo);
+}
+
+#[test]
+fn moving_up_stops_at_the_track_limit() {
+    let (mut p, ..) = project();
+    let group = p.tracks[0].clips[0].group;
+    for _ in 0..40 {
+        p.shift_track(group, 1);
+    }
+    assert_eq!(p.tracks_of(TrackKind::Video).len(), MAX_TRACKS);
+}

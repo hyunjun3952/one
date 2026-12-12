@@ -207,7 +207,8 @@ impl Player {
 /// Where the timeline is after playing for `played` from `start` and going round `cycle` = (in, out): on to
 /// the end it is going towards once (`played` is negative backwards), then round from the other end.
 fn looped(start: Time, (a, b): (Time, Time), played: Time) -> Time {
-    if b <= a {
+    // Nothing heard yet. Without this, backwards from past the out point reads as the in point.
+    if b <= a || played == 0 {
         return start + played;
     }
     if played >= 0 {
@@ -639,6 +640,12 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backwards_from_past_the_out_point_starts_where_it_was_started() {
+        let s = SECOND;
+        assert_eq!(looped(8 * s, (2 * s, 5 * s), 0), 8 * s);
+    }
+
     #[test]
     fn going_round_plays_on_to_the_out_point_once_and_then_from_the_in_point() {
         let (s, cycle) = (SECOND, (2 * SECOND, 5 * SECOND));

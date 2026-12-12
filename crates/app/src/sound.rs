@@ -43,6 +43,8 @@ impl App {
         let mut responses = Vec::new();
         let mut changes = Vec::new();
         egui::Window::new("믹서")
+            // Beside the media list, clear of the menu bar.
+            .default_pos([250.0, 110.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -164,44 +166,45 @@ impl App {
         let count = self.audio_tracks().len();
         let mut open = true;
         let mut cut = None;
-        egui::Window::new("무음 삭제")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                if count == 0 {
-                    ui.label("소리 트랙이 없습니다.");
-                    return;
-                }
-                s.track = s.track.min(count - 1);
-                ui.horizontal(|ui| {
-                    ui.label("목소리 트랙");
-                    for n in 0..count {
-                        ui.radio_value(&mut s.track, n, format!("A{}", n + 1));
-                    }
-                });
-                ui.add(egui::Slider::new(&mut s.threshold_db, -48.0..=-20.0).text("무음 기준 dB"));
-                ui.add(egui::Slider::new(&mut s.shortest, 0.3..=3.0).text("이보다 긴 무음 (초)"));
-                ui.add(egui::Slider::new(&mut s.keep, 0.0..=0.5).text("앞뒤로 남길 여유 (초)"));
-                match self.found_silences(&s) {
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("파형을 분석하는 중");
-                        });
-                    }
-                    Some(found) => {
-                        let total: Time = found.iter().map(|r| r.1 - r.0).sum();
-                        ui.label(format!("{}곳, 모두 {:.1}초", found.len(), total as f64 / SECOND as f64));
-                        if ui
-                            .add_enabled(!found.is_empty(), egui::Button::new("모든 트랙에서 잘라내고 당기기"))
-                            .clicked()
-                        {
-                            cut = Some(found);
-                        }
-                    }
+        crate::chrome::dialog(ctx, "무음 삭제").open(&mut open).show(ctx, |ui| {
+            if count == 0 {
+                ui.label("소리 트랙이 없습니다.");
+                return;
+            }
+            s.track = s.track.min(count - 1);
+            ui.horizontal(|ui| {
+                ui.label("목소리 트랙");
+                for n in 0..count {
+                    ui.radio_value(&mut s.track, n, format!("A{}", n + 1));
                 }
             });
+            use crate::inspector::labelled;
+            labelled(
+                ui,
+                "무음 기준 dB",
+                egui::Slider::new(&mut s.threshold_db, -48.0..=-20.0),
+            );
+            labelled(ui, "긴 무음 (초)", egui::Slider::new(&mut s.shortest, 0.3..=3.0))
+                .on_hover_text("이보다 긴 무음만 잘라냅니다");
+            labelled(ui, "남길 여유 (초)", egui::Slider::new(&mut s.keep, 0.0..=0.5))
+                .on_hover_text("잘라낼 구간 앞뒤로 남깁니다");
+            match self.found_silences(&s) {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("파형을 분석하는 중");
+                    });
+                }
+                Some(found) => {
+                    let total: Time = found.iter().map(|r| r.1 - r.0).sum();
+                    ui.label(format!("{}곳, 모두 {:.1}초", found.len(), total as f64 / SECOND as f64));
+                    let button = egui::Button::new("모든 트랙에서 잘라내고 당기기");
+                    if crate::chrome::footer(ui, |ui| ui.add_enabled(!found.is_empty(), button).clicked()) {
+                        cut = Some(found);
+                    }
+                }
+            }
+        });
         if let Some(found) = cut {
             self.remove_silences(&found);
         }

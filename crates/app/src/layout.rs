@@ -115,6 +115,10 @@ pub struct Prefs {
     pub snap: bool,
     pub guides: bool,
     pub looping: bool,
+    /// Height of a timeline track in pixels.
+    pub row: u16,
+    /// Inspector sections that were folded away.
+    pub closed: Vec<String>,
     /// What the command palette ran lately, latest first.
     pub recent: Vec<Action>,
 }
@@ -125,6 +129,8 @@ impl Default for Prefs {
             snap: true,
             guides: false,
             looping: false,
+            row: crate::timeline::ROW as u16,
+            closed: Vec::new(),
             // Until the user has used some, the ones that are easy to miss.
             recent: vec![
                 Action::Split,
@@ -143,10 +149,12 @@ impl Prefs {
     fn text(&self) -> String {
         let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
         format!(
-            "snap={}\nguides={}\nloop={}\nrecent={}\n",
+            "snap={}\nguides={}\nloop={}\nrow={}\nclosed={}\nrecent={}\n",
             self.snap,
             self.guides,
             self.looping,
+            self.row,
+            self.closed.join(","),
             recent.join(",")
         )
     }
@@ -160,6 +168,8 @@ impl Prefs {
                 "snap" => prefs.snap = on,
                 "guides" => prefs.guides = on,
                 "loop" => prefs.looping = on,
+                "row" => prefs.row = value.parse().unwrap_or(prefs.row),
+                "closed" => prefs.closed = value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 // An action that no longer exists is left out.
                 "recent" => {
                     prefs.recent = value
@@ -189,6 +199,8 @@ impl App {
             snap: self.timeline.snapping,
             guides: self.guides,
             looping: self.looping,
+            row: self.timeline.row.round() as u16,
+            closed: self.closed.clone(),
             recent: self.palette_recent.clone(),
         }
     }
@@ -197,7 +209,9 @@ impl App {
         self.timeline.snapping = prefs.snap;
         self.guides = prefs.guides;
         self.looping = prefs.looping;
+        self.timeline.row = f32::from(prefs.row).clamp(crate::timeline::ROW, crate::timeline::ROW_MAX);
         self.palette_recent = prefs.recent.clone();
+        self.closed = prefs.closed.clone();
         self.saved_prefs = prefs;
     }
 
@@ -325,6 +339,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Prefs::load(&dir), Prefs::default());
         let prefs = Prefs {
+            row: 96,
+            closed: vec!["소리".to_owned()],
             snap: false,
             guides: true,
             looping: true,

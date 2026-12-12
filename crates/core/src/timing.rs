@@ -1,4 +1,5 @@
 //! Edits that change where cuts fall or how clips are grouped, and layering.
+use crate::MAX_TRACKS;
 use crate::effects::clamp_sides;
 use crate::{Clip, Edge, Project, Time, Track, TrackKind, Transform};
 
@@ -300,7 +301,8 @@ impl Project {
             }
             moves.push((c.id, from, to));
         }
-        if moves.is_empty() {
+        let full = video.len() >= MAX_TRACKS && moves.iter().any(|m| m.2 >= video.len());
+        if moves.is_empty() || full {
             return false;
         }
         for (id, from, to) in moves {

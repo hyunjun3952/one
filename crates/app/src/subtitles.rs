@@ -39,7 +39,8 @@ pub struct Fetching {
     progress: Arc<Mutex<(String, u64, Option<u64>)>>,
     result: Arc<Mutex<Option<Result<(), String>>>>,
     /// What to do once it is there.
-    then: Request,
+    /// None once the project it was asked for is gone.
+    pub(crate) then: Option<Request>,
 }
 
 impl Drop for Fetching {
@@ -154,84 +155,77 @@ impl App {
         let Some(cue) = self.editor.project.subtitles.iter().find(|c| c.start == start) else {
             return;
         };
-        let mut text = cue.text.clone();
-        ui.heading("자막");
-        let field = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3));
-        if field.changed() {
-            self.set_cue_text(start, &text);
-        }
-        if field.lost_focus() {
-            self.editor.finish_gesture();
-        }
-        if ui.button("자막 지우기").clicked() {
-            self.delete_cue();
-        }
-
-        ui.separator();
-        ui.heading("모양 (모든 자막)");
-        self.style_presets(ui);
-        let mut style = self.editor.project.style.clone();
-        ui.horizontal_wrapped(|ui| {
-            for (name, preset) in SubtitleStyle::presets() {
-                if ui.button(name).clicked() {
-                    let font = std::mem::take(&mut style.font);
-                    self.editor.edit(|p| p.style = SubtitleStyle { font, ..preset });
-                    style = self.editor.project.style.clone();
-                }
+        let text = cue.text.clone();
+        self.section(ui, "자막", "자막", |app, ui| {
+            let mut text = text;
+            let field = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3));
+            if field.changed() {
+                app.set_cue_text(start, &text);
+            }
+            if field.lost_focus() {
+                app.editor.finish_gesture();
+            }
+            if ui.button("자막 지우기").clicked() {
+                app.delete_cue();
             }
         });
-        let mut responses = Vec::new();
-        {
-            let mut slider = |value: &mut f32, range: std::ops::RangeInclusive<f32>, name: &str| {
-                let mut shown = *value * 100.0;
-                let range = range.start() * 100.0..=range.end() * 100.0;
-                let r = ui.add(egui::Slider::new(&mut shown, range).text(name).fixed_decimals(1));
-                if r.changed() {
-                    *value = shown / 100.0;
+        self.section(ui, "자막 모양", "모양 (모든 자막)", |app, ui| {
+            app.style_presets(ui);
+            let mut style = app.editor.project.style.clone();
+            ui.horizontal_wrapped(|ui| {
+                for (name, preset) in SubtitleStyle::presets() {
+                    if ui.button(name).clicked() {
+                        let font = std::mem::take(&mut style.font);
+                        app.editor.edit(|p| p.style = SubtitleStyle { font, ..preset });
+                        style = app.editor.project.style.clone();
+                    }
                 }
-                responses.push(r);
-            };
-            slider(&mut style.size, 0.03..=0.15, "크기 %");
-            slider(&mut style.bottom, 0.1..=1.0, "높이 %");
-            slider(&mut style.outline, 0.0..=0.15, "외곽선 %");
-            slider(&mut style.shadow, 0.0..=0.15, "그림자 %");
-            slider(&mut style.background, 0.0..=1.0, "배경 %");
-        }
-        let mut coloured = false;
-        for (value, name) in [(&mut style.color, "글자색"), (&mut style.outline_color, "외곽선색")] {
-            ui.horizontal(|ui| {
-                coloured |= ui.color_edit_button_srgb(value).changed();
-                ui.label(name);
             });
-        }
-        ui.horizontal(|ui| {
-            let mut on = style.highlight.is_some();
-            let toggled = ui
-                .checkbox(&mut on, "말하는 단어 강조")
-                .on_hover_text("말하는 순서에 맞춰 단어 색을 바꿉니다. 글자 수로 시간을 나눠 추정합니다")
-                .changed();
-            if toggled {
-                let highlight = on.then_some([255, 225, 60]);
-                self.editor.edit(|p| p.style.highlight = highlight);
-                style.highlight = highlight;
+            let mut responses = Vec::new();
+            for (value, range, name) in [
+                (&mut style.size, 0.03..=0.15, "크기 %"),
+                (&mut style.bottom, 0.1..=1.0, "높이 %"),
+                (&mut style.outline, 0.0..=0.15, "외곽선 %"),
+                (&mut style.shadow, 0.0..=0.15, "그림자 %"),
+                (&mut style.background, 0.0..=1.0, "배경 %"),
+            ] {
+                crate::inspector::slider(ui, &mut responses, value, range, name, 100.0);
             }
-            if let Some(colour) = &mut style.highlight {
-                coloured |= ui.color_edit_button_srgb(colour).changed();
+            let mut coloured = false;
+            for (value, name) in [(&mut style.color, "글자색"), (&mut style.outline_color, "외곽선색")] {
+                ui.horizontal(|ui| {
+                    coloured |= ui.color_edit_button_srgb(value).changed();
+                    ui.label(name);
+                });
+            }
+            ui.horizontal(|ui| {
+                let mut on = style.highlight.is_some();
+                let toggled = ui
+                    .checkbox(&mut on, "말하는 단어 강조")
+                    .on_hover_text("말하는 순서에 맞춰 단어 색을 바꿉니다. 글자 수로 시간을 나눠 추정합니다")
+                    .changed();
+                if toggled {
+                    let highlight = on.then_some([255, 225, 60]);
+                    app.editor.edit(|p| p.style.highlight = highlight);
+                    style.highlight = highlight;
+                }
+                if let Some(colour) = &mut style.highlight {
+                    coloured |= ui.color_edit_button_srgb(colour).changed();
+                }
+            });
+            let held = ui.input(|i| i.pointer.any_down());
+            app.pick(coloured.then(|| style.clone()), held);
+            if responses.iter().any(|r| r.changed()) {
+                let style = style.clamped();
+                app.adjust(|p| p.style = style);
+            }
+            if responses.iter().any(finished) {
+                app.editor.finish_gesture();
+            }
+            if let Some(font) = font_picker(ui, "subtitle font", &app.editor.project.style.font) {
+                app.editor.edit(|p| p.style.font = font);
             }
         });
-        let held = ui.input(|i| i.pointer.any_down());
-        self.pick(coloured.then(|| style.clone()), held);
-        if responses.iter().any(|r| r.changed()) {
-            let style = style.clamped();
-            self.adjust(|p| p.style = style);
-        }
-        if responses.iter().any(finished) {
-            self.editor.finish_gesture();
-        }
-        if let Some(font) = font_picker(ui, "subtitle font", &self.editor.project.style.font) {
-            self.editor.edit(|p| p.style.font = font);
-        }
-        ui.separator();
     }
 
     /// Only the text: times from files and speech fall between frames and must not move.
@@ -341,7 +335,11 @@ impl App {
         let roots: Vec<_> = exe.into_iter().chain([self.data.clone()]).collect();
         let found = Whisper::find(&roots);
         if found.is_none() {
-            self.ask_fetch = Some(request);
+            match &mut self.fetching {
+                // Already coming: only what follows changes.
+                Some(job) => job.then = Some(request),
+                None => self.ask_fetch = Some(request),
+            }
         }
         found
     }
@@ -369,7 +367,8 @@ impl App {
     pub fn script_ui(&mut self, ctx: &egui::Context) {
         let Some(script) = &mut self.script else { return };
         let (mut open, mut seek, mut cut) = (true, None, false);
-        egui::Window::new("대본으로 편집")
+        crate::chrome::dialog(ctx, "대본으로 편집")
+            .resizable(true)
             .open(&mut open)
             .default_size([420.0, 320.0])
             .show(ctx, |ui| {
@@ -511,31 +510,39 @@ impl App {
 
     /// Downloads the speech recognition program and model into the data folder, in the background.
     pub fn fetch_whisper(&mut self, ctx: &egui::Context, then: Request) {
+        let program = (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256);
+        let model = (one_media::MODEL_URL, one_media::MODEL_SHA256);
+        self.fetch_whisper_from(ctx, then, program, model);
+    }
+
+    /// `program` and `model` are each (address, SHA-256).
+    fn fetch_whisper_from(
+        &mut self,
+        ctx: &egui::Context,
+        then: Request,
+        program: (&'static str, &'static str),
+        model: (&'static str, &'static str),
+    ) {
         let job = Fetching {
             cancel: Default::default(),
             progress: Default::default(),
             result: Default::default(),
-            then,
+            then: Some(then),
         };
         let (cancel, progress, result) = (job.cancel.clone(), job.progress.clone(), job.result.clone());
         let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), ctx.clone());
-        // Joined on exit, like the other background work.
-        self.decoding.push(std::thread::spawn(move || {
+        // Not joined on exit: it holds no decoder, and a stalled network must not keep the app open. What it
+        // leaves half done is a `.part` file or an `unpack` folder, both written over next time.
+        std::thread::spawn(move || {
             let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
             let mut report = |label: &str, done, total| {
                 *progress.lock().unwrap() = (label.to_owned(), done, total);
                 ctx.request_repaint();
             };
-            let outcome = one_media::install_whisper(
-                &data,
-                (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256),
-                (one_media::MODEL_URL, one_media::MODEL_SHA256),
-                &mut report,
-                &cancelled,
-            );
+            let outcome = one_media::install_whisper(&data, program, model, &mut report, &cancelled);
             *result.lock().unwrap() = Some(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
-        }));
+        });
         self.fetching = Some(job);
     }
 
@@ -543,21 +550,18 @@ impl App {
     pub fn ask_fetch_ui(&mut self, ctx: &egui::Context) {
         let Some(request) = self.ask_fetch else { return };
         let mut answer = None;
-        egui::Window::new("음성 인식 구성 요소")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label("자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.");
-                ui.label("지금 받을까요? (약 1 GB, 처음 한 번만. 끝나면 이어서 실행합니다.)");
-                ui.horizontal(|ui| {
-                    if ui.button("받기").clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button("취소").clicked() {
-                        answer = Some(false);
-                    }
-                });
+        crate::chrome::dialog(ctx, "음성 인식 구성 요소").show(ctx, |ui| {
+            ui.label("자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.");
+            ui.label("지금 받을까요? (약 1 GB, 처음 한 번만. 끝나면 이어서 실행합니다.)");
+            crate::chrome::footer(ui, |ui| {
+                if ui.button("받기").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("취소").clicked() {
+                    answer = Some(false);
+                }
             });
+        });
         if let Some(yes) = answer {
             self.ask_fetch = None;
             if yes {
@@ -573,28 +577,28 @@ impl App {
             let then = job.then;
             self.fetching = None;
             match result {
-                Ok(()) => self.listen(ctx, then),
+                Ok(()) => match then {
+                    Some(request) => self.listen(ctx, request),
+                    None => self.message = "음성 인식 구성 요소를 받았습니다".to_owned(),
+                },
                 Err(e) => self.fail(format!("음성 인식 구성 요소를 받지 못했습니다: {e}")),
             }
             return;
         }
         let (label, done, total) = job.progress.lock().unwrap().clone();
         let mut cancel = false;
-        egui::Window::new("자동 자막 구성 요소")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                let mb = |n: u64| n as f64 / 1e6;
-                let (fraction, text) = match total {
-                    Some(t) if t > 0 => (
-                        done as f32 / t as f32,
-                        format!("{label} {:.0} / {:.0} MB", mb(done), mb(t)),
-                    ),
-                    _ => (0.0, format!("{label} {:.0} MB", mb(done))),
-                };
-                ui.add(egui::ProgressBar::new(fraction).text(text).desired_width(280.0));
-                cancel = ui.button("취소").clicked();
-            });
+        crate::chrome::dialog(ctx, "음성 인식 구성 요소").show(ctx, |ui| {
+            let mb = |n: u64| n as f64 / 1e6;
+            let (fraction, text) = match total {
+                Some(t) if t > 0 => (
+                    done as f32 / t as f32,
+                    format!("{label} {:.0} / {:.0} MB", mb(done), mb(t)),
+                ),
+                _ => (0.0, format!("{label} {:.0} MB", mb(done))),
+            };
+            ui.add(egui::ProgressBar::new(fraction).text(text).desired_width(280.0));
+            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
+        });
         if cancel {
             self.fetching = None;
         }
@@ -635,16 +639,13 @@ impl App {
         } else {
             ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다.")
         };
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(text);
-                });
-                cancel = ui.button("취소").clicked();
+        crate::chrome::dialog(ctx, title).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(text);
             });
+            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
+        });
         if cancel {
             self.listening = None;
         }
@@ -681,5 +682,30 @@ impl App {
         ui.painter()
             .with_clip_rect(canvas)
             .image(texture, rect, uv, Color32::WHITE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+
+    #[test]
+    fn asking_again_while_downloading_only_changes_what_follows() {
+        let data = std::env::temp_dir().join(format!("one-fetch-again-{}", std::process::id()));
+        let mut app = crate::App::new(&egui::Context::default(), data);
+        let dead = ("http://127.0.0.1:1/x", "");
+        app.fetch_whisper_from(&egui::Context::default(), (false, false), dead, dead);
+        // Its thread holds no decoder: a stalled download must not keep the app from closing.
+        assert!(app.decoding.is_empty());
+        app.recognise_speech(&egui::Context::default());
+        app.find_fillers(&egui::Context::default());
+        assert_eq!(app.ask_fetch, None);
+        assert_eq!(app.fetching.as_ref().unwrap().then, Some((true, false)));
+        // Another project: the download goes on, nothing runs on it afterwards.
+        app.replace(crate::editor::Editor::new(
+            Default::default(),
+            app.data.join("b.one.json"),
+        ));
+        assert_eq!(app.fetching.as_ref().unwrap().then, None);
     }
 }

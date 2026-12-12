@@ -3,6 +3,7 @@ use crate::editor::Editor;
 use crate::keys::{self, Action};
 use crate::{App, sound};
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
+use one_core::MAX_TRACKS;
 use one_core::{Rate, SECOND, Time, Zoom};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -45,7 +46,7 @@ pub const WELL: Color32 = Color32::from_rgb(19, 20, 22);
 pub const LINE: Color32 = Color32::from_rgb(48, 50, 55);
 
 /// Hours, minutes, seconds and frames.
-fn timecode(rate: Rate, t: Time) -> String {
+pub(crate) fn timecode(rate: Rate, t: Time) -> String {
     let seconds = t / SECOND;
     format!(
         "{:02}:{:02}:{:02}.{:02}",
@@ -80,9 +81,6 @@ pub fn digits(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
         x += width;
     }
 }
-
-/// Per kind: more rows would not fit the timeline anyway.
-const MAX_TRACKS: usize = 16;
 
 type Groups = &'static [&'static [Action]];
 
@@ -143,6 +141,38 @@ pub fn bar(fill: Color32) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(12, 8))
 }
 
+/// egui's menu look, with room around each name so that the hover fill is not tight on the text.
+fn roomy(s: &mut egui::Style) {
+    egui::containers::menu::menu_style(s);
+    s.spacing.button_padding = vec2(10.0, 4.0);
+}
+
+/// The menu bar and the menus that drop from it.
+fn menus() -> egui::MenuBar {
+    egui::MenuBar::new()
+        .config(egui::containers::menu::MenuConfig::new().style(roomy))
+        .style(|s: &mut egui::Style| {
+            roomy(s);
+            s.spacing.item_spacing.x = 0.0;
+        })
+}
+
+/// A window that asks or tells something: in the middle of the screen until moved, the size of what is in it.
+pub fn dialog<'a>(ctx: &egui::Context, title: &'static str) -> egui::Window<'a> {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+}
+
+/// The buttons of a dialog: a line, and under it the one that goes ahead first.
+pub fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(4.0);
+    ui.separator();
+    ui.horizontal(add).inner
+}
+
 /// The frame of the side panels: the same edge as the bars.
 pub fn side() -> egui::Frame {
     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12))
@@ -164,6 +194,7 @@ pub fn theme(ctx: &egui::Context) {
         s.text_styles
             .insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
         s.spacing.menu_margin = egui::Margin::same(8);
+        s.spacing.window_margin = egui::Margin::same(12);
         let v = &mut s.visuals;
         // Text in three steps: controls, labels, notes.
         v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(200, 201, 206);
@@ -208,8 +239,54 @@ impl App {
             AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
             AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
             SaveFrame => self.editor.project.duration() > 0,
+            Undo => self.editor.can_undo(),
+            Redo => self.editor.can_redo(),
+            Split => {
+                let t = self.playhead;
+                self.editor.project.clips().any(|c| c.start < t && t < c.end())
+            }
             _ => true,
         }
+    }
+
+    /// Puts the app in the states named in `what` (separated by commas), to take a picture of them.
+    pub(crate) fn open_for_shot(&mut self, what: &str) {
+        for name in what.split(',') {
+            match name {
+                "select" => self.timeline.selected = self.editor.project.clips().map(|c| c.id).take(1).collect(),
+                "export" => self.open_export(),
+                "mixer" => self.mixer_window = true,
+                "silence" => self.silence_window = Some(sound::Silence::default()),
+                "versions" => self.versions_name = Some(String::new()),
+                "keys" => self.keys_window = true,
+                "thumbnail" => self.thumbnail_title = Some(String::new()),
+                "scopes" => self.scopes = true,
+                _ => {}
+            }
+        }
+    }
+
+    /// The shortcut and availability of what the timeline's right-click menus offer.
+    pub(crate) fn menu_state(&self) -> Vec<(Action, String, bool)> {
+        [
+            Split,
+            RippleDelete,
+            Delete,
+            Link,
+            Unlink,
+            Nest,
+            Marker,
+            MarkIn,
+            MarkOut,
+            ClearMarks,
+            ZoomFit,
+            AddVideoTrack,
+            AddAudioTrack,
+            RemoveEmptyTracks,
+            AddSubtitle,
+        ]
+        .map(|a| (a, self.keys_text(a), self.can(a)))
+        .to_vec()
     }
 
     fn keys_text(&self, action: Action) -> String {
@@ -304,7 +381,7 @@ impl App {
             clicked
         };
         let filled = self.editor.project.duration() > 0;
-        egui::MenuBar::new().ui(ui, |ui| {
+        menus().ui(ui, |ui| {
             ui.menu_button("파일", |ui| {
                 if item(ui, "새 프로젝트", true) {
                     self.new_project();
@@ -459,7 +536,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(name).small().weak()));
+                        ui.add(egui::Label::new(egui::RichText::new(name).weak()));
                         let mut note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
                         if let Some(running) = &self.export {
                             let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
@@ -473,7 +550,7 @@ impl App {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&note).small().weak()).truncate());
+                            ui.add(egui::Label::new(egui::RichText::new(&note).weak()).truncate());
                         });
                     });
                 });
@@ -488,27 +565,31 @@ impl App {
 
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
+        // The panel's own margin makes this 12x8, as on the other rows.
+        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 6));
         // Wraps to a second row in a narrow window, instead of running off the edge.
-        ui.horizontal_wrapped(|ui| {
-            self.tool_icon(ui, "실행 취소", Undo);
-            self.tool_icon(ui, "다시 실행", Redo);
-            ui.separator();
-            self.tool_icon(ui, "자르기", Split);
-            self.tool_icon(ui, "삭제", RippleDelete);
-            self.tool_icon(ui, "마커", Marker);
-            ui.separator();
-            self.title_menu(ui);
-            self.tool(ui, "자막", AddSubtitle);
-            let record = if self.recording() { "녹음 끝" } else { "녹음" };
-            self.tool_icon(ui, record, Record);
-            ui.separator();
-            // In line with the rest: pinned to the right it would lie over them in a narrow window.
-            self.tool(ui, "−", ZoomOut);
-            let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
-                .logarithmic(true)
-                .show_value(false);
-            ui.add(zoom);
-            self.tool(ui, "+", ZoomIn);
+        margin.show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.tool_icon(ui, "실행 취소", Undo);
+                self.tool_icon(ui, "다시 실행", Redo);
+                ui.separator();
+                self.tool_icon(ui, "자르기", Split);
+                self.tool_icon(ui, "삭제", RippleDelete);
+                self.tool_icon(ui, "마커", Marker);
+                ui.separator();
+                self.title_menu(ui);
+                self.tool(ui, "자막", AddSubtitle);
+                let record = if self.recording() { "녹음 끝" } else { "녹음" };
+                self.tool_icon(ui, record, Record);
+                ui.separator();
+                // In line with the rest: pinned to the right it would lie over them in a narrow window.
+                self.tool(ui, "−", ZoomOut);
+                let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
+                    .logarithmic(true)
+                    .show_value(false);
+                ui.add(zoom);
+                self.tool(ui, "+", ZoomIn);
+            })
         });
     }
 
@@ -660,6 +741,23 @@ fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menu_names_have_room_around_them() {
+        let ctx = egui::Context::default();
+        super::theme(&ctx);
+        let mut room = egui::Vec2::ZERO;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            super::menus().ui(ui, |ui| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let text = ui.painter().layout_no_wrap("파일".into(), font, super::Color32::WHITE);
+                let name = ui.menu_button("파일", |_| {}).response;
+                room = name.rect.size() - text.size();
+            });
+        });
+        output.textures_delta.clear();
+        assert!(room.x >= 16.0 && room.y >= 8.0, "{room}");
+    }
+
     use super::*;
 
     #[test]
