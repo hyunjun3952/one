@@ -143,7 +143,7 @@ fn check(p: &Project) -> Result<()> {
         }
     }
     ensure!(
-        p.markers.is_sorted() && p.markers.iter().all(|m| (0..LIMIT).contains(m)),
+        p.markers.is_sorted_by_key(|m| m.at) && p.markers.iter().all(|m| (0..LIMIT).contains(&m.at)),
         "bad markers"
     );
     Ok(())

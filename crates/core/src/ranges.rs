@@ -14,9 +14,9 @@ impl Project {
                 t - (to - from)
             }
         };
-        self.markers.retain(|&m| m < from || m >= to);
+        self.markers.retain(|m| m.at < from || m.at >= to);
         for m in &mut self.markers {
-            *m = map(*m);
+            m.at = map(m.at);
         }
         for c in &mut self.subtitles {
             let (start, end) = (map(c.start), map(c.end()));
@@ -120,14 +120,27 @@ impl Project {
         found
     }
 
-    /// The start of every chapter: the beginning, then every marker inside the timeline.
-    fn chapter_starts(&self) -> impl Iterator<Item = Time> {
-        std::iter::once(0).chain(self.markers.iter().copied().filter(|&m| m > 0 && m < self.duration()))
+    /// Every chapter: its start and its name. The first starts at the beginning; the others are the markers inside
+    /// the timeline, named by their notes.
+    fn chapter_list(&self) -> Vec<(Time, String)> {
+        let inside = self.markers.iter().filter(|m| m.at > 0 && m.at < self.duration());
+        std::iter::once((0, ""))
+            .chain(inside.map(|m| (m.at, m.note.as_str())))
+            .enumerate()
+            .map(|(i, (at, note))| {
+                let name = if note.is_empty() {
+                    format!("챕터 {}", i + 1)
+                } else {
+                    note.to_owned()
+                };
+                (at, name)
+            })
+            .collect()
     }
 
     /// Why YouTube would not show these chapters, if it would not: it wants three, each 10 seconds or longer.
     pub fn chapter_problem(&self) -> Option<String> {
-        let starts: Vec<Time> = self.chapter_starts().collect();
+        let starts: Vec<Time> = self.chapter_list().into_iter().map(|c| c.0).collect();
         if starts.len() < 3 {
             return Some("챕터가 3개 이상이어야 유튜브가 목차로 인식합니다. 마커를 더 넣으세요".to_owned());
         }
@@ -141,16 +154,16 @@ impl Project {
 
     /// YouTube chapter lines: the start, then every marker.
     pub fn chapters(&self) -> String {
-        self.chapter_starts()
-            .enumerate()
-            .map(|(i, t)| {
+        self.chapter_list()
+            .into_iter()
+            .map(|(t, name)| {
                 let s = t / SECOND;
                 let clock = if s >= 3600 {
                     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
                 } else {
                     format!("{:02}:{:02}", s / 60, s % 60)
                 };
-                format!("{clock} 챕터 {}\n", i + 1)
+                format!("{clock} {name}\n")
             })
             .collect()
     }

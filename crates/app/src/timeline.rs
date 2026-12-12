@@ -91,6 +91,17 @@ pub type Peaks = HashMap<(u32, u32), Vec<u8>>;
 /// The pictures of each media, evenly spaced through it, drawn along its video clips.
 pub type Thumbnails = HashMap<u32, Vec<egui::TextureHandle>>;
 
+pub fn marker_color(color: one_core::MarkerColor) -> Color32 {
+    use one_core::MarkerColor::*;
+    match color {
+        Yellow => Color32::from_rgb(240, 200, 60),
+        Red => Color32::from_rgb(240, 90, 80),
+        Green => Color32::from_rgb(90, 200, 110),
+        Blue => Color32::from_rgb(90, 150, 250),
+        Purple => Color32::from_rgb(170, 110, 240),
+    }
+}
+
 /// The strip of a clip that holds its name.
 const TITLE: f32 = 16.0;
 
@@ -728,9 +739,14 @@ impl Timeline {
                 Stroke::new(3.0, ACCENT),
             );
         }
-        for &marker in &editor.project.markers {
-            let at = pos2(self.x(area, marker), area.top() + RULER - 5.0);
-            body.circle_filled(at, 4.0, Color32::from_rgb(240, 200, 60));
+        for marker in &editor.project.markers {
+            let at = pos2(self.x(area, marker.at), area.top() + RULER - 5.0);
+            body.circle_filled(at, 4.0, marker_color(marker.color));
+            if !marker.note.is_empty() {
+                let font = egui::FontId::proportional(10.0);
+                let ink = marker_color(marker.color);
+                body.text(at + vec2(7.0, 0.0), egui::Align2::LEFT_CENTER, &marker.note, font, ink);
+            }
         }
         let x = self.x(area, playhead);
         let red = PLAYHEAD;

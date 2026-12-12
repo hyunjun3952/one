@@ -141,6 +141,7 @@ impl App {
 
         ui.separator();
         ui.heading("모양 (모든 자막)");
+        self.style_presets(ui);
         let mut style = self.editor.project.style.clone();
         ui.horizontal_wrapped(|ui| {
             for (name, preset) in SubtitleStyle::presets() {
@@ -175,6 +176,21 @@ impl App {
                 ui.label(name);
             });
         }
+        ui.horizontal(|ui| {
+            let mut on = style.highlight.is_some();
+            let toggled = ui
+                .checkbox(&mut on, "말하는 단어 강조")
+                .on_hover_text("말하는 순서에 맞춰 단어 색을 바꿉니다. 글자 수로 시간을 나눠 추정합니다")
+                .changed();
+            if toggled {
+                let highlight = on.then_some([255, 225, 60]);
+                self.editor.edit(|p| p.style.highlight = highlight);
+                style.highlight = highlight;
+            }
+            if let Some(colour) = &mut style.highlight {
+                coloured |= ui.color_edit_button_srgb(colour).changed();
+            }
+        });
         let held = ui.input(|i| i.pointer.any_down());
         self.pick(coloured.then(|| style.clone()), held);
         if responses.iter().any(|r| r.changed()) {
@@ -402,7 +418,8 @@ impl App {
         let Some(cue) = p.subtitle_at(self.playhead) else {
             return;
         };
-        let bitmap = match self.overlay.renderer.bitmap(&cue.text, &p.style, size) {
+        let word = Some(cue.word_at(self.playhead - cue.start));
+        let bitmap = match self.overlay.renderer.bitmap_at(&cue.text, &p.style, size, word) {
             Ok(Some(b)) => b,
             Ok(None) => return,
             Err(e) => return self.fail(format!("자막을 그릴 수 없습니다: {e:#}")),

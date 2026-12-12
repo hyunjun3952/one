@@ -16,6 +16,26 @@ impl Cue {
     pub fn end(&self) -> Time {
         self.start + self.duration
     }
+
+    /// Which word (counting from 0) is being said `t` after the cue began.
+    // shortcut: the time of a word is guessed from its share of the letters; use the word times of the speech
+    // recognition when cues should follow slow or hurried words exactly.
+    pub fn word_at(&self, t: Time) -> usize {
+        let weights: Vec<usize> = self.text.split_whitespace().map(|w| w.chars().count()).collect();
+        let total: usize = weights.iter().sum();
+        if total == 0 || self.duration <= 0 {
+            return 0;
+        }
+        let reached = (t.clamp(0, self.duration - 1) as i128 * total as i128 / self.duration as i128) as usize;
+        let mut used = 0;
+        weights
+            .iter()
+            .position(|w| {
+                used += w;
+                reached < used
+            })
+            .unwrap_or(weights.len() - 1)
+    }
 }
 
 /// Lengths are fractions, so the look is the same at every output size.
@@ -36,6 +56,8 @@ pub struct SubtitleStyle {
     pub background: f32,
     /// Where the bottom of the text sits, from the top of the picture.
     pub bottom: f32,
+    /// The colour of the word being said, in subtitles that follow the speech word by word.
+    pub highlight: Option<[u8; 3]>,
 }
 
 impl Default for SubtitleStyle {
@@ -49,6 +71,7 @@ impl Default for SubtitleStyle {
             shadow: 0.0,
             background: 0.0,
             bottom: 0.93,
+            highlight: None,
         }
     }
 }

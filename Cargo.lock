@@ -2533,6 +2533,8 @@ dependencies = [
  "one-media",
  "rfd",
  "ringbuf",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

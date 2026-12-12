@@ -268,6 +268,9 @@ impl App {
                 if item(ui, "미디어 가져오기", true) {
                     self.import_dialog();
                 }
+                if item(ui, "프로젝트 묶기 (파일 모으기)", filled && self.bundling.is_none()) {
+                    self.bundle_project();
+                }
                 if item(ui, "내보내기", filled) {
                     self.open_export();
                 }

@@ -3,6 +3,7 @@
 //! Invariants, kept by every edit and checked on load:
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
 
+mod bundle;
 mod compound;
 mod edit;
 mod effects;
@@ -13,6 +14,7 @@ mod m3_tests;
 mod m4_tests;
 #[cfg(test)]
 mod m5_tests;
+mod marker;
 mod ranges;
 mod subtitle;
 mod sync;
@@ -25,6 +27,7 @@ pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};
+pub use marker::{Marker, MarkerColor};
 pub use subtitle::{Cue, SubtitleStyle, srt};
 pub use zoom::Zoom;
 
@@ -234,9 +237,9 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub rate: Rate,
     pub size: (u32, u32),
-    /// Marked times, sorted.
+    /// Sorted by time.
     #[serde(default)]
-    pub markers: Vec<Time>,
+    pub markers: Vec<Marker>,
     /// Sorted by start, never overlapping.
     #[serde(default)]
     pub subtitles: Vec<Cue>,

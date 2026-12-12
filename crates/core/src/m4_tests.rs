@@ -48,10 +48,10 @@ fn speed_keeps_the_source_range_and_moves_what_follows() {
         assert_eq!(span(&track.clips[0]), (0, 20 * S, 0));
         assert_eq!(track.clips[1].start, 20 * S);
     }
-    assert_eq!((p.markers[0], p.subtitles[0].start), (22 * S, 23 * S));
+    assert_eq!((p.markers[0].at, p.subtitles[0].start), (22 * S, 23 * S));
     assert!(p.set_speed(g, 200));
     assert_eq!(span(clip(&p, 0)), (0, 5 * S, 0));
-    assert_eq!((clip(&p, 1).start, p.markers[0]), (5 * S, 7 * S));
+    assert_eq!((clip(&p, 1).start, p.markers[0].at), (5 * S, 7 * S));
     // The picture runs twice as fast.
     assert!((source(&p, 2 * S) - 4 * S).abs() <= p.rate.frame_time(1));
 }

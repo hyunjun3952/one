@@ -206,9 +206,11 @@ impl Picture {
     pub(crate) fn at(&mut self, project: &Project, n: i64, canvas: &mut Canvas) -> Result<frame::Video> {
         let items = self.items(project, n)?;
         let mut out = self.renderer.compose(canvas, &items)?;
-        if let Some(cue) = project.subtitle_at(project.rate.frame_time(n)) {
+        let now = project.rate.frame_time(n);
+        if let Some(cue) = project.subtitle_at(now) {
             let size = (out.width(), out.height());
-            if let Some(bitmap) = self.subtitles.bitmap(&cue.text, &project.style, size)? {
+            let word = cue.word_at(now - cue.start);
+            if let Some(bitmap) = self.subtitles.bitmap_at(&cue.text, &project.style, size, Some(word))? {
                 canvas.overlay(&mut out, &bitmap);
             }
         }

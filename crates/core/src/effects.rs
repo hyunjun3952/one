@@ -1,6 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
-use crate::{Clip, Generated, Project, Time, TrackKind, Transform};
+use crate::{Clip, Generated, Marker, Project, Time, TrackKind, Transform};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -710,8 +710,8 @@ impl Project {
                     t.min(new_end + (moved - grow))
                 }
             };
-            self.markers = markers.into_iter().map(place).collect();
-            self.markers.dedup();
+            self.markers = markers.into_iter().map(|m| Marker { at: place(m.at), ..m }).collect();
+            self.markers.dedup_by_key(|m| m.at);
             self.subtitles = cues
                 .into_iter()
                 .map(|mut c| {

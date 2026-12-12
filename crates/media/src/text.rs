@@ -135,7 +135,7 @@ fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
     edge
 }
 
-fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -> Option<Bitmap> {
+fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32), word: Option<usize>) -> Option<Bitmap> {
     let size = style.size * canvas.1 as f32;
     // PxScale is the height from ascent to descent.
     let scaled = font.as_scaled(PxScale::from(size));
@@ -156,10 +156,21 @@ fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -
     let height = (line_height * lines.len() as f32).ceil() as usize + 2 * pad as usize;
 
     let mut fill = vec![0.0f32; width * height];
+    // The letters of the word being said, drawn again in the highlight colour.
+    let mut lit = vec![0.0f32; if word.is_some() { width * height } else { 0 }];
+    // Words are counted as the cue's own words are, though a word too long for a line is cut in two.
+    let mut counted = 0;
     for (i, (line, w)) in lines.iter().zip(&widths).enumerate() {
         let mut x = pad as f32 + (widest - w) / 2.0;
         let baseline = pad as f32 + i as f32 * line_height + scaled.ascent();
+        let mut inside = false;
         for c in line.chars() {
+            if c.is_whitespace() {
+                inside = false;
+            } else if !inside {
+                (inside, counted) = (true, counted + 1);
+            }
+            let spoken = word.is_some_and(|w| w + 1 == counted) && !c.is_whitespace();
             let mut glyph = scaled.scaled_glyph(c);
             glyph.position = point(x, baseline);
             x += scaled.h_advance(glyph.id);
@@ -170,6 +181,10 @@ fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -
                     if (0..width as isize).contains(&px) && (0..height as isize).contains(&py) {
                         let at = &mut fill[py as usize * width + px as usize];
                         *at = at.max(coverage);
+                        if spoken {
+                            let at = &mut lit[py as usize * width + px as usize];
+                            *at = at.max(coverage);
+                        }
                     }
                 });
             }
@@ -201,6 +216,9 @@ fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -
                 over(colour(style.outline_color), edge[i]);
             }
             over(colour(style.color), fill[i]);
+            if let (Some(colour_of), Some(&coverage)) = (style.highlight, lit.get(i)) {
+                over(colour(colour_of), coverage);
+            }
             rgba[i * 4..i * 4 + 4].copy_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, (a * 255.0 + 0.5) as u8]);
         }
     }
@@ -213,7 +231,7 @@ fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -
     })
 }
 
-type Key = (String, SubtitleStyle, (u32, u32));
+type Key = (String, SubtitleStyle, (u32, u32), Option<usize>);
 
 /// Draws cues, keeping the last one: a cue stays on screen for many frames.
 #[derive(Default)]
@@ -238,10 +256,22 @@ impl Subtitles {
 
     /// None when there is nothing to see.
     pub fn bitmap(&mut self, text: &str, style: &SubtitleStyle, canvas: (u32, u32)) -> Result<Option<Arc<Bitmap>>> {
-        let key = (text.to_owned(), style.clone(), canvas);
+        self.bitmap_at(text, style, canvas, None)
+    }
+
+    /// Like `bitmap`, with word number `word` (from 0) in the highlight colour of the style, if it has one.
+    pub fn bitmap_at(
+        &mut self,
+        text: &str,
+        style: &SubtitleStyle,
+        canvas: (u32, u32),
+        word: Option<usize>,
+    ) -> Result<Option<Arc<Bitmap>>> {
+        let word = word.filter(|_| style.highlight.is_some());
+        let key = (text.to_owned(), style.clone(), canvas, word);
         if self.last.as_ref().is_none_or(|l| l.0 != key) {
             let font = self.font(&style.font)?;
-            let bitmap = draw(&font, text, style, canvas).map(Arc::new);
+            let bitmap = draw(&font, text, style, canvas, word).map(Arc::new);
             self.last = Some((key, bitmap));
         }
         Ok(self.last.as_ref().unwrap().1.clone())
@@ -254,6 +284,34 @@ mod tests {
 
     fn pixels(b: &Bitmap, rgb: [u8; 3]) -> usize {
         b.rgba.chunks(4).filter(|p| p[..3] == rgb && p[3] == 255).count()
+    }
+
+    #[test]
+    fn the_word_being_said_is_drawn_in_the_highlight_colour() {
+        let red = [255, 0, 0];
+        let style = SubtitleStyle {
+            highlight: Some(red),
+            outline: 0.0,
+            ..SubtitleStyle::default()
+        };
+        let mut s = Subtitles::default();
+        let first = s.bitmap_at("가가 나나", &style, (640, 360), Some(0)).unwrap().unwrap();
+        let second = s.bitmap_at("가가 나나", &style, (640, 360), Some(1)).unwrap().unwrap();
+        let (a, b) = (pixels(&first, red), pixels(&second, red));
+        assert!(a > 20 && b > 20, "{a} {b}");
+        // Each word has its own place: the red moves from the left half to the right.
+        let left = |bm: &Bitmap| {
+            bm.rgba
+                .chunks(4)
+                .enumerate()
+                .filter(|(i, p)| p[..3] == red && p[3] == 255 && i % bm.width < bm.width / 2)
+                .count()
+        };
+        assert!(left(&first) > 20 && left(&second) == 0);
+        // Without a highlight colour the word number changes nothing.
+        let plain = SubtitleStyle::default();
+        let one = s.bitmap_at("가가 나나", &plain, (640, 360), Some(1)).unwrap().unwrap();
+        assert_eq!(pixels(&one, red), 0);
     }
 
     #[test]

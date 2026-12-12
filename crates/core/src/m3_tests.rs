@@ -107,6 +107,8 @@ fn chapters_list_the_markers_for_youtube() {
     p.toggle_marker(5 * S);
     p.toggle_marker(15 * S);
     assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 챕터 2\n00:15 챕터 3\n");
+    p.set_marker(5 * S, MarkerColor::Red, "게임 시작");
+    assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 게임 시작\n00:15 챕터 3\n");
 }
 
 #[test]
@@ -221,4 +223,26 @@ fn filler_words_are_found_and_real_words_are_not() {
             (6 * S, p.rate.frame_time(p.rate.frame_at(6 * S + S * 2 / 5)))
         ]
     );
+}
+
+#[test]
+fn the_word_being_said_follows_the_letters_of_the_cue() {
+    let cue = Cue {
+        start: 10 * S,
+        duration: 6 * S,
+        text: "가 나나나 다다".to_owned(),
+    };
+    // 1 + 3 + 2 letters over 6 s: one second each.
+    let word = |s: f64| cue.word_at((s * S as f64) as Time);
+    assert_eq!(
+        (word(0.0), word(0.99), word(1.0), word(3.9), word(4.0), word(5.9)),
+        (0, 0, 1, 1, 2, 2)
+    );
+    // Outside the cue, the nearest word.
+    assert_eq!((cue.word_at(-S), cue.word_at(99 * S)), (0, 2));
+    let empty = Cue {
+        text: "  ".to_owned(),
+        ..cue
+    };
+    assert_eq!(empty.word_at(S), 0);
 }

@@ -21,6 +21,7 @@ impl App {
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.heading("속성");
         ui.separator();
+        self.marker_controls(ui);
         if self.selected_group().is_none() && self.timeline.cue.is_none() {
             let p = &self.editor.project;
             ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
@@ -45,6 +46,42 @@ impl App {
             self.transition_controls(ui);
             self.look_controls(ui);
         });
+    }
+
+    /// The colour and note of the marker the playhead stands on.
+    fn marker_controls(&mut self, ui: &mut egui::Ui) {
+        let p = &self.editor.project;
+        let Some(marker) = p.marker_at(self.playhead).map(|i| p.markers[i].clone()) else {
+            return;
+        };
+        let (at, mut color, mut note) = (marker.at, marker.color, marker.note);
+        ui.label("마커");
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut note)
+                .hint_text("메모 (챕터 이름이 됩니다)")
+                .desired_width(f32::INFINITY),
+        );
+        if field.changed() {
+            self.adjust(|p| p.set_marker(at, color, &note));
+        }
+        if field.lost_focus() {
+            self.editor.finish_gesture();
+        }
+        ui.horizontal(|ui| {
+            for c in one_core::MarkerColor::ALL {
+                let swatch = egui::Button::new("")
+                    .fill(crate::timeline::marker_color(c))
+                    .selected(c == color);
+                if ui.add(swatch).clicked() {
+                    color = c;
+                    self.editor.edit(|p| p.set_marker(at, color, &note));
+                }
+            }
+            if ui.button("지우기").clicked() {
+                self.editor.edit(|p| p.toggle_marker(at));
+            }
+        });
+        ui.separator();
     }
 
     /// Ends the undo step once a control is let go.
@@ -260,6 +297,7 @@ impl App {
         egui::CollapsingHeader::new(title("화질·색"))
             .default_open(true)
             .show(ui, |ui| {
+                self.look_presets(ui, id, &look);
                 let r = &mut responses;
                 slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명도", 100.0);
                 slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 (0.01스톱)", 100.0);

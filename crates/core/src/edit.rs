@@ -1,4 +1,4 @@
-use crate::{Clip, Generated, Media, Project, Time, Track, TrackKind, Transform, VideoInfo};
+use crate::{Clip, Generated, Marker, Media, Project, Time, Track, TrackKind, Transform, VideoInfo};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
@@ -182,8 +182,8 @@ impl Project {
                 clip.start += by;
             }
         }
-        for m in self.markers.iter_mut().filter(|m| **m >= at) {
-            *m += by;
+        for m in self.markers.iter_mut().filter(|m| m.at >= at) {
+            m.at += by;
         }
         for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
             c.start += by;
@@ -192,9 +192,9 @@ impl Project {
 
     pub fn toggle_marker(&mut self, t: Time) {
         let t = self.rate.snap(t.max(0));
-        match self.markers.binary_search(&t) {
+        match self.markers.binary_search_by_key(&t, |m| m.at) {
             Ok(i) => drop(self.markers.remove(i)),
-            Err(i) => self.markers.insert(i, t),
+            Err(i) => self.markers.insert(i, Marker::new(t)),
         }
     }
 
@@ -316,7 +316,7 @@ impl Project {
             .filter(|c| Some(c.group) != skip_group)
             .flat_map(|c| [c.start, c.end()])
             .chain(extra.iter().copied())
-            .chain(self.markers.iter().copied())
+            .chain(self.markers.iter().map(|m| m.at))
             .chain([0])
             .filter(|p| (p - t).abs() <= within)
             .min_by_key(|p| (p - t).abs())

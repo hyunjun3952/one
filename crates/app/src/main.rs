@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod bundle;
 mod chrome;
 mod editor;
 mod export_panel;
@@ -9,6 +10,7 @@ mod keys;
 mod layout;
 mod media_panel;
 mod playback;
+mod presets;
 mod quick;
 mod record;
 mod sound;
@@ -77,6 +79,11 @@ struct App {
     listening: Option<subtitles::Listening>,
     mixer_window: bool,
     show_media: bool,
+    bundling: Option<bundle::Bundling>,
+    presets: presets::Presets,
+    /// What is typed in the name fields of the preset rows.
+    preset_name: String,
+    style_name: String,
     quality: Quality,
     /// The layout as last written to disk.
     saved_layout: Layout,
@@ -102,6 +109,10 @@ impl App {
         let errors: Errors = Arc::new(Mutex::new(error));
         let layout = Layout::load(&data);
         let mut app = Self {
+            bundling: None,
+            presets: presets::Presets::load(&data),
+            preset_name: String::new(),
+            style_name: String::new(),
             quality: Quality::Auto,
             saved_layout: layout,
             keys: Keymap::load(&data),
@@ -367,7 +378,7 @@ impl App {
                 self.jump(points.into_iter(), action == Action::NextCut);
             }
             Action::PreviousMarker | Action::NextMarker => {
-                let points = self.editor.project.markers.clone();
+                let points: Vec<Time> = self.editor.project.markers.iter().map(|m| m.at).collect();
                 self.jump(points.into_iter(), action == Action::NextMarker);
             }
             Action::Home => self.seek(0),
@@ -833,6 +844,7 @@ impl eframe::App for App {
         self.mixer_ui(&ctx);
         self.silence_ui(&ctx);
         self.listening_ui(&ctx);
+        self.bundle_ui(&ctx);
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
         self.keep_layout();
@@ -1171,6 +1183,24 @@ mod tests {
             p.append(id);
         });
         app.timeline.selected = vec![app.editor.project.tracks[0].clips[0].id];
+        let before = app.editor.project.clone();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            ctx.run_ui(Default::default(), |ui| app.inspector(ui))
+                .textures_delta
+                .clear();
+        }
+        assert_eq!(app.editor.project, before);
+    }
+
+    #[test]
+    fn the_marker_under_the_playhead_is_shown_in_the_inspector_and_left_alone() {
+        let mut app = app("marker");
+        app.editor.edit(|p| {
+            p.toggle_marker(2 * SECOND);
+            p.set_marker(2 * SECOND, one_core::MarkerColor::Blue, "소개");
+        });
+        app.playhead = 2 * SECOND;
         let before = app.editor.project.clone();
         let ctx = egui::Context::default();
         for _ in 0..3 {
