@@ -133,6 +133,60 @@ impl Editor {
         self.dirty_since.is_some()
     }
 
+    /// Where the named versions of this project are kept: a folder beside the project file.
+    fn versions_dir(&self) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(".versions");
+        name.into()
+    }
+
+    /// Writes the project as it is now under `name`, apart from the project file and from the undo history.
+    pub fn save_version(&self, name: &str) -> Result<PathBuf> {
+        let dir = self.versions_dir();
+        std::fs::create_dir_all(&dir)?;
+        // Seconds first, so the names sort by time; a counter keeps two saves in one second apart.
+        let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+        let clean: String = name
+            .chars()
+            .filter(|c| !r#"/\:*?"<>|"#.contains(*c) && !c.is_control())
+            .collect();
+        let clean = clean.trim();
+        let stem = if clean.is_empty() {
+            seconds.to_string()
+        } else {
+            format!("{seconds}-{clean}")
+        };
+        let mut path = dir.join(format!("{stem}.json"));
+        for n in 2.. {
+            if !path.exists() {
+                break;
+            }
+            path = dir.join(format!("{stem}-{n}.json"));
+        }
+        save(&self.project, &path)?;
+        Ok(path)
+    }
+
+    /// The saved versions, newest first.
+    pub fn versions(&self) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(self.versions_dir())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        found.sort();
+        found.reverse();
+        found
+    }
+
+    /// Makes a saved version the project. It is one undo step, so the work before it is not lost.
+    pub fn restore_version(&mut self, path: &Path) -> Result<()> {
+        let version = load(path)?;
+        self.edit(|p| *p = version);
+        Ok(())
+    }
+
     /// Keeps a time inside the timeline.
     pub fn clamp(&self, t: Time) -> Time {
         t.clamp(0, self.project.duration())
@@ -175,6 +229,29 @@ mod tests {
         assert_ne!(e.path, old);
         e.save_now(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "half a fi");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_version_comes_back_and_the_return_can_be_undone() {
+        let dir = data("versions");
+        let mut e = Editor::new(Project::default(), dir.join("p.one.json"));
+        assert!(e.versions().is_empty());
+        let id = e.project.add_media("a.mp4".into(), one_core::SECOND, None, 1);
+        e.edit(|p| {
+            let _ = p.append(id);
+        });
+        let first = e.save_version("첫/판?").unwrap();
+        assert!(first.file_name().unwrap().to_string_lossy().ends_with("-첫판.json"));
+        let second = e.save_version("").unwrap();
+        let third = e.save_version("").unwrap();
+        assert_ne!(second, third, "two saves in one second");
+        e.edit(|p| p.markers.push(one_core::Marker::new(0)));
+        e.restore_version(&first).unwrap();
+        assert!(e.project.markers.is_empty());
+        e.undo();
+        assert_eq!(e.project.markers.len(), 1);
+        assert_eq!(e.versions().len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

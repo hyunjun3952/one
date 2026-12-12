@@ -264,3 +264,38 @@ fn picked_words_are_cut_and_the_rest_move_up() {
     assert_eq!(left[1].start, 5 * S / 2);
     assert_eq!(left[1].text, "여러분");
 }
+
+#[test]
+fn a_translation_joins_cue_by_cue_whatever_its_times() {
+    let mut p = project();
+    p.add_cue(S, S, "안녕");
+    p.add_cue(5 * S, S, "잘 가");
+    let line = |start, text: &str| Cue {
+        start,
+        duration: S,
+        text: text.into(),
+    };
+    assert!(p.add_translation(&[line(0, "hello")]).is_err(), "count differs");
+    assert_eq!(cues(&p)[0].2, "안녕");
+    p.add_translation(&[line(0, "hello"), line(9 * S, "bye")]).unwrap();
+    assert_eq!(cues(&p), [(1, 2, "안녕\nhello"), (5, 6, "잘 가\nbye")]);
+}
+
+#[test]
+fn chapters_are_suggested_after_the_longest_pauses_far_enough_apart() {
+    let mut p = project();
+    p.append(p.media[0].id);
+    p.append(p.media[0].id); // 60 s
+    p.toggle_marker(30 * S);
+    // Pauses (start, end): the second is the longest but sits next to the marker at 30 s.
+    let pauses = [(10 * S, 12 * S), (29 * S, 33 * S), (45 * S, 46 * S), (50 * S, 52 * S)];
+    let added = p.suggest_chapters(&pauses, 10 * S);
+    assert_eq!(
+        added, 2,
+        "10-12 s and 45-46 s fit; 29-33 s is by the marker, 50-52 s too near the end"
+    );
+    let at: Vec<Time> = p.markers.iter().map(|m| m.at / S).collect();
+    assert_eq!(at.len(), 3);
+    assert!(at.contains(&30) && at.iter().any(|&t| (10..=12).contains(&t)));
+    assert!(p.markers.windows(2).all(|w| w[0].at < w[1].at), "sorted");
+}

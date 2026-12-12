@@ -129,6 +129,25 @@ impl App {
         })
     }
 
+    /// Markers after every long pause, at least a minute apart.
+    pub fn suggest_chapters(&mut self) {
+        let pauses = Silence {
+            shortest: 2.0,
+            keep: 0.0,
+            ..Silence::default()
+        };
+        let Some(found) = self.found_silences(&pauses) else {
+            return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
+        };
+        let mut added = 0;
+        self.editor.edit(|p| added = p.suggest_chapters(&found, 60 * SECOND));
+        self.message = if added == 0 {
+            "챕터로 삼을 긴 쉼(2초 이상)을 찾지 못했습니다".into()
+        } else {
+            format!("챕터 마커 {added}개를 넣었습니다. 메모를 달아 이름을 정하세요")
+        };
+    }
+
     pub(crate) fn remove_silences(&mut self, ranges: &[(Time, Time)]) {
         self.pause();
         self.editor.edit(|p| {

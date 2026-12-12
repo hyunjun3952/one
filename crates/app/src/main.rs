@@ -16,7 +16,9 @@ mod record;
 mod sound;
 mod studio;
 mod subtitles;
+mod thumb;
 mod timeline;
+mod versions;
 
 use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
@@ -92,6 +94,10 @@ struct App {
     /// A colour of the subtitles is being dragged in the picker.
     picking: bool,
     silence_window: Option<sound::Silence>,
+    /// The text of the thumbnail window, while it is open.
+    thumbnail_title: Option<String>,
+    /// The name field of the versions window, while it is open.
+    versions_name: Option<String>,
     recording: Option<record::Recording>,
     scopes: bool,
     /// The waveform and vectorscope textures.
@@ -150,6 +156,8 @@ impl App {
             show_inspector: true,
             picking: false,
             silence_window: None,
+            thumbnail_title: None,
+            versions_name: None,
             recording: None,
             scopes: false,
             scope_images: None,
@@ -849,6 +857,8 @@ impl eframe::App for App {
         self.export_ui(&ctx);
         self.mixer_ui(&ctx);
         self.silence_ui(&ctx);
+        self.thumbnail_ui(&ctx);
+        self.versions_ui(&ctx);
         self.listening_ui(&ctx);
         self.script_ui(&ctx);
         self.bundle_ui(&ctx);

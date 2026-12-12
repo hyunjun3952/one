@@ -159,6 +159,27 @@ impl Project {
         ))
     }
 
+    /// Puts a marker where speech resumes after the longest `pauses` (start, end), none closer than `gap` to
+    /// another marker, the start or the end. Returns how many were added.
+    // shortcut: a long pause is the only sign of a new topic; use the transcript when chapters should follow the words.
+    pub fn suggest_chapters(&mut self, pauses: &[(Time, Time)], gap: Time) -> usize {
+        let mut longest = pauses.to_vec();
+        longest.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
+        let end = self.duration();
+        let mut added = 0;
+        for (a, b) in longest {
+            // Just before the voice returns, but never before the pause began.
+            let at = self.rate.snap((b - SECOND / 2).max(a));
+            let near = |t: Time| (t - at).abs() < gap;
+            if near(0) || end - at < gap || self.markers.iter().any(|m| near(m.at)) {
+                continue;
+            }
+            self.toggle_marker(at);
+            added += 1;
+        }
+        added
+    }
+
     /// YouTube chapter lines: the start, then every marker.
     pub fn chapters(&self) -> String {
         self.chapter_list()

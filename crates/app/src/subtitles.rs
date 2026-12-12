@@ -252,13 +252,15 @@ impl App {
         self.import_srt(&path);
     }
 
-    pub(crate) fn import_srt(&mut self, path: &std::path::Path) {
+    fn read_srt(path: &std::path::Path) -> anyhow::Result<Vec<Cue>> {
         // Files from Korean tools are often not UTF-8.
-        let read = std::fs::read(path)
-            .map_err(anyhow::Error::from)
-            .and_then(|b| String::from_utf8(b).map_err(|_| anyhow::anyhow!("UTF-8 파일이 아닙니다")))
-            .and_then(|text| srt::parse(&text));
-        match read {
+        let bytes = std::fs::read(path)?;
+        let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("UTF-8 파일이 아닙니다"))?;
+        srt::parse(&text)
+    }
+
+    pub(crate) fn import_srt(&mut self, path: &std::path::Path) {
+        match Self::read_srt(path) {
             Ok(cues) => {
                 self.message = format!("자막 {}개를 가져왔습니다", cues.len());
                 self.timeline.cue = None;
@@ -266,6 +268,28 @@ impl App {
             }
             Err(e) => self.fail(format!("자막을 가져올 수 없습니다: {e:#}")),
         }
+    }
+
+    pub fn import_translation(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("자막", &["srt"]).pick_file() else {
+            return;
+        };
+        self.add_translation_from(&path);
+    }
+
+    pub(crate) fn add_translation_from(&mut self, path: &std::path::Path) {
+        let lines = match Self::read_srt(path) {
+            Ok(lines) => lines,
+            Err(e) => return self.fail(format!("번역을 가져올 수 없습니다: {e:#}")),
+        };
+        // Checked on a copy first, so a wrong count leaves no undo step.
+        if let Err(e) = self.editor.project.clone().add_translation(&lines) {
+            return self.fail(format!("번역을 붙일 수 없습니다: {e:#}"));
+        }
+        self.editor.edit(|p| {
+            let _ = p.add_translation(&lines);
+        });
+        self.message = "번역을 자막 아래 줄에 붙였습니다".into();
     }
 
     pub fn export_subtitles(&mut self) {

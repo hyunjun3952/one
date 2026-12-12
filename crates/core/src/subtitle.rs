@@ -179,6 +179,21 @@ impl Project {
         }
     }
 
+    /// Puts each line of a translation under the cue of the same number, so the subtitles show two languages.
+    /// Only the text is used; the times stay the ones of this project.
+    pub fn add_translation(&mut self, lines: &[Cue]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            lines.len() == self.subtitles.len(),
+            "번역 {}개와 자막 {}개의 수가 다릅니다",
+            lines.len(),
+            self.subtitles.len()
+        );
+        for (cue, line) in self.subtitles.iter_mut().zip(lines) {
+            cue.text = format!("{}\n{}", cue.text, line.text);
+        }
+        Ok(())
+    }
+
     /// Replaces all cues, from outside: puts them in order and cuts each short at the next.
     pub fn set_cues(&mut self, mut cues: Vec<Cue>) {
         cues.retain(|c| c.start >= 0 && c.duration > 0 && c.start < CUE_LIMIT && c.duration < CUE_LIMIT);

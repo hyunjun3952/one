@@ -269,12 +269,19 @@ impl App {
                 if item(ui, "다른 이름으로 저장", true) {
                     self.save_as();
                 }
+                if item(ui, "버전 (이름 붙여 저장, 되돌리기)", true) {
+                    self.versions_name.get_or_insert_with(String::new);
+                }
                 ui.separator();
                 if item(ui, "미디어 가져오기", true) {
                     self.import_dialog();
                 }
                 if item(ui, "프로젝트 묶기 (파일 모으기)", filled && self.bundling.is_none()) {
                     self.bundle_project();
+                }
+                if item(ui, "썸네일 만들기", filled) {
+                    self.pause();
+                    self.thumbnail_title.get_or_insert_with(String::new);
                 }
                 if item(ui, "내보내기", filled) {
                     self.open_export();
@@ -292,6 +299,9 @@ impl App {
                 }
                 if item(ui, "군말 삭제 (음, 어)", filled && self.listening.is_none()) {
                     self.find_fillers(ui.ctx());
+                }
+                if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", filled) {
+                    self.suggest_chapters();
                 }
                 if item(ui, "대본으로 편집", filled && self.listening.is_none()) {
                     self.open_script(ui.ctx());
@@ -314,6 +324,13 @@ impl App {
             ui.menu_button("자막", |ui| {
                 if item(ui, "자막 가져오기", true) {
                     self.import_subtitles();
+                }
+                if item(
+                    ui,
+                    "번역 자막 붙이기 (줄 수가 같은 SRT)",
+                    !self.editor.project.subtitles.is_empty(),
+                ) {
+                    self.import_translation();
                 }
                 if item(ui, "자막 내보내기", !self.editor.project.subtitles.is_empty()) {
                     self.export_subtitles();
