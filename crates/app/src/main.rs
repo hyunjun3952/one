@@ -696,7 +696,7 @@ impl App {
             NextStep::Import => ("영상 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
             NextStep::Add(_) => ("타임라인에 추가", "가져온 영상을 타임라인에 올리면 편집할 수 있습니다"),
         };
-        let button = egui::Button::new(egui::RichText::new(text).size(16.0).color(Color32::from_gray(24)))
+        let button = egui::Button::new(egui::RichText::new(text).size(15.0).color(Color32::from_gray(24)))
             .fill(Color32::from_gray(232));
         let at = egui::Rect::from_center_size(canvas.center(), vec2(200.0, 40.0));
         if ui.put(at, button).clicked() {

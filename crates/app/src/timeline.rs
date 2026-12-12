@@ -715,7 +715,7 @@ impl Timeline {
             if rect.right() < area.left() + HEADER || rect.left() > area.right() {
                 continue;
             }
-            body.rect_filled(rect, 3.0, Color32::from_rgb(120, 80, 140));
+            body.rect_filled(rect, 4.0, Color32::from_rgb(120, 80, 140));
             text(
                 &body.with_clip_rect(rect.intersect(body.clip_rect())),
                 pos2(rect.left().max(area.left() + HEADER) + 4.0, rect.center().y),

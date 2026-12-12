@@ -205,9 +205,11 @@ impl App {
                 return;
             }
             ui.horizontal(|ui| {
-                let add = egui::Button::new(egui::RichText::new("타임라인에 추가").color(Color32::WHITE))
-                    .fill(crate::chrome::ACCENT);
-                if ui.add(add).on_hover_text("타임라인 끝에 붙이기").clicked() {
+                if ui
+                    .button("타임라인에 추가")
+                    .on_hover_text("타임라인 끝에 붙이기")
+                    .clicked()
+                {
                     *click = Some(Click::Append(m.id));
                 }
                 if ui

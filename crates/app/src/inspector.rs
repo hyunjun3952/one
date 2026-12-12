@@ -434,7 +434,7 @@ fn labelled(ui: &mut egui::Ui, name: &str, widget: impl egui::Widget) -> egui::R
 }
 
 fn title(text: &str) -> egui::RichText {
-    egui::RichText::new(text).size(14.0).strong()
+    egui::RichText::new(text).size(15.0).strong()
 }
 
 pub(crate) fn section(ui: &mut egui::Ui, name: &str) {

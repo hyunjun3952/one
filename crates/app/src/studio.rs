@@ -332,7 +332,7 @@ fn curve(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, points: &mut [f
         response.mark_changed();
     }
     let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, Color32::from_gray(30));
+    painter.rect_filled(rect, 4.0, Color32::from_gray(30));
     painter.line_segment([at(0.0, 0.0), at(1.0, 1.0)], Stroke::new(1.0, Color32::from_gray(70)));
     let line: Vec<Pos2> = (0..=48)
         .map(|n| {
