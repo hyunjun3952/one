@@ -1,21 +1,29 @@
 //! Fetches the speech recognition program and a model into the `whisper` folder, so the user does not have to.
 use anyhow::{Context as _, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-// shortcut: pinned versions and no checksum; check a sha256 when this goes to users other than the author.
-/// whisper.cpp for Windows with CUDA 12 (its zip carries the CUDA runtime DLLs).
+/// whisper.cpp for Windows with CUDA 12 (its zip carries the CUDA runtime DLLs). The v1.9.x tags carry no
+/// binaries; build tag b5907 does.
 pub const PROGRAM_URL: &str =
-    "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.6/whisper-bin-win-cuda-12.4.0-x64.zip";
+    "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip";
+pub const PROGRAM_SHA256: &str = "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039";
 /// Multilingual, about 570 MB; good Korean at a size the GPU takes easily.
 pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+pub const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
 
 /// Progress: what is being fetched, bytes so far, bytes in all when the server says.
 pub type Progress<'a> = dyn FnMut(&str, u64, Option<u64>) + 'a;
 
-/// Downloads `url` to `dest` through `dest.part`, which is renamed when complete.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Downloads `url` to `dest` through `dest.part`, which is renamed when complete and its SHA-256 is `sha256`.
 pub fn download(
     url: &str,
+    sha256: &str,
     dest: &Path,
     label: &str,
     progress: &mut Progress,
@@ -30,6 +38,7 @@ pub fn download(
     let mut file = std::fs::File::create(&part)?;
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;
+    let mut hash = Sha256::new();
     let result = (|| {
         loop {
             ensure!(!cancelled(), "취소했습니다");
@@ -38,11 +47,17 @@ pub fn download(
                 break;
             }
             file.write_all(&buf[..n])?;
+            hash.update(&buf[..n]);
             done += n as u64;
             progress(label, done, total);
         }
         ensure!(total.is_none_or(|t| t == done), "받다가 끊겼습니다");
         file.flush()?;
+        let got = hex(&hash.finalize());
+        ensure!(
+            got.eq_ignore_ascii_case(sha256),
+            "받은 파일이 예상과 다릅니다 (체크섬 불일치)"
+        );
         Ok(())
     })();
     drop(file);
@@ -76,8 +91,8 @@ pub fn unzip_flat(zip: &Path, dir: &Path) -> Result<()> {
 /// Installs the program and the model into `<data>/whisper`, skipping what is already there.
 pub fn install_whisper(
     data: &Path,
-    program_url: &str,
-    model_url: &str,
+    (program_url, program_sha256): (&str, &str),
+    (model_url, model_sha256): (&str, &str),
     progress: &mut Progress,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
@@ -86,7 +101,14 @@ pub fn install_whisper(
     let program = dir.join("whisper-cli.exe");
     if !program.is_file() {
         let zip = dir.join("program.zip");
-        download(program_url, &zip, "음성 인식 프로그램", progress, cancelled)?;
+        download(
+            program_url,
+            program_sha256,
+            &zip,
+            "음성 인식 프로그램",
+            progress,
+            cancelled,
+        )?;
         let unpacked = unzip_flat(&zip, &dir);
         let _ = std::fs::remove_file(&zip);
         unpacked?;
@@ -94,7 +116,7 @@ pub fn install_whisper(
     }
     let model = dir.join(model_url.rsplit('/').next().unwrap_or("model.bin"));
     if !model.is_file() {
-        download(model_url, &model, "음성 인식 모델", progress, cancelled)?;
+        download(model_url, model_sha256, &model, "음성 인식 모델", progress, cancelled)?;
     }
     Ok(())
 }
@@ -109,6 +131,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        hex(&Sha256::digest(bytes))
     }
 
     /// Serves `body` to every request, saying it is `claimed` bytes long.
@@ -141,21 +167,66 @@ mod tests {
         let dir = temp("download");
         let url = serve(b"hello".to_vec(), 5);
         let mut seen = 0;
-        download(&url, &dir.join("a.bin"), "a", &mut |_, done, _| seen = done, &|| false).unwrap();
+        download(
+            &url,
+            &sha(b"hello"),
+            &dir.join("a.bin"),
+            "a",
+            &mut |_, done, _| seen = done,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), b"hello");
         assert_eq!(seen, 5);
         assert!(!dir.join("a.bin.part").exists());
 
         let cut = serve(b"hel".to_vec(), 5);
-        assert!(download(&cut, &dir.join("b.bin"), "b", &mut |_, _, _| {}, &|| false).is_err());
+        assert!(
+            download(
+                &cut,
+                &sha(b"hello"),
+                &dir.join("b.bin"),
+                "b",
+                &mut |_, _, _| {},
+                &|| false
+            )
+            .is_err()
+        );
         assert!(!dir.join("b.bin").exists() && !dir.join("b.bin.part").exists());
+    }
+
+    #[test]
+    fn download_rejects_a_file_with_the_wrong_checksum() {
+        let dir = temp("checksum");
+        let url = serve(b"hello".to_vec(), 5);
+        let err = download(
+            &url,
+            &sha(b"other"),
+            &dir.join("d.bin"),
+            "d",
+            &mut |_, _, _| {},
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("체크섬"));
+        assert!(!dir.join("d.bin").exists() && !dir.join("d.bin.part").exists());
     }
 
     #[test]
     fn download_stops_when_cancelled() {
         let dir = temp("cancel");
         let url = serve(b"hello".to_vec(), 5);
-        assert!(download(&url, &dir.join("c.bin"), "c", &mut |_, _, _| {}, &|| true).is_err());
+        assert!(
+            download(
+                &url,
+                &sha(b"hello"),
+                &dir.join("c.bin"),
+                "c",
+                &mut |_, _, _| {},
+                &|| true
+            )
+            .is_err()
+        );
         assert!(!dir.join("c.bin").exists() && !dir.join("c.bin.part").exists());
     }
 
@@ -184,12 +255,26 @@ mod tests {
             std::fs::metadata(&zip).unwrap().len() as usize,
         );
         let model = format!("{}/ggml-test.bin", serve(b"model".to_vec(), 5).trim_end_matches("/f"));
-        install_whisper(&data, &program, &model, &mut |_, _, _| {}, &|| false).unwrap();
+        install_whisper(
+            &data,
+            (&program, &sha(&std::fs::read(&zip).unwrap())),
+            (&model, &sha(b"model")),
+            &mut |_, _, _| {},
+            &|| false,
+        )
+        .unwrap();
         let dir = data.join("whisper");
         assert!(dir.join("whisper-cli.exe").is_file() && dir.join("a.dll").is_file());
         assert_eq!(std::fs::read(dir.join("ggml-test.bin")).unwrap(), b"model");
         assert!(!dir.join("program.zip").exists());
         // A second run needs no server at all.
-        install_whisper(&data, "http://127.0.0.1:1/x", &model, &mut |_, _, _| {}, &|| false).unwrap();
+        install_whisper(
+            &data,
+            ("http://127.0.0.1:1/x", ""),
+            (&model, &sha(b"model")),
+            &mut |_, _, _| {},
+            &|| false,
+        )
+        .unwrap();
     }
 }

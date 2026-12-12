@@ -10,3 +10,4 @@ anyhow = "1"
 ab_glyph = "0.2"
 ureq = "3.6.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+sha2 = "0.11.3"

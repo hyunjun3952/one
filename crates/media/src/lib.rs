@@ -23,7 +23,7 @@ pub use look::{Grader, Lut};
 pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};
 pub use scope::{VECTOR, WAVE, vectorscope, waveform};
-pub use setup::{MODEL_URL, PROGRAM_URL, install_whisper};
+pub use setup::{MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_whisper};
 pub use speech::Whisper;
 pub use still::{still, thumbnail};
 pub use text::{Bitmap, Subtitles, font_file, fonts, set_font_dirs, system_font};

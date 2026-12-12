@@ -528,8 +528,8 @@ impl App {
             };
             let outcome = one_media::install_whisper(
                 &data,
-                one_media::PROGRAM_URL,
-                one_media::MODEL_URL,
+                (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256),
+                (one_media::MODEL_URL, one_media::MODEL_SHA256),
                 &mut report,
                 &cancelled,
             );
