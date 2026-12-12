@@ -1,8 +1,8 @@
 //! The targets of PLAN.md section 3 that can be measured without a window. Run with `scripts/bench.sh`.
 //! Needs the ffmpeg command and an NVIDIA GPU. The sources are synthetic, which decodes more easily than a
 //! real recording: compare runs of this with each other, not with other editors.
-use one_core::{Project, SECOND, Time};
-use one_media::{Cursor, Export, Mixer, export, probe};
+use one_core::{Blend, Project, SECOND, Time};
+use one_media::{Codec, Cursor, Export, Mixer, export, probe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -109,5 +109,67 @@ fn targets() {
         SECONDS as f64 / start.elapsed().as_secs_f64()
     );
     assert_eq!(mixer.take_failure(), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The exports that the plain one above says nothing about.
+#[test]
+#[ignore = "timing; run scripts/bench.sh"]
+fn slow_exports() {
+    one_media::init().unwrap();
+    let dir = std::env::temp_dir().join(format!("one-bench-exports-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = |name: &str, size: &str, seconds: u32| {
+        let out = dir.join(name);
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=s={size}:r={FPS}:d={seconds}"))
+            // Grain, so that the encoders have something to do.
+            .args([
+                "-vf",
+                "noise=alls=12:allf=t",
+                "-c:v",
+                "h264_nvenc",
+                "-b:v",
+                "40M",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&out)
+            .status()
+            .expect("ffmpeg command");
+        assert!(status.success());
+        out
+    };
+    let project = |src: &Path| {
+        let info = probe(src).unwrap();
+        let mut p = Project::default();
+        let id = p.add_media(src.into(), info.duration, info.video, info.audio_streams);
+        p.append(id);
+        p
+    };
+    let run = |name: &str, p: &Project, codec: Codec| {
+        let mut settings = Export::youtube(p, dir.join("out"));
+        settings.codec = codec;
+        settings.path.set_extension(codec.extensions()[0]);
+        let start = Instant::now();
+        export(p, &settings, |_, _| true).unwrap();
+        let took = start.elapsed().as_secs_f64();
+        println!(
+            "export {name}: {:.2}x real time",
+            p.duration() as f64 / SECOND as f64 / took
+        );
+    };
+
+    let short = project(&made("short.mp4", "1920x1080", 3));
+    run("1080p60 ProRes", &short, Codec::ProRes);
+    run("1080p60 VP9", &short, Codec::Vp9);
+    let mut blended = project(&made("hd.mp4", "1920x1080", 10));
+    let id = blended.tracks[0].clips[0].id;
+    blended.set_blend(id, Blend::Screen);
+    run("1080p60 blended H.264", &blended, Codec::H264);
+    let mut down = project(&made("uhd.mp4", "3840x2160", 10));
+    down.size = (1920, 1080);
+    run("4K to 1080p60 H.264", &down, Codec::H264);
     std::fs::remove_dir_all(dir).unwrap();
 }

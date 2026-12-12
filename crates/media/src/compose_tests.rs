@@ -209,3 +209,151 @@ fn a_see_through_picture_over_the_whole_canvas_is_drawn_like_a_moved_one() {
         assert!((luma_at(&quick, x, 5) as i32 - want).abs() <= 1, "{x}");
     }
 }
+
+/// Every value differs from its neighbours, so that a sample read from the wrong place shows.
+fn noise(size: (u32, u32), seed: u32, full_range: bool) -> Frame {
+    let mut nv12 = blank(size.0, size.1, full_range);
+    let mut state = seed;
+    for plane in 0..2 {
+        for byte in nv12.data_mut(plane) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (state >> 24) as u8;
+        }
+    }
+    Frame {
+        pts: 0,
+        nv12,
+        bt709: true,
+        full_range,
+        turn: 0,
+        alpha: None,
+    }
+}
+
+/// FNV-1a over the pixels, without the padding at the end of each row.
+fn fingerprint(f: &frame::Video) -> u64 {
+    let (w, h) = (f.width() as usize, f.height() as usize);
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for (plane, rows) in [(0, h), (1, h / 2)] {
+        for row in f.data(plane).chunks(f.stride(plane)).take(rows) {
+            for &b in &row[..w] {
+                hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    hash
+}
+
+/// The expected numbers are those of the straightforward per-pixel code. A faster one must give the same
+/// picture, to the bit.
+#[test]
+fn blending_gives_the_same_pixels_however_it_is_done() {
+    let moved = Transform {
+        x: 0.1,
+        scale: 0.7,
+        rotate: 10.0,
+        ..Default::default()
+    };
+    let mut got = Vec::new();
+    for full_range in [false, true] {
+        // 70 wide: not a whole number of any block the code may work in.
+        let below = Arc::new(noise((70, 32), 1, full_range));
+        let mut above = noise((70, 32), 2, full_range);
+        let clear = noise((70, 32), 3, full_range).nv12.data(0).to_vec();
+        let stride = above.nv12.stride(0);
+        above.alpha = Some(clear.chunks(stride).take(32).flat_map(|r| &r[..70]).copied().collect());
+        let opaque = Arc::new(noise((70, 32), 2, full_range));
+        let above = Arc::new(above);
+        for blend in [Blend::Multiply, Blend::Screen, Blend::Overlay, Blend::Add] {
+            for (frame, transform, opacity) in [
+                (&opaque, Transform::default(), 1.0),
+                (&above, Transform::default(), 0.6),
+                (&above, moved, 0.6),
+            ] {
+                let items = [
+                    Item::Picture {
+                        frame: below.clone(),
+                        transform: Transform::default(),
+                        opacity: 1.0,
+                        blend: Blend::Normal,
+                    },
+                    Item::Picture {
+                        frame: frame.clone(),
+                        transform,
+                        opacity,
+                        blend,
+                    },
+                ];
+                let mut canvas = Canvas::new((70, 32), true, full_range);
+                let (out, _) = canvas.compose_items(&items, &mut Grader::default(), false).unwrap();
+                got.push(fingerprint(&out));
+            }
+        }
+    }
+    let want: [u64; 24] = [
+        13979486920144816564,
+        9570152834396937651,
+        14984813831214491942,
+        5356729918220479484,
+        17386597330533468168,
+        6187985500608388284,
+        7188583499085732954,
+        8224747316235309515,
+        17823870056623537212,
+        4666795147978537211,
+        13461639986073991636,
+        12619662146617118343,
+        5605697191993738299,
+        548488639164331278,
+        1093489828337357986,
+        16982672020561749757,
+        1195063069608380270,
+        3141476312233730984,
+        11282639539169241835,
+        3022449767982701820,
+        1345172604501089627,
+        3867363219863609351,
+        1839468326979444178,
+        15491721957641136575,
+    ];
+    assert_eq!(got, want);
+}
+
+/// Scaling runs on all cores; the picture must be the one a single thread makes.
+#[test]
+fn a_scaled_picture_is_what_one_thread_would_make() {
+    crate::init().unwrap();
+    for full_range in [false, true] {
+        for draft in [false, true] {
+            let mut source = noise((1280, 720), 4, full_range);
+            // Tagged as a decoded picture is.
+            source.nv12.set_color_space(ffmpeg_next::color::Space::BT709);
+            source.nv12.set_color_range(if full_range {
+                ffmpeg_next::color::Range::JPEG
+            } else {
+                ffmpeg_next::color::Range::MPEG
+            });
+            // SAFETY: the frame is ours.
+            unsafe {
+                (*source.nv12.as_mut_ptr()).chroma_location = ffmpeg_next::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT
+            };
+            let mut canvas = Canvas::new((640, 360), true, full_range);
+            canvas.draft = draft;
+            let out = canvas.compose(&[(&source, Transform::default(), 1.0)]).unwrap();
+            let filter = if draft {
+                software::scaling::Flags::BILINEAR
+            } else {
+                software::scaling::Flags::BICUBIC
+            };
+            let mut one =
+                software::scaling::Context::get(Pixel::NV12, 1280, 720, Pixel::NV12, 640, 360, filter).unwrap();
+            let mut want = frame::Video::empty();
+            one.run(&source.nv12, &mut want).unwrap();
+            assert_eq!(
+                fingerprint(&out),
+                fingerprint(&want),
+                "full range {full_range}, draft {draft}"
+            );
+        }
+    }
+}

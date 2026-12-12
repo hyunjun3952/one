@@ -422,8 +422,15 @@ fn video_stream(
             options.set("deadline", "good");
             options.set("cpu-used", "4");
             options.set("row-mt", "1");
+            options.set("tile-columns", "2");
         }
         _ => {}
+    }
+    // FFmpeg encodes on one thread unless told otherwise, which made ProRes and VP9 take hours.
+    // NVENC needs no help.
+    if matches!(codec, Codec::ProRes | Codec::Vp9) {
+        // A count of zero, the default, is one thread a core.
+        v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
     }
     let opened = v.open_with(options);
     let encoder = match codec {

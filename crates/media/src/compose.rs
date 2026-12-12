@@ -1,8 +1,8 @@
 //! Puts pictures on the output canvas. The export draws here on the CPU; the preview draws the same
 //! [`Placement`] on the GPU.
 use crate::{Bitmap, Frame, Grader};
-use anyhow::Result;
-use ff::{frame, software, util::format::Pixel};
+use anyhow::{Result, ensure};
+use ff::{ffi, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{Blend, Look, Transform};
 use std::sync::Arc;
@@ -264,6 +264,163 @@ pub enum Item {
     Adjust { look: Box<Look>, opacity: f32, slot: usize },
 }
 
+/// Pixels of a row mixed in one go: arrays this long are what the compiler turns into vector instructions.
+const LANES: usize = 16;
+
+type Lanes = [f32; LANES];
+
+/// What a blended layer is read from.
+struct Layer<'a> {
+    luma: &'a Plane<'a>,
+    chroma: &'a Plane<'a>,
+    alpha: Option<&'a Plane<'a>>,
+    p: &'a Placement,
+    turn: (f32, f32),
+    exact: bool,
+    opacity: f32,
+    bt709: bool,
+    full: bool,
+    width: usize,
+}
+
+/// (rows, stride) of the luma and of the chroma of one band of the picture below.
+type Bands<'a> = ((&'a mut [u8], usize), (&'a mut [u8], usize));
+
+impl Layer<'_> {
+    fn band(&self, first: usize, planes: Bands, mix: impl Fn(f32, f32) -> f32) {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has just said that it can.
+            return unsafe { self.band_avx2(first, planes, mix) };
+        }
+        self.rows(first, planes, mix)
+    }
+
+    /// The same code, eight values to an instruction instead of four.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn band_avx2(&self, first: usize, planes: Bands, mix: impl Fn(f32, f32) -> f32) {
+        self.rows(first, planes, mix)
+    }
+
+    #[inline(always)]
+    fn rows(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
+        let (bt709, full) = (self.bt709, self.full);
+        for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
+            let top = (first + j) * 2;
+            for from in (0..self.width / 2).step_by(LANES / 2) {
+                let blocks = (self.width / 2 - from).min(LANES / 2);
+                // Per pixel of the two rows: where the layer is, its luma and how much of it shows.
+                let mut covered = [[false; LANES]; 2];
+                let (mut y, mut up, mut a) = ([[0.0; LANES]; 2], [[0.0; LANES]; 2], [[0.0; LANES]; 2]);
+                // Per pixel, the same for both rows: the chroma of the picture below and of the layer.
+                let (mut under, mut over) = ([[128.0; LANES]; 2], [[128.0; LANES]; 2]);
+                for block in 0..blocks {
+                    let x = from + block;
+                    let mut first_uv = None;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let lane = block * 2 + dx;
+                            y[dy][lane] = rows[dy * ys + x * 2 + dx] as f32;
+                            let uv = if self.exact {
+                                // The position is not needed then, only that the picture is here.
+                                Some([0.0; 2])
+                            } else {
+                                let at = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
+                                self.p.sample(at.0, at.1, self.turn)
+                            };
+                            let Some(uv) = uv else { continue };
+                            first_uv = first_uv.or(Some(uv));
+                            covered[dy][lane] = true;
+                            let read = |plane: &Plane| {
+                                if self.exact {
+                                    plane.data[(top + dy) * plane.stride + x * 2 + dx]
+                                } else {
+                                    plane.sample(uv, 0)
+                                }
+                            };
+                            up[dy][lane] = read(self.luma) as f32;
+                            a[dy][lane] = self
+                                .alpha
+                                .map_or(self.opacity, |alpha| self.opacity * read(alpha) as f32 / 255.0);
+                        }
+                    }
+                    // Nothing of the layer here: the picture below stays as it is.
+                    let Some(first_uv) = first_uv else { continue };
+                    // The chroma sample sits in the middle of the block, as the picture's own do.
+                    let pair = if self.exact {
+                        let pair = &self.chroma.data[(top / 2) * self.chroma.stride + x * 2..][..2];
+                        [pair[0] as f32, pair[1] as f32]
+                    } else {
+                        let centre = self
+                            .p
+                            .sample((x * 2 + 1) as f32, (top + 1) as f32, self.turn)
+                            .unwrap_or(first_uv);
+                        self.chroma.sample_pair(centre)
+                    };
+                    for k in 0..2 {
+                        under[k][block * 2..][..2].fill(uv_row[x * 2 + k] as f32);
+                        over[k][block * 2..][..2].fill(pair[k]);
+                    }
+                }
+
+                // The conversion is affine, so a block's shared chroma fixes it up to the luma.
+                let affine = |chroma: &[Lanes; 2]| {
+                    let (mut zero, mut step) = ([[0.0; LANES]; 3], [[0.0; LANES]; 3]);
+                    for i in 0..LANES {
+                        let at_zero = to_rgb([0.0, chroma[0][i], chroma[1][i]], bt709, full);
+                        let at_one = to_rgb([1.0, chroma[0][i], chroma[1][i]], bt709, full);
+                        for k in 0..3 {
+                            (zero[k][i], step[k][i]) = (at_zero[k], at_one[k] - at_zero[k]);
+                        }
+                    }
+                    (zero, step)
+                };
+                let (below0, below_d) = affine(&under);
+                let (above0, above_d) = affine(&over);
+
+                let mut result = [[[0.0; LANES]; 3]; 2];
+                let mut new_y = [[0u8; LANES]; 2];
+                for dy in 0..2 {
+                    for i in 0..LANES {
+                        let below: [f32; 3] =
+                            std::array::from_fn(|k| (below0[k][i] + below_d[k][i] * y[dy][i]).clamp(0.0, 1.0));
+                        let above: [f32; 3] =
+                            std::array::from_fn(|k| (above0[k][i] + above_d[k][i] * up[dy][i]).clamp(0.0, 1.0));
+                        let mixed: [f32; 3] =
+                            std::array::from_fn(|k| below[k] + (mix(below[k], above[k]) - below[k]) * a[dy][i]);
+                        for k in 0..3 {
+                            result[dy][k][i] = if covered[dy][i] { mixed[k] } else { below[k] };
+                        }
+                        new_y[dy][i] = byte(from_rgb(mixed, bt709, full)[0]);
+                    }
+                }
+
+                for block in 0..blocks {
+                    let (x, lane) = (from + block, block * 2);
+                    if !covered.iter().any(|row| row[lane] || row[lane + 1]) {
+                        continue;
+                    }
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            if covered[dy][lane + dx] {
+                                rows[dy * ys + x * 2 + dx] = new_y[dy][lane + dx];
+                            }
+                        }
+                    }
+                    // Chroma is linear in the colour, so the average of four is that of their average.
+                    let mean = std::array::from_fn(|k| {
+                        (result[0][k][lane] + result[0][k][lane + 1] + result[1][k][lane] + result[1][k][lane + 1])
+                            / 4.0
+                    });
+                    let [_, cb, cr] = from_rgb(mean, bt709, full);
+                    (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(cb), byte(cr));
+                }
+            }
+        }
+    }
+}
+
 /// Draws one plane of one layer, on all cores. `step` is both the bytes per pixel and the subsampling.
 #[allow(clippy::too_many_arguments)]
 fn draw_plane(
@@ -344,7 +501,71 @@ fn lay_plane(out: &mut [u8], stride: usize, size: (usize, usize), from: &Plane, 
     });
 }
 
-type Scaler = ((u32, u32), (u32, u32), software::scaling::Context);
+/// An NV12 scaler on all cores, which `software::scaling::Context` cannot be told to do.
+struct Scaler {
+    from: (u32, u32),
+    to: (u32, u32),
+    context: *mut ffi::SwsContext,
+}
+
+// SAFETY: the context belongs to this value alone and is only used through `&mut self`.
+unsafe impl Send for Scaler {}
+
+impl Scaler {
+    fn new(from: (u32, u32), to: (u32, u32), filter: software::scaling::Flags) -> Result<Self> {
+        // SAFETY: a fresh context, set up and initialised before use; dropping frees it on any path.
+        unsafe {
+            let context = ffi::sws_alloc_context();
+            ensure!(!context.is_null(), "no memory for a scaler");
+            let scaler = Self { from, to, context };
+            let format = ffi::AVPixelFormat::from(Pixel::NV12) as i64;
+            for (name, value) in [
+                (c"srcw", from.0 as i64),
+                (c"srch", from.1 as i64),
+                (c"src_format", format),
+                (c"dstw", to.0 as i64),
+                (c"dsth", to.1 as i64),
+                (c"dst_format", format),
+                (c"sws_flags", filter.bits() as i64),
+                (c"threads", 0),
+            ] {
+                ensure!(
+                    ffi::av_opt_set_int(context.cast(), name.as_ptr(), value, 0) >= 0,
+                    "scaler option {name:?}"
+                );
+            }
+            ensure!(
+                ffi::sws_init_context(context, std::ptr::null_mut(), std::ptr::null_mut()) >= 0,
+                "the scaler did not start"
+            );
+            Ok(scaler)
+        }
+    }
+
+    fn run(&mut self, from: &frame::Video) -> Result<frame::Video> {
+        let mut out = frame::Video::new(Pixel::NV12, self.to.0, self.to.1);
+        // SAFETY: both frames are allocated NV12 of the sizes the context was made for.
+        unsafe {
+            // The same colour tags on both sides, so that only the size changes.
+            ensure!(
+                ffi::av_frame_copy_props(out.as_mut_ptr(), from.as_ptr()) >= 0,
+                "copy the picture's properties"
+            );
+            ensure!(
+                ffi::sws_scale_frame(self.context, out.as_mut_ptr(), from.as_ptr()) >= 0,
+                "scale the picture"
+            );
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for Scaler {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `new` and freed once.
+        unsafe { ffi::sws_freeContext(self.context) }
+    }
+}
 
 /// An output picture of one size and colour description.
 pub struct Canvas {
@@ -485,8 +706,7 @@ impl Canvas {
     }
 
     /// Mixes in RGB, one block of four pixels and their shared chroma at a time.
-    /// About 7 ms for a full 1080p layer on the development PC and more for a moved or scaled one, which is
-    /// why playback composes smaller.
+    /// Playback composes smaller all the same: a full 1080p layer is a large part of a 60 fps frame.
     fn blend(
         &self,
         out: &mut frame::Video,
@@ -496,21 +716,23 @@ impl Canvas {
         opacity: f32,
         blend: Blend,
     ) {
-        let (bt709, full) = (self.bt709, self.full_range);
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let (ys, uvs) = (out.stride(0), out.stride(1));
-        let turn = p.angle.sin_cos();
         // The usual blended layer fills the canvas with a picture of its size: read it directly.
         let exact = p.exact((w, h))
             && (luma.width, luma.height) == (w, h)
             && alpha.is_none_or(|a| a.width == w && a.height == h);
-        let mix = |d: f32, s: f32| match blend {
-            Blend::Normal => s,
-            Blend::Multiply => d * s,
-            Blend::Screen => 1.0 - (1.0 - d) * (1.0 - s),
-            Blend::Overlay if d < 0.5 => 2.0 * d * s,
-            Blend::Overlay => 1.0 - 2.0 * (1.0 - d) * (1.0 - s),
-            Blend::Add => (d + s).min(1.0),
+        let layer = Layer {
+            luma,
+            chroma,
+            alpha,
+            p,
+            turn: p.angle.sin_cos(),
+            exact,
+            opacity,
+            bt709: self.bt709,
+            full: self.full_range,
+            width: w,
         };
         // One plane at a time can be borrowed from the frame.
         let mut uv_out = out.data(1)[..uvs * (h / 2)].to_vec();
@@ -523,68 +745,20 @@ impl Canvas {
                 .zip(uv_out.chunks_mut(uvs * band))
                 .enumerate()
             {
-                let mix = &mix;
-                scope.spawn(move || {
-                    for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
-                        let top = (i * band + j) * 2;
-                        for x in 0..w / 2 {
-                            let mut covered = [None; 4];
-                            let mut any = None;
-                            for (n, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                                let (px, py) = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
-                                // The position is not needed then, only that the picture is here.
-                                covered[n] = if exact { Some([0.0; 2]) } else { p.sample(px, py, turn) };
-                                any = any.or(covered[n]);
-                            }
-                            // Nothing of the layer here: the picture below stays as it is.
-                            let Some(first) = any else { continue };
-                            // The conversion is affine, so a block's shared chroma fixes it up to the luma.
-                            let affine = |cb: f32, cr: f32| {
-                                let zero = to_rgb([0.0, cb, cr], bt709, full);
-                                let one = to_rgb([1.0, cb, cr], bt709, full);
-                                (zero, std::array::from_fn::<f32, 3, _>(|k| one[k] - zero[k]))
-                            };
-                            let under = (uv_row[x * 2] as f32, uv_row[x * 2 + 1] as f32);
-                            let (below0, below_d) = affine(under.0, under.1);
-                            // The chroma sample sits in the middle of the block, as the picture's own do.
-                            let [cb, cr] = if exact {
-                                let pair = &chroma.data[(top / 2) * chroma.stride + x * 2..][..2];
-                                [pair[0] as f32, pair[1] as f32]
-                            } else {
-                                let centre = p.sample((x * 2 + 1) as f32, (top + 1) as f32, turn).unwrap_or(first);
-                                chroma.sample_pair(centre)
-                            };
-                            let (above0, above_d) = affine(cb, cr);
-                            let mut sum = [0.0f32; 3];
-                            for (n, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                                let at = dy * ys + x * 2 + dx;
-                                let y = rows[at] as f32;
-                                let below: [f32; 3] =
-                                    std::array::from_fn(|k| (below0[k] + below_d[k] * y).clamp(0.0, 1.0));
-                                let mut result = below;
-                                if let Some(uv) = covered[n] {
-                                    let read = |plane: &Plane| {
-                                        if exact {
-                                            plane.data[(top + dy) * plane.stride + x * 2 + dx]
-                                        } else {
-                                            plane.sample(uv, 0)
-                                        }
-                                    };
-                                    let a = alpha.map_or(opacity, |a| opacity * read(a) as f32 / 255.0);
-                                    let up = read(luma) as f32;
-                                    let above: [f32; 3] =
-                                        std::array::from_fn(|k| (above0[k] + above_d[k] * up).clamp(0.0, 1.0));
-                                    result =
-                                        std::array::from_fn(|k| below[k] + (mix(below[k], above[k]) - below[k]) * a);
-                                    rows[at] = byte(from_rgb(result, bt709, full)[0]);
-                                }
-                                sum = [sum[0] + result[0], sum[1] + result[1], sum[2] + result[2]];
-                            }
-                            // Chroma is linear in the colour, so the average of four is that of their average.
-                            let [_, cb, cr] = from_rgb(sum.map(|c| c / 4.0), bt709, full);
-                            (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(cb), byte(cr));
+                let layer = &layer;
+                let planes = ((y_rows, ys), (uv_rows, uvs));
+                scope.spawn(move || match blend {
+                    Blend::Normal => layer.band(i * band, planes, |_, s| s),
+                    Blend::Multiply => layer.band(i * band, planes, |d, s| d * s),
+                    Blend::Screen => layer.band(i * band, planes, |d, s| 1.0 - (1.0 - d) * (1.0 - s)),
+                    Blend::Overlay => layer.band(i * band, planes, |d, s| {
+                        if d < 0.5 {
+                            2.0 * d * s
+                        } else {
+                            1.0 - 2.0 * (1.0 - d) * (1.0 - s)
                         }
-                    }
+                    }),
+                    Blend::Add => layer.band(i * band, planes, |d, s| (d + s).min(1.0)),
                 });
             }
         });
@@ -700,27 +874,19 @@ impl Canvas {
     /// The common case, a picture that only needs fitting: swscale, or a plain copy at the same size.
     fn letterbox(&mut self, out: &mut frame::Video, picture: &frame::Video, from: (u32, u32)) -> Result<()> {
         let (x, y, w, h) = crate::fit(from, self.size);
-        let mut scaled = frame::Video::empty();
+        let scaled;
         let source = if from == (w, h) {
             picture
         } else {
-            if self.scaler.as_ref().is_none_or(|s| (s.0, s.1) != (from, (w, h))) {
-                let scaler = software::scaling::Context::get(
-                    Pixel::NV12,
-                    from.0,
-                    from.1,
-                    Pixel::NV12,
-                    w,
-                    h,
-                    if self.draft {
-                        software::scaling::Flags::BILINEAR
-                    } else {
-                        software::scaling::Flags::BICUBIC
-                    },
-                )?;
-                self.scaler = Some((from, (w, h), scaler));
+            if self.scaler.as_ref().is_none_or(|s| (s.from, s.to) != (from, (w, h))) {
+                let filter = if self.draft {
+                    software::scaling::Flags::BILINEAR
+                } else {
+                    software::scaling::Flags::BICUBIC
+                };
+                self.scaler = Some(Scaler::new(from, (w, h), filter)?);
             }
-            self.scaler.as_mut().unwrap().2.run(picture, &mut scaled)?;
+            scaled = self.scaler.as_mut().unwrap().run(picture)?;
             &scaled
         };
         for (plane, rows, top) in [(0, h, y), (1, h / 2, y / 2)] {
