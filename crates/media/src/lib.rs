@@ -147,11 +147,19 @@ struct Demux {
     /// Container start, so that all streams of a file share one zero.
     origin: i64,
     eof: bool,
+    /// Pictures before this time that nothing else is built from are not sent to the decoder.
+    skip_before: Time,
+    /// The latest time among those left out since the last seek.
+    dropped: Option<Time>,
+    skipped: u32,
+    /// How slices are told apart in this stream, when unreferenced pictures can be: see `slice_framing`.
+    framing: Option<Option<usize>>,
 }
 
 impl Demux {
     fn new(input: format::context::Input, index: usize) -> Self {
-        let time_base = input.stream(index).unwrap().time_base();
+        let stream = input.stream(index).unwrap();
+        let (time_base, framing) = (stream.time_base(), slice_framing(stream.parameters()));
         let origin = unsafe { (*input.as_ptr()).start_time };
         let origin = if origin == ff::ffi::AV_NOPTS_VALUE { 0 } else { origin };
         Self {
@@ -160,6 +168,10 @@ impl Demux {
             time_base,
             origin,
             eof: false,
+            skip_before: Time::MIN,
+            dropped: None,
+            skipped: 0,
+            framing,
         }
     }
 
@@ -174,6 +186,7 @@ impl Demux {
         let ts = (to as i128 * ff::ffi::AV_TIME_BASE as i128 / SECOND as i128) as i64 + self.origin;
         self.input.seek(ts, ..ts + 1)?;
         self.eof = false;
+        (self.skip_before, self.dropped) = (Time::MIN, None);
         Ok(())
     }
 
@@ -191,8 +204,18 @@ impl Demux {
             return Ok(false);
         }
         loop {
-            match self.input.packets().next() {
-                Some((s, packet)) if s.index() == self.index => {
+            let found = self.input.packets().next().map(|(s, packet)| (s.index(), packet));
+            match found {
+                Some((index, packet)) if index == self.index => {
+                    if let Some(t) = packet.pts().map(|ts| self.time(ts))
+                        && t < self.skip_before
+                        && let Some(length) = self.framing
+                        && packet.data().is_some_and(|data| unreferenced(data, length))
+                    {
+                        self.dropped = self.dropped.max(Some(t));
+                        self.skipped += 1;
+                        continue;
+                    }
                     decoder.send_packet(&packet)?;
                     return Ok(true);
                 }
@@ -205,6 +228,62 @@ impl Demux {
             }
         }
     }
+}
+
+/// `Some` for streams whose packets say which pictures are unreferenced: the size of the length before each
+/// unit (MP4, MKV), or None inside it for start codes (MPEG-TS).
+fn slice_framing(stream: codec::Parameters) -> Option<Option<usize>> {
+    // shortcut: only H.264 says this in every slice header. HEVC needs the temporal layer count too; add it
+    // when jumping around HEVC recordings is too slow.
+    if stream.id() != codec::Id::H264 {
+        return None;
+    }
+    let extra = unsafe {
+        let p = &*stream.as_ptr();
+        // The second field of an interlaced pair may be unreferenced while its first is not.
+        use ff::ffi::AVFieldOrder::*;
+        if !matches!(p.field_order, AV_FIELD_UNKNOWN | AV_FIELD_PROGRESSIVE) || p.extradata_size < 5 {
+            return None;
+        }
+        std::slice::from_raw_parts(p.extradata, 5)
+    };
+    Some((extra[0] == 1).then(|| (extra[4] & 3) as usize + 1))
+}
+
+/// True when the packet has slices and every one of them has `nal_ref_idc` 0.
+fn unreferenced(mut data: &[u8], length: Option<usize>) -> bool {
+    let mut slices = false;
+    loop {
+        let header = match length {
+            Some(n) => {
+                let Some((size, rest)) = data.split_at_checked(n) else {
+                    break;
+                };
+                let size = size.iter().fold(0usize, |a, &b| a << 8 | b as usize);
+                let Some((unit, rest)) = rest.split_at_checked(size) else {
+                    return false;
+                };
+                data = rest;
+                unit.first().copied()
+            }
+            None => {
+                let Some(at) = data.windows(3).position(|w| w == [0, 0, 1]) else {
+                    break;
+                };
+                data = &data[at + 3..];
+                data.first().copied()
+            }
+        };
+        if let Some(header) = header
+            && matches!(header & 0x1f, 1..=5)
+        {
+            if header & 0x60 != 0 {
+                return false;
+            }
+            slices = true;
+        }
+    }
+    slices
 }
 
 #[cfg(test)]

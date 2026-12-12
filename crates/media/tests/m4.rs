@@ -301,3 +301,52 @@ fn reading_backwards_does_not_seek_for_every_frame() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_one() {
+    let d = dir("skip");
+    // Fixed and variable frame rate: the second has gaps of half a second after bursts of five.
+    for (name, filter) in [("fixed", "null"), ("variable", "select='lt(mod(n,20),5)'")] {
+        let src = d.join(format!("{name}.mp4"));
+        let video =
+            format!("color=black:s=640x360:r=30:d=6,format=yuv420p,geq=lum='28+mod(N,60)*3':cb=128:cr=128,{filter}");
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            &video,
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "h264_nvenc",
+            "-qp",
+            "8",
+            "-g",
+            "250",
+            "-bf",
+            "2",
+            "-b_ref_mode",
+            "disabled",
+            src.to_str().unwrap(),
+        ]);
+        let mut cursor = Cursor::open(&src).unwrap();
+        let mut all = vec![cursor.frame_at(0).unwrap()];
+        while let Some(f) = cursor.advance().unwrap() {
+            all.push(f);
+        }
+        let mut cursor = Cursor::open(&src).unwrap();
+        // Jumps both ways, then single steps back, which read the pictures kept behind.
+        let jumps = (1..40).map(|i| i * 37 % 180).chain((100..130).rev());
+        let wrong: Vec<_> = jumps
+            .filter_map(|n| {
+                let t = n * SECOND / 30 + SECOND / 60;
+                let want = all.iter().rfind(|f| f.pts <= t).unwrap();
+                let got = cursor.frame_at(t).unwrap();
+                (got.pts != want.pts || got.nv12.data(0) != want.nv12.data(0)).then_some((n, want.pts, got.pts))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{name} (frame, want, got): {wrong:?}");
+        assert!(cursor.skipped() > 0, "{name}: nothing was skipped");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}

@@ -196,6 +196,11 @@ impl Cursor {
         Ok(())
     }
 
+    /// Pictures left undecoded because a jump passed them.
+    pub fn skipped(&self) -> u32 {
+        self.demux.skipped
+    }
+
     /// The picture after the current one, for reading a file from start to end.
     pub fn advance(&mut self) -> Result<Option<Arc<Frame>>> {
         let Some(next) = self.next.take() else {
@@ -207,10 +212,14 @@ impl Cursor {
         Ok(Some(next))
     }
 
+    /// The earliest time answered without seeking.
+    fn oldest(&self) -> Time {
+        self.behind.front().map_or(self.from, |f| f.pts)
+    }
+
     /// True when `t` is reachable without seeking.
     pub fn is_near(&self, t: Time) -> bool {
-        let from = self.behind.front().map_or(self.from, |f| f.pts);
-        self.current.is_some() && t >= from && self.next.as_ref().is_none_or(|n| t < n.pts + 2 * SECOND)
+        self.current.is_some() && t >= self.oldest() && self.next.as_ref().is_none_or(|n| t < n.pts + 2 * SECOND)
     }
 
     /// Time of the current picture.
@@ -221,28 +230,56 @@ impl Cursor {
     /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
     pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
         if !self.is_near(t) {
-            self.backwards = self.current.is_some() && t < self.from;
+            // A step back, not a jump to somewhere earlier: only then are the pictures before `t` wanted.
+            let oldest = self.oldest();
+            self.backwards = self.current.is_some() && t < oldest && oldest - t < SECOND;
             self.restart(t)?;
         } else if t < self.from {
             let before = self.behind.partition_point(|f| f.pts <= t);
             return Ok(self.behind[before - 1].clone());
         }
+        // Pictures well before `t` are never shown. Reading backwards, those that fit in `behind` are.
+        let margin = match (&self.current, &self.next) {
+            (Some(c), Some(n)) if self.backwards => (n.pts - c.pts) * kept(c) as Time,
+            _ => SECOND / 10,
+        };
+        self.demux.skip_before = t - margin;
+        self.read_to(t)?;
+        // A gap longer than the margin: the picture for `t` may be one that was left out.
+        let current = self.position();
+        if self.demux.dropped.is_some_and(|d| d > current && d <= t) {
+            self.restart(t)?;
+            self.read_to(t)?;
+        }
+        Ok(self.current.clone().expect("restart leaves a frame"))
+    }
+
+    fn read_to(&mut self, t: Time) -> Result<()> {
         while self.next.as_ref().is_some_and(|n| n.pts <= t) {
             if self.backwards
                 && let Some(passed) = self.current.take()
             {
-                let size = passed.nv12.width() as usize * passed.nv12.height() as usize * 3 / 2;
-                if self.behind.len() >= BEHIND / size.max(1) {
-                    self.behind.pop_front();
+                // Pictures kept must follow each other with none left out.
+                if passed.pts < self.demux.skip_before {
+                    self.behind.clear();
+                } else {
+                    if self.behind.len() >= kept(&passed) {
+                        self.behind.pop_front();
+                    }
+                    self.behind.push_back(passed);
                 }
-                self.behind.push_back(passed);
             }
             self.current = self.next.take();
             self.from = self.current.as_ref().unwrap().pts;
             self.next = self.decode()?;
         }
-        Ok(self.current.clone().expect("restart leaves a frame"))
+        Ok(())
     }
+}
+
+/// How many pictures like this one `behind` holds.
+fn kept(frame: &Frame) -> usize {
+    BEHIND / (frame.nv12.width() as usize * frame.nv12.height() as usize * 3 / 2).max(1)
 }
 
 /// Small RGB pictures (width, height, pixels) of a file at `times`, in order, for the media list and
