@@ -145,10 +145,10 @@ pub fn theme(ctx: &egui::Context) {
             state.weak_bg_fill = fill;
             state.bg_fill = fill;
             state.bg_stroke = Stroke::NONE;
-            state.corner_radius = CornerRadius::same(6);
+            state.corner_radius = CornerRadius::same(8);
         }
         w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-        w.noninteractive.corner_radius = CornerRadius::same(6);
+        w.noninteractive.corner_radius = CornerRadius::same(8);
     });
 }
 
