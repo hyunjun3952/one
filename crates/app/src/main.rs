@@ -1104,8 +1104,15 @@ impl App {
 
     /// Menus, timeline and side panels.
     fn workspace(&mut self, ui: &mut egui::Ui) {
+        // Less on the left: the first menu name sits 10 in from its button's edge.
+        let margin = egui::Margin {
+            left: 6,
+            right: 16,
+            top: 12,
+            bottom: 12,
+        };
         egui::Panel::top("menu")
-            .frame(chrome::bar(chrome::PANEL))
+            .frame(chrome::bar(chrome::PANEL).inner_margin(margin))
             .show(ui, |ui| self.menu_bar(ui));
         self.status_bar(ui);
         self.error_bar(ui);
@@ -1787,6 +1794,17 @@ mod tests {
                 .collect();
         }
         found
+    }
+
+    #[test]
+    fn menus_panels_and_the_status_line_start_on_one_edge() {
+        let mut app = app("edge");
+        let ctx = egui::Context::default();
+        crate::chrome::theme(&ctx);
+        let found = texts(&ctx, |ui| app.workspace(ui));
+        let left = |name: &str| found.iter().find(|(t, _)| t == name).unwrap().1.x;
+        // A menu name sits inside its button, so its hover fill reaches past the edge.
+        assert_eq!((left("파일"), left("미디어"), left("준비됨")), (16.0, 16.0, 16.0));
     }
 
     fn with_a_clip(name: &str) -> App {

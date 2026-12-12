@@ -546,7 +546,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(WELL)
-                    .inner_margin(egui::Margin::symmetric(12, 3)),
+                    .inner_margin(egui::Margin::symmetric(16, 3)),
             )
             .show_separator_line(false)
             .show(ui, |ui| {
@@ -592,7 +592,7 @@ impl App {
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
         // Air above and below, between the picture and the tracks.
-        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 12));
+        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12));
         // Wraps to a second row in a narrow window, instead of running off the edge.
         margin.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {

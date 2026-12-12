@@ -20,10 +20,11 @@ const GRAB: f32 = 6.0;
 /// Where a ruler label of `width` goes for a tick at `x`: right of the tick, or left of it (and true) when it
 /// would pass `right`.
 fn ruler_label_x(x: f32, right: f32, width: f32) -> (f32, bool) {
-    if x + 3.0 + width > right {
+    // Right of its tick by more than left of it, so that the playhead's head does not cover 0:00.
+    if x + 8.0 + width > right {
         (x - 3.0, true)
     } else {
-        (x + 3.0, false)
+        (x + 8.0, false)
     }
 }
 const SNAP: f32 = 8.0;
@@ -1438,7 +1439,7 @@ mod tests {
 
     #[test]
     fn a_ruler_label_at_the_right_edge_ends_at_its_tick_instead_of_being_cut() {
-        assert_eq!(super::ruler_label_x(100.0, 900.0, 24.0), (103.0, false));
+        assert_eq!(super::ruler_label_x(100.0, 900.0, 24.0), (108.0, false));
         assert_eq!(super::ruler_label_x(890.0, 900.0, 24.0), (887.0, true));
     }
 
