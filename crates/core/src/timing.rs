@@ -252,13 +252,18 @@ impl Project {
     pub fn overlay(&mut self, media: u32, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
         let start = self.rate.snap(at.max(0));
+        let (length, speed) = m.new_clip();
         let duration = self
             .rate
-            .frame_time(self.rate.frame_at(m.duration))
+            .frame_time(self.rate.frame_at(length))
             .max(self.rate.frame_time(1));
         let end = start + duration;
         let group = self.id();
-        let clip = |p: &mut Project, stream| Clip::new(p.id(), media, stream, group, start, duration);
+        let clip = |p: &mut Project, stream| {
+            let mut c = Clip::new(p.id(), media, stream, group, start, duration);
+            c.speed = speed;
+            c
+        };
         if m.video.is_some() {
             let c = clip(self, 0);
             let track = self

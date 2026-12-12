@@ -112,6 +112,14 @@ impl Layout {
 /// The sizes the interface can be shown at, in percent.
 pub const UI_ZOOM: std::ops::RangeInclusive<u16> = 80..=200;
 
+/// What can be said to speech recognition, as whisper names it.
+pub const LANGUAGES: [(&str, &str); 4] = [
+    ("ko", "한국어"),
+    ("en", "영어"),
+    ("ja", "일본어"),
+    ("auto", "자동 감지"),
+];
+
 /// What the user last chose, apart from the panels: kept between runs, and left alone by the workspaces.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -122,6 +130,8 @@ pub struct Prefs {
     pub row: u16,
     /// Size of the whole interface, in percent.
     pub zoom: u16,
+    /// What speech recognition is told is spoken.
+    pub language: String,
     /// Inspector sections that were folded away.
     pub closed: Vec<String>,
     /// What the command palette ran lately, latest first.
@@ -135,6 +145,7 @@ impl Default for Prefs {
             guides: false,
             looping: false,
             row: crate::timeline::ROW as u16,
+            language: "ko".to_owned(),
             zoom: 100,
             closed: Vec::new(),
             // Until the user has used some, the ones that are easy to miss.
@@ -155,14 +166,15 @@ impl Prefs {
     fn text(&self) -> String {
         let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
         format!(
-            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\n",
+            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\nlanguage={}\n",
             self.snap,
             self.guides,
             self.looping,
             self.row,
             self.zoom,
             self.closed.join(","),
-            recent.join(",")
+            recent.join(","),
+            self.language
         )
     }
 
@@ -177,6 +189,7 @@ impl Prefs {
                 "loop" => prefs.looping = on,
                 "row" => prefs.row = value.parse().unwrap_or(prefs.row),
                 "zoom" => prefs.zoom = value.parse().unwrap_or(prefs.zoom),
+                "language" if LANGUAGES.iter().any(|l| l.0 == value) => prefs.language = value.to_owned(),
                 "closed" => prefs.closed = value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 // An action that no longer exists is left out.
                 "recent" => {
@@ -209,6 +222,7 @@ impl App {
             looping: self.looping,
             row: self.timeline.row.round() as u16,
             zoom: self.zoom,
+            language: self.language.clone(),
             closed: self.closed.clone(),
             recent: self.palette_recent.clone(),
         }
@@ -218,6 +232,7 @@ impl App {
         self.zoom = prefs.zoom.clamp(*UI_ZOOM.start(), *UI_ZOOM.end());
         self.timeline.snapping = prefs.snap;
         self.guides = prefs.guides;
+        self.language = prefs.language.clone();
         self.looping = prefs.looping;
         self.timeline.row = f32::from(prefs.row).clamp(crate::timeline::ROW, crate::timeline::ROW_MAX);
         self.palette_recent = prefs.recent.clone();
@@ -358,6 +373,7 @@ mod tests {
         let prefs = Prefs {
             row: 96,
             zoom: 130,
+            language: "en".to_owned(),
             closed: vec!["소리".to_owned()],
             snap: false,
             guides: true,

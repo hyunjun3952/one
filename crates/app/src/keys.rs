@@ -51,6 +51,9 @@ actions! {
     SelectAtPlayhead, "재생 위치의 클립 선택 (다시 누르면 다음 것)", [(NONE, Key::D)];
     RippleDelete, "삭제하고 당기기", [(NONE, Key::Delete), (NONE, Key::Backspace)];
     Delete, "빈자리 남기고 삭제", [(SHIFT, Key::Delete), (SHIFT, Key::Backspace)];
+    Copy, "클립 복사", [(CTRL, Key::C)];
+    Paste, "재생 위치에 붙여넣기", [(CTRL, Key::V)];
+    Duplicate, "클립 복제", [(CTRL, Key::D)];
     Roll, "가까운 편집점을 여기로 (롤)", [(NONE, Key::E)];
     SlipBack, "슬립 한 프레임 뒤", [(ALT, Key::ArrowLeft)];
     SlipForward, "슬립 한 프레임 앞", [(ALT, Key::ArrowRight)];
@@ -87,6 +90,8 @@ actions! {
     AddAdjustment, "재생 위치에 조정 레이어 넣기", [(SHIFT, Key::A)];
     Nest, "선택한 클립을 하나로 중첩", [(CTRL, Key::G)];
     Unnest, "중첩 풀기", [(CTRL_SHIFT, Key::G)];
+    OpenSequence, "중첩 시퀀스 열어서 편집", [(CTRL, Key::Enter)];
+    CloseSequence, "중첩에서 나가기", [(CTRL, Key::Backspace)];
     Record, "내레이션 녹음 시작, 끝", [(NONE, Key::R)];
     Fullscreen, "전체화면 (Esc로 나가기)", [(NONE, Key::F)];
     Shortcuts, "단축키 목록", [(NONE, Key::F1)];

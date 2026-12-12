@@ -148,7 +148,7 @@ pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64
 /// Writing over a source would destroy the original recording.
 pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
     if let Ok(target) = target.canonicalize() {
-        for path in project.files() {
+        for path in project.files_read() {
             ensure!(
                 path.canonicalize().ok() != Some(target.clone()),
                 "{} is a source file",
@@ -222,7 +222,9 @@ impl Picture {
 /// The files that `from .. to` of the timeline reads.
 fn needed(project: &Project, from: Time, to: Time) -> Vec<&Path> {
     let mut files = Vec::new();
-    for c in project.clips().filter(|c| c.start < to && c.end() > from) {
+    // A muted track is neither seen nor heard.
+    let heard = project.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips);
+    for c in heard.filter(|c| c.start < to && c.end() > from) {
         match project.media(c.media).map(|m| (&m.generated, &m.path)) {
             Some((None, path)) => files.push(path.as_path()),
             Some((Some(Generated::Sequence(inner)), _)) => files.extend(inner.files()),

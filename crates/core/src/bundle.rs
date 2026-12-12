@@ -4,14 +4,24 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 impl Project {
-    /// Calls `change` for the path of every file the project reads (footage and LUTs, nested sequences included)
-    /// and puts what it returns in its place.
+    /// Every file the project reads: footage, LUTs and picked fonts, nested sequences included.
+    pub fn files_read(&self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        self.clone().map_files(&mut |p| {
+            files.push(p.to_owned());
+            p.to_owned()
+        });
+        files
+    }
+
+    /// Calls `change` for the path of every file of [`Self::files_read`] and puts what it returns in its place.
     fn map_files(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
         for m in &mut self.media {
             match &mut m.generated {
                 None => m.path = change(&m.path),
                 Some(Generated::Sequence(inner)) => inner.map_files(change),
-                Some(_) => {}
+                Some(Generated::Title(title)) => map_font(&mut title.style.font, change),
+                Some(Generated::Adjustment) => {}
             }
         }
         for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
@@ -19,6 +29,7 @@ impl Project {
                 *lut = change(lut);
             }
         }
+        map_font(&mut self.style.font, change);
     }
 
     /// The project as it would be with its files in `dir`, and which file goes where. A file name that two files
@@ -61,6 +72,16 @@ impl Project {
     }
 }
 
+/// A font picked as a file is a path. One from the list is a bare name, found wherever the app is.
+fn map_font(font: &mut String, change: &mut impl FnMut(&Path) -> PathBuf) {
+    if Path::new(font.as_str())
+        .parent()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+    {
+        *font = change(Path::new(font.as_str())).to_string_lossy().into_owned();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +95,22 @@ mod tests {
         p.add_media("/y/clip.MP4".into(), SECOND, None, 1);
         let (_, copies) = p.bundle(Path::new("/out"));
         assert_eq!(copies[1].1, Path::new("/out/clip-2.MP4"));
+    }
+
+    #[test]
+    fn font_files_that_were_picked_go_too() {
+        let mut p = Project::default();
+        p.style.font = "/fonts/a.ttf".into();
+        let mut title = crate::Title::templates()[0].1.clone();
+        title.style.font = "/fonts/b.otf".into();
+        p.add_title(0, SECOND, title.clone());
+        // A font named from the list is found by that name anywhere.
+        title.style.font = "Pretendard.ttf".into();
+        p.add_title(2 * SECOND, SECOND, title);
+        let (moved, copies) = p.bundle(Path::new("/out"));
+        let from: Vec<&Path> = copies.iter().map(|c| c.0.as_path()).collect();
+        assert_eq!(from, ["/fonts/b.otf", "/fonts/a.ttf"].map(Path::new));
+        assert_eq!(moved.style.font, "/out/a.ttf");
     }
 
     #[test]

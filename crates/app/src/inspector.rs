@@ -1,17 +1,58 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
-use one_core::{Anim, Blend, Ease, Generated, Look, Project, SECOND, Time, TrackKind, Transition, TransitionKind};
+use one_core::{
+    Anim, Blend, Ease, Generated, Look, Project, Rate, SECOND, Time, TrackKind, Transition, TransitionKind,
+};
 use one_media::Lut;
 use std::path::PathBuf;
+
+const SIZES: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1080, 1920)];
+
+const RATES: [Rate; 8] = [
+    Rate { num: 24000, den: 1001 },
+    Rate { num: 24, den: 1 },
+    Rate { num: 25, den: 1 },
+    Rate { num: 30000, den: 1001 },
+    Rate { num: 30, den: 1 },
+    Rate { num: 50, den: 1 },
+    Rate { num: 60000, den: 1001 },
+    Rate { num: 60, den: 1 },
+];
+
+fn size_name((w, h): (u32, u32)) -> String {
+    format!("{w}x{h}")
+}
+
+fn rate_name(r: Rate) -> String {
+    format!("{:.2}fps", r.num as f64 / r.den as f64)
+}
+
+/// The current value may be one that is not offered: a film decided it.
+fn pick<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    name: &str,
+    current: String,
+    offered: &[T],
+    text: fn(T) -> String,
+    value: &mut T,
+) {
+    egui::ComboBox::from_id_salt(name)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for &o in offered {
+                ui.selectable_value(value, o, text(o));
+            }
+        });
+}
 
 /// What the project holds, shown when nothing is selected.
 fn summary(p: &Project) -> Vec<(&'static str, String)> {
     let length = p.duration() / SECOND;
     let count = |n: usize| format!("{n}개");
     let mut lines = vec![
-        ("해상도", format!("{}x{}", p.size.0, p.size.1)),
-        ("프레임", format!("{:.2}fps", p.rate.num as f64 / p.rate.den as f64)),
+        ("해상도", size_name(p.size)),
+        ("프레임", rate_name(p.rate)),
         ("길이", crate::chrome::min_sec(length)),
         ("클립", count(p.clips().count())),
         ("트랙", count(p.tracks.len())),
@@ -127,16 +168,26 @@ impl App {
             let p = &self.editor.project;
             ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
             ui.add_space(8.0);
+            let (mut size, mut rate) = (p.size, p.rate);
             egui::Grid::new("summary")
                 .num_columns(2)
                 .spacing([16.0, 8.0])
                 .show(ui, |ui| {
                     for (name, value) in summary(p) {
                         ui.weak(name);
-                        ui.label(value);
+                        match name {
+                            "해상도" => pick(ui, name, value, &SIZES, size_name, &mut size),
+                            "프레임" => pick(ui, name, value, &RATES, rate_name, &mut rate),
+                            _ => {
+                                ui.label(value);
+                            }
+                        }
                         ui.end_row();
                     }
                 });
+            if (size, rate) != (p.size, p.rate) {
+                self.editor.edit(|p| p.set_format(size, rate));
+            }
             return;
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -206,7 +257,7 @@ impl App {
         let (group, speed, ramp) = (clip.group, clip.speed, clip.ramp);
         // A still picture has no speed.
         let media = self.editor.project.media(clip.media);
-        if media.is_some_and(|m| matches!(m.generated, Some(Generated::Title(_)))) {
+        if media.is_some_and(|m| m.is_still() || matches!(m.generated, Some(Generated::Title(_)))) {
             return;
         }
         let (mut percent, mut freeze, mut reverse) =

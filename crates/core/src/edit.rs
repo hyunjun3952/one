@@ -1,4 +1,4 @@
-use crate::{Clip, Generated, Marker, Media, Project, Time, Track, TrackKind, Transform, VideoInfo};
+use crate::{Clip, Generated, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
@@ -26,6 +26,21 @@ impl Project {
         id
     }
 
+    /// Takes a file out of the media list. Not while a clip uses it.
+    pub fn remove_media(&mut self, media: u32) -> bool {
+        if self.clips().any(|c| c.media == media) {
+            return false;
+        }
+        let before = self.media.len();
+        self.media.retain(|m| m.id != media);
+        self.media.len() != before
+    }
+
+    /// Clips keep their times; only the picture they are shown and written as changes.
+    pub fn set_format(&mut self, size: (u32, u32), rate: Rate) {
+        (self.size, self.rate, self.format_chosen) = (size, rate, true);
+    }
+
     /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
     pub fn append(&mut self, media: u32) -> Option<u32> {
         let m = self.media(media)?.clone();
@@ -34,8 +49,15 @@ impl Project {
             .iter()
             .filter(|t| t.kind == TrackKind::Video)
             .flat_map(|t| &t.clips)
-            .any(|c| self.media(c.media).is_some_and(|m| m.generated.is_none()));
-        if !filmed && let Some(v) = &m.video {
+            .any(|c| {
+                self.media(c.media)
+                    .is_some_and(|m| m.generated.is_none() && !m.is_still())
+            });
+        if !self.format_chosen
+            && !filmed
+            && !m.is_still()
+            && let Some(v) = &m.video
+        {
             // The first picture on the timeline decides the output format.
             self.rate = v.rate;
             self.size = (v.width & !1, v.height & !1);
@@ -47,12 +69,17 @@ impl Project {
         } else {
             self.rate.frame_time(self.rate.frame_at(end - 1) + 1)
         };
+        let (length, speed) = m.new_clip();
         let duration = self
             .rate
-            .frame_time(self.rate.frame_at(m.duration))
+            .frame_time(self.rate.frame_at(length))
             .max(self.rate.frame_time(1));
         let group = self.id();
-        let clip = |p: &mut Project, stream| Clip::new(p.id(), media, stream, group, start, duration);
+        let clip = |p: &mut Project, stream| {
+            let mut c = Clip::new(p.id(), media, stream, group, start, duration);
+            c.speed = speed;
+            c
+        };
         if m.video.is_some() {
             let c = clip(self, 0);
             let v = self.track_of(TrackKind::Video, 0);
@@ -224,11 +251,9 @@ impl Project {
                 }
             }
         }
-        let best = candidates
-            .into_iter()
-            .filter(|&d| self.fits(group, d))
-            .min_by_key(|&d| (d - delta).abs())
-            .unwrap_or(0);
+        // Nearest first: checking whether one fits reads every clip, and a long video has thousands.
+        candidates.sort_by_key(|&d| (d - delta).abs());
+        let best = candidates.into_iter().find(|&d| self.fits(group, d)).unwrap_or(0);
         for track in &mut self.tracks {
             for c in track.clips.iter_mut().filter(|c| c.group == group) {
                 c.start += best;

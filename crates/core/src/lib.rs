@@ -4,6 +4,7 @@
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
 
 mod bundle;
+mod clipboard;
 mod compound;
 mod edit;
 mod effects;
@@ -16,6 +17,8 @@ mod m4_tests;
 mod m5_tests;
 mod marker;
 mod ranges;
+#[cfg(test)]
+mod still_tests;
 mod subtitle;
 mod sync;
 #[cfg(test)]
@@ -23,6 +26,7 @@ mod tests;
 mod timing;
 mod zoom;
 
+pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
@@ -88,6 +92,25 @@ pub struct Media {
     /// Set for media that is not a file: its `path` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<Generated>,
+}
+
+/// How long a still picture is when it is put on the timeline.
+pub const STILL: Time = 5 * SECOND;
+
+impl Media {
+    /// A picture file: it has no length of its own, so its clips are frozen and can be any length.
+    pub fn is_still(&self) -> bool {
+        self.generated.is_none() && self.duration == 0
+    }
+
+    /// Length and speed of the clip that is made of it.
+    pub(crate) fn new_clip(&self) -> (Time, i32) {
+        if self.is_still() {
+            (STILL, 0)
+        } else {
+            (self.duration, 100)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,6 +267,9 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub rate: Rate,
     pub size: (u32, u32),
+    /// `rate` and `size` were picked by hand, so the first film does not replace them.
+    #[serde(default)]
+    pub format_chosen: bool,
     /// Sorted by time.
     #[serde(default)]
     pub markers: Vec<Marker>,
@@ -268,6 +294,7 @@ impl Default for Project {
             }],
             rate: Rate { num: 60, den: 1 },
             size: (1920, 1080),
+            format_chosen: false,
             markers: Vec::new(),
             subtitles: Vec::new(),
             style: SubtitleStyle::default(),

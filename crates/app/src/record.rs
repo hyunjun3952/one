@@ -144,8 +144,7 @@ impl Recording {
 
 /// The first file name for a take next to the project that is not taken.
 fn take_path(project: &Path) -> PathBuf {
-    let stem = project.file_name().unwrap_or_default().to_string_lossy();
-    let stem = stem.split('.').next().unwrap_or_default();
+    let stem = crate::bundle::stem(project);
     (1..)
         .map(|n| project.with_file_name(format!("{stem}-녹음-{n}.wav")))
         .find(|p| !p.exists())
@@ -233,6 +232,12 @@ mod tests {
     use super::*;
 
     /// What was picked up before the timeline was heard is dropped, a late start is filled with silence.
+    #[test]
+    fn a_take_is_named_after_the_whole_project_name() {
+        let take = take_path(Path::new("/nowhere/v1.2 final.one.json"));
+        assert_eq!(take, Path::new("/nowhere/v1.2 final-녹음-1.wav"));
+    }
+
     #[test]
     fn a_take_is_lined_up_with_what_was_heard() {
         let blocks = [vec![1.0, 2.0], vec![3.0, 4.0, 5.0]];

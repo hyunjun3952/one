@@ -168,24 +168,27 @@ fn recolour(f: &frame::Video, from: (bool, bool), to: (bool, bool)) -> frame::Vi
     let mut out = frame::Video::new(Pixel::NV12, f.width(), f.height());
     let (ys, uvs) = (f.stride(0), f.stride(1));
     let (out_ys, out_uvs) = (out.stride(0), out.stride(1));
-    for row in 0..h {
-        for x in 0..w {
-            let at = row / 2 * uvs + x / 2 * 2;
-            let (cb, cr) = (f.data(1)[at] as f32, f.data(1)[at + 1] as f32);
-            out.data_mut(0)[row * out_ys + x] = apply(0, f.data(0)[row * ys + x] as f32, cb, cr);
+    let (luma, chroma) = (f.data(0), f.data(1));
+    parallel_rows(out.data_mut(0), out_ys, |first, rows| {
+        for (i, line) in rows.chunks_mut(out_ys).enumerate() {
+            let row = first + i;
+            for (x, at) in line.iter_mut().take(w).enumerate() {
+                let c = row / 2 * uvs + x / 2 * 2;
+                *at = apply(0, luma[row * ys + x] as f32, chroma[c] as f32, chroma[c + 1] as f32);
+            }
         }
-    }
-    for row in 0..h.div_ceil(2) {
-        for x in 0..w.div_ceil(2) {
-            let (cb, cr) = (
-                f.data(1)[row * uvs + x * 2] as f32,
-                f.data(1)[row * uvs + x * 2 + 1] as f32,
-            );
-            let y = f.data(0)[(row * 2).min(h - 1) * ys + (x * 2).min(w - 1)] as f32;
-            out.data_mut(1)[row * out_uvs + x * 2] = apply(1, y, cb, cr);
-            out.data_mut(1)[row * out_uvs + x * 2 + 1] = apply(2, y, cb, cr);
+    });
+    parallel_rows(out.data_mut(1), out_uvs, |first, rows| {
+        for (i, line) in rows.chunks_mut(out_uvs).enumerate() {
+            let row = first + i;
+            for x in 0..w.div_ceil(2) {
+                let (cb, cr) = (chroma[row * uvs + x * 2] as f32, chroma[row * uvs + x * 2 + 1] as f32);
+                let y = luma[(row * 2).min(h - 1) * ys + (x * 2).min(w - 1)] as f32;
+                line[x * 2] = apply(1, y, cb, cr);
+                line[x * 2 + 1] = apply(2, y, cb, cr);
+            }
         }
-    }
+    });
     out
 }
 

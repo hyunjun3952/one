@@ -23,6 +23,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Downloads `url` to `dest` through `dest.part`, which is renamed when complete and its SHA-256 is `sha256`.
+/// A part left by a download that broke off or was cancelled is gone on from.
 pub fn download(
     url: &str,
     sha256: &str,
@@ -31,48 +32,66 @@ pub fn download(
     progress: &mut Progress,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let have = std::fs::metadata(&part).map_or(0, |m| m.len());
     // A silent server must not hang the download for ever; the whole body may take as long as it takes.
     let stall = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
-    let response = ureq::get(url)
+    let mut request = ureq::get(url)
         .config()
         .timeout_connect(Some(stall))
         .timeout_recv_response(Some(stall))
         .timeout_per_read(Some(stall))
-        .build()
-        .call()
-        .with_context(|| format!("{url} 에 연결하지 못했습니다"))?;
-    let total = response.body().content_length();
-    let mut body = response.into_body().into_reader();
-    let part = PathBuf::from(format!("{}.part", dest.display()));
-    let mut file = std::fs::File::create(&part)?;
-    let mut buf = vec![0u8; 1 << 16];
-    let mut done = 0u64;
-    let mut hash = Sha256::new();
-    let result = (|| {
-        loop {
-            ensure!(!cancelled(), "취소했습니다");
-            let n = body.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n])?;
-            hash.update(&buf[..n]);
-            done += n as u64;
-            progress(label, done, total);
+        .build();
+    if have > 0 {
+        request = request.header("Range", format!("bytes={have}-"));
+    }
+    let response = match request.call() {
+        // The part is as long as the file or longer: there is nothing to go on from.
+        Err(ureq::Error::StatusCode(416)) => {
+            std::fs::remove_file(&part)?;
+            return download(url, sha256, dest, label, progress, cancelled);
         }
-        ensure!(total.is_none_or(|t| t == done), "받다가 끊겼습니다");
-        file.flush()?;
-        let got = hex(&hash.finalize());
-        ensure!(
-            got.eq_ignore_ascii_case(sha256),
-            "받은 파일이 예상과 다릅니다 (체크섬 불일치)"
-        );
-        Ok(())
-    })();
+        r => r.with_context(|| format!("{url} 에 연결하지 못했습니다"))?,
+    };
+    // Any other answer is the whole file.
+    let mut done = if response.status() == 206 { have } else { 0 };
+    let total = response.body().content_length().map(|n| n + done);
+    let mut body = response.into_body().into_reader();
+    let mut file = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .read(true)
+        .truncate(false)
+        .open(&part)?;
+    file.set_len(done)?;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut hash = Sha256::new();
+    // Leaves the position at the end, where the rest goes.
+    loop {
+        ensure!(!cancelled(), "취소했습니다");
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    loop {
+        ensure!(!cancelled(), "취소했습니다");
+        let n = body.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])?;
+        hash.update(&buf[..n]);
+        done += n as u64;
+        progress(label, done, total);
+    }
+    ensure!(total.is_none_or(|t| t == done), "받다가 끊겼습니다");
+    file.flush()?;
     drop(file);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    if !hex(&hash.finalize()).eq_ignore_ascii_case(sha256) {
+        std::fs::remove_file(&part)?;
+        bail!("받은 파일이 예상과 다릅니다 (체크섬 불일치)");
     }
     std::fs::rename(&part, dest)?;
     Ok(())
@@ -226,7 +245,56 @@ mod tests {
             )
             .is_err()
         );
-        assert!(!dir.join("b.bin").exists() && !dir.join("b.bin.part").exists());
+        // What did arrive is kept, to go on from.
+        assert!(!dir.join("b.bin").exists());
+        assert_eq!(std::fs::read(dir.join("b.bin.part")).unwrap(), b"hel");
+    }
+
+    #[test]
+    fn a_download_goes_on_from_where_it_broke_off() {
+        let dir = temp("resume");
+        std::fs::write(dir.join("a.bin.part"), b"hel").unwrap();
+        // Answers only a request for the rest.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            let mut request = [0u8; 2048];
+            let n = stream.read(&mut request).unwrap();
+            assert!(
+                String::from_utf8_lossy(&request[..n])
+                    .to_lowercase()
+                    .contains("range: bytes=3-")
+            );
+            let head = "HTTP/1.1 206 Partial Content\r\nContent-Length: 2\r\nConnection: close\r\n\r\nlo";
+            stream.write_all(head.as_bytes()).unwrap();
+        });
+        let mut seen = (0, None);
+        download(
+            &url,
+            &sha(b"hello"),
+            &dir.join("a.bin"),
+            "a",
+            &mut |_, done, total| seen = (done, total),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), b"hello");
+        assert_eq!(seen, (5, Some(5)));
+
+        // A server that does not do ranges sends it all again.
+        std::fs::write(dir.join("b.bin.part"), b"junk").unwrap();
+        let url = serve(b"hello".to_vec(), 5);
+        download(
+            &url,
+            &sha(b"hello"),
+            &dir.join("b.bin"),
+            "b",
+            &mut |_, _, _| {},
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"hello");
     }
 
     #[test]
@@ -261,7 +329,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(!dir.join("c.bin").exists() && !dir.join("c.bin.part").exists());
+        assert!(!dir.join("c.bin").exists());
     }
 
     #[test]

@@ -280,3 +280,34 @@ fn the_cuts_and_files_inside_a_nested_sequence_are_seen_from_outside() {
     assert!(p.cuts().iter().any(|&c| near(c, 2 * S)), "{:?}", p.cuts());
     assert_eq!(p.file_layers(3 * S)[0].speed, 200);
 }
+
+#[test]
+fn a_sequence_edited_inside_goes_back_and_its_clips_fit_the_new_length() {
+    let (mut p, _, v) = project();
+    let g = p.nest(&[v]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    // Something new inside must not take an id that is used outside.
+    let added = inner.add_media("b.mkv".into(), S, None, 1);
+    assert!(p.media(added).is_none() && p.clips().all(|c| c.id != added));
+    let clip = inner.tracks[0].clips[0].id;
+    inner.trim(clip, Edge::End, 3 * S);
+    let audio = inner.clips().find(|c| c.id != clip).unwrap().id;
+    inner.trim(audio, Edge::End, 3 * S);
+    assert!(p.set_sequence(media, inner.clone()));
+    assert_eq!(p.sequence(media), Some(&inner));
+    assert_eq!(p.media(media).unwrap().duration, 3 * S);
+    assert!(p.group(g).all(|c| (c.start, c.duration) == (0, 3 * S)));
+    assert!(p.add_media("c.mkv".into(), S, None, 1) > added);
+}
+
+#[test]
+fn an_emptied_sequence_leaves_with_its_clips() {
+    let (mut p, _, v) = project();
+    let g = p.nest(&[v]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    inner.tracks.iter_mut().for_each(|t| t.clips.clear());
+    assert!(p.set_sequence(media, inner));
+    assert_eq!((p.clips().count(), p.media(media)), (0, None));
+}

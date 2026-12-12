@@ -128,17 +128,20 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     let tools = d.join("tools/whisper");
     std::fs::create_dir_all(&tools).unwrap();
     std::fs::write(tools.join("ggml-test.bin"), b"model").unwrap();
-    let script = "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -f) wav=$2;; -of) out=$2;; esac; shift; done\n\
+    let script = "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -f) wav=$2;; -of) out=$2;; -l) lang=$2;; esac; shift; done\n\
         [ $(wc -c < \"$wav\") -eq 64044 ] || exit 1\n\
-        printf '1\\n00:00:00,500 --> 00:00:01,500\\n안녕\\n' > \"$out.srt\"\n";
+        printf '1\\n00:00:00,500 --> 00:00:01,500\\n%s\\n' \"$lang\" > \"$out.srt\"\n";
     let program = tools.join("whisper-cli");
     std::fs::write(&program, script).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
+    let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
     let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
     assert_eq!(cues.len(), 1);
-    assert_eq!((cues[0].start, cues[0].text.as_str()), (SECOND / 2, "안녕"));
+    assert_eq!((cues[0].start, cues[0].text.as_str()), (SECOND / 2, "ko"));
+    whisper.language = "en".to_owned();
+    let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
+    assert_eq!(cues[0].text, "en");
     assert!(whisper.transcribe(&p, &d.join("work"), || true).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }

@@ -114,21 +114,36 @@ fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
     if radius <= 0 {
         return edge;
     }
-    let disk: Vec<(isize, isize)> = (-radius..=radius)
-        .flat_map(|y| (-radius..=radius).map(move |x| (x, y)))
-        .filter(|(x, y)| x * x + y * y <= radius * radius + radius)
+    // How far the disk reaches sideways, by the distance up or down.
+    let reach: Vec<isize> = (0..=radius)
+        .map(|dy| ((radius * radius + radius - dy * dy) as f64).sqrt() as isize)
         .collect();
-    let height = fill.len() / width;
-    for (i, &coverage) in fill.iter().enumerate() {
-        if coverage == 0.0 {
+    let height = (fill.len() / width) as isize;
+    let mut widest = vec![0.0f32; width];
+    for (y, row) in fill.chunks(width).enumerate() {
+        if row.iter().all(|&c| c == 0.0) {
             continue;
         }
-        let (x, y) = ((i % width) as isize, (i / width) as isize);
-        for &(dx, dy) in &disk {
-            let (x, y) = (x + dx, y + dy);
-            if (0..width as isize).contains(&x) && (0..height as isize).contains(&y) {
-                let at = &mut edge[y as usize * width + x as usize];
-                *at = at.max(coverage);
+        // The row's maximum over a window that widens a step at a time, laid on every row it reaches.
+        widest.copy_from_slice(row);
+        let mut half = 0;
+        for dy in (0..=radius).rev() {
+            while half < reach[dy as usize] {
+                half += 1;
+                let k = (half as usize).min(width);
+                for (m, &c) in widest[k..].iter_mut().zip(row) {
+                    *m = m.max(c);
+                }
+                for (m, &c) in widest.iter_mut().zip(&row[k..]) {
+                    *m = m.max(c);
+                }
+            }
+            for at in [y as isize - dy, y as isize + dy] {
+                if (0..height).contains(&at) {
+                    for (e, &m) in edge[at as usize * width..][..width].iter_mut().zip(&widest) {
+                        *e = e.max(m);
+                    }
+                }
             }
         }
     }
@@ -326,6 +341,30 @@ mod tests {
         let text_bottom = (style.bottom * 720.0) as i32;
         assert!(b.y < text_bottom && (b.y + b.height as i32) < 720 + 40);
         assert!(s.bitmap("  ", &style, (1280, 720)).unwrap().is_none());
+    }
+
+    /// Every pixel is the strongest coverage within the disk around it.
+    #[test]
+    fn an_outline_is_the_letters_grown_by_a_disk() {
+        let (width, height) = (23usize, 17usize);
+        let fill: Vec<f32> = (0..width * height)
+            .map(|i| ((i * 37 % 101) as f32 - 90.0).max(0.0) / 10.0)
+            .collect();
+        for radius in [1isize, 4, 30] {
+            let edge = grow(&fill, width, radius);
+            for (i, &got) in edge.iter().enumerate() {
+                let (x, y) = ((i % width) as isize, (i / width) as isize);
+                let want = fill
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| {
+                        let (dx, dy) = ((j % width) as isize - x, (j / width) as isize - y);
+                        dx * dx + dy * dy <= radius * radius + radius
+                    })
+                    .fold(0.0f32, |m, (_, &c)| m.max(c));
+                assert_eq!(got, want, "radius {radius} at {x},{y}");
+            }
+        }
     }
 
     /// Some glyphs reach past the padding, up to the edge of the bitmap.

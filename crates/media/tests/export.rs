@@ -184,3 +184,39 @@ fn variable_frame_rate_shows_the_frame_that_is_due() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_missing_file_on_a_muted_track_does_not_stop_an_export() {
+    let dir = std::env::temp_dir().join(format!("one-muted-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = one_core::Project::default();
+    p.size = (320, 180);
+    let video = one_core::VideoInfo {
+        width: 320,
+        height: 180,
+        rate: p.rate,
+    };
+    let gone = p.add_media(dir.join("gone.mp4"), one_core::SECOND, Some(video), 1);
+    p.append(gone).unwrap();
+    for track in &mut p.tracks {
+        track.muted = true;
+    }
+    let out = dir.join("out.mp4");
+    one_media::export(&p, &one_media::Export::youtube(&p, out), |_, _| true).unwrap();
+}
+
+#[test]
+fn an_export_does_not_write_over_a_font_or_a_lut() {
+    let dir = std::env::temp_dir().join(format!("one-over-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("picked.ttf");
+    std::fs::write(&file, b"font").unwrap();
+    let mut p = one_core::Project::default();
+    p.style.font = file.to_string_lossy().into_owned();
+    let title = one_core::Title::templates()[0].1.clone();
+    p.add_title(0, one_core::SECOND, title);
+    let settings = one_media::Export::youtube(&p, file.clone());
+    let error = one_media::export(&p, &settings, |_, _| true).unwrap_err();
+    assert!(error.to_string().contains("source"), "{error}");
+    assert_eq!(std::fs::read(file).unwrap(), b"font");
+}

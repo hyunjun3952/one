@@ -96,13 +96,14 @@ const FILE: Groups = &[&[Save, SaveFrame]];
 const EDIT: Groups = &[
     &[Undo, Redo],
     &[Split, TrimStart, TrimEnd, RippleDelete, Delete],
+    &[Copy, Paste, Duplicate],
     &[Roll, SlipBack, SlipForward, SlideBack, SlideForward],
     &[SelectAtPlayhead, MarkIn, MarkOut, ClearMarks],
 ];
 const CLIP: Groups = &[
     &[Link, Unlink, LayerUp, LayerDown],
     &[AddVideoTrack, AddAudioTrack, RemoveEmptyTracks],
-    &[Nest, Unnest],
+    &[Nest, Unnest, OpenSequence, CloseSequence],
     &[AddTitle, AddAdjustment, AddSubtitle],
 ];
 const PLAY: Groups = &[
@@ -253,8 +254,13 @@ impl App {
         match action {
             RippleDelete | Delete => selected || self.timeline.cue.is_some(),
             Link => self.timeline.selected.len() > 1,
+            Copy | Duplicate => selected,
+            Paste => !self.copied.is_empty(),
             Unlink | LayerUp | LayerDown | Nest => selected,
-            Unnest => self.selected_sequence(),
+            Unnest | OpenSequence => self.selected_sequence(),
+            CloseSequence => self.editor.nested(),
+            // A sequence is shown without subtitles, so none can be made in one.
+            AddSubtitle => !self.editor.nested(),
             AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
             AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
             SaveFrame => self.editor.project.duration() > 0,
@@ -291,9 +297,13 @@ impl App {
             Split,
             RippleDelete,
             Delete,
+            Copy,
+            Paste,
+            Duplicate,
             Link,
             Unlink,
             Nest,
+            OpenSequence,
             Marker,
             MarkIn,
             MarkOut,
@@ -459,6 +469,9 @@ impl App {
             });
             ui.menu_button("재생", |ui| self.actions(ui, PLAY));
             ui.menu_button("자막", |ui| {
+                if self.editor.nested() {
+                    ui.disable();
+                }
                 if item(ui, "자막 가져오기", true) {
                     self.import_subtitles();
                 }
@@ -475,6 +488,14 @@ impl App {
                 if item(ui, "자동 자막", filled && self.listening.is_none()) {
                     self.recognise_speech(ui.ctx());
                 }
+                ui.menu_button("인식 언어", |ui| {
+                    for (code, name) in crate::layout::LANGUAGES {
+                        if ui.selectable_label(self.language == code, name).clicked() {
+                            self.language = code.to_owned();
+                            ui.close();
+                        }
+                    }
+                });
             });
             ui.menu_button("보기", |ui| {
                 self.actions(ui, VIEW);
@@ -530,9 +551,18 @@ impl App {
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
+                    let name = self
+                        .editor
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(name).weak()));
+                        if self.editor.nested() && ui.button("중첩 편집 중 · 나가기").clicked() {
+                            self.run(Action::CloseSequence);
+                        }
                         let mut note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
                         if let Some(running) = &self.export {
                             let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
@@ -664,8 +694,12 @@ fn why_not(action: Action) -> Option<&'static str> {
     match action {
         RippleDelete | Delete => Some("지울 클립이나 자막을 먼저 고르세요"),
         Link => Some("묶을 클립을 둘 이상 고르세요"),
+        Copy | Duplicate => Some("클립을 먼저 고르세요"),
+        Paste => Some("먼저 클립을 복사하세요"),
         Unlink | LayerUp | LayerDown | Nest => Some("클립을 먼저 고르세요"),
-        Unnest => Some("중첩 시퀀스 클립을 고르세요"),
+        Unnest | OpenSequence => Some("중첩 시퀀스 클립을 고르세요"),
+        CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),
+        AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
         AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
         SaveFrame => Some("타임라인에 영상을 올리세요"),
         Split => Some("재생 위치를 클립 안으로 옮기세요"),

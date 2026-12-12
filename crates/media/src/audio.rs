@@ -380,7 +380,8 @@ impl Mixer {
         if self.warps.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
             let first = at(begin) as i64;
             let feed = match inner {
-                Some(_) => Feed::Nest(Box::new(Mixer::new(rate))),
+                // No ceiling inside: the limiter of the mix outside sees the sum, as if nothing were nested.
+                Some(_) => Feed::Nest(Box::new(Mixer::with_master(rate, 1.0, f32::MAX))),
                 None => {
                     let media = project.media(clip.media).context("clip without media")?;
                     if clip.speed < 0 {
@@ -549,6 +550,26 @@ mod tests {
             level(MASTER).unwrap() >= level(1).unwrap(),
             "the whole mix is at least as loud"
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_nested_sequence_is_not_limited_before_the_mix_outside() {
+        // Two loud sounds at once go over full scale, and the clip outside turns them down again.
+        let (mut flat, _, path) = project("nest", &vec![0.9; 48_000]);
+        flat.overlay(flat.media[0].id, 0).unwrap();
+        let mut nested = flat.clone();
+        let all: Vec<u32> = nested.clips().map(|c| c.id).collect();
+        nested.nest(&all).unwrap();
+        let loudest = |p: &mut Project| {
+            for clip in p.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+                clip.volume = 0.25;
+            }
+            let mix = Mixer::new(48_000).mix(p, 0, 24_000).unwrap();
+            mix[24_000]
+        };
+        let (flat, nested) = (loudest(&mut flat), loudest(&mut nested));
+        assert!((flat - nested).abs() < 0.01, "{flat} {nested}");
         std::fs::remove_file(path).unwrap();
     }
 

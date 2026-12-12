@@ -227,6 +227,66 @@ impl Project {
         Some(group)
     }
 
+    /// A nested sequence as a project to edit by itself. `set_sequence` puts it back.
+    pub fn open_sequence(&self, media: u32) -> Option<Project> {
+        let mut inner = self.sequence(media)?.clone();
+        // One counter for both, so that nothing made inside has an id that is taken outside.
+        inner.next_id = inner.next_id.max(self.next_id);
+        Some(inner)
+    }
+
+    /// Makes `inner` the content of a sequence. Its clips here are cut back to what is left of it, and go
+    /// with it when nothing is.
+    /// shortcut: sound added to a silent sequence gets no clip here; add one when that is asked for.
+    pub fn set_sequence(&mut self, media: u32, inner: Project) -> bool {
+        if self.sequence(media).is_none() {
+            return false;
+        }
+        self.next_id = self.next_id.max(inner.next_id);
+        let length = inner.duration();
+        let sound = inner
+            .tracks
+            .iter()
+            .any(|t| t.kind == TrackKind::Audio && !t.clips.is_empty());
+        for track in &mut self.tracks {
+            track.clips.retain_mut(|c| {
+                if c.media != media {
+                    return true;
+                }
+                if c.source_in >= length {
+                    return false;
+                }
+                let excess = c.source_in + c.source_len() - length;
+                if excess > 0 && c.speed != 0 {
+                    (c.ramp, c.transition) = (None, None);
+                    let excess = c.source_in + c.source_len() - length;
+                    let speed = c.speed.unsigned_abs() as i128;
+                    let delta = ((excess as i128 * 100 + speed - 1) / speed) as Time;
+                    // Backwards, the end of the source is what the clip shows first.
+                    if c.speed > 0 {
+                        c.cut_end(delta)
+                    } else {
+                        c.cut_start(delta)
+                    }
+                }
+                c.duration > 0
+            });
+        }
+        if length == 0 {
+            self.media.retain(|m| m.id != media);
+        } else if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+            m.duration = length;
+            m.audio_streams = sound as u32;
+            m.video = Some(VideoInfo {
+                width: inner.size.0,
+                height: inner.size.1,
+                rate: inner.rate,
+            });
+            m.generated = Some(Generated::Sequence(Box::new(inner)));
+        }
+        true
+    }
+
     /// Puts the clips of a nested sequence back where its clip is, as far as that clip was trimmed.
     /// The clip's own transform, look and sound settings are lost. Not for a changed speed.
     pub fn unnest(&mut self, group: u32) -> bool {

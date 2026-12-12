@@ -27,10 +27,10 @@ use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
 use layout::Layout;
 use media_panel::Job;
-use one_core::{Edge, Project, Time, TrackKind, load};
+use one_core::{Copied, Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies, Quality};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -76,6 +76,14 @@ struct App {
     decoding: Vec<std::thread::JoinHandle<()>>,
     quitting: Arc<AtomicBool>,
     errors: Errors,
+    /// For background threads to ask for a redraw.
+    ctx: egui::Context,
+    copied: Copied,
+    language: String,
+    /// Subtitles are on the timeline and something is about to replace them.
+    ask_replace: Option<subtitles::Replace>,
+    /// Playhead and selection to come back to, one for each sequence that was opened.
+    returns: Vec<(Time, Vec<u32>)>,
     message: String,
     /// When the current message first showed in the status line.
     message_since: Option<std::time::Instant>,
@@ -149,6 +157,11 @@ impl App {
         let errors: Errors = Arc::new(Mutex::new(error));
         let layout = Layout::load(&data);
         let mut app = Self {
+            ctx: ctx.clone(),
+            copied: Default::default(),
+            language: "ko".to_owned(),
+            ask_replace: None,
+            returns: Vec::new(),
             bundling: None,
             presets: presets::Presets::load(&data),
             preset_name: String::new(),
@@ -326,6 +339,45 @@ impl App {
             .clamp(rate.frame_time(rate.frame_at(self.playhead) + frames));
     }
 
+    fn copy(&mut self) {
+        let copied = self.editor.project.copy_clips(&self.timeline.selected);
+        if copied.is_empty() {
+            return;
+        }
+        self.copied = copied;
+        // Ctrl+V reaches the app only while the system clipboard holds some text.
+        self.ctx.copy_text("one 클립".to_owned());
+        self.message = "클립을 복사했습니다".to_owned();
+    }
+
+    fn paste_at(&mut self, at: Time) {
+        let copied = self.copied.clone();
+        self.pause();
+        let mut new = Vec::new();
+        self.editor.edit(|p| new = p.paste(&copied, at));
+        self.timeline.cue = None;
+        self.timeline.selected = new;
+    }
+
+    /// The selection again, right after it.
+    fn duplicate(&mut self) {
+        let p = &self.editor.project;
+        let groups: Vec<u32> = self
+            .timeline
+            .selected
+            .iter()
+            .filter_map(|&id| Some(p.clip(id)?.group))
+            .collect();
+        let Some(end) = p.clips().filter(|c| groups.contains(&c.group)).map(|c| c.end()).max() else {
+            return;
+        };
+        // Not through the clipboard: what was copied before stays.
+        let copied = p.copy_clips(&self.timeline.selected);
+        let kept = std::mem::replace(&mut self.copied, copied);
+        self.paste_at(end);
+        self.copied = kept;
+    }
+
     /// The clip clicked or chosen last.
     fn selected_clip(&self) -> Option<u32> {
         let p = &self.editor.project;
@@ -492,6 +544,9 @@ impl App {
             Action::SelectAtPlayhead => self.select_at_playhead(),
             Action::RippleDelete => self.delete(true),
             Action::Delete => self.delete(false),
+            Action::Copy => self.copy(),
+            Action::Paste => self.paste_at(t),
+            Action::Duplicate => self.duplicate(),
             Action::Roll => self.roll_here(),
             Action::SlipBack | Action::SlipForward => {
                 let by = if action == Action::SlipBack { -frame } else { frame };
@@ -609,6 +664,8 @@ impl App {
             Action::AddAdjustment => self.add_adjustment(),
             Action::Nest => self.nest(),
             Action::Unnest => self.unnest(),
+            Action::OpenSequence => self.open_sequence(),
+            Action::CloseSequence => self.close_sequence(),
             Action::Record => self.toggle_recording(),
             Action::Fullscreen => self.fullscreen ^= true,
             Action::Shortcuts => self.keys_window ^= true,
@@ -630,13 +687,29 @@ impl App {
             return;
         };
         let t = self.playhead.min(duration - 1);
-        match one_media::still(&self.editor.project, t, &path) {
-            Ok(()) => self.message = format!("저장했습니다: {}", path.display()),
-            Err(e) => self.fail(format!("저장하지 못했습니다: {e:#}")),
-        }
+        self.save_picture(path, move |project, path| one_media::still(project, t, path));
+    }
+
+    /// Writes a picture of the timeline as it is now, off the UI thread: it opens the videos again.
+    pub(crate) fn save_picture(
+        &mut self,
+        path: PathBuf,
+        write: impl FnOnce(&Project, &Path) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        self.message = "그림을 저장하는 중".to_owned();
+        let (project, jobs, ctx) = (self.editor.snapshot.clone(), self.jobs.0.clone(), self.ctx.clone());
+        // It holds video decoders, so it is waited for on exit.
+        self.decoding.push(std::thread::spawn(move || {
+            let result = write(&project, &path).map_err(|e| format!("{e:#}"));
+            let _ = jobs.send(media_panel::Job::Saved(path, result));
+            ctx.request_repaint();
+        }));
     }
 
     fn replace(&mut self, editor: Editor) {
+        // Its media ids mean nothing in another project.
+        self.copied = Default::default();
+        self.returns.clear();
         // The take belongs to the project being left.
         if self.recording.is_some() {
             self.toggle_recording();
@@ -666,6 +739,7 @@ impl App {
         self.listening = None;
         self.script = None;
         self.ask_fetch = None;
+        self.ask_replace = None;
         // The download goes on, but what it was for was in the old project.
         if let Some(job) = &mut self.fetching {
             job.then = None;
@@ -767,7 +841,7 @@ impl App {
         if !ctx.egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-            && self.close_window()
+            && self.close_window(ctx)
         {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
@@ -775,12 +849,21 @@ impl App {
         if ctx.egui_wants_keyboard_input() || ctx.input(|i| i.pointer.primary_down()) {
             return;
         }
+        // The window system turns Ctrl+C and Ctrl+V into events of their own: they are those keys again here.
+        let clipboard = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Copy => Some(egui::Key::C),
+                egui::Event::Paste(_) => Some(egui::Key::V),
+                _ => None,
+            })
+        });
         for (action, (modifiers, key)) in self.keys.by_specificity() {
             // The timeline is out of sight in full screen: only watching keys work there.
             if self.fullscreen && !chrome::watches(action) {
                 continue;
             }
-            if ctx.input_mut(|i| i.consume_key(modifiers, key)) {
+            if ctx.input_mut(|i| i.consume_key(modifiers, key)) || (modifiers.command_only() && clipboard == Some(key))
+            {
                 self.run(action);
             }
         }
@@ -834,21 +917,40 @@ impl App {
 
     /// Closes one dialog or tool window. False when none is open.
     /// Windows of running work are left out: a stray Escape must not cancel it.
-    // shortcut: a fixed order, not the window in front; follow the layers if people keep several open.
-    fn close_window(&mut self) -> bool {
-        fn shut(open: &mut bool) -> bool {
-            std::mem::take(open)
-        }
-        self.quit_question.take().is_some()
-            || self.export_window.take().is_some()
-            || self.thumbnail_title.take().is_some()
-            || self.silence_window.take().is_some()
-            || self.versions_name.take().is_some()
-            || self.ask_fetch.take().is_some()
-            || self.script.take().is_some()
-            || shut(&mut self.keys_window)
-            || shut(&mut self.mixer_window)
-            || shut(&mut self.scopes)
+    /// The one in front first.
+    fn close_window(&mut self, ctx: &egui::Context) -> bool {
+        // Back to front.
+        let layers: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
+        // Each window by its title, which is its id, and how to close it.
+        type Close = fn(&mut App);
+        let windows: [(&str, bool, Close); 11] = [
+            ("끝낼까요?", self.quit_question.is_some(), |a| {
+                a.quit_question = None
+            }),
+            ("내보내기", self.export_window.is_some(), |a| a.export_window = None),
+            ("썸네일 만들기", self.thumbnail_title.is_some(), |a| {
+                a.thumbnail_title = None
+            }),
+            ("무음 삭제", self.silence_window.is_some(), |a| {
+                a.silence_window = None
+            }),
+            ("버전", self.versions_name.is_some(), |a| a.versions_name = None),
+            ("음성 인식 구성 요소", self.ask_fetch.is_some(), |a| {
+                a.ask_fetch = None
+            }),
+            ("자막 바꾸기", self.ask_replace.is_some(), |a| a.ask_replace = None),
+            ("대본으로 편집", self.script.is_some(), |a| a.script = None),
+            ("단축키", self.keys_window, |a| a.keys_window = false),
+            ("믹서", self.mixer_window, |a| a.mixer_window = false),
+            ("스코프", self.scopes, |a| a.scopes = false),
+        ];
+        // Reversed, so that of those not drawn yet the first in the list wins.
+        let front = windows.iter().rev().filter(|w| w.1).max_by_key(|w| {
+            layers
+                .iter()
+                .position(|&id| id == egui::Id::unique(Some(std::borrow::Cow::Borrowed(w.0))))
+        });
+        front.map(|w| w.2(self)).is_some()
     }
 
     fn save_keys(&mut self) {
@@ -1181,6 +1283,7 @@ impl eframe::App for App {
         self.versions_ui(&ctx);
         self.listening_ui(&ctx);
         self.ask_fetch_ui(&ctx);
+        self.ask_replace_ui(&ctx);
         self.fetching_ui(&ctx);
         self.script_ui(&ctx);
         self.bundle_ui(&ctx);
@@ -1509,6 +1612,43 @@ mod tests {
         assert_eq!(app.editor.project.duration(), 3 * SECOND);
         app.run(Action::Marker);
         assert_eq!(app.editor.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn a_clip_is_copied_and_pasted_with_the_keys_the_window_turns_into_events() {
+        let mut app = app("clipboard");
+        app.run(Action::SelectAtPlayhead);
+        let ctx = egui::Context::default();
+        let press = |app: &mut App, event| {
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
+            output.textures_delta.clear();
+        };
+        press(&mut app, egui::Event::Copy);
+        app.playhead = 10 * SECOND;
+        // Copying nothing keeps what was copied.
+        app.timeline.selected.clear();
+        press(&mut app, egui::Event::Copy);
+        press(&mut app, egui::Event::Paste("anything".into()));
+        assert_eq!(app.editor.project.duration(), 20 * SECOND);
+        assert_eq!(app.editor.project.tracks.len(), 2);
+    }
+
+    #[test]
+    fn a_duplicate_follows_the_selection_and_is_selected() {
+        let mut app = app("duplicate");
+        app.run(Action::SelectAtPlayhead);
+        app.run(Action::Duplicate);
+        app.run(Action::Duplicate);
+        assert_eq!(app.editor.project.duration(), 30 * SECOND);
+        assert_eq!(app.editor.project.tracks.len(), 2);
+        let selected = app.selected_clip().unwrap();
+        assert_eq!(app.editor.project.clip(selected).unwrap().start, 20 * SECOND);
+        app.run(Action::Undo);
+        assert_eq!(app.editor.project.duration(), 20 * SECOND);
     }
 
     #[test]
@@ -1918,6 +2058,27 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_sequence_opens_from_the_keyboard_and_leaving_returns_to_where_you_were() {
+        let mut app = app("open-nest");
+        app.run(Action::AddTitle);
+        app.run(Action::Nest);
+        let nest = app.selected_clip().unwrap();
+        app.playhead = SECOND;
+        app.run(Action::OpenSequence);
+        assert!(app.editor.nested() && app.selected_clip().is_none());
+        assert_eq!(app.playhead, 0);
+        assert!(!app.can(Action::AddSubtitle) && !app.can(Action::OpenSequence));
+        app.run(Action::CloseSequence);
+        assert!(!app.editor.nested());
+        assert_eq!((app.playhead, app.selected_clip()), (SECOND, Some(nest)));
+
+        // The export is of the whole project, so it leaves the sequence first.
+        app.run(Action::OpenSequence);
+        app.open_export();
+        assert!(!app.editor.nested());
+    }
+
+    #[test]
     fn titles_and_nesting_work_from_the_keyboard() {
         let mut app = app("nesting");
         app.playhead = SECOND;
@@ -2001,6 +2162,25 @@ mod tests {
         assert!(app.export_window.is_none() && app.mixer_window);
         press(&mut app, &ctx, egui::Key::Escape);
         assert!(!app.mixer_window);
+    }
+
+    #[test]
+    fn escape_closes_the_window_in_front() {
+        let mut app = with_a_clip("escape-front");
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                app.versions_ui(ui.ctx());
+                app.mixer_ui(ui.ctx());
+            });
+            output.textures_delta.clear();
+        };
+        app.versions_name = Some(String::new());
+        frame(&mut app);
+        app.mixer_window = true;
+        frame(&mut app);
+        press(&mut app, &ctx, egui::Key::Escape);
+        assert!(!app.mixer_window && app.versions_name.is_some());
     }
 
     #[test]

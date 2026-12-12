@@ -21,12 +21,28 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(part, path)
 }
 
+struct Parent {
+    project: Project,
+    history: History,
+    /// The sequence that was opened.
+    media: u32,
+}
+
+/// `parent` with what was done inside its sequence, if anything was.
+fn put_back(parent: &mut Project, media: u32, inner: Project) {
+    if parent.open_sequence(media).is_some_and(|was| was != inner) {
+        parent.set_sequence(media, inner);
+    }
+}
+
 pub struct Editor {
     pub project: Project,
     /// Shared with the playback threads, replaced after every change.
     pub snapshot: Arc<Project>,
     pub revision: u64,
     history: History,
+    /// The projects around the sequence being edited, outermost first.
+    parents: Vec<Parent>,
     /// State before a drag that is still going on.
     gesture: Option<Project>,
     pub path: PathBuf,
@@ -40,6 +56,7 @@ impl Editor {
             project,
             revision: 0,
             history: History::default(),
+            parents: Vec::new(),
             gesture: None,
             path,
             dirty_since: None,
@@ -70,9 +87,58 @@ impl Editor {
         }
     }
 
-    fn changed(&mut self) {
+    pub fn nested(&self) -> bool {
+        !self.parents.is_empty()
+    }
+
+    /// The whole project, whichever sequence in it is being edited.
+    pub fn root(&self) -> Project {
+        let mut root = self.project.clone();
+        for parent in self.parents.iter().rev() {
+            let mut outer = parent.project.clone();
+            put_back(&mut outer, parent.media, root);
+            root = outer;
+        }
+        root
+    }
+
+    /// Edits a nested sequence by itself, with its own undo history, until `close_sequence`.
+    pub fn open_sequence(&mut self, media: u32) -> bool {
+        self.finish_gesture();
+        let Some(inner) = self.project.open_sequence(media) else {
+            return false;
+        };
+        let parent = Parent {
+            project: std::mem::replace(&mut self.project, inner),
+            history: std::mem::take(&mut self.history),
+            media,
+        };
+        self.parents.push(parent);
+        self.show();
+        true
+    }
+
+    /// Back out of the sequence. All that was done in it is one undo step here.
+    pub fn close_sequence(&mut self) -> bool {
+        self.finish_gesture();
+        let Some(parent) = self.parents.pop() else {
+            return false;
+        };
+        let inner = std::mem::replace(&mut self.project, parent.project);
+        self.history = parent.history;
+        self.show();
+        self.edit(|p| put_back(p, parent.media, inner));
+        true
+    }
+
+    /// Another project is on the screen.
+    fn show(&mut self) {
         self.snapshot = Arc::new(self.project.clone());
         self.revision += 1;
+    }
+
+    fn changed(&mut self) {
+        self.show();
         self.dirty_since = Some(Instant::now());
     }
 
@@ -151,7 +217,7 @@ impl Editor {
     }
 
     pub fn save_now(&mut self, data: &Path) -> Result<()> {
-        save(&self.project, &self.path)?;
+        save(&self.root(), &self.path)?;
         std::fs::create_dir_all(data)?;
         replace_file(&data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
         let list: Vec<String> = Self::remember(Self::recent(data), &self.path)
@@ -209,7 +275,7 @@ impl Editor {
             }
             path = dir.join(format!("{stem}-{n}.json"));
         }
-        save(&self.project, &path)?;
+        save(&self.root(), &path)?;
         Ok(path)
     }
 
@@ -229,6 +295,7 @@ impl Editor {
     /// Makes a saved version the project. It is one undo step, so the work before it is not lost.
     pub fn restore_version(&mut self, path: &Path) -> Result<()> {
         let version = load(path)?;
+        while self.close_sequence() {}
         self.edit(|p| *p = version);
         Ok(())
     }
@@ -328,6 +395,39 @@ mod tests {
         e.undo();
         assert_eq!(e.project.markers.len(), 1);
         assert_eq!(e.versions().len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sequence_is_edited_by_itself_saved_whole_and_returns_as_one_step() {
+        let dir = data("sequence");
+        let mut e = Editor::new(Project::default(), dir.join("p.one.json"));
+        e.edit(|p| {
+            let id = p.add_media("a.mp4".into(), 4 * one_core::SECOND, None, 1);
+            p.append(id);
+            let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+            p.nest(&clips);
+        });
+        let media = e.project.clips().next().unwrap().media;
+        let before = e.project.clone();
+        // Looking inside and leaving changes nothing.
+        assert!(e.open_sequence(media) && e.nested() && !e.can_undo());
+        assert!(e.close_sequence() && !e.nested());
+        assert_eq!(e.project, before);
+        e.undo();
+        assert_eq!(e.project.clips().count(), 0, "the step before is the nesting");
+        e.redo();
+
+        e.open_sequence(media);
+        e.edit(|p| p.markers.push(one_core::Marker::new(0)));
+        e.save_now(&dir).unwrap();
+        let saved = one_core::load(&e.path).unwrap();
+        assert_eq!(saved.sequence(media).unwrap().markers.len(), 1);
+        assert!(saved.markers.is_empty());
+        e.close_sequence();
+        assert_eq!(e.project, saved);
+        e.undo();
+        assert!(e.project.sequence(media).unwrap().markers.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -12,6 +12,8 @@ const RATE: u32 = 16_000;
 pub struct Whisper {
     pub program: PathBuf,
     pub model: PathBuf,
+    /// What is spoken, as whisper names it ("ko", "en", "ja"), or "auto".
+    pub language: String,
 }
 
 impl Whisper {
@@ -30,7 +32,12 @@ impl Whisper {
                 .filter_map(|e| Some(e.ok()?.path()))
                 .filter(|p| p.extension().is_some_and(|e| e == "bin"))
                 .max_by_key(|p| p.metadata().map_or(0, |m| m.len()))?;
-            program.is_file().then_some(Self { program, model })
+            let language = "ko".to_owned();
+            program.is_file().then_some(Self {
+                program,
+                model,
+                language,
+            })
         })
     }
 
@@ -42,7 +49,10 @@ impl Whisper {
 
     /// One cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
     pub fn words(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        let extra = ["-ml", "1", "-sow", "--prompt", "음... 어, 그러니까 음 어... 아 네, 음."];
+        let mut extra = vec!["-ml", "1", "-sow"];
+        if self.language == "ko" {
+            extra.extend(["--prompt", "음... 어, 그러니까 음 어... 아 네, 음."]);
+        }
         self.run(project, work, &extra, cancelled)
     }
 
@@ -62,7 +72,7 @@ impl Whisper {
                 .arg(&self.model)
                 .arg("-f")
                 .arg(&wav)
-                .args(["-l", "ko", "-osrt"])
+                .args(["-l", &self.language, "-osrt"])
                 .args(extra)
                 .arg("-of")
                 .arg(&out)

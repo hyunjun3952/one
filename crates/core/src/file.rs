@@ -90,6 +90,12 @@ fn check(p: &Project) -> Result<()> {
             ids.insert(m.id) && m.id < p.next_id && (0..LIMIT).contains(&m.duration),
             "bad media entry"
         );
+        ensure!(
+            m.video
+                .as_ref()
+                .is_none_or(|v| v.rate.den > 0 && v.rate.num >= v.rate.den && v.width > 0 && v.height > 0),
+            "bad video"
+        );
         match &m.generated {
             Some(Generated::Sequence(inner)) => check(inner)?,
             Some(Generated::Title(t)) => ensure!(t.text.len() <= 10_000 && t.style == t.style.clamped(), "bad title"),
@@ -121,6 +127,10 @@ fn check(p: &Project) -> Result<()> {
                 "bad clip"
             );
             ensure!(c.volume.is_finite(), "bad clip");
+            ensure!(
+                (0..LIMIT).contains(&c.fade_in) && (0..LIMIT).contains(&c.fade_out),
+                "bad fade"
+            );
             ensure!(c.transform == c.transform.clamped(), "bad clip transform");
             ensure!(c.speed == clamp_speed(c.speed), "bad clip speed");
             ensure!(
@@ -150,21 +160,29 @@ fn check(p: &Project) -> Result<()> {
 }
 
 const UNDO_STEPS: usize = 500;
-/// Clips and subtitles kept over all steps, about 100 MB: a long video is some thousands of them a copy.
-// shortcut: media, keyframes and title text are not counted; weigh them if projects full of those use too much memory.
+/// What is kept over all steps, counted in units of a clip, about 100 MB: a long video is some thousands of
+/// them a copy.
 const UNDO_ITEMS: usize = 200_000;
 
 fn items(p: &Project) -> usize {
-    let clips: usize = p.tracks.iter().map(|t| t.clips.len()).sum();
-    let nested: usize = p
+    let clips: usize = p
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| 1 + c.keys.len() / 8)
+        .sum();
+    let media: usize = p
         .media
         .iter()
-        .filter_map(|m| match &m.generated {
-            Some(Generated::Sequence(inner)) => Some(items(inner)),
-            _ => None,
+        .map(|m| {
+            1 + match &m.generated {
+                Some(Generated::Sequence(inner)) => items(inner),
+                Some(Generated::Title(t)) => t.text.len() / 500,
+                Some(Generated::Adjustment) | None => 0,
+            }
         })
         .sum();
-    1 + clips + p.subtitles.len() + nested
+    1 + clips + media + p.subtitles.len() + p.markers.len()
 }
 
 /// Undo by snapshot, the oldest forgotten when the copies get too many or too large.
@@ -229,12 +247,66 @@ mod tests {
             };
             2000
         ];
-        for (mut p, want) in [(small, 500), (large, 99)] {
+        // Media, keyframes and title words take memory too.
+        let mut heavy = small.clone();
+        heavy.media = vec![heavy.media[0].clone(); 2000];
+        let mut keyed = small.clone();
+        let key = crate::Keyframe {
+            at: 0,
+            transform: Default::default(),
+            ease: Default::default(),
+        };
+        keyed
+            .tracks
+            .iter_mut()
+            .flat_map(|t| &mut t.clips)
+            .for_each(|c| c.keys = vec![key; 16_000]);
+        let mut wordy = small.clone();
+        let text = "a".repeat(500 * 2000);
+        wordy.add_title(
+            crate::SECOND,
+            crate::SECOND,
+            crate::Title {
+                text,
+                ..Default::default()
+            },
+        );
+        for (mut p, want) in [(small, 500), (large, 99), (heavy, 99), (keyed, 99), (wordy, 99)] {
             let mut history = History::default();
             for _ in 0..600 {
                 history.record(p.clone());
             }
             assert_eq!(steps(&mut history, &mut p), want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+    use crate::{SECOND, Time, VideoInfo};
+
+    #[test]
+    fn a_file_with_impossible_video_or_fades_is_refused() {
+        let mut p = Project::default();
+        let rate = crate::Rate { num: 30, den: 1 };
+        let video = Some(VideoInfo {
+            width: 64,
+            height: 48,
+            rate,
+        });
+        let id = p.add_media("a.mp4".into(), SECOND, video, 0);
+        p.append(id);
+        assert!(check(&p).is_ok());
+        let broken: [fn(&mut Project); 3] = [
+            |p| p.media[0].video.as_mut().unwrap().rate.den = 0,
+            |p| p.tracks[0].clips[0].fade_in = Time::MIN,
+            |p| p.tracks[0].clips[0].fade_out = Time::MAX,
+        ];
+        for (i, broken) in broken.into_iter().enumerate() {
+            let mut bad = p.clone();
+            broken(&mut bad);
+            assert!(check(&bad).is_err(), "{i}");
         }
     }
 }

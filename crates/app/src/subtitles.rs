@@ -124,6 +124,12 @@ fn footer_height(ui: &egui::Ui) -> f32 {
 }
 
 /// The list of fonts, with a way to any other file. Returns the new choice.
+/// What would replace the subtitles.
+pub(crate) enum Replace {
+    Import(std::path::PathBuf),
+    Recognise,
+}
+
 pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<String> {
     let mut chosen = None;
     ui.horizontal(|ui| {
@@ -267,13 +273,64 @@ impl App {
         let Some(path) = rfd::FileDialog::new().add_filter("자막", &["srt"]).pick_file() else {
             return;
         };
-        self.import_srt(&path);
+        self.request_subtitles(Replace::Import(path), &self.ctx.clone());
+    }
+
+    /// Brings new subtitles, asking first when there are some that would go.
+    pub(crate) fn request_subtitles(&mut self, what: Replace, ctx: &egui::Context) {
+        if self.editor.project.subtitles.is_empty() {
+            self.bring_subtitles(what, ctx);
+        } else {
+            self.ask_replace = Some(what);
+        }
+    }
+
+    fn bring_subtitles(&mut self, what: Replace, ctx: &egui::Context) {
+        match what {
+            Replace::Import(path) => self.import_srt(&path),
+            Replace::Recognise => self.listen(ctx, (false, false)),
+        }
+    }
+
+    pub fn ask_replace_ui(&mut self, ctx: &egui::Context) {
+        if self.ask_replace.is_none() {
+            return;
+        }
+        let mut answer = None;
+        crate::chrome::dialog(ctx, "자막 바꾸기").show(ctx, |ui| {
+            ui.label("지금 있는 자막은 손본 것까지 모두 새 자막으로 바뀝니다.");
+            ui.label("바꾼 뒤에도 실행 취소로 되돌릴 수 있습니다.");
+            crate::chrome::footer(ui, |ui| {
+                if ui.add(crate::chrome::primary("바꾸기")).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("취소").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(yes) = answer
+            && let Some(what) = self.ask_replace.take()
+            && yes
+        {
+            self.bring_subtitles(what, ctx);
+        }
     }
 
     fn read_srt(path: &std::path::Path) -> anyhow::Result<Vec<Cue>> {
-        // Files from Korean tools are often not UTF-8.
         let bytes = std::fs::read(path)?;
-        let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("UTF-8 파일이 아닙니다"))?;
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            // Korean Windows tools write CP949, or UTF-16 with a mark at the start.
+            Err(e) => {
+                let (text, _, broken) = encoding_rs::EUC_KR.decode(e.as_bytes());
+                anyhow::ensure!(
+                    !broken,
+                    "글자 인코딩을 알 수 없습니다 (UTF-8, UTF-16, CP949를 읽습니다)"
+                );
+                text.into_owned()
+            }
+        };
         srt::parse(&text)
     }
 
@@ -356,7 +413,7 @@ impl App {
     }
 
     pub fn recognise_speech(&mut self, ctx: &egui::Context) {
-        self.listen(ctx, (false, false));
+        self.request_subtitles(Replace::Recognise, ctx);
     }
 
     /// Finds the "음" and "어" of the speech, to cut them out.
@@ -454,7 +511,8 @@ impl App {
         });
     }
 
-    pub(crate) fn start_listening(&mut self, whisper: Whisper, ctx: &egui::Context, words: bool, script: bool) {
+    pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, words: bool, script: bool) {
+        whisper.language = self.language.clone();
         let job = Listening {
             heard: self.editor.snapshot.clone(),
             cancel: Default::default(),
@@ -697,7 +755,13 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::Replace;
     use eframe::egui;
+
+    fn app(name: &str) -> crate::App {
+        let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
+        crate::App::new(&egui::Context::default(), data)
+    }
 
     #[test]
     fn asking_again_while_downloading_only_changes_what_follows() {
@@ -733,10 +797,11 @@ mod tests {
     #[test]
     fn escape_closes_the_script_and_the_download_question() {
         let mut app = scripted("esc-script");
-        assert!(app.close_window() && app.script.is_none());
+        let ctx = app.ctx.clone();
+        assert!(app.close_window(&ctx) && app.script.is_none());
         app.ask_fetch = Some((false, false));
-        assert!(app.close_window() && app.ask_fetch.is_none());
-        assert!(!app.close_window());
+        assert!(app.close_window(&ctx) && app.ask_fetch.is_none());
+        assert!(!app.close_window(&ctx));
     }
 
     #[test]
@@ -751,5 +816,33 @@ mod tests {
             heights.extend(ctx.memory(|m| m.layer_ids().find_map(|l| m.area_rect(l.id)).map(|r| r.height())));
         }
         assert_eq!(heights[5], heights[heights.len() - 1], "{heights:?}");
+    }
+
+    #[test]
+    fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
+        let mut app = app("cp949");
+        let file = app.data.join("a.srt");
+        std::fs::create_dir_all(&app.data).unwrap();
+        std::fs::write(&file, b"1\r\n00:00:00,000 --> 00:00:01,000\r\n\xbe\xc8\xb3\xe7\r\n").unwrap();
+        app.import_srt(&file);
+        assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+    }
+
+    #[test]
+    fn subtitles_that_are_there_are_replaced_only_after_asking() {
+        let mut app = app("replace-subtitles");
+        let file = app.data.join("a.srt");
+        std::fs::create_dir_all(&app.data).unwrap();
+        std::fs::write(&file, "1\n00:00:00,000 --> 00:00:01,000\n새것\n").unwrap();
+        let ctx = app.ctx.clone();
+        app.request_subtitles(Replace::Import(file.clone()), &ctx);
+        assert_eq!(
+            app.editor.project.subtitles[0].text, "새것",
+            "nothing there: no question"
+        );
+        app.set_cue_text(0, "손본 것");
+        app.request_subtitles(Replace::Import(file), &ctx);
+        assert_eq!(app.editor.project.subtitles[0].text, "손본 것");
+        assert!(app.close_window(&ctx) && app.ask_replace.is_none());
     }
 }

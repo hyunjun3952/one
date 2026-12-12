@@ -53,9 +53,31 @@ impl App {
             return;
         };
         let t = self.playhead.min(duration - 1);
-        match one_media::thumbnail(&self.editor.project, t, &path, title, &style()) {
-            Ok(()) => self.message = format!("저장했습니다: {}", path.display()),
-            Err(e) => self.fail(format!("저장하지 못했습니다: {e:#}")),
+        let title = title.to_owned();
+        self.save_picture(path, move |project, path| {
+            one_media::thumbnail(project, t, path, &title, &style())
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_written_off_the_ui_thread_and_reported() {
+        let data = std::env::temp_dir().join(format!("one-picture-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, data.clone());
+        let ui = std::thread::current().id();
+        app.save_picture(data.join("frame.png"), move |_, _| {
+            assert_ne!(std::thread::current().id(), ui);
+            Ok(())
+        });
+        for thread in app.decoding.drain(..) {
+            thread.join().unwrap();
         }
+        app.analyze(&ctx);
+        assert!(app.message.starts_with("저장했습니다"), "{}", app.message);
     }
 }

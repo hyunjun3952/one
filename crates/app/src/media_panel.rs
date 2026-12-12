@@ -13,6 +13,8 @@ pub enum Job {
     Thumbnail(u32, u64, egui::ColorImage),
     Peaks(u32, u64, u32, Vec<u8>),
     Proxy(u32),
+    /// A picture of the timeline was written, or why not.
+    Saved(PathBuf, Result<(), String>),
 }
 
 /// FNV-1a. The names must stay the same from one build to the next, which `DefaultHasher` does not promise.
@@ -113,6 +115,7 @@ enum Click {
     Proxy(u32),
     Relink(u32),
     Bin(u32, String),
+    Remove(u32),
 }
 
 impl App {
@@ -279,6 +282,8 @@ impl App {
                     self.peaks.insert((media, stream), peaks);
                     self.silences = None;
                 }
+                Job::Saved(path, Ok(())) => self.message = format!("저장했습니다: {}", path.display()),
+                Job::Saved(_, Err(e)) => self.fail(format!("저장하지 못했습니다: {e}")),
                 Job::Proxy(media) => {
                     self.making.remove(&media);
                     new = true;
@@ -312,7 +317,11 @@ impl App {
             let seconds = m.duration / SECOND;
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let length = crate::chrome::min_sec(seconds);
+                    let length = if m.is_still() {
+                        "이미지".to_owned()
+                    } else {
+                        crate::chrome::min_sec(seconds)
+                    };
                     crate::chrome::digits(ui, &length, 12.0, ui.visuals().weak_text_color());
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(name).truncate())
@@ -354,7 +363,7 @@ impl App {
 
     /// The proxy and the folder of a file, which are not needed often.
     fn media_more(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        if m.video.is_none() || self.making.contains(&m.id) {
+        if m.video.is_none() || m.is_still() || self.making.contains(&m.id) {
         } else if proxy_path(&self.data, &m.path).is_some_and(|p| p.exists()) {
             ui.weak("프록시 있음");
         } else if ui
@@ -375,6 +384,14 @@ impl App {
             ui.data_mut(|d| d.insert_temp(id, bin));
         } else {
             ui.data_mut(|d| d.remove_temp::<String>(id));
+        }
+        let used = self.editor.project.clips().any(|c| c.media == m.id);
+        if ui
+            .add_enabled(!used, egui::Button::new("목록에서 제거"))
+            .on_disabled_hover_text("타임라인의 클립이 쓰고 있습니다")
+            .clicked()
+        {
+            *click = Some(Click::Remove(m.id));
         }
     }
 
@@ -432,6 +449,9 @@ impl App {
                 }
             }
             Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
+            Some(Click::Remove(id)) => self.editor.edit(|p| {
+                p.remove_media(id);
+            }),
             None => {}
         }
     }

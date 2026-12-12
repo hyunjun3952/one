@@ -1,5 +1,5 @@
 //! One-click zoom animations, made of ordinary keyframes.
-use crate::{Ease, Keyframe, Project, SECOND, Time, TrackKind, Transform};
+use crate::{Clip, Ease, Keyframe, Project, SECOND, Time, TrackKind, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
@@ -18,7 +18,7 @@ const PUNCH_HOLD: Time = SECOND * 2;
 
 impl Project {
     /// Replaces the animation of a picture clip with `kind`, `t` being the timeline time of the playhead.
-    /// The zoom multiplies the picture's size as it is where the zoom starts.
+    /// A punch multiplies the picture's size where it starts, and takes the place of punches it overlaps.
     pub fn zoom(&mut self, clip: u32, kind: Zoom, t: Time) -> bool {
         let on_picture = self
             .tracks
@@ -32,7 +32,21 @@ impl Project {
             Zoom::Punch => (t - c.start).clamp(0, end),
             _ => 0,
         };
-        let base = c.transform_at(from);
+        let until = from + 2 * PUNCH_RAMP + PUNCH_HOLD;
+        // A slow zoom replaces the animation: it starts from the least zoomed framing, or zooms add up.
+        let base = match kind {
+            Zoom::Punch => {
+                drop_punches(c, from, until);
+                c.keys.retain(|k| k.at < from || k.at > until);
+                c.transform_at(from)
+            }
+            _ => c
+                .keys
+                .iter()
+                .map(|k| k.transform)
+                .min_by(|a, b| a.scale.total_cmp(&b.scale))
+                .unwrap_or(c.transform),
+        };
         let bigger = |factor: f32| {
             Transform {
                 scale: base.scale * factor,
@@ -46,30 +60,48 @@ impl Project {
             Zoom::SlowOut => vec![(0, bigger(SLOW), smooth), (end, base, linear)],
             Zoom::Punch => {
                 let closer = bigger(PUNCH);
-                let (a, b) = (from + PUNCH_RAMP, from + PUNCH_RAMP + PUNCH_HOLD);
                 vec![
                     (from, base, smooth),
-                    (a, closer, linear),
-                    (b, closer, smooth),
-                    (b + PUNCH_RAMP, base, linear),
+                    (from + PUNCH_RAMP, closer, linear),
+                    (until - PUNCH_RAMP, closer, smooth),
+                    (until, base, linear),
                 ]
             }
         };
-        let kept = c.keys.iter().copied();
-        let outside = |k: &Keyframe| match kind {
-            Zoom::Punch => k.at < from,
-            _ => false,
-        };
-        let mut keys: Vec<Keyframe> = kept.filter(outside).collect();
+        if kind != Zoom::Punch {
+            c.keys.clear();
+        }
         for (at, transform, ease) in points {
             // A clip too short for the whole zoom ends it early.
             let at = at.min(end);
-            if keys.last().is_none_or(|k| k.at < at) {
-                keys.push(Keyframe { at, transform, ease });
+            if c.keys.iter().all(|k| k.at != at) {
+                c.keys.push(Keyframe { at, transform, ease });
             }
         }
-        c.keys = keys;
+        c.keys.sort_by_key(|k| k.at);
         true
+    }
+}
+
+/// Takes out whole punches that reach into `from..until`: half of one left behind would zoom on its own.
+fn drop_punches(c: &mut Clip, from: Time, until: Time) {
+    let is_punch = |k: &[Keyframe]| {
+        k[1].at - k[0].at == PUNCH_RAMP
+            && k[2].at - k[1].at == PUNCH_HOLD
+            && k[3].at - k[2].at == PUNCH_RAMP
+            && k[1].transform == k[2].transform
+            && k[1].transform.scale > k[0].transform.scale
+    };
+    let mut i = 0;
+    while i + 4 <= c.keys.len() {
+        let k = &c.keys[i..i + 4];
+        if is_punch(k) && k[0].at < until && k[3].at > from {
+            // What the clip shows once its last keyframe is gone.
+            c.transform = k[0].transform;
+            c.keys.drain(i..i + 4);
+        } else {
+            i += 1;
+        }
     }
 }
 
@@ -118,6 +150,41 @@ mod tests {
         p.zoom(id, Zoom::Punch, 7 * SECOND);
         assert!((scale(&p, 5 * SECOND) - PUNCH).abs() < 1e-5);
         assert!((scale(&p, 8 * SECOND) - PUNCH).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_slow_zoom_applied_again_does_not_add_up() {
+        for second in [Zoom::SlowOut, Zoom::SlowIn] {
+            let (mut p, id) = project();
+            p.zoom(id, Zoom::SlowOut, 0);
+            p.zoom(id, second, 0);
+            let (a, b) = (scale(&p, 0), scale(&p, 10 * SECOND));
+            assert!((a.min(b), a.max(b)) == (1.0, SLOW), "{second:?}: {a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_punch_before_another_keeps_it() {
+        let (mut p, id) = project();
+        p.zoom(id, Zoom::Punch, 7 * SECOND);
+        p.zoom(id, Zoom::Punch, SECOND);
+        assert!((scale(&p, 2 * SECOND) - PUNCH).abs() < 1e-5);
+        assert!((scale(&p, 8 * SECOND) - PUNCH).abs() < 1e-5);
+        assert_eq!(scale(&p, 5 * SECOND), 1.0);
+    }
+
+    #[test]
+    fn a_punch_over_another_takes_its_place() {
+        for (first, second) in [(4, 5), (5, 4)] {
+            let (mut p, id) = project();
+            p.zoom(id, Zoom::Punch, first * SECOND);
+            p.zoom(id, Zoom::Punch, second * SECOND);
+            let keys = &p.tracks[0].clips[0].keys;
+            assert_eq!(keys.len(), 4, "{keys:?}");
+            assert_eq!(keys[0].at, second * SECOND);
+            assert!((scale(&p, (second + 1) * SECOND) - PUNCH).abs() < 1e-5);
+            assert_eq!(scale(&p, 10 * SECOND), 1.0);
+        }
     }
 
     #[test]

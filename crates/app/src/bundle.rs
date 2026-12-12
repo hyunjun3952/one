@@ -51,6 +51,19 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
     }
 }
 
+/// The name of a project without what its file adds to it.
+pub(crate) fn stem(project: &Path) -> String {
+    project.file_name().map_or_else(
+        || "project".to_owned(),
+        |n| {
+            n.to_string_lossy()
+                .trim_end_matches(".json")
+                .trim_end_matches(".one")
+                .to_owned()
+        },
+    )
+}
+
 /// Copies every file. The ones that could not be read are returned; a full disk or a cancel stops with an error.
 pub fn copy_all(
     copies: &[(PathBuf, PathBuf)],
@@ -79,15 +92,8 @@ impl App {
 
     /// Makes a new folder under `parent` named after the project and starts copying into it.
     pub(crate) fn bundle_into(&mut self, parent: &Path) {
-        let stem = self.editor.path.file_name().map_or_else(
-            || "project".to_owned(),
-            |n| {
-                n.to_string_lossy()
-                    .trim_end_matches(".json")
-                    .trim_end_matches(".one")
-                    .to_owned()
-            },
-        );
+        self.leave_sequences();
+        let stem = stem(&self.editor.path);
         let folder = parent.join(format!("{stem} 묶음"));
         if folder.exists() {
             return self.fail(format!(

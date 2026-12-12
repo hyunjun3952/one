@@ -85,6 +85,7 @@ impl App {
         if self.export_window.is_some() {
             return;
         }
+        self.leave_sequences();
         let usual = Export::youtube(&self.editor.project, PathBuf::new());
         self.export_window = Some(Form {
             codec: usual.codec,

@@ -45,6 +45,40 @@ impl App {
         self.select_new(clip);
     }
 
+    /// Shows the selected nested sequence by itself, to be edited like a project.
+    pub fn open_sequence(&mut self) {
+        let Some((media, Generated::Sequence(_))) = self.selected_media() else {
+            return;
+        };
+        self.pause();
+        self.returns.push((self.playhead, self.timeline.selected.clone()));
+        self.editor.open_sequence(media);
+        (self.playhead, self.timeline.cue) = (0, None);
+        self.timeline.selected.clear();
+    }
+
+    pub fn close_sequence(&mut self) {
+        if !self.editor.nested() {
+            return;
+        }
+        self.pause();
+        self.editor.close_sequence();
+        let (playhead, selected) = self.returns.pop().unwrap_or_default();
+        self.playhead = self.editor.clamp(playhead);
+        // Clips that the shorter sequence took with it are not selected.
+        self.timeline.selected = selected
+            .into_iter()
+            .filter(|&c| self.editor.project.clip(c).is_some())
+            .collect();
+        self.timeline.cue = None;
+    }
+
+    pub fn leave_sequences(&mut self) {
+        while self.editor.nested() {
+            self.close_sequence();
+        }
+    }
+
     pub fn nest(&mut self) {
         let clips = self.timeline.selected.clone();
         let mut group = None;

@@ -643,10 +643,9 @@ impl Project {
         let mean = ramp.map_or(speed.abs(), |end| (speed + end) / 2);
         // A title or an adjustment linked to the clip is a still: it has no speed and no source to scale.
         let moves = |p: &Project, c: &Clip| {
-            let still = matches!(
-                p.media(c.media).and_then(|m| m.generated.as_ref()),
-                Some(Generated::Title(_) | Generated::Adjustment)
-            );
+            let still = p.media(c.media).is_some_and(|m| {
+                m.is_still() || matches!(m.generated, Some(Generated::Title(_) | Generated::Adjustment))
+            });
             !still && (c.speed, c.ramp) != (speed, ramp)
         };
         let mut starts: Vec<Time> = self.group(group).filter(|c| moves(self, c)).map(|c| c.start).collect();

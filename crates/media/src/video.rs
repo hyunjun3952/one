@@ -1,6 +1,6 @@
 use crate::{Canvas, rgb};
-use crate::{Demux, open, picture_stream, quarter_turns};
-use anyhow::{Context as _, Result, bail};
+use crate::{Demux, is_picture, open, picture_stream, quarter_turns, square_width};
+use anyhow::{Context as _, Result, bail, ensure};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time};
@@ -36,6 +36,9 @@ pub struct Cursor {
     pub hardware: bool,
     turn: u8,
     scaler: Option<software::scaling::Context>,
+    picture: bool,
+    /// The width with square pixels, from the width the file stores.
+    wide: u32,
     current: Option<Arc<Frame>>,
     next: Option<Arc<Frame>>,
     /// `current` is the right answer from here up to `next`.
@@ -45,6 +48,67 @@ pub struct Cursor {
     behind: VecDeque<Arc<Frame>>,
     backwards: bool,
     pub seeks: u32,
+}
+
+/// The longest side a picture file is read at.
+/// shortcut: a bigger one is scaled down to fit a GPU texture; raise it with a zoom that needs the pixels.
+const PICTURE_MAX: u32 = 4096;
+
+/// A picture file as a frame: converted to NV12 (BT.601, limited range, as swscale writes it) at an even
+/// size, with its transparency if it has any.
+fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Frame> {
+    let (w, h) = (raw.width(), raw.height());
+    let shrink = (w.max(h) as f64 / PICTURE_MAX as f64).max(1.0);
+    let side = |v: u32| ((v as f64 / shrink) as u32 & !1).max(2);
+    let size = (side(w), side(h));
+    let convert = |format| -> Result<frame::Video> {
+        let flags = software::scaling::Flags::BILINEAR;
+        let mut scaler = software::scaling::Context::get(raw.format(), w, h, format, size.0, size.1, flags)?;
+        let mut out = frame::Video::empty();
+        scaler.run(raw, &mut out)?;
+        Ok(out)
+    };
+    let rgba = convert(Pixel::RGBA)?;
+    let alpha: Vec<u8> = rgba
+        .data(0)
+        .chunks(rgba.stride(0))
+        .take(size.1 as usize)
+        .flat_map(|row| row[..size.0 as usize * 4].iter().skip(3).step_by(4).copied())
+        .collect();
+    Ok(Frame {
+        pts,
+        nv12: convert(Pixel::NV12)?,
+        bt709: false,
+        full_range: false,
+        turn,
+        // An opaque picture can go straight to the screen.
+        alpha: alpha.iter().any(|&a| a < 255).then_some(alpha),
+    })
+}
+
+/// An interlaced frame holds two moments, which comb when shown together. Keeps the first and fills the
+/// lines of the other from the ones around them.
+/// shortcut: half the vertical detail; a motion adaptive filter (bwdif) if such footage matters.
+fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
+    // The decoder may still be predicting other pictures from this one.
+    ensure!(
+        unsafe { ff::ffi::av_frame_make_writable(nv12.as_mut_ptr()) } >= 0,
+        "out of memory"
+    );
+    for plane in 0..2 {
+        let stride = nv12.stride(plane);
+        let height = nv12.plane_height(plane) as usize;
+        let data = nv12.data_mut(plane);
+        for y in (usize::from(top_first)..height).step_by(2) {
+            let above = if y > 0 { y - 1 } else { y + 1 };
+            let below = if y + 1 < height { y + 1 } else { above };
+            for x in 0..stride {
+                data[y * stride + x] =
+                    (data[above * stride + x] as u16 + data[below * stride + x] as u16).div_ceil(2) as u8;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
@@ -80,6 +144,9 @@ impl Cursor {
         let stream = picture_stream(&input).context("no video stream")?;
         let (index, id) = (stream.index(), stream.parameters().id());
         let turn = quarter_turns(&stream);
+        let picture = is_picture(&input);
+        let stored = unsafe { (*stream.parameters().as_ptr()).width as u32 };
+        let wide = square_width(&input, &stream, stored);
         let demux = Demux::new(input, index);
         let nvdec = match id {
             codec::Id::H264 => Some("h264_cuvid"),
@@ -92,7 +159,7 @@ impl Cursor {
             && let Some(codec) = nvdec.and_then(decoder::find_by_name)
             && let Ok(decoder) = demux.context()?.decoder().open_as(codec).and_then(|o| o.video())
         {
-            return Ok(Self::new(demux, decoder, true, turn));
+            return Ok(Self::new(demux, decoder, true, turn, picture, wide));
         }
         let mut context = demux.context()?;
         context.set_threading(codec::threading::Config {
@@ -100,16 +167,18 @@ impl Cursor {
             count: 0,
         });
         let decoder = context.decoder().video()?;
-        Ok(Self::new(demux, decoder, false, turn))
+        Ok(Self::new(demux, decoder, false, turn, picture, wide))
     }
 
-    fn new(demux: Demux, decoder: decoder::Video, hardware: bool, turn: u8) -> Self {
+    fn new(demux: Demux, decoder: decoder::Video, hardware: bool, turn: u8, picture: bool, wide: u32) -> Self {
         Self {
             demux,
             decoder,
             hardware,
             turn,
             scaler: None,
+            picture,
+            wide,
             current: None,
             next: None,
             from: 0,
@@ -139,13 +208,19 @@ impl Cursor {
             }
         }
         let pts = self.demux.time(raw.timestamp().context("frame without a time")?);
+        if self.picture {
+            return Ok(Some(Arc::new(still_frame(&raw, pts, self.turn)?)));
+        }
         let bt709 = match raw.color_space() {
             color::Space::BT709 | color::Space::BT2020NCL => true,
             color::Space::BT470BG | color::Space::SMPTE170M => false,
             _ => raw.height() >= 720,
         };
         let mut full_range = raw.color_range() == color::Range::JPEG;
-        let nv12 = if raw.format() == Pixel::NV12 {
+        let fields = raw.is_interlaced().then(|| raw.is_top_first());
+        // A file that stores no width until it is decoded has square pixels.
+        let width = if self.wide >= 2 { self.wide } else { raw.width() };
+        let mut nv12 = if raw.format() == Pixel::NV12 && raw.width() == width {
             raw
         } else {
             // swscale turns the J formats into limited range while converting.
@@ -160,7 +235,7 @@ impl Cursor {
                     w,
                     h,
                     Pixel::NV12,
-                    w,
+                    width,
                     h,
                     software::scaling::Flags::BILINEAR,
                 )?),
@@ -169,6 +244,9 @@ impl Cursor {
             scaler.run(&raw, &mut out)?;
             out
         };
+        if let Some(top) = fields {
+            keep_one_field(&mut nv12, top)?;
+        }
         Ok(Some(Arc::new(Frame {
             pts,
             nv12,

@@ -429,7 +429,7 @@ impl Timeline {
             Menu::Empty => {
                 self.actions_items(ui, &TRACKS);
                 ui.separator();
-                self.actions_items(ui, &[Split, AddSubtitle, Marker, ZoomFit]);
+                self.actions_items(ui, &[Split, Paste, AddSubtitle, Marker, ZoomFit]);
             }
         }
     }
@@ -444,6 +444,10 @@ impl Timeline {
         self.item(ui, "삭제하고 당기기", Pick::Do(Action::RippleDelete));
         self.item(ui, "빈자리 남기고 삭제", Pick::Do(Action::Delete));
         ui.separator();
+        self.item(ui, "복사", Pick::Do(Action::Copy));
+        self.item(ui, "복제", Pick::Do(Action::Duplicate));
+        self.item(ui, "재생 위치에 붙여넣기", Pick::Do(Action::Paste));
+        ui.separator();
         if self.selected.len() > 1 {
             self.item(ui, "묶기", Pick::Do(Action::Link));
         }
@@ -457,6 +461,7 @@ impl Timeline {
         self.item(ui, "강조 확대 (재생 위치부터)", Pick::Zoom(Zoom::Punch));
         ui.separator();
         self.item(ui, "중첩", Pick::Do(Action::Nest));
+        self.item(ui, "중첩 시퀀스 열어서 편집", Pick::Do(Action::OpenSequence));
     }
 
     /// Where the thumb of the scroll bar stands. The view can start anywhere up to the end of the film, so the

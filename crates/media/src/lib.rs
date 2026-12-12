@@ -51,13 +51,16 @@ pub struct Info {
 pub fn probe(path: &Path) -> Result<Info> {
     let input = open(path)?;
     let duration = unsafe { (*input.as_ptr()).duration };
-    if duration == ff::ffi::AV_NOPTS_VALUE || duration <= 0 {
+    // A picture file has no length: zero says so.
+    let duration = if is_picture(&input) { 0 } else { duration };
+    if !is_picture(&input) && (duration == ff::ffi::AV_NOPTS_VALUE || duration <= 0) {
         bail!("{}: unknown length", path.display());
     }
     let video = match picture_stream(&input) {
         Some(s) => {
             let params = s.parameters();
             let (width, height) = unsafe { ((*params.as_ptr()).width as u32, (*params.as_ptr()).height as u32) };
+            let width = square_width(&input, &s, width);
             let average = s.avg_frame_rate();
             let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
             // A phone held upright records sideways and says so.
@@ -115,12 +118,36 @@ fn open(path: &Path) -> Result<format::context::Input> {
     format::input(path).with_context(|| format!("open {}", path.display()))
 }
 
+/// A still picture file. FFmpeg reads each kind with a demuxer of its own, or as a sequence of one.
+fn is_picture(input: &format::context::Input) -> bool {
+    let format = input.format();
+    format.name() == "image2" || format.name().ends_with("_pipe")
+}
+
 /// The real video stream, not the cover picture of a music file.
 fn picture_stream(input: &format::context::Input) -> Option<ff::format::stream::Stream<'_>> {
     input
         .streams()
         .best(Type::Video)
         .filter(|s| !s.disposition().contains(format::stream::Disposition::ATTACHED_PIC))
+}
+
+/// How wide the stream's pictures are once their pixels are square: DVD and some camcorder files store
+/// them narrower or wider than they are shown.
+fn square_width(input: &format::context::Input, stream: &ff::format::stream::Stream, width: u32) -> u32 {
+    let sar = unsafe {
+        ff::ffi::av_guess_sample_aspect_ratio(
+            input.as_ptr().cast_mut(),
+            stream.as_ptr().cast_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if sar.num <= 0 || sar.den <= 0 || sar.num == sar.den || is_picture(input) {
+        return width;
+    }
+    // To the nearest even width, which NV12 needs.
+    let half = (width as u64 * sar.num as u64 + sar.den as u64) / (2 * sar.den as u64);
+    (half.clamp(1, 8192) * 2) as u32
 }
 
 /// Quarter turns clockwise needed to show the stream upright.
