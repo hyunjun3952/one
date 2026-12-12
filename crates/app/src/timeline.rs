@@ -12,6 +12,16 @@ pub const RULER: f32 = 24.0;
 pub const ROW: f32 = 48.0;
 /// Pointer distance that counts as grabbing a clip edge, and as snapping.
 const GRAB: f32 = 6.0;
+
+/// Where a ruler label of `width` goes for a tick at `x`: right of the tick, or left of it (and true) when it
+/// would pass `right`.
+fn ruler_label_x(x: f32, right: f32, width: f32) -> (f32, bool) {
+    if x + 3.0 + width > right {
+        (x - 3.0, true)
+    } else {
+        (x + 3.0, false)
+    }
+}
 const SNAP: f32 = 8.0;
 
 #[derive(Clone, Copy)]
@@ -435,6 +445,28 @@ impl Timeline {
         if response.hover_pos().is_some_and(|p| switch_at(p).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        // The header controls are drawn, not widgets, so they name themselves here.
+        if let Some(p) = response.hover_pos() {
+            let hint = (0..rows.len()).find_map(|row| {
+                let audio = editor.project.tracks[rows[row].0].kind == TrackKind::Audio;
+                if Self::switch(area, row).contains(p) {
+                    Some(if audio {
+                        "소리 끄기/켜기"
+                    } else {
+                        "화면 끄기/켜기"
+                    })
+                } else if audio && Self::solo(area, row).contains(p) {
+                    Some("솔로: 이 트랙만 듣기")
+                } else if audio && Self::volume_bar(area, row).expand(3.0).contains(p) {
+                    Some("볼륨 (가운데 100%, 오른쪽 끝 400%)")
+                } else {
+                    None
+                }
+            });
+            if let Some(hint) = hint {
+                response.clone().on_hover_text(hint);
+            }
+        }
         // A right click selects what is under it, so that the menu acts on it.
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
@@ -725,10 +757,18 @@ impl Timeline {
                 area.top() + RULER - 6.0..=area.top() + RULER,
                 Stroke::new(1.0, Color32::GRAY),
             );
-            text(
-                &body,
-                pos2(x + 3.0, area.top() + 9.0),
-                format!("{}:{:02}", second / 60, second % 60),
+            let label = format!("{}:{:02}", second / 60, second % 60);
+            let (at, flip) = ruler_label_x(x, area.right(), 7.0 * label.len() as f32);
+            let align = if flip {
+                egui::Align2::RIGHT_CENTER
+            } else {
+                egui::Align2::LEFT_CENTER
+            };
+            body.text(
+                pos2(at, area.top() + 9.0),
+                align,
+                label,
+                egui::FontId::proportional(12.0),
                 Color32::GRAY,
             );
             second += step;
@@ -993,6 +1033,12 @@ fn switch_icon(painter: &egui::Painter, c: Pos2, kind: TrackKind, off: bool, ink
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_ruler_label_at_the_right_edge_ends_at_its_tick_instead_of_being_cut() {
+        assert_eq!(super::ruler_label_x(100.0, 900.0, 24.0), (103.0, false));
+        assert_eq!(super::ruler_label_x(890.0, 900.0, 24.0), (887.0, true));
+    }
+
     use super::*;
 
     #[test]
