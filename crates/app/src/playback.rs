@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use eframe::egui;
-use one_core::{Media, Project, SECOND, Time, Transform};
+use one_core::{Blend, Media, Project, SECOND, Time, Transform};
 use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, smaller};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::HashMap;
@@ -388,7 +388,11 @@ impl Worker {
     fn picture(&mut self, r: &Request, errors: &Errors) -> Layers {
         let mut taken = 0;
         let (w, h) = r.project.size;
-        self.renderer.divide = if r.playing { (w.max(h) / 960).max(1) } else { 1 };
+        // A blend mode costs about 5 ms of a 1080p frame at 960 pixels wide with the base under it, too much beside
+        // the decoding at 60 Hz, so while playing it is put together smaller still.
+        let blended = r.project.layers(r.t).iter().any(|l| l.blend != Blend::Normal);
+        let width = if blended { 640 } else { 960 };
+        self.renderer.divide = if r.playing { (w.max(h) / width).max(1) } else { 1 };
         let pool = &mut self.pool;
         let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
             let (path, proxy) = file(r, media);
@@ -433,6 +437,7 @@ impl Worker {
             self.canvas = Some((size, colours, Canvas::new(size, colours.0, colours.1)));
         }
         let canvas = &mut self.canvas.as_mut().unwrap().2;
+        canvas.draft = r.playing;
         let frame = Frame {
             // The time of the bottom picture, which tells how far playback is behind.
             pts: items
@@ -571,6 +576,57 @@ mod tests {
         assert!(again <= 3, "the picture stalled the second time");
         std::fs::remove_file(path).unwrap();
         assert!(worst <= 3, "the picture stalled");
+    }
+
+    /// Plays a 1080p60 clip with a blended copy over it and reports how far the picture fell behind.
+    /// cargo test --release -p one -- --ignored --nocapture
+    #[test]
+    #[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
+    fn playing_a_blended_layer_keeps_up() {
+        one_media::init().unwrap();
+        let path = std::env::temp_dir().join(format!("one-blend-{}.mp4", std::process::id()));
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=1920x1080:r=60:d=10",
+            ])
+            .args(["-c:v", "h264_nvenc", "-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut project = Project::default();
+        let info = one_media::probe(&path).unwrap();
+        let id = project.add_media(path.clone(), info.duration, info.video, 0);
+        project.append(id);
+        let over = project.overlay(id, SECOND).unwrap();
+        let top = project.group(over).next().unwrap().id;
+        project.set_blend(top, one_core::Blend::Screen);
+        let project = Arc::new(project);
+
+        let preview = Preview::new(egui::Context::default(), Default::default());
+        preview.request(project.clone(), Default::default(), SECOND, false);
+        std::thread::sleep(Duration::from_millis(500));
+        let frame = project.rate.frame_time(1);
+        let (mut worst, mut late) = (0, 0);
+        let mut tick = Instant::now();
+        for n in 60..420 {
+            let t = project.rate.frame_time(n);
+            preview.request(project.clone(), Default::default(), t, true);
+            tick += Duration::from_micros(16_667);
+            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+            let behind = (t - preview.layers().first().expect("a picture").0.pts) / frame;
+            worst = worst.max(behind.abs());
+            late += (behind.abs() > 1) as u32;
+        }
+        println!("blend: worst {worst} frames off, {late} of 360 ticks more than one frame off");
+        std::fs::remove_file(path).unwrap();
+        assert!(late < 18, "the blended picture dropped frames");
     }
 
     /// Not every device takes f32.

@@ -153,7 +153,7 @@ struct Demux {
     dropped: Option<Time>,
     skipped: u32,
     /// How slices are told apart in this stream, when unreferenced pictures can be: see `slice_framing`.
-    framing: Option<Option<usize>>,
+    framing: Option<Framing>,
 }
 
 impl Demux {
@@ -209,8 +209,8 @@ impl Demux {
                 Some((index, packet)) if index == self.index => {
                     if let Some(t) = packet.pts().map(|ts| self.time(ts))
                         && t < self.skip_before
-                        && let Some(length) = self.framing
-                        && packet.data().is_some_and(|data| unreferenced(data, length))
+                        && let Some(framing) = self.framing
+                        && packet.data().is_some_and(|data| unreferenced(data, framing))
                     {
                         self.dropped = self.dropped.max(Some(t));
                         self.skipped += 1;
@@ -230,12 +230,19 @@ impl Demux {
     }
 }
 
-/// `Some` for streams whose packets say which pictures are unreferenced: the size of the length before each
-/// unit (MP4, MKV), or None inside it for start codes (MPEG-TS).
-fn slice_framing(stream: codec::Parameters) -> Option<Option<usize>> {
-    // shortcut: only H.264 says this in every slice header. HEVC needs the temporal layer count too; add it
-    // when jumping around HEVC recordings is too slow.
-    if stream.id() != codec::Id::H264 {
+/// How to find the slices of a stream whose packets say which pictures nothing else is built from.
+#[derive(Clone, Copy)]
+struct Framing {
+    /// The size of the length before each unit (MP4, MKV), or None for start codes (MPEG-TS).
+    length: Option<usize>,
+    /// HEVC only: the highest temporal layer. Only pictures in it can go, since higher layers may use the rest.
+    top_layer: Option<u8>,
+}
+
+/// `Some` for streams whose packets say which pictures are unreferenced.
+fn slice_framing(stream: codec::Parameters) -> Option<Framing> {
+    let id = stream.id();
+    if !matches!(id, codec::Id::H264 | codec::Id::HEVC) {
         return None;
     }
     let extra = unsafe {
@@ -245,16 +252,27 @@ fn slice_framing(stream: codec::Parameters) -> Option<Option<usize>> {
         if !matches!(p.field_order, AV_FIELD_UNKNOWN | AV_FIELD_PROGRESSIVE) || p.extradata_size < 5 {
             return None;
         }
-        std::slice::from_raw_parts(p.extradata, 5)
+        std::slice::from_raw_parts(p.extradata, p.extradata_size as usize)
     };
-    Some((extra[0] == 1).then(|| (extra[4] & 3) as usize + 1))
+    if id == codec::Id::H264 {
+        return Some(Framing {
+            length: (extra[0] == 1).then(|| (extra[4] & 3) as usize + 1),
+            top_layer: None,
+        });
+    }
+    // HEVC: the hvcC record. Start code streams have no record to read the layer count from.
+    let layers = (*extra.get(21)? >> 3) & 7;
+    (extra[0] == 1 && layers > 0).then(|| Framing {
+        length: Some((extra[21] & 3) as usize + 1),
+        top_layer: Some(layers - 1),
+    })
 }
 
-/// True when the packet has slices and every one of them has `nal_ref_idc` 0.
-fn unreferenced(mut data: &[u8], length: Option<usize>) -> bool {
+/// True when the packet has slices and none of them is used by another picture.
+fn unreferenced(mut data: &[u8], framing: Framing) -> bool {
     let mut slices = false;
     loop {
-        let header = match length {
+        let unit = match framing.length {
             Some(n) => {
                 let Some((size, rest)) = data.split_at_checked(n) else {
                     break;
@@ -264,26 +282,71 @@ fn unreferenced(mut data: &[u8], length: Option<usize>) -> bool {
                     return false;
                 };
                 data = rest;
-                unit.first().copied()
+                unit
             }
             None => {
                 let Some(at) = data.windows(3).position(|w| w == [0, 0, 1]) else {
                     break;
                 };
                 data = &data[at + 3..];
-                data.first().copied()
+                data
             }
         };
-        if let Some(header) = header
-            && matches!(header & 0x1f, 1..=5)
-        {
-            if header & 0x60 != 0 {
-                return false;
+        let Some(&header) = unit.first() else { continue };
+        let free = match framing.top_layer {
+            // nal_ref_idc 0 on a slice (types 1 to 5).
+            None => matches!(header & 0x1f, 1..=5).then_some(header & 0x60 == 0),
+            // A slice (types 0 to 31) of the base layer, of a sub-layer non-reference type (even, up to 14),
+            // in the top temporal layer.
+            Some(top) => {
+                let kind = (header >> 1) & 0x3f;
+                let second = unit.get(1).copied().unwrap_or(0);
+                (kind < 32).then(|| {
+                    kind % 2 == 0 && kind <= 14 && (header & 1) << 5 | second >> 3 == 0 && (second & 7) == top + 1
+                })
             }
-            slices = true;
+        };
+        match free {
+            Some(true) => slices = true,
+            Some(false) => return false,
+            None => {}
         }
     }
     slices
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use super::*;
+
+    fn packet(units: &[&[u8]]) -> Vec<u8> {
+        units
+            .iter()
+            .flat_map(|u| [&[0, 0, 0, u.len() as u8][..], u].concat())
+            .collect()
+    }
+
+    #[test]
+    fn hevc_pictures_go_only_when_nothing_in_a_higher_layer_can_use_them() {
+        let hevc = |top| Framing {
+            length: Some(4),
+            top_layer: Some(top),
+        };
+        // TRAIL_N (type 0) and TRAIL_R (type 1) in temporal layer 0, then TRAIL_N in layer 1.
+        let trail_n0 = packet(&[&[0x00, 0x01, 0xaa]]);
+        let trail_r0 = packet(&[&[0x02, 0x01, 0xaa]]);
+        let trail_n1 = packet(&[&[0x00, 0x02, 0xaa]]);
+        assert!(unreferenced(&trail_n0, hevc(0)));
+        assert!(!unreferenced(&trail_r0, hevc(0)));
+        assert!(!unreferenced(&trail_n0, hevc(1)), "layer 1 may use a layer 0 picture");
+        assert!(unreferenced(&trail_n1, hevc(1)));
+        // A parameter set next to the slice does not matter; a packet with no slice is kept.
+        assert!(unreferenced(
+            &packet(&[&[0x44, 0x01, 0x01], &[0x00, 0x01, 0xaa]]),
+            hevc(0)
+        ));
+        assert!(!unreferenced(&packet(&[&[0x44, 0x01, 0x01]]), hevc(0)));
+    }
 }
 
 #[cfg(test)]

@@ -96,24 +96,41 @@ pub(crate) fn weights(bt709: bool) -> (f32, f32) {
 }
 
 /// Y'CbCr code values to R'G'B' in 0..1.
+/// Multiplications by constants only: a division per channel is what a full-size blend spent its time on.
 #[inline]
 pub(crate) fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
     let (y, cb, cr) = if full {
-        (y / 255.0, (cb - 128.0) / 255.0, (cr - 128.0) / 255.0)
+        (
+            y * (1.0 / 255.0),
+            (cb - 128.0) * (1.0 / 255.0),
+            (cr - 128.0) * (1.0 / 255.0),
+        )
     } else {
-        ((y - 16.0) / 219.0, (cb - 128.0) / 224.0, (cr - 128.0) / 224.0)
+        (
+            (y - 16.0) * (1.0 / 219.0),
+            (cb - 128.0) * (1.0 / 224.0),
+            (cr - 128.0) * (1.0 / 224.0),
+        )
     };
     let (kr, kb) = weights(bt709);
+    let green = if bt709 {
+        1.0 / (1.0 - 0.2126 - 0.0722)
+    } else {
+        1.0 / (1.0 - 0.299 - 0.114)
+    };
     let r = y + 2.0 * (1.0 - kr) * cr;
     let b = y + 2.0 * (1.0 - kb) * cb;
-    [r, (y - kr * r - kb * b) / (1.0 - kr - kb), b]
+    [r, (y - kr * r - kb * b) * green, b]
 }
 
 #[inline]
 pub(crate) fn from_rgb([r, g, b]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
     let (kr, kb) = weights(bt709);
     let y = kr * r + (1.0 - kr - kb) * g + kb * b;
-    let (cb, cr) = ((b - y) / (2.0 * (1.0 - kb)), (r - y) / (2.0 * (1.0 - kr)));
+    let (cb, cr) = (
+        (b - y) * (1.0 / (2.0 * (1.0 - kb))),
+        (r - y) * (1.0 / (2.0 * (1.0 - kr))),
+    );
     if full {
         [y * 255.0, cb * 255.0 + 128.0, cr * 255.0 + 128.0]
     } else {
@@ -201,6 +218,25 @@ impl Plane<'_> {
         let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
         let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
         byte(top + (bottom - top) * fy)
+    }
+}
+
+impl Plane<'_> {
+    /// Both channels of an interleaved pair (chroma), sharing the work of finding the four neighbours.
+    /// Not rounded to bytes, so it is a little more exact than `sample`.
+    fn sample_pair(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let x = (u * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let y = (v * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let row = |y: usize, x: usize| &self.data[y * self.stride + x * self.step..][..2];
+        let (a, b, c, d) = (row(y0, x0), row(y0, x1), row(y1, x0), row(y1, x1));
+        std::array::from_fn(|k| {
+            let top = a[k] as f32 + (b[k] as f32 - a[k] as f32) * fx;
+            let bottom = c[k] as f32 + (d[k] as f32 - c[k] as f32) * fx;
+            top + (bottom - top) * fy
+        })
     }
 }
 
@@ -308,6 +344,8 @@ pub struct Canvas {
     bt709: bool,
     full_range: bool,
     scaler: Option<Scaler>,
+    /// Playback: a faster filter when scaling down, which bicubic spends 4 ms of a 1080p60 frame on.
+    pub draft: bool,
 }
 
 impl Canvas {
@@ -317,6 +355,7 @@ impl Canvas {
             bt709,
             full_range,
             scaler: None,
+            draft: false,
         }
     }
 
@@ -438,7 +477,7 @@ impl Canvas {
     }
 
     /// Mixes in RGB, one block of four pixels and their shared chroma at a time.
-    /// About 28 ms for a full 1080p layer, which is why playback composes smaller.
+    /// About 19 ms for a full 1080p layer, which is why playback composes smaller.
     fn blend(
         &self,
         out: &mut frame::Video,
@@ -476,27 +515,48 @@ impl Canvas {
                     for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
                         let top = (i * band + j) * 2;
                         for x in 0..w / 2 {
-                            let under = [uv_row[x * 2] as f32, uv_row[x * 2 + 1] as f32];
-                            let mut sum = [0.0f32; 2];
-                            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                                let at = dy * ys + x * 2 + dx;
+                            let mut covered = [None; 4];
+                            let mut any = None;
+                            for (n, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
                                 let (px, py) = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
-                                let mut result = under;
-                                if let Some(uv) = p.sample(px, py, turn) {
-                                    let a = alpha.map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
-                                    let below = to_rgb([rows[at] as f32, under[0], under[1]], bt709, full)
-                                        .map(|c| c.clamp(0.0, 1.0));
-                                    let above = [luma.sample(uv, 0), chroma.sample(uv, 0), chroma.sample(uv, 1)];
-                                    let above = to_rgb(above.map(f32::from), bt709, full).map(|c| c.clamp(0.0, 1.0));
-                                    let mixed =
-                                        std::array::from_fn(|k| below[k] + (mix(below[k], above[k]) - below[k]) * a);
-                                    let [y, cb, cr] = from_rgb(mixed, bt709, full);
-                                    rows[at] = byte(y);
-                                    result = [cb, cr];
-                                }
-                                sum = [sum[0] + result[0], sum[1] + result[1]];
+                                covered[n] = p.sample(px, py, turn);
+                                any = any.or(covered[n]);
                             }
-                            (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(sum[0] / 4.0), byte(sum[1] / 4.0));
+                            // Nothing of the layer here: the picture below stays as it is.
+                            let Some(first) = any else { continue };
+                            // The conversion is affine, so a block's shared chroma fixes it up to the luma.
+                            let affine = |cb: f32, cr: f32| {
+                                let zero = to_rgb([0.0, cb, cr], bt709, full);
+                                let one = to_rgb([1.0, cb, cr], bt709, full);
+                                (zero, std::array::from_fn::<f32, 3, _>(|k| one[k] - zero[k]))
+                            };
+                            let under = (uv_row[x * 2] as f32, uv_row[x * 2 + 1] as f32);
+                            let (below0, below_d) = affine(under.0, under.1);
+                            // The chroma sample sits in the middle of the block, as the picture's own do.
+                            let centre = p.sample((x * 2 + 1) as f32, (top + 1) as f32, turn).unwrap_or(first);
+                            let [cb, cr] = chroma.sample_pair(centre);
+                            let (above0, above_d) = affine(cb, cr);
+                            let mut sum = [0.0f32; 3];
+                            for (n, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                                let at = dy * ys + x * 2 + dx;
+                                let y = rows[at] as f32;
+                                let below: [f32; 3] =
+                                    std::array::from_fn(|k| (below0[k] + below_d[k] * y).clamp(0.0, 1.0));
+                                let mut result = below;
+                                if let Some(uv) = covered[n] {
+                                    let a = alpha.map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
+                                    let up = luma.sample(uv, 0) as f32;
+                                    let above: [f32; 3] =
+                                        std::array::from_fn(|k| (above0[k] + above_d[k] * up).clamp(0.0, 1.0));
+                                    result =
+                                        std::array::from_fn(|k| below[k] + (mix(below[k], above[k]) - below[k]) * a);
+                                    rows[at] = byte(from_rgb(result, bt709, full)[0]);
+                                }
+                                sum = [sum[0] + result[0], sum[1] + result[1], sum[2] + result[2]];
+                            }
+                            // Chroma is linear in the colour, so the average of four is that of their average.
+                            let [_, cb, cr] = from_rgb(sum.map(|c| c / 4.0), bt709, full);
+                            (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(cb), byte(cr));
                         }
                     }
                 });
@@ -626,7 +686,11 @@ impl Canvas {
                     Pixel::NV12,
                     w,
                     h,
-                    software::scaling::Flags::BICUBIC,
+                    if self.draft {
+                        software::scaling::Flags::BILINEAR
+                    } else {
+                        software::scaling::Flags::BICUBIC
+                    },
                 )?;
                 self.scaler = Some((from, (w, h), scaler));
             }

@@ -302,33 +302,17 @@ fn reading_backwards_does_not_seek_for_every_frame() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_one() {
-    let d = dir("skip");
+fn jumps_skip_unreferenced_pictures(tag: &str, codec_args: &[&str]) {
+    let d = dir(tag);
     // Fixed and variable frame rate: the second has gaps of half a second after bursts of five.
     for (name, filter) in [("fixed", "null"), ("variable", "select='lt(mod(n,20),5)'")] {
         let src = d.join(format!("{name}.mp4"));
         let video =
             format!("color=black:s=640x360:r=30:d=6,format=yuv420p,geq=lum='28+mod(N,60)*3':cb=128:cr=128,{filter}");
-        ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            &video,
-            "-fps_mode",
-            "vfr",
-            "-c:v",
-            "h264_nvenc",
-            "-qp",
-            "8",
-            "-g",
-            "250",
-            "-bf",
-            "2",
-            "-b_ref_mode",
-            "disabled",
-            src.to_str().unwrap(),
-        ]);
+        let mut args = vec!["-f", "lavfi", "-i", &video, "-fps_mode", "vfr"];
+        args.extend_from_slice(codec_args);
+        args.push(src.to_str().unwrap());
+        ffmpeg(&args);
         let mut cursor = Cursor::open(&src).unwrap();
         let mut all = vec![cursor.frame_at(0).unwrap()];
         while let Some(f) = cursor.advance().unwrap() {
@@ -349,4 +333,38 @@ fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_on
         assert!(cursor.skipped() > 0, "{name}: nothing was skipped");
     }
     std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_one() {
+    let args = [
+        "-c:v",
+        "h264_nvenc",
+        "-qp",
+        "8",
+        "-g",
+        "250",
+        "-bf",
+        "2",
+        "-b_ref_mode",
+        "disabled",
+    ];
+    jumps_skip_unreferenced_pictures("skip", &args);
+}
+
+#[test]
+fn a_jump_in_hevc_skips_pictures_too() {
+    let args = [
+        "-c:v",
+        "libx265",
+        "-crf",
+        "8",
+        "-g",
+        "250",
+        "-bf",
+        "2",
+        "-x265-params",
+        "log-level=none",
+    ];
+    jumps_skip_unreferenced_pictures("skip-hevc", &args);
 }

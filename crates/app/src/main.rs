@@ -936,7 +936,14 @@ fn main() -> anyhow::Result<()> {
             korean_font(&cc.egui_ctx);
             chrome::theme(&cc.egui_ctx);
             let rs = cc.wgpu_render_state.as_ref().ok_or("wgpu renderer required")?;
+    // Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
             rs.renderer
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        },
                 .write()
                 .callback_resources
                 .insert(gpu::Nv12::new(&rs.device, rs.target_format));

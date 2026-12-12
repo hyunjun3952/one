@@ -12,13 +12,18 @@ const FPS: i64 = 60;
 
 /// 1080p60 with a keyframe every 250 frames, as OBS writes it, and a tone.
 fn source(dir: &Path) -> PathBuf {
-    let out = dir.join("source.mp4");
+    encoded(dir, "source.mp4", "h264_nvenc", "yuv420p")
+}
+
+/// The same picture in another pixel format, which the decoder hands over in a form that needs converting.
+fn encoded(dir: &Path, name: &str, encoder: &str, pix_fmt: &str) -> PathBuf {
+    let out = dir.join(name);
     let status = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
         .arg(format!("testsrc2=s=1920x1080:r={FPS}:d={SECONDS}"))
         .args(["-f", "lavfi", "-i"])
         .arg(format!("sine=r=48000:d={SECONDS}"))
-        .args(["-c:v", "h264_nvenc", "-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
+        .args(["-c:v", encoder, "-g", "250", "-b:v", "12M", "-pix_fmt", pix_fmt])
         .args(["-c:a", "aac", "-shortest"])
         .arg(&out)
         .status()
@@ -52,6 +57,16 @@ fn targets() {
     let frames = SECONDS * FPS;
 
     println!("decode forwards: {:.0} fps (needs {FPS})", reading(&src, 0..frames));
+    for (name, encoder, pix_fmt) in [
+        ("10 bit", "hevc_nvenc", "yuv420p10le"),
+        ("4:4:4", "h264_nvenc", "yuv444p"),
+    ] {
+        let other = encoded(&dir, "other.mp4", encoder, pix_fmt);
+        println!(
+            "decode forwards, {name}: {:.0} fps (needs {FPS})",
+            reading(&other, 0..frames)
+        );
+    }
     println!(
         "decode backwards: {:.0} fps (needs {FPS})",
         reading(&src, (0..frames).rev())
