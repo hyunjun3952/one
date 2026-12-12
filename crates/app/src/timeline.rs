@@ -1,9 +1,10 @@
 //! The timeline widget: ruler, tracks, clips, and the mouse gestures on them.
 use crate::chrome::{ACCENT, LINE, PLAYHEAD, WELL};
 use crate::editor::Editor;
+use crate::keys::Action;
 use crate::media_panel::{strip_index, strip_len};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use one_core::{Edge, Generated, SECOND, Time, TrackKind};
+use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom};
 use std::collections::HashMap;
 
 pub const HEADER: f32 = 72.0;
@@ -47,7 +48,17 @@ enum Drag {
     },
 }
 
+/// What was chosen from the clip menu. The app does it, because it knows the playhead and the sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Do(Action),
+    Zoom(Zoom),
+    SyncSound,
+}
+
 pub struct Timeline {
+    /// Chosen from the right-click menu, until the app takes it.
+    pub picked: Option<Pick>,
     /// Pixels per second.
     pub zoom: f32,
     pub scroll: Time,
@@ -63,6 +74,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Self {
+            picked: None,
             zoom: 40.0,
             scroll: 0,
             selected: Vec::new(),
@@ -174,6 +186,7 @@ impl Timeline {
         if !self.interact_cues(ui, &response, area, top, editor) {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
+        response.context_menu(|ui| self.clip_menu(ui));
         self.paint(ui, area, &rows, editor, art, *playhead);
         for (row, &(track, _)) in rows.iter().enumerate() {
             let t = &editor.project.tracks[track];
@@ -193,6 +206,39 @@ impl Timeline {
             let hint = "미디어 목록에서 \"타임라인에 추가\"를 누르면 여기에 놓입니다";
             ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, font, ink);
         }
+    }
+
+    /// The right-click menu of the selected clips. Nothing selected, nothing to offer.
+    fn clip_menu(&mut self, ui: &mut egui::Ui) {
+        if self.selected.is_empty() {
+            ui.close();
+            return;
+        }
+        let mut pick = None;
+        let mut item = |ui: &mut egui::Ui, label: &str, what: Pick| {
+            if ui.button(label).clicked() {
+                pick = Some(what);
+                ui.close();
+            }
+        };
+        item(ui, "재생 위치에서 자르기", Pick::Do(Action::Split));
+        item(ui, "삭제하고 당기기", Pick::Do(Action::RippleDelete));
+        item(ui, "빈자리 남기고 삭제", Pick::Do(Action::Delete));
+        ui.separator();
+        if self.selected.len() > 1 {
+            item(ui, "묶기", Pick::Do(Action::Link));
+        }
+        item(ui, "묶음 풀기", Pick::Do(Action::Unlink));
+        if self.selected.len() == 2 {
+            item(ui, "소리로 맞추기", Pick::SyncSound);
+        }
+        ui.separator();
+        item(ui, "천천히 확대", Pick::Zoom(Zoom::SlowIn));
+        item(ui, "천천히 축소", Pick::Zoom(Zoom::SlowOut));
+        item(ui, "강조 확대 (재생 위치부터)", Pick::Zoom(Zoom::Punch));
+        ui.separator();
+        item(ui, "중첩", Pick::Do(Action::Nest));
+        self.picked = pick.or(self.picked);
     }
 
     /// The clip under the pointer and the edge if the pointer is on one.
@@ -352,6 +398,17 @@ impl Timeline {
         let switch_at = |p: Pos2| (0..rows.len()).find(|&row| Self::switch(area, row).contains(p));
         if response.hover_pos().is_some_and(|p| switch_at(p).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        // A right click selects what is under it, so that the menu acts on it.
+        if response.secondary_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            match self.hit(area, rows, editor, p) {
+                Some((clip, _)) if !self.selected.contains(&clip) => self.selected = vec![clip],
+                Some(_) => {}
+                None => self.selected.clear(),
+            }
+            return;
         }
         // The switch in a track header turns the track off and on.
         if response.clicked()
@@ -831,6 +888,27 @@ mod tests {
     /// Screen position of `seconds` on the first row (video).
     fn at(seconds: f32) -> Pos2 {
         pos2(HEADER + seconds * 40.0, RULER + ROW / 2.0)
+    }
+
+    #[test]
+    fn a_right_click_selects_the_clip_under_it_and_empty_space_selects_nothing() {
+        let mut b = Bench::new();
+        let click = |b: &mut Bench, pos: Pos2| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            b.frame(vec![Event::PointerMoved(pos)]);
+            b.frame(vec![button(true)]);
+            b.frame(vec![button(false)]);
+        };
+        click(&mut b, at(5.0));
+        assert_eq!(b.timeline.selected.len(), 1);
+        // Beyond the end of the clip, on the same row.
+        click(&mut b, at(20.0));
+        assert!(b.timeline.selected.is_empty());
     }
 
     #[test]

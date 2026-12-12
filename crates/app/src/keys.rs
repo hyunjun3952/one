@@ -79,6 +79,7 @@ actions! {
     Unnest, "중첩 풀기", [(CTRL_SHIFT, Key::G)];
     Record, "내레이션 녹음 시작, 끝", [(NONE, Key::R)];
     Fullscreen, "전체화면 (Esc로 나가기)", [(NONE, Key::F)];
+    Shortcuts, "단축키 목록", [(NONE, Key::F1)];
 }
 
 /// One spelling per key press: Windows and Linux report Ctrl as both `ctrl` and `command`.

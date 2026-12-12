@@ -110,6 +110,22 @@ fn chapters_list_the_markers_for_youtube() {
 }
 
 #[test]
+fn youtube_ignores_chapters_unless_there_are_three_ten_seconds_apart() {
+    let mut p = project();
+    assert!(p.chapter_problem().is_some(), "one chapter");
+    p.toggle_marker(5 * S);
+    p.toggle_marker(8 * S);
+    let problem = p.chapter_problem().unwrap();
+    assert!(problem.contains("10초"), "{problem}");
+    p.toggle_marker(8 * S);
+    p.append(p.media[0].id);
+    p.toggle_marker(15 * S);
+    p.toggle_marker(5 * S);
+    p.toggle_marker(30 * S);
+    assert_eq!(p.chapter_problem(), None);
+}
+
+#[test]
 fn track_settings_are_clamped_and_saved() {
     let mut p = project();
     p.set_mix(
@@ -175,4 +191,34 @@ fn a_file_with_a_subtitle_beyond_what_edits_allow_is_refused() {
     save(&p, &path).unwrap();
     assert!(load(&path).is_err());
     std::fs::remove_file(path).unwrap();
+}
+
+fn word(start: f64, end: f64, text: &str) -> Cue {
+    Cue {
+        start: (start * S as f64) as Time,
+        duration: ((end - start) * S as f64) as Time,
+        text: text.to_owned(),
+    }
+}
+
+#[test]
+fn filler_words_are_found_and_real_words_are_not() {
+    let p = project();
+    let words = [
+        word(1.0, 1.4, "안녕하세요"),
+        word(2.0, 2.5, "음..."),
+        word(2.5, 3.0, "어"),
+        word(4.0, 4.4, "아름답다"),
+        word(5.0, 5.5, "[음악]"),
+        word(6.0, 6.4, " 으음, "),
+    ];
+    // The two touching ones are one stretch; all land on whole frames.
+    let found = p.fillers(&words);
+    assert_eq!(
+        found,
+        [
+            (2 * S, 3 * S),
+            (6 * S, p.rate.frame_time(p.rate.frame_at(6 * S + S * 2 / 5)))
+        ]
+    );
 }

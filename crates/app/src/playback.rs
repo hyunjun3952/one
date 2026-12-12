@@ -8,7 +8,7 @@ use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, smaller};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -219,6 +219,43 @@ pub type Proxies = Arc<HashMap<u32, PathBuf>>;
 /// The pictures of one moment, bottom first: frame with its look applied, transform, opacity.
 pub type Layers = Vec<(Arc<Frame>, Transform, f32)>;
 
+/// How sharp scenes that the CPU puts together (titles, blends, adjustments) are while playing.
+/// Plain footage is always drawn from the decoded frame, so this does not change it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Quality {
+    /// 960 pixels wide, 640 with a blend mode.
+    #[default]
+    Auto,
+    /// The full size, even while playing.
+    Full,
+    Medium,
+    Fast,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 4] = [Quality::Auto, Quality::Full, Quality::Medium, Quality::Fast];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::Auto => "자동",
+            Quality::Full => "원본 크기",
+            Quality::Medium => "중간 (960px)",
+            Quality::Fast => "빠름 (480px)",
+        }
+    }
+
+    /// The width a scene is put together at while playing.
+    fn width(self, blended: bool) -> u32 {
+        match self {
+            Quality::Auto if blended => 640,
+            Quality::Auto => 960,
+            Quality::Full => u32::MAX,
+            Quality::Medium => 960,
+            Quality::Fast => 480,
+        }
+    }
+}
+
 struct Request {
     project: Arc<Project>,
     proxies: Proxies,
@@ -228,6 +265,7 @@ struct Request {
 
 /// Decodes the picture for the newest requested time on its own thread.
 pub struct Preview {
+    quality: Arc<AtomicU8>,
     /// None once the thread was told to end.
     requests: Option<Sender<Request>>,
     thread: Option<JoinHandle<()>>,
@@ -239,12 +277,20 @@ impl Preview {
         let (requests, inbox) = channel();
         let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
-        let thread = std::thread::spawn(move || Worker::new().run(inbox, out, ctx, errors));
+        let quality = Arc::new(AtomicU8::new(0));
+        let shared = quality.clone();
+        let thread = std::thread::spawn(move || Worker::new(shared).run(inbox, out, ctx, errors));
         Self {
+            quality,
             requests: Some(requests),
             thread: Some(thread),
             latest,
         }
+    }
+
+    pub fn set_quality(&self, quality: Quality) {
+        let n = Quality::ALL.iter().position(|&q| q == quality).unwrap_or(0);
+        self.quality.store(n as u8, Relaxed);
     }
 
     pub fn request(&self, project: Arc<Project>, proxies: Proxies, t: Time, playing: bool) {
@@ -284,6 +330,7 @@ type Prepared = (PathBuf, Option<Cursor>);
 type Flat = ((u32, u32), (bool, bool), Canvas);
 
 struct Worker {
+    quality: Arc<AtomicU8>,
     /// Decoders by file, most recently used last.
     pool: Vec<(PathBuf, Cursor)>,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
@@ -342,8 +389,9 @@ fn open(path: &Path, proxy: bool) -> Result<Cursor> {
 }
 
 impl Worker {
-    fn new() -> Self {
+    fn new(quality: Arc<AtomicU8>) -> Self {
         Self {
+            quality,
             pool: Vec::new(),
             prepared: channel(),
             preparing: None,
@@ -391,7 +439,8 @@ impl Worker {
         // A blend mode costs about 5 ms of a 1080p frame at 960 pixels wide with the base under it, too much beside
         // the decoding at 60 Hz, so while playing it is put together smaller still.
         let blended = r.project.layers(r.t).iter().any(|l| l.blend != Blend::Normal);
-        let width = if blended { 640 } else { 960 };
+        let quality = Quality::ALL[self.quality.load(Relaxed) as usize % Quality::ALL.len()];
+        let width = quality.width(blended);
         self.renderer.divide = if r.playing { (w.max(h) / width).max(1) } else { 1 };
         let pool = &mut self.pool;
         let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
@@ -503,6 +552,16 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    use super::Quality;
+
+    #[test]
+    fn the_quality_decides_how_wide_a_playing_scene_is_put_together() {
+        assert_eq!((Quality::Auto.width(false), Quality::Auto.width(true)), (960, 640));
+        assert_eq!(Quality::Fast.width(true), 480);
+        // Full leaves a 4K canvas undivided.
+        assert_eq!((3840u32 / Quality::Full.width(false)).max(1), 1);
+    }
+
     use super::*;
 
     /// Plays across a cut at 60 Hz and reports how far the picture fell behind.

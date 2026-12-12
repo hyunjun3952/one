@@ -7,6 +7,14 @@ use one_media::{Bitmap, Whisper};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+/// What a recognition result depends on: where every clip sits and what part of its file it plays.
+fn timing(p: &Project) -> Vec<(u32, u32, Time, Time, Time, i32)> {
+    let clips = p.tracks.iter().flat_map(|t| &t.clips);
+    clips
+        .map(|c| (c.media, c.stream, c.start, c.source_in, c.duration, c.speed))
+        .collect()
+}
+
 type Recognised = Result<Vec<Cue>, String>;
 
 /// Speech recognition running in the background.
@@ -15,6 +23,8 @@ pub struct Listening {
     heard: Arc<Project>,
     cancel: Arc<AtomicBool>,
     result: Arc<Mutex<Option<Recognised>>>,
+    /// Looking for hesitations to cut, not making subtitles.
+    words: bool,
 }
 
 impl Drop for Listening {
@@ -257,23 +267,39 @@ impl App {
         }
     }
 
-    pub fn recognise_speech(&mut self, ctx: &egui::Context) {
+    /// The speech recognition program, or a message about where to put it.
+    fn find_whisper(&mut self) -> Option<Whisper> {
         let exe = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_owned()));
         let roots: Vec<_> = exe.into_iter().chain([self.data.clone()]).collect();
-        let Some(whisper) = Whisper::find(&roots) else {
-            return self.fail(format!(
+        let found = Whisper::find(&roots);
+        if found.is_none() {
+            self.fail(format!(
                 "음성 인식 프로그램이 없습니다. {} 에 whisper-cli와 모델(.bin)을 넣으세요",
                 roots.last().unwrap().join("whisper").display()
             ));
-        };
-        self.start_listening(whisper, ctx);
+        }
+        found
     }
 
-    pub(crate) fn start_listening(&mut self, whisper: Whisper, ctx: &egui::Context) {
+    pub fn recognise_speech(&mut self, ctx: &egui::Context) {
+        if let Some(whisper) = self.find_whisper() {
+            self.start_listening(whisper, ctx, false);
+        }
+    }
+
+    /// Finds the "음" and "어" of the speech, to cut them out.
+    pub fn find_fillers(&mut self, ctx: &egui::Context) {
+        if let Some(whisper) = self.find_whisper() {
+            self.start_listening(whisper, ctx, true);
+        }
+    }
+
+    pub(crate) fn start_listening(&mut self, whisper: Whisper, ctx: &egui::Context, words: bool) {
         let job = Listening {
             heard: self.editor.snapshot.clone(),
             cancel: Default::default(),
             result: Default::default(),
+            words,
         };
         let (cancel, result) = (job.cancel.clone(), job.result.clone());
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
@@ -281,7 +307,11 @@ impl App {
         // Joined on exit, so that the program is not left running.
         self.decoding.push(std::thread::spawn(move || {
             let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
-            let outcome = whisper.transcribe(&project, &work, cancelled);
+            let outcome = if words {
+                whisper.words(&project, &work, cancelled)
+            } else {
+                whisper.transcribe(&project, &work, cancelled)
+            };
             *result.lock().unwrap() = Some(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         }));
@@ -291,12 +321,6 @@ impl App {
     /// Puts the recognised cues on the timeline, unless its cuts or places changed meanwhile:
     /// then they are kept in a file, because they would be out of sync.
     pub(crate) fn recognised(&mut self, heard: &Project, cues: Vec<Cue>) {
-        let timing = |p: &Project| {
-            let clips = p.tracks.iter().flat_map(|t| &t.clips);
-            clips
-                .map(|c| (c.media, c.stream, c.start, c.source_in, c.duration, c.speed))
-                .collect::<Vec<_>>()
-        };
         if timing(heard) == timing(&self.editor.project) {
             self.message = format!("자막 {}개를 만들었습니다", cues.len());
             self.timeline.cue = None;
@@ -314,27 +338,55 @@ impl App {
         });
     }
 
+    /// Cuts the hesitations out of everything, unless the timeline changed meanwhile: they would be in the wrong place.
+    fn cut_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
+        if timing(heard) != timing(&self.editor.project) {
+            return self.fail("찾는 동안 타임라인이 바뀌어 자르지 않았습니다. 다시 찾아 주세요".to_owned());
+        }
+        let found = heard.fillers(&words);
+        if found.is_empty() {
+            self.message = "군말을 찾지 못했습니다".to_owned();
+            return;
+        }
+        let total: Time = found.iter().map(|r| r.1 - r.0).sum();
+        self.remove_silences(&found);
+        self.message = format!(
+            "군말 {}곳, {:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
+            found.len(),
+            total as f64 / one_core::SECOND as f64
+        );
+    }
+
     pub fn listening_ui(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.listening else { return };
         let result = job.result.lock().unwrap().take();
         if let Some(result) = result {
-            let heard = job.heard.clone();
+            let (heard, words) = (job.heard.clone(), job.words);
             self.listening = None;
             match result {
                 Ok(cues) if cues.is_empty() => self.message = "알아들은 말이 없습니다".to_owned(),
+                Ok(cues) if words => self.cut_fillers(&heard, cues),
                 Ok(cues) => self.recognised(&heard, cues),
                 Err(e) => self.fail(format!("자동 자막을 만들지 못했습니다: {e}")),
             }
             return;
         }
         let mut cancel = false;
-        egui::Window::new("자동 자막")
+        let (title, text) = if job.words {
+            (
+                "군말 삭제",
+                "군말을 찾는 중입니다. 끝나면 모든 트랙에서 잘라내고 당깁니다.",
+            )
+        } else {
+            ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다.")
+        };
+        egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다.");
+                    ui.label(text);
                 });
                 cancel = ui.button("취소").clicked();
             });

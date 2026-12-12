@@ -102,10 +102,46 @@ impl Project {
         found
     }
 
+    /// Stretches of the timeline where one of the `words` (one cue each) is only a hesitation: "음", "어" and
+    /// the like. Touching ones are joined, and the ends move inward to whole frames.
+    pub fn fillers(&self, words: &[crate::Cue]) -> Vec<(Time, Time)> {
+        let mut found: Vec<(Time, Time)> = Vec::new();
+        for w in words.iter().filter(|w| w.duration > 0 && is_filler(&w.text)) {
+            let from = self
+                .rate
+                .frame_time(self.rate.frame_at(w.start + self.rate.frame_time(1) - 1));
+            let to = self.rate.frame_time(self.rate.frame_at(w.end()));
+            match found.last_mut() {
+                Some(last) if last.1 >= from => last.1 = last.1.max(to),
+                _ if to > from => found.push((from, to)),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// The start of every chapter: the beginning, then every marker inside the timeline.
+    fn chapter_starts(&self) -> impl Iterator<Item = Time> {
+        std::iter::once(0).chain(self.markers.iter().copied().filter(|&m| m > 0 && m < self.duration()))
+    }
+
+    /// Why YouTube would not show these chapters, if it would not: it wants three, each 10 seconds or longer.
+    pub fn chapter_problem(&self) -> Option<String> {
+        let starts: Vec<Time> = self.chapter_starts().collect();
+        if starts.len() < 3 {
+            return Some("챕터가 3개 이상이어야 유튜브가 목차로 인식합니다. 마커를 더 넣으세요".to_owned());
+        }
+        let ends = starts.iter().skip(1).copied().chain([self.duration()]);
+        let short = starts.iter().zip(ends).position(|(&a, b)| b - a < 10 * SECOND)?;
+        Some(format!(
+            "챕터 {}이(가) 10초보다 짧습니다. 유튜브는 챕터를 10초 이상으로 봅니다",
+            short + 1
+        ))
+    }
+
     /// YouTube chapter lines: the start, then every marker.
     pub fn chapters(&self) -> String {
-        std::iter::once(0)
-            .chain(self.markers.iter().copied().filter(|&m| m > 0 && m < self.duration()))
+        self.chapter_starts()
             .enumerate()
             .map(|(i, t)| {
                 let s = t / SECOND;
@@ -118,4 +154,12 @@ impl Project {
             })
             .collect()
     }
+}
+
+/// Only the sounds of hesitating, once punctuation and brackets are gone.
+fn is_filler(text: &str) -> bool {
+    let sound = |c: char| "음어으아에흠".contains(c);
+    let mut letters = text.chars().filter(|c| c.is_alphanumeric()).peekable();
+    // A caption such as "[음악]" is music, not a hesitation: it has letters outside the set.
+    letters.peek().is_some() && letters.all(sound)
 }

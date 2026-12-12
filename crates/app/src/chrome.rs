@@ -2,7 +2,7 @@
 use crate::keys::{self, Action};
 use crate::{App, sound};
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
-use one_core::{Rate, SECOND, Time};
+use one_core::{Rate, SECOND, Time, Zoom};
 
 pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
 /// The playhead, and the time it stands at.
@@ -71,7 +71,7 @@ const PLAY: Groups = &[
     &[Marker, PreviousMarker, NextMarker],
     &[Record],
 ];
-const VIEW: Groups = &[&[Fullscreen], &[ZoomIn, ZoomOut]];
+const VIEW: Groups = &[&[Fullscreen], &[ZoomIn, ZoomOut], &[Shortcuts]];
 
 /// Whether an action only looks at the video, so it is safe with the timeline out of sight.
 pub fn watches(action: Action) -> bool {
@@ -282,6 +282,22 @@ impl App {
                         None => Some(sound::Silence::default()),
                     };
                 }
+                if item(ui, "군말 삭제 (음, 어)", filled && self.listening.is_none()) {
+                    self.find_fillers(ui.ctx());
+                }
+                if item(ui, "소리로 맞추기 (클립 두 개 선택)", self.timeline.selected.len() == 2) {
+                    self.sync_sound();
+                }
+                ui.separator();
+                for (label, kind) in [
+                    ("천천히 확대", Zoom::SlowIn),
+                    ("천천히 축소", Zoom::SlowOut),
+                    ("강조 확대 (재생 위치부터)", Zoom::Punch),
+                ] {
+                    if item(ui, label, filled) {
+                        self.zoom_clip(kind);
+                    }
+                }
             });
             ui.menu_button("재생", |ui| self.actions(ui, PLAY));
             ui.menu_button("자막", |ui| {
@@ -314,9 +330,8 @@ impl App {
                 {
                     self.refresh_proxies();
                 }
-                if item(ui, "단축키", true) {
-                    self.keys_window ^= true;
-                }
+                ui.separator();
+                self.workspace_menu(ui);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;

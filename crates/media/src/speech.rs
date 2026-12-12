@@ -38,6 +38,16 @@ impl Whisper {
     /// Subtitles of what is said on the timeline. Background tracks (those that duck) are left out.
     /// `cancelled` is asked while waiting.
     pub fn transcribe(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
+        self.run(project, work, &[], cancelled)
+    }
+
+    /// One cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
+    pub fn words(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
+        let extra = ["-ml", "1", "-sow", "--prompt", "음... 어, 그러니까 음 어... 아 네, 음."];
+        self.run(project, work, &extra, cancelled)
+    }
+
+    fn run(&self, project: &Project, work: &Path, extra: &[&str], cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
         std::fs::create_dir_all(work)?;
         // Its own files for every run: a cancelled one may still be cleaning up.
         static RUN: AtomicU64 = AtomicU64::new(0);
@@ -53,7 +63,9 @@ impl Whisper {
                 .arg(&self.model)
                 .arg("-f")
                 .arg(&wav)
-                .args(["-l", "ko", "-osrt", "-of"])
+                .args(["-l", "ko", "-osrt"])
+                .args(extra)
+                .arg("-of")
                 .arg(&out)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

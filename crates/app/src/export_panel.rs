@@ -178,7 +178,7 @@ impl App {
             return;
         };
         let mut open = true;
-        let (mut start, mut chapters, mut clear) = (false, false, false);
+        let (mut start, mut chapters, mut copy, mut clear) = (false, false, false, false);
         egui::Window::new("내보내기")
             .collapsible(false)
             .resizable(false)
@@ -239,10 +239,19 @@ impl App {
                     "저장 위치 고르고 시작"
                 };
                 start = ui.button(label).clicked();
-                chapters = ui
-                    .button("챕터 텍스트 저장")
-                    .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")
-                    .clicked();
+                ui.horizontal(|ui| {
+                    chapters = ui
+                        .button("챕터 텍스트 저장")
+                        .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")
+                        .clicked();
+                    copy = ui
+                        .button("챕터 복사")
+                        .on_hover_text("목차를 클립보드에 복사합니다. 설명란에 붙여 넣으세요")
+                        .clicked();
+                });
+                if let Some(problem) = self.editor.project.chapter_problem() {
+                    ui.weak(problem);
+                }
             });
         // Closing the window does not stop a running export.
         self.export_window = open.then_some(form);
@@ -251,6 +260,10 @@ impl App {
         }
         if chapters {
             self.save_chapters();
+        }
+        if copy {
+            ctx.copy_text(self.editor.project.chapters());
+            self.message = "챕터를 복사했습니다".to_owned();
         }
         if start && let Some(path) = save_dialog(form.codec) {
             self.queue_export(form, path);

@@ -6,8 +6,10 @@ mod export_panel;
 mod gpu;
 mod inspector;
 mod keys;
+mod layout;
 mod media_panel;
 mod playback;
+mod quick;
 mod record;
 mod sound;
 mod studio;
@@ -18,9 +20,10 @@ use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
 use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
+use layout::Layout;
 use media_panel::Job;
 use one_core::{Edge, Project, Time, TrackKind, load};
-use playback::{Errors, Player, Preview, Proxies};
+use playback::{Errors, Player, Preview, Proxies, Quality};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -74,6 +77,9 @@ struct App {
     listening: Option<subtitles::Listening>,
     mixer_window: bool,
     show_media: bool,
+    quality: Quality,
+    /// The layout as last written to disk.
+    saved_layout: Layout,
     show_inspector: bool,
     /// A colour of the subtitles is being dragged in the picker.
     picking: bool,
@@ -94,7 +100,10 @@ impl App {
     fn new(ctx: &egui::Context, data: PathBuf) -> Self {
         let (editor, error) = Editor::restore(&data);
         let errors: Errors = Arc::new(Mutex::new(error));
-        Self {
+        let layout = Layout::load(&data);
+        let mut app = Self {
+            quality: Quality::Auto,
+            saved_layout: layout,
             keys: Keymap::load(&data),
             rebinding: None,
             keys_window: false,
@@ -134,7 +143,9 @@ impl App {
             curve: 0,
             fullscreen: false,
             fullscreen_sent: false,
-        }
+        };
+        app.apply_layout(layout);
+        app
     }
 
     fn fail(&self, message: String) {
@@ -448,6 +459,7 @@ impl App {
             Action::Unnest => self.unnest(),
             Action::Record => self.toggle_recording(),
             Action::Fullscreen => self.fullscreen ^= true,
+            Action::Shortcuts => self.keys_window ^= true,
         }
     }
 
@@ -791,6 +803,7 @@ impl eframe::App for App {
             self.import(dropped);
         }
         self.keyboard(&ctx);
+        self.run_picked();
         self.analyze(&ctx);
 
         let revision = self.editor.revision;
@@ -822,6 +835,7 @@ impl eframe::App for App {
         self.listening_ui(&ctx);
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
+        self.keep_layout();
 
         self.release_gesture(&ctx);
         self.follow_edits(revision);

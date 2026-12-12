@@ -15,15 +15,18 @@ mod m4_tests;
 mod m5_tests;
 mod ranges;
 mod subtitle;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod timing;
+mod zoom;
 
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};
 pub use subtitle::{Cue, SubtitleStyle, srt};
+pub use zoom::Zoom;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
