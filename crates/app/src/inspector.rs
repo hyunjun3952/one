@@ -5,6 +5,18 @@ use one_core::{Ease, Generated, Look, Project, SECOND, Time, TrackKind, Transiti
 use one_media::Lut;
 use std::path::PathBuf;
 
+/// What the project holds, shown when nothing is selected.
+fn summary(p: &Project) -> Vec<String> {
+    let length = p.duration() / SECOND;
+    vec![
+        format!("{}x{}", p.size.0, p.size.1),
+        format!("{:.2}fps", p.rate.num as f64 / p.rate.den as f64),
+        format!("길이 {}:{:02}:{:02}", length / 3600, length / 60 % 60, length % 60),
+        format!("클립 {}개, 트랙 {}개", p.clips().count(), p.tracks.len()),
+        format!("미디어 {}개, 마커 {}개", p.media.len(), p.markers.len()),
+    ]
+}
+
 /// A slider or drag value was let go: the change is one finished undo step.
 pub(crate) fn finished(r: &egui::Response) -> bool {
     // A colour picker changes while the button is held without its own button being dragged.
@@ -26,8 +38,9 @@ impl App {
             let p = &self.editor.project;
             ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
             ui.add_space(8.0);
-            ui.label(format!("{}x{}", p.size.0, p.size.1));
-            ui.label(format!("{:.2}fps", p.rate.num as f64 / p.rate.den as f64));
+            for line in summary(p) {
+                ui.label(line);
+            }
             return;
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -452,4 +465,17 @@ fn fade<'a>(value: &'a mut f32, longest: f32, prefix: &'static str) -> egui::Dra
         .speed(0.05)
         .prefix(prefix)
         .suffix("초")
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_project_summary_counts_nothing() {
+        let lines = summary(&Project::default());
+        assert_eq!(lines[2], "길이 0:00:00");
+        assert!(lines[3].starts_with("클립 0개"), "{lines:?}");
+        assert_eq!(lines[4], "미디어 0개, 마커 0개");
+    }
 }

@@ -3,6 +3,7 @@ use crate::keys::{self, Action};
 use crate::{App, sound};
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
 use one_core::{Rate, SECOND, Time, Zoom};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 /// How long a note stays in the status line.
@@ -20,6 +21,15 @@ fn note<'a>(message: &'a str, seen: &mut Option<Instant>, now: Instant) -> &'a s
         "준비됨"
     } else {
         message
+    }
+}
+
+/// The status line while a file is being written, so the progress shows with the window closed.
+fn export_note(done: i64, total: i64, queued: usize) -> String {
+    let percent = (done as f64 / total.max(1) as f64 * 100.0).clamp(0.0, 100.0) as u32;
+    match queued {
+        0 => format!("내보내는 중 {percent}%"),
+        n => format!("내보내는 중 {percent}% (대기 {n}개)"),
     }
 }
 
@@ -417,7 +427,11 @@ impl App {
                     let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(name).small().weak()));
-                        let note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
+                        let mut note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
+                        if let Some(running) = &self.export {
+                            let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
+                            note = export_note(done, total, self.queue.len());
+                        }
                         // The same words again are a new note: forget the old one once it has faded.
                         if note == "준비됨" && !self.message.is_empty() {
                             self.message.clear();
@@ -613,6 +627,13 @@ fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_line_shows_export_progress_and_the_queue() {
+        assert_eq!(export_note(1, 4, 0), "내보내는 중 25%");
+        assert_eq!(export_note(5, 4, 2), "내보내는 중 100% (대기 2개)");
+        assert_eq!(export_note(0, 0, 0), "내보내는 중 0%");
+    }
 
     #[test]
     fn a_timecode_counts_frames_after_the_seconds() {
