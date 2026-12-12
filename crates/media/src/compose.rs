@@ -50,6 +50,15 @@ impl Placement {
         })
     }
 
+    /// Lies on a canvas of `size` pixel for pixel: a picture of that size needs no sampling.
+    fn exact(&self, (w, h): (usize, usize)) -> bool {
+        self.angle == 0.0
+            && self.turn == 0
+            && self.crop == [0.0; 4]
+            && self.size == [w as f32, h as f32]
+            && self.centre == [w as f32 / 2.0, h as f32 / 2.0]
+    }
+
     /// The texture position showing at a canvas position, if the picture covers it.
     fn sample(&self, x: f32, y: f32, (sin, cos): (f32, f32)) -> Option<[f32; 2]> {
         let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
@@ -267,11 +276,7 @@ fn draw_plane(
     // A see-through picture lying exactly on the canvas, as titles and nested sequences do, needs no
     // sampling.
     if let Some(alpha) = alpha
-        && p.angle == 0.0
-        && p.turn == 0
-        && p.crop == [0.0; 4]
-        && p.size == [(size.0 * step) as f32, (size.1 * step) as f32]
-        && p.centre == [p.size[0] / 2.0, p.size[1] / 2.0]
+        && p.exact((size.0 * step, size.1 * step))
         && (from.width, from.height) == size
         && (alpha.width, alpha.height) == (size.0 * step, size.1 * step)
     {
@@ -477,7 +482,8 @@ impl Canvas {
     }
 
     /// Mixes in RGB, one block of four pixels and their shared chroma at a time.
-    /// About 19 ms for a full 1080p layer, which is why playback composes smaller.
+    /// About 7 ms for a full 1080p layer on the development PC and more for a moved or scaled one, which is
+    /// why playback composes smaller.
     fn blend(
         &self,
         out: &mut frame::Video,
@@ -491,6 +497,10 @@ impl Canvas {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let (ys, uvs) = (out.stride(0), out.stride(1));
         let turn = p.angle.sin_cos();
+        // The usual blended layer fills the canvas with a picture of its size: read it directly.
+        let exact = p.exact((w, h))
+            && (luma.width, luma.height) == (w, h)
+            && alpha.is_none_or(|a| a.width == w && a.height == h);
         let mix = |d: f32, s: f32| match blend {
             Blend::Normal => s,
             Blend::Multiply => d * s,
@@ -519,7 +529,8 @@ impl Canvas {
                             let mut any = None;
                             for (n, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
                                 let (px, py) = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
-                                covered[n] = p.sample(px, py, turn);
+                                // The position is not needed then, only that the picture is here.
+                                covered[n] = if exact { Some([0.0; 2]) } else { p.sample(px, py, turn) };
                                 any = any.or(covered[n]);
                             }
                             // Nothing of the layer here: the picture below stays as it is.
@@ -533,8 +544,13 @@ impl Canvas {
                             let under = (uv_row[x * 2] as f32, uv_row[x * 2 + 1] as f32);
                             let (below0, below_d) = affine(under.0, under.1);
                             // The chroma sample sits in the middle of the block, as the picture's own do.
-                            let centre = p.sample((x * 2 + 1) as f32, (top + 1) as f32, turn).unwrap_or(first);
-                            let [cb, cr] = chroma.sample_pair(centre);
+                            let [cb, cr] = if exact {
+                                let pair = &chroma.data[(top / 2) * chroma.stride + x * 2..][..2];
+                                [pair[0] as f32, pair[1] as f32]
+                            } else {
+                                let centre = p.sample((x * 2 + 1) as f32, (top + 1) as f32, turn).unwrap_or(first);
+                                chroma.sample_pair(centre)
+                            };
                             let (above0, above_d) = affine(cb, cr);
                             let mut sum = [0.0f32; 3];
                             for (n, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
@@ -544,8 +560,15 @@ impl Canvas {
                                     std::array::from_fn(|k| (below0[k] + below_d[k] * y).clamp(0.0, 1.0));
                                 let mut result = below;
                                 if let Some(uv) = covered[n] {
-                                    let a = alpha.map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
-                                    let up = luma.sample(uv, 0) as f32;
+                                    let read = |plane: &Plane| {
+                                        if exact {
+                                            plane.data[(top + dy) * plane.stride + x * 2 + dx]
+                                        } else {
+                                            plane.sample(uv, 0)
+                                        }
+                                    };
+                                    let a = alpha.map_or(opacity, |a| opacity * read(a) as f32 / 255.0);
+                                    let up = read(luma) as f32;
                                     let above: [f32; 3] =
                                         std::array::from_fn(|k| (above0[k] + above_d[k] * up).clamp(0.0, 1.0));
                                     result =

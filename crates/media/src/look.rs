@@ -295,6 +295,8 @@ fn colour(picture: &mut frame::Video, table: &Baked) {
     std::thread::scope(|scope| {
         for (ys_band, uv_band) in luma.chunks_mut(ys * 2 * band).zip(chroma.chunks_mut(uvs * band)) {
             scope.spawn(move || {
+                // The two luma points last looked up, as a value and a slope: neighbours mostly share them.
+                let (mut key, mut low, mut slope) = (usize::MAX, [0.0f32; 4], [0.0f32; 4]);
                 // One chroma row and the (up to) two luma rows it colours.
                 for (rows, uv) in ys_band.chunks_mut(ys * 2).zip(uv_band.chunks_mut(uvs)) {
                     for x in 0..w.div_ceil(2) {
@@ -310,13 +312,19 @@ fn colour(picture: &mut frame::Video, table: &Baked) {
                         for row in 0..rows.len() / ys {
                             for p in &mut rows[row * ys + x * 2..row * ys + (x * 2 + 2).min(w)] {
                                 let (y, fy) = cell(*p);
-                                let mut out = [0.0f32; 4];
-                                for (at, weight) in corners {
-                                    let (low, high) = (table.0[at + y], table.0[at + y + 1]);
-                                    for i in 0..4 {
-                                        out[i] += (low[i] + (high[i] - low[i]) * fy) * weight;
+                                let chroma = uv[x * 2] as usize | (uv[x * 2 + 1] as usize) << 8;
+                                if key != chroma | y << 16 {
+                                    key = chroma | y << 16;
+                                    (low, slope) = ([0.0; 4], [0.0; 4]);
+                                    for (at, weight) in corners {
+                                        let (a, b) = (table.0[at + y], table.0[at + y + 1]);
+                                        for i in 0..4 {
+                                            low[i] += a[i] * weight;
+                                            slope[i] += (b[i] - a[i]) * weight;
+                                        }
                                     }
                                 }
+                                let out: [f32; 4] = std::array::from_fn(|i| low[i] + slope[i] * fy);
                                 *p = byte(out[0]);
                                 sum = [sum[0] + out[1], sum[1] + out[2]];
                                 count += 1.0;
@@ -347,24 +355,15 @@ type Area = [usize; 4];
 /// Mean of `2 * radius + 1` samples along one direction, repeating the plane's edges.
 fn box_pass(from: &[u8], to: &mut [u8], s: Shape, [l, t, r, b]: Area, radius: usize, vertical: bool) {
     let length = 2 * radius + 1;
-    // Multiplying by the inverse is several times quicker than dividing every sample.
-    let inverse = (1u64 << 32) / length as u64 + 1;
-    let mean = move |sum: u32| (((sum + length as u32 / 2) as u64 * inverse) >> 32) as u8;
+    let half = length as u32 / 2;
     parallel_rows(&mut to[t * s.stride..b * s.stride], s.stride, |first, rows| {
         let top = t + first;
         if !vertical {
             for (j, line) in rows.chunks_mut(s.stride).enumerate() {
-                for channel in 0..s.step {
-                    let at = |x: isize| {
-                        let x = x.clamp(0, s.width as isize - 1) as usize;
-                        from[(top + j) * s.stride + x * s.step + channel] as u32
-                    };
-                    let mut sum: u32 = (0..length).map(|i| at(l as isize + i as isize - radius as isize)).sum();
-                    for x in l..r {
-                        line[x * s.step + channel] = mean(sum);
-                        sum += at((x + radius + 1) as isize);
-                        sum -= at(x as isize - radius as isize);
-                    }
+                let row = &from[(top + j) * s.stride..][..s.width * s.step];
+                match s.step {
+                    1 => across::<1>(row, line, [l, r], radius),
+                    _ => across::<2>(row, line, [l, r], radius),
                 }
             }
             return;
@@ -376,10 +375,13 @@ fn box_pass(from: &[u8], to: &mut [u8], s: Shape, [l, t, r, b]: Area, radius: us
             let line = row(top as isize + i as isize - radius as isize);
             sums.iter_mut().zip(line).for_each(|(sum, &v)| *sum += v as u32);
         }
+        // A float multiplication, unlike an integer division, is done many samples at a time. Half a step
+        // above the exact quotient keeps the truncation right.
+        let inverse = 1.0 / length as f32;
         for (j, line) in rows.chunks_mut(s.stride).enumerate() {
             let y = (top + j) as isize;
             for (out, &sum) in line[bytes.clone()].iter_mut().zip(&sums) {
-                *out = mean(sum);
+                *out = (((sum + half) as f32 + 0.5) * inverse) as i32 as u8;
             }
             let (add, drop) = (row(y + radius as isize + 1), row(y - radius as isize));
             for (sum, (&a, &d)) in sums.iter_mut().zip(add.iter().zip(drop)) {
@@ -387,6 +389,50 @@ fn box_pass(from: &[u8], to: &mut [u8], s: Shape, [l, t, r, b]: Area, radius: us
             }
         }
     });
+}
+
+/// One row of the horizontal pass, `N` interleaved channels, for the samples `l..r`.
+fn across<const N: usize>(from: &[u8], to: &mut [u8], [l, r]: [usize; 2], radius: usize) {
+    let (from, to) = (from.as_chunks::<N>().0, to.as_chunks_mut::<N>().0);
+    let length = 2 * radius as u32 + 1;
+    // Multiplying by the inverse is several times quicker than dividing every sample.
+    let inverse = (1u64 << 32) / length as u64 + 1;
+    let mean = |sum: u32| (((sum + length / 2) as u64 * inverse) >> 32) as u8;
+    let clamped = |x: isize| from[x.clamp(0, from.len() as isize - 1) as usize];
+    let mut sum = [0u32; N];
+    for i in 0..=2 * radius {
+        let v = clamped(l as isize + i as isize - radius as isize);
+        (0..N).for_each(|c| sum[c] += v[c] as u32);
+    }
+    let step = |out: &mut [u8; N], sum: &mut [u32; N], add: [u8; N], drop: [u8; N]| {
+        for c in 0..N {
+            out[c] = mean(sum[c]);
+            sum[c] = sum[c] + add[c] as u32 - drop[c] as u32;
+        }
+    };
+    // Away from the edges no position needs clamping.
+    let first = l.max(radius).min(r);
+    let last = r.min(from.len().saturating_sub(radius + 1)).max(first);
+    let edge = |x: usize, out: &mut [u8; N], sum: &mut [u32; N]| {
+        let (add, drop) = (
+            clamped((x + radius + 1) as isize),
+            clamped(x as isize - radius as isize),
+        );
+        step(out, sum, add, drop);
+    };
+    for (x, out) in to.iter_mut().enumerate().take(first).skip(l) {
+        edge(x, out, &mut sum);
+    }
+    if first < last {
+        let adds = &from[first + radius + 1..last + radius + 1];
+        let drops = &from[first - radius..last - radius];
+        for ((out, &add), &drop) in to[first..last].iter_mut().zip(adds).zip(drops) {
+            step(out, &mut sum, add, drop);
+        }
+    }
+    for (x, out) in to.iter_mut().enumerate().take(r).skip(last) {
+        edge(x, out, &mut sum);
+    }
 }
 
 /// Two box blurs one after the other, which looks smooth.

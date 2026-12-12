@@ -354,3 +354,62 @@ fn a_vignette_darkens_the_corners_only() {
     let last = out.nv12.data(1)[0] as f32 - 128.0;
     assert!(last.abs() < 14.0, "{last}");
 }
+
+/// Bytes that look like noise, the same every run.
+fn noise(len: usize, seed: u32) -> Vec<u8> {
+    let mut x = seed;
+    (0..len)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn a_box_pass_is_the_mean_of_the_samples_around_with_the_edges_repeated() {
+    // Radii that leave a middle and ones wider than the plane.
+    for (width, height, step, radius, area) in [
+        (37, 23, 1, 3, [0, 0, 37, 23]),
+        (37, 23, 1, 3, [5, 2, 30, 20]),
+        (19, 11, 2, 4, [1, 1, 18, 10]),
+        (7, 5, 2, 9, [0, 0, 7, 5]),
+    ] {
+        let s = Shape {
+            stride: width * step + 3,
+            width,
+            height,
+            step,
+        };
+        let [l, t, r, b] = area;
+        let from = noise(s.stride * height, 7);
+        for vertical in [false, true] {
+            let mut to = from.clone();
+            box_pass(&from, &mut to, s, area, radius, vertical);
+            let mut want = from.clone();
+            for y in t..b {
+                for x in l..r {
+                    for c in 0..step {
+                        let sum: u32 = (0..=2 * radius)
+                            .map(|i| {
+                                let at = |v: usize, size: usize| (v + i).saturating_sub(radius).min(size - 1);
+                                let (x, y) = if vertical {
+                                    (x, at(y, height))
+                                } else {
+                                    (at(x, width), y)
+                                };
+                                from[y * s.stride + x * step + c] as u32
+                            })
+                            .sum();
+                        let length = 2 * radius as u32 + 1;
+                        want[y * s.stride + x * step + c] = ((sum + length / 2) / length) as u8;
+                    }
+                }
+            }
+            assert!(
+                to == want,
+                "{width}x{height} step {step} radius {radius} vertical {vertical}"
+            );
+        }
+    }
+}
