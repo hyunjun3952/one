@@ -317,11 +317,8 @@ impl App {
     fn tool(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let button = egui::Button::new(text);
-        let mut response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
-        if let Some(why) = why_not(action) {
-            response = response.on_disabled_hover_text(why);
-        }
-        if response.clicked() {
+        let response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
+        if explain(response, action).clicked() {
             self.run(action);
         }
     }
@@ -331,10 +328,7 @@ impl App {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let enabled = self.can(action);
         let on = matches!(action, Record) && self.recording();
-        let mut response = icon_button(ui, text, action, enabled, on).on_hover_text(hint);
-        if let Some(why) = why_not(action) {
-            response = response.on_disabled_hover_text(why);
-        }
+        let response = explain(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
         if enabled && response.clicked() {
             self.run(action);
         }
@@ -351,7 +345,7 @@ impl App {
                     continue;
                 }
                 let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
-                if ui.add_enabled(self.can(action), button).clicked() {
+                if explain(ui.add_enabled(self.can(action), button), action).clicked() {
                     self.run(action);
                     ui.close();
                 }
@@ -394,7 +388,8 @@ impl App {
                     .into_iter()
                     .filter(|p| *p != self.editor.path && p.exists())
                     .collect();
-                ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                let no_recent = recent.is_empty();
+                let menu = ui.add_enabled_ui(!no_recent, |ui| {
                     ui.menu_button("최근 프로젝트", |ui| {
                         for path in recent {
                             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -405,6 +400,8 @@ impl App {
                         }
                     });
                 });
+                menu.response
+                    .on_disabled_hover_text("최근에 연 다른 프로젝트가 없습니다");
                 self.actions(ui, FILE);
                 if item(ui, "다른 이름으로 저장", true) {
                     self.save_as();
@@ -654,10 +651,23 @@ impl App {
     }
 }
 
-/// What to do before a greyed out tool works.
+/// Says on a greyed out control of an action what to do first.
+pub(crate) fn explain(response: egui::Response, action: Action) -> egui::Response {
+    match why_not(action) {
+        Some(why) => response.on_disabled_hover_text(why),
+        None => response,
+    }
+}
+
+/// What to do before a greyed out action works.
 fn why_not(action: Action) -> Option<&'static str> {
     match action {
-        RippleDelete => Some("지울 클립이나 자막을 먼저 고르세요"),
+        RippleDelete | Delete => Some("지울 클립이나 자막을 먼저 고르세요"),
+        Link => Some("묶을 클립을 둘 이상 고르세요"),
+        Unlink | LayerUp | LayerDown | Nest => Some("클립을 먼저 고르세요"),
+        Unnest => Some("중첩 시퀀스 클립을 고르세요"),
+        AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
+        SaveFrame => Some("타임라인에 영상을 올리세요"),
         Split => Some("재생 위치를 클립 안으로 옮기세요"),
         Undo => Some("되돌릴 작업이 없습니다"),
         Redo => Some("다시 실행할 작업이 없습니다"),
@@ -881,6 +891,15 @@ mod tests {
                 .flat_map(|m| m.iter().copied().flatten())
                 .filter(|&&a| a == action);
             assert_eq!(listed.count(), 1, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn every_greyed_out_action_says_what_to_do() {
+        let data = std::env::temp_dir().join(format!("one-why-{}", std::process::id()));
+        let app = App::new(&egui::Context::default(), data);
+        for &action in Action::ALL.iter().filter(|&&a| !app.can(a)) {
+            assert!(why_not(action).is_some(), "{}", action.label());
         }
     }
 }

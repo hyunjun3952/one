@@ -42,6 +42,8 @@ pub(crate) fn finished(r: &egui::Response) -> bool {
     r.drag_stopped() || r.lost_focus() || (r.changed() && idle)
 }
 
+const OUTSIDE: &str = "재생 위치를 클립 안으로 옮기세요";
+
 impl App {
     /// One frame of dragging a control. Playback stops by itself and comes back when the drag ends.
     pub(crate) fn adjust(&mut self, change: impl FnOnce(&mut Project)) {
@@ -219,8 +221,11 @@ impl App {
                     )
                 })
                 .inner;
+            // The row is off as a whole: the reason goes on its value.
+            let value = value.on_disabled_hover_text("정지 화면을 끄면 바꿀 수 있습니다");
             let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
                 | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생"))
+                    .on_disabled_hover_text("정지 화면을 끄면 바꿀 수 있습니다")
                     .changed();
             if let Some(end) = ramp
                 && !toggled
@@ -304,6 +309,9 @@ impl App {
         let ease = self.editor.project.ease_at(id, now);
         self.section(ui, "화면", &format!("화면 (V{number})"), |app, ui| {
             let mut responses = Vec::new();
+            if keys > 0 && !inside {
+                ui.weak(OUTSIDE);
+            }
             ui.add_enabled_ui(keys == 0 || inside, |ui| {
                 let r = &mut responses;
                 slider(ui, r, &mut t.x, -1.0..=1.0, "가로 %", 100.0);
@@ -324,10 +332,23 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(format!("키프레임 {keys}개"));
                 let add = egui::Button::new("추가");
-                if ui.add_enabled(inside && !at_key, add).clicked() {
+                let why = if inside {
+                    "여기에는 이미 키프레임이 있습니다"
+                } else {
+                    OUTSIDE
+                };
+                if ui
+                    .add_enabled(inside && !at_key, add)
+                    .on_disabled_hover_text(why)
+                    .clicked()
+                {
                     app.editor.edit(|p| p.set_key(id, now, t));
                 }
-                if ui.add_enabled(at_key, egui::Button::new("삭제")).clicked() {
+                let remove = ui.add_enabled(at_key, egui::Button::new("삭제"));
+                if remove
+                    .on_disabled_hover_text("키프레임이 있는 위치로 옮기세요")
+                    .clicked()
+                {
                     app.editor.edit(|p| p.remove_key(id, now));
                 }
             });

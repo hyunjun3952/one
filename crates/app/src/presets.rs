@@ -87,6 +87,7 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
         if ui
             .add_enabled(!name.trim().is_empty(), egui::Button::new("저장"))
             .on_hover_text("지금 값을 이 이름으로 저장합니다. 같은 이름이 있으면 바꿉니다")
+            .on_disabled_hover_text("이름을 먼저 적으세요")
             .clicked()
         {
             choice = Some(Choice::Save(name.trim().to_owned()));

@@ -118,6 +118,11 @@ fn font_label(font: &str) -> String {
     }
 }
 
+/// What `chrome::footer` with one button takes under the content.
+fn footer_height(ui: &egui::Ui) -> f32 {
+    4.0 + 6.0 + ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y
+}
+
 /// The list of fonts, with a way to any other file. Returns the new choice.
 pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<String> {
     let mut chosen = None;
@@ -374,7 +379,8 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("단어를 누르면 그 자리로 가고, 지울 단어는 Ctrl+클릭으로 표시합니다.");
                 egui::ScrollArea::vertical()
-                    .max_height((ui.available_height() - 36.0).max(0.0))
+                    // Room for the footer: its gap and line, the button and the spacing between them.
+                    .max_height((ui.available_height() - footer_height(ui)).max(0.0))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for (i, w) in script.words.iter().enumerate() {
@@ -396,9 +402,13 @@ impl App {
                         });
                     });
                 let count = script.marked.iter().filter(|&&m| m).count();
-                cut = ui
-                    .add_enabled(count > 0, egui::Button::new(format!("표시한 {count}개 자르기")))
-                    .clicked();
+                cut = crate::chrome::footer(ui, |ui| {
+                    let text = format!("표시한 {count}개 자르기");
+                    let button = crate::chrome::primary(&text);
+                    ui.add_enabled(count > 0, button)
+                        .on_disabled_hover_text("지울 단어를 Ctrl+클릭으로 표시하세요")
+                        .clicked()
+                });
             });
         if let Some(t) = seek {
             self.seek(t);
@@ -707,5 +717,39 @@ mod tests {
             app.data.join("b.one.json"),
         ));
         assert_eq!(app.fetching.as_ref().unwrap().then, None);
+    }
+
+    fn scripted(name: &str) -> crate::App {
+        let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
+        let mut app = crate::App::new(&egui::Context::default(), data);
+        app.script = Some(super::Script {
+            heard: app.editor.snapshot.clone(),
+            words: Vec::new(),
+            marked: Vec::new(),
+        });
+        app
+    }
+
+    #[test]
+    fn escape_closes_the_script_and_the_download_question() {
+        let mut app = scripted("esc-script");
+        assert!(app.close_window() && app.script.is_none());
+        app.ask_fetch = Some((false, false));
+        assert!(app.close_window() && app.ask_fetch.is_none());
+        assert!(!app.close_window());
+    }
+
+    #[test]
+    fn the_script_window_keeps_its_height_with_the_button_under_it() {
+        let mut app = scripted("script-size");
+        let ctx = egui::Context::default();
+        crate::chrome::theme(&ctx);
+        let mut heights = Vec::new();
+        for _ in 0..20 {
+            let mut out = ctx.run_ui(Default::default(), |ui| app.script_ui(&ui.ctx().clone()));
+            out.textures_delta.clear();
+            heights.extend(ctx.memory(|m| m.layer_ids().find_map(|l| m.area_rect(l.id)).map(|r| r.height())));
+        }
+        assert_eq!(heights[5], heights[heights.len() - 1], "{heights:?}");
     }
 }

@@ -376,7 +376,12 @@ impl Timeline {
         let known = self.actions.iter().find(|a| what == Pick::Do(a.0));
         let (keys, enabled) = known.map_or((String::new(), true), |a| (a.1.clone(), a.2));
         let button = egui::Button::new(label).shortcut_text(keys);
-        if ui.add_enabled(enabled, button).clicked() {
+        let response = ui.add_enabled(enabled, button);
+        let response = match what {
+            Pick::Do(action) => crate::chrome::explain(response, action),
+            _ => response,
+        };
+        if response.clicked() {
             self.picked = Some(what);
             ui.close();
         }

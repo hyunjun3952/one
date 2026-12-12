@@ -210,7 +210,11 @@ impl App {
                     let total: Time = found.iter().map(|r| r.1 - r.0).sum();
                     ui.label(format!("{}곳, 모두 {:.1}초", found.len(), total as f64 / SECOND as f64));
                     let button = crate::chrome::primary("모든 트랙에서 잘라내고 당기기");
-                    if crate::chrome::footer(ui, |ui| ui.add_enabled(!found.is_empty(), button).clicked()) {
+                    if crate::chrome::footer(ui, |ui| {
+                        ui.add_enabled(!found.is_empty(), button)
+                            .on_disabled_hover_text("잘라낼 무음이 없습니다. 값을 바꿔 보세요")
+                            .clicked()
+                    }) {
                         cut = Some(found);
                     }
                 }

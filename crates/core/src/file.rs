@@ -151,6 +151,7 @@ fn check(p: &Project) -> Result<()> {
 
 const UNDO_STEPS: usize = 500;
 /// Clips and subtitles kept over all steps, about 100 MB: a long video is some thousands of them a copy.
+// shortcut: media, keyframes and title text are not counted; weigh them if projects full of those use too much memory.
 const UNDO_ITEMS: usize = 200_000;
 
 fn items(p: &Project) -> usize {

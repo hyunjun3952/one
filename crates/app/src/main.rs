@@ -833,6 +833,7 @@ impl App {
     }
 
     /// Closes one dialog or tool window. False when none is open.
+    /// Windows of running work are left out: a stray Escape must not cancel it.
     // shortcut: a fixed order, not the window in front; follow the layers if people keep several open.
     fn close_window(&mut self) -> bool {
         fn shut(open: &mut bool) -> bool {
@@ -843,6 +844,8 @@ impl App {
             || self.thumbnail_title.take().is_some()
             || self.silence_window.take().is_some()
             || self.versions_name.take().is_some()
+            || self.ask_fetch.take().is_some()
+            || self.script.take().is_some()
             || shut(&mut self.keys_window)
             || shut(&mut self.mixer_window)
             || shut(&mut self.scopes)
