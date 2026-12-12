@@ -41,6 +41,37 @@ pub fn strip_len(duration: Time) -> usize {
     strip_times(duration).len()
 }
 
+/// The order of the entries in the media list.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Order {
+    /// The order of import.
+    #[default]
+    Added,
+    Name,
+    /// Longest first.
+    Length,
+}
+
+impl Order {
+    const ALL: [Order; 3] = [Order::Added, Order::Name, Order::Length];
+
+    fn label(self) -> &'static str {
+        match self {
+            Order::Added => "가져온 순서",
+            Order::Name => "이름",
+            Order::Length => "긴 것부터",
+        }
+    }
+
+    fn sort(self, media: &mut [&Media]) {
+        match self {
+            Order::Added => {}
+            Order::Name => media.sort_by_cached_key(|m| m.path.file_name().map(|n| n.to_string_lossy().to_lowercase())),
+            Order::Length => media.sort_by_key(|m| std::cmp::Reverse(m.duration)),
+        }
+    }
+}
+
 enum Click {
     Append(u32),
     Overlay(u32),
@@ -178,6 +209,16 @@ impl App {
     }
 
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
+        // Drag the entry onto the timeline to lay it there (see `Timeline::take_drop`).
+        // A file that is gone cannot be laid on the timeline.
+        if !m.path.exists() {
+            return self.media_card(ui, m, click);
+        }
+        let source = ui.scope_id().with(("media", m.id));
+        ui.dnd_drag_source(source, m.id, |ui| self.media_card(ui, m, click));
+    }
+
+    fn media_card(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = self.thumbnails.get(&m.id).and_then(|s| s.first()) {
@@ -259,6 +300,13 @@ impl App {
         ui.heading("미디어");
         if !self.editor.project.media.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
+            egui::ComboBox::from_id_salt("media-order")
+                .selected_text(self.media_order.label())
+                .show_ui(ui, |ui| {
+                    for order in Order::ALL {
+                        ui.selectable_value(&mut self.media_order, order, order.label());
+                    }
+                });
         }
         let mut click = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -266,7 +314,8 @@ impl App {
             for m in self.editor.project.search_media(&self.search) {
                 bins.entry(&m.bin).or_default().push(m);
             }
-            for (bin, media) in bins {
+            for (bin, mut media) in bins {
+                self.media_order.sort(&mut media);
                 let mut entries = |ui: &mut egui::Ui| {
                     for &m in &media {
                         self.media_entry(ui, m, &mut click);
@@ -304,6 +353,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_is_ordered_by_name_or_by_length_and_keeps_import_order_otherwise() {
+        let file = |id: u32, name: &str, seconds: i64| Media {
+            id,
+            path: name.into(),
+            duration: seconds * SECOND,
+            video: None,
+            audio_streams: 1,
+            bin: String::new(),
+            generated: None,
+        };
+        let all = [file(1, "b.mp4", 5), file(2, "C.mp4", 50), file(3, "a.mp4", 20)];
+        let ids = |order: Order| {
+            let mut list: Vec<&Media> = all.iter().collect();
+            order.sort(&mut list);
+            list.iter().map(|m| m.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Order::Added), [1, 2, 3]);
+        assert_eq!(ids(Order::Name), [3, 1, 2]);
+        assert_eq!(ids(Order::Length), [2, 3, 1]);
+    }
 
     #[test]
     fn the_filmstrip_shows_the_frame_nearest_the_source_time() {

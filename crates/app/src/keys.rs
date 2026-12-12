@@ -68,6 +68,10 @@ actions! {
     NextMarker, "다음 마커", [(SHIFT, Key::ArrowDown)];
     ZoomIn, "타임라인 확대", [(NONE, Key::Equals), (NONE, Key::Plus)];
     ZoomOut, "타임라인 축소", [(NONE, Key::Minus)];
+    Loop, "구간 반복 재생 (I와 O 사이)", [(SHIFT, Key::L)];
+    Guides, "화면 가이드 (3분할, 안전 영역)", [(NONE, Key::G)];
+    Snap, "자석 켜기, 끄기 (편집점에 붙기)", [(NONE, Key::N)];
+    ZoomFit, "타임라인 전체 보기", [(SHIFT, Key::Z)];
     Undo, "실행 취소", [(CTRL, Key::Z)];
     Redo, "다시 실행", [(CTRL, Key::Y), (CTRL_SHIFT, Key::Z)];
     Save, "저장", [(CTRL, Key::S)];
@@ -83,6 +87,7 @@ actions! {
     Record, "내레이션 녹음 시작, 끝", [(NONE, Key::R)];
     Fullscreen, "전체화면 (Esc로 나가기)", [(NONE, Key::F)];
     Shortcuts, "단축키 목록", [(NONE, Key::F1)];
+    Palette, "명령 찾기", [(CTRL, Key::K)];
 }
 
 /// One spelling per key press: Windows and Linux report Ctrl as both `ctrl` and `command`.
@@ -98,14 +103,31 @@ fn plain(m: Modifiers) -> Modifiers {
 const FILE: &str = "keys.txt";
 
 /// "Ctrl+Shift+Z" and back.
-pub fn name((m, key): Shortcut) -> String {
+pub fn name(shortcut: Shortcut) -> String {
+    spelled(shortcut, shortcut.1.name())
+}
+
+fn spelled((m, _): Shortcut, key: &str) -> String {
     let mut s = String::new();
     for (on, part) in [(m.command || m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
         if on {
             s.push_str(part);
         }
     }
-    s + key.name()
+    s + key
+}
+
+/// What a person reads on a button or in a tooltip: the keys that egui names in words show as the sign.
+pub fn shown(shortcut: Shortcut) -> String {
+    let sign = match shortcut.1 {
+        Key::Equals => "=",
+        Key::Plus => "+",
+        Key::Minus => "-",
+        Key::Comma => ",",
+        Key::Period => ".",
+        _ => return name(shortcut),
+    };
+    spelled(shortcut, sign)
 }
 
 fn parse(s: &str) -> Option<Shortcut> {
@@ -193,6 +215,17 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signs_show_as_signs_but_are_saved_by_name() {
+        assert_eq!(shown((NONE, Key::Equals)), "=");
+        assert_eq!(shown((CTRL_SHIFT, Key::Minus)), "Ctrl+Shift+-");
+        assert_eq!(shown((NONE, Key::Comma)), ",");
+        assert_eq!(shown((NONE, Key::Space)), "Space");
+        assert_eq!(shown((CTRL, Key::K)), "Ctrl+K");
+        assert_eq!(name((NONE, Key::Equals)), "Equals");
+        assert_eq!(parse(&name((NONE, Key::Equals))), Some((NONE, Key::Equals)));
+    }
 
     #[test]
     fn a_changed_shortcut_is_kept_and_takes_the_key_from_others() {

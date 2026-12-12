@@ -60,6 +60,10 @@ enum Drag {
     Volume {
         track: usize,
     },
+    /// A box dragged over empty space, from where the button went down.
+    Marquee {
+        from: Pos2,
+    },
 }
 
 /// What was chosen from the clip menu. The app does it, because it knows the playhead and the sound.
@@ -76,6 +80,8 @@ pub struct Timeline {
     /// Pixels per second.
     pub zoom: f32,
     pub scroll: Time,
+    /// Whether the playhead and edits stick to cuts, markers and the playhead.
+    pub snapping: bool,
     /// Clip ids; the last one clicked is last.
     pub selected: Vec<u32>,
     /// Start of the selected subtitle.
@@ -83,6 +89,12 @@ pub struct Timeline {
     /// In and out points for export.
     pub marks: (Option<Time>, Option<Time>),
     drag: Option<Drag>,
+    /// The box being dragged over the tracks, as drawn.
+    marquee: Option<Rect>,
+    /// Where a dragged media entry would land.
+    drop_at: Option<Time>,
+    /// Width of the track area at the last frame.
+    width: f32,
     /// What the level meters show, by track index. Linear peaks that fall back after a loud moment.
     meters: HashMap<usize, f32>,
 }
@@ -93,10 +105,14 @@ impl Default for Timeline {
             picked: None,
             zoom: 40.0,
             scroll: 0,
+            snapping: true,
             selected: Vec::new(),
             cue: None,
             marks: (None, None),
             drag: None,
+            marquee: None,
+            drop_at: None,
+            width: 800.0,
             meters: HashMap::new(),
         }
     }
@@ -142,8 +158,24 @@ impl Timeline {
         self.scroll + (((x - area.left() - HEADER) / self.zoom) as f64 * SECOND as f64) as Time
     }
 
+    /// How far from something an edit sticks to it.
+    fn near(&self) -> Time {
+        if self.snapping { self.span(SNAP) } else { 0 }
+    }
+
     fn span(&self, pixels: f32) -> Time {
         ((pixels / self.zoom) as f64 * SECOND as f64) as Time
+    }
+
+    /// Zooms and scrolls so that all of `duration` is on screen, with a little room after its end.
+    pub fn fit(&mut self, duration: Time) {
+        self.scroll = 0;
+        if duration <= 0 {
+            self.zoom = Self::default().zoom;
+            return;
+        }
+        let seconds = (duration as f64 / SECOND as f64).max(1.0) as f32 * 1.05;
+        self.zoom = (self.width / seconds).clamp(0.2, 2000.0);
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
@@ -191,6 +223,8 @@ impl Timeline {
             Sense::click_and_drag(),
         );
         let width = (area.width() - HEADER).max(1.0);
+        self.width = width;
+        self.take_drop(ui, &response, area, editor, *playhead);
 
         if response.hovered() {
             let (zoom, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
@@ -383,7 +417,7 @@ impl Timeline {
         if let Some(p) = pointer
             && (response.dragged() || response.drag_stopped())
         {
-            let (t, near) = (self.time(area, p.x), self.span(SNAP));
+            let (t, near) = (self.time(area, p.x), self.near());
             let mut now = start;
             editor.gesture(|project| {
                 let Some(i) = project.subtitles.iter().position(|c| c.start == start) else {
@@ -567,6 +601,7 @@ impl Timeline {
                         offset: from - c.start,
                     })
                 }
+                None if response.drag_started() && p.y >= area.top() + RULER => Some(Drag::Marquee { from: p }),
                 None => Some(Drag::Scrub),
             };
             if response.clicked() && !matches!(self.drag, Some(Drag::Scrub)) {
@@ -574,7 +609,7 @@ impl Timeline {
             }
         }
         if let (Some(drag), Some(p)) = (self.drag, pointer) {
-            let (t, near) = (self.time(area, p.x), self.span(SNAP));
+            let (t, near) = (self.time(area, p.x), self.near());
             match drag {
                 Drag::Scrub => {
                     *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[])))
@@ -600,6 +635,11 @@ impl Timeline {
                     });
                 }
                 Drag::Move { .. } => {}
+                Drag::Marquee { from } => {
+                    let boxed = Rect::from_two_pos(from, p);
+                    self.marquee = Some(boxed);
+                    self.selected = Self::clips_in(self, area, rows, editor, boxed);
+                }
                 // Handled by `interact_cues`.
                 Drag::Cue { .. } => {}
                 Drag::Volume { track } => {
@@ -635,8 +675,48 @@ impl Timeline {
         }
         if response.drag_stopped() || response.clicked() {
             self.drag = None;
+            self.marquee = None;
             editor.finish_gesture();
         }
+    }
+
+    /// A media entry dragged from the media list: where it would land while over the timeline, laid there when let go.
+    /// On an empty timeline it starts the film; otherwise it goes over it, like "위에 겹치기".
+    fn take_drop(&mut self, ui: &egui::Ui, response: &egui::Response, area: Rect, editor: &mut Editor, head: Time) {
+        let at = |s: &Self, editor: &Editor| {
+            let x = ui
+                .input(|i| i.pointer.interact_pos())
+                .map_or(area.left() + HEADER, |p| p.x);
+            editor.project.snap(s.time(area, x).max(0), s.near(), None, &[head])
+        };
+        self.drop_at = response.dnd_hover_payload::<u32>().map(|_| at(self, editor));
+        if let Some(media) = response.dnd_release_payload::<u32>() {
+            let t = at(self, editor);
+            editor.edit(|p| {
+                if p.duration() == 0 {
+                    p.append(*media);
+                } else {
+                    p.overlay(*media, t);
+                }
+            });
+        }
+    }
+
+    /// The clips that the box touches.
+    fn clips_in(&self, area: Rect, rows: &[(usize, String)], editor: &Editor, boxed: Rect) -> Vec<u32> {
+        let mut found = Vec::new();
+        for (row, &(track, _)) in rows.iter().enumerate() {
+            let top = area.top() + RULER + row as f32 * ROW;
+            if top > boxed.bottom() || top + ROW < boxed.top() {
+                continue;
+            }
+            for c in &editor.project.tracks[track].clips {
+                if self.x(area, c.start) <= boxed.right() && self.x(area, c.end()) >= boxed.left() {
+                    found.push(c.id);
+                }
+            }
+        }
+        found
     }
 
     /// Takes the peaks of what is heard now (none when nothing plays). A meter rises at once and falls slowly.
@@ -978,6 +1058,13 @@ impl Timeline {
                 body.text(at + vec2(7.0, 0.0), egui::Align2::LEFT_CENTER, &marker.note, font, ink);
             }
         }
+        if let Some(boxed) = self.marquee {
+            body.rect_filled(boxed, 0.0, ACCENT.gamma_multiply(0.15));
+            body.rect_stroke(boxed, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        }
+        if let Some(t) = self.drop_at {
+            body.vline(self.x(area, t), area.y_range(), Stroke::new(2.0, ACCENT));
+        }
         let x = self.x(area, playhead);
         let red = PLAYHEAD;
         body.vline(x, area.y_range(), Stroke::new(1.5, red));
@@ -1224,6 +1311,82 @@ mod tests {
         b.drag(at(2.0), at(2.0));
         assert_eq!(b.timeline.selected.len(), 1);
         assert_eq!(b.video(), (0.0, 10.0));
+    }
+
+    #[test]
+    fn dragging_a_box_over_empty_space_selects_the_clips_it_touches_and_leaves_the_playhead() {
+        let mut b = Bench::new();
+        // From empty space right of the clip, across both rows, back over the clip.
+        b.drag(
+            pos2(HEADER + 12.0 * 40.0, RULER + ROW * 1.5),
+            pos2(HEADER + 5.0 * 40.0, RULER + 10.0),
+        );
+        assert_eq!(b.timeline.selected.len(), 2);
+        assert_eq!(b.playhead, 0);
+        // A box that touches nothing selects nothing.
+        b.drag(
+            pos2(HEADER + 20.0 * 40.0, RULER + 10.0),
+            pos2(HEADER + 15.0 * 40.0, RULER + 20.0),
+        );
+        assert!(b.timeline.selected.is_empty());
+    }
+
+    #[test]
+    fn fitting_an_empty_project_goes_back_to_the_normal_zoom() {
+        let mut t = Timeline {
+            zoom: 7.0,
+            ..Timeline::default()
+        };
+        t.fit(0);
+        assert_eq!(t.zoom, Timeline::default().zoom);
+    }
+
+    #[test]
+    fn fitting_shows_the_whole_project_with_a_margin_at_the_right() {
+        let mut b = Bench::new();
+        b.timeline.scroll = 3 * SECOND;
+        b.timeline.fit(b.editor.project.duration());
+        assert_eq!(b.timeline.scroll, 0);
+        let shown = 880.0 / b.timeline.zoom;
+        assert!((10.0..11.0).contains(&shown), "{shown}");
+    }
+
+    #[test]
+    fn the_playhead_sticks_to_a_clip_end_unless_snapping_is_off() {
+        let mut b = Bench::new();
+        let ruler = |s: f32| pos2(at(s).x, RULER / 2.0);
+        b.drag(ruler(4.0), ruler(9.9));
+        assert_eq!(b.playhead, 10 * SECOND);
+        b.timeline.snapping = false;
+        b.drag(ruler(4.0), ruler(9.9));
+        assert_eq!(b.playhead, SECOND * 99 / 10);
+    }
+
+    #[test]
+    fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step() {
+        let mut b = Bench::new();
+        let id = {
+            let mut id = 0;
+            b.editor.edit(|p| id = p.add_media("b.mp4".into(), 2 * SECOND, None, 1));
+            id
+        };
+        let steps = b.editor.revision;
+        let to = at(5.0);
+        let button = |pressed| Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        b.frame(vec![Event::PointerMoved(to)]);
+        egui::DragAndDrop::set_payload(&b.ctx, id);
+        b.frame(vec![button(true)]);
+        b.frame(vec![button(false)]);
+        b.frame(vec![]);
+        let sound = b.editor.project.clips().filter(|c| c.media == id).collect::<Vec<_>>();
+        assert_eq!(sound.len(), 1);
+        assert_eq!(sound[0].start, 5 * SECOND);
+        assert!(b.editor.revision > steps);
     }
 
     #[test]

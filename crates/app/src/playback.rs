@@ -42,6 +42,8 @@ pub struct Player {
     _stream: Option<cpal::Stream>,
     position: Arc<Mutex<Position>>,
     start: Time,
+    /// Playing forwards between these two times, round and round.
+    cycle: Option<(Time, Time)>,
     pub speed: i32,
     started: Instant,
     rate: u32,
@@ -57,11 +59,12 @@ impl Drop for Player {
 
 impl Player {
     /// Without a usable audio device the picture still plays, timed by the system clock.
-    pub fn start(project: Arc<Project>, start: Time, speed: i32, errors: Errors) -> Self {
+    pub fn start(project: Arc<Project>, start: Time, speed: i32, cycle: Option<(Time, Time)>, errors: Errors) -> Self {
         let mut player = Self {
             _stream: None,
             position: Default::default(),
             start,
+            cycle: cycle.filter(|_| speed != 0),
             speed,
             started: Instant::now(),
             rate: 0,
@@ -88,14 +91,24 @@ impl Player {
             (self.start as i128 * rate as i128 / SECOND as i128) as i64,
         );
         let speed = self.speed;
+        let to_sample = |t: Time| (t as i128 * rate as i128 / SECOND as i128) as i64;
+        let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
         std::thread::spawn(move || {
             let mut mixer = Mixer::new(rate);
             let mut sample = from;
             let mut block = Vec::new();
             while !stop.load(Relaxed) {
+                // Round at the end of the cycle, inside the audio thread, so that the sound has no gap.
+                if let Some((a, b)) = cycle {
+                    if speed > 0 && sample >= b {
+                        sample = a;
+                    } else if speed < 0 && sample <= a {
+                        sample = b;
+                    }
+                }
                 let first = sample;
-                let Some(mixed) = next_block(&mut mixer, &project, &mut sample, speed) else {
+                let Some(mixed) = next_block(&mut mixer, &project, &mut sample, speed, cycle) else {
                     break;
                 };
                 {
@@ -183,7 +196,34 @@ impl Player {
             });
             (p.frames as f64 / self.rate as f64 + since).max(0.0)
         };
-        self.start + (seconds * self.speed as f64 * SECOND as f64) as Time
+        let played = (seconds * self.speed as f64 * SECOND as f64) as Time;
+        match self.cycle {
+            Some(cycle) => looped(self.start, cycle, played),
+            None => self.start + played,
+        }
+    }
+}
+
+/// Where the timeline is after playing for `played` from `start` and going round `cycle` = (in, out): on to
+/// the end it is going towards once (`played` is negative backwards), then round from the other end.
+fn looped(start: Time, (a, b): (Time, Time), played: Time) -> Time {
+    if b <= a {
+        return start + played;
+    }
+    if played >= 0 {
+        let first = b - start;
+        if played < first {
+            start + played
+        } else {
+            a + (played - first) % (b - a)
+        }
+    } else {
+        let first = start - a;
+        if -played < first {
+            start + played
+        } else {
+            b - (-played - first) % (b - a)
+        }
     }
 }
 
@@ -224,15 +264,27 @@ fn fill<T: FromSample<f32>>(rx: &mut impl Consumer<Item = f32>, data: &mut [T]) 
 
 /// The next stereo samples to play from `sample`, at 1, 2 or 4 times the speed in either direction.
 /// None at the end of the timeline, or at its start going backwards.
-fn next_block(mixer: &mut Mixer, project: &Project, sample: &mut i64, speed: i32) -> Option<Result<Vec<f32>>> {
+/// With `limit` (in and out samples), a block does not run past the end it is going towards.
+fn next_block(
+    mixer: &mut Mixer,
+    project: &Project,
+    sample: &mut i64,
+    speed: i32,
+    limit: Option<(i64, i64)>,
+) -> Option<Result<Vec<f32>>> {
     let rate = mixer.rate() as i64;
     let step = speed.unsigned_abs() as usize;
     let end = (project.duration() as i128 * rate as i128 / SECOND as i128) as i64;
     // Backwards a second at a time: each block is mixed forwards, and every one is a jump for the files.
     let (from, frames, lead) = if speed > 0 {
-        (*sample < end).then_some((*sample, 1024 * step as i64, 0))?
+        let frames = limit
+            .map_or(i64::MAX, |l| (l.1 - *sample).max(1))
+            .min(1024 * step as i64);
+        (*sample < end).then_some((*sample, frames, 0))?
     } else {
-        let frames = rate.min(*sample);
+        let frames = limit
+            .map_or(i64::MAX, |l| (*sample - l.0).max(1))
+            .min(rate.min(*sample));
         // Mixed a little early, so that filters and decoders have settled.
         let lead = (rate / 10).min(*sample - frames);
         (*sample > 0).then_some((*sample - frames, frames, lead))?
@@ -588,6 +640,30 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn going_round_plays_on_to_the_out_point_once_and_then_from_the_in_point() {
+        let (s, cycle) = (SECOND, (2 * SECOND, 5 * SECOND));
+        assert_eq!(looped(s, cycle, s / 2), s * 3 / 2);
+        assert_eq!(looped(s, cycle, 3 * s), 4 * s);
+        // The out point is the in point.
+        assert_eq!(looped(s, cycle, 4 * s), 2 * s);
+        assert_eq!(looped(s, cycle, 4 * s + s / 2), 2 * s + s / 2);
+        // Seven seconds in: four to the out point, then one whole round.
+        assert_eq!(looped(s, cycle, 7 * s), 2 * s);
+        assert_eq!(looped(s, cycle, 9 * s), 4 * s);
+    }
+
+    #[test]
+    fn going_round_backwards_runs_down_to_the_in_point_and_on_from_the_out_point() {
+        let (s, cycle) = (SECOND, (2 * SECOND, 5 * SECOND));
+        assert_eq!(looped(4 * s, cycle, -s), 3 * s);
+        // The in point is the out point.
+        assert_eq!(looped(4 * s, cycle, -2 * s), 5 * s);
+        assert_eq!(looped(4 * s, cycle, -3 * s), 4 * s);
+        // One whole round after reaching the in point.
+        assert_eq!(looped(4 * s, cycle, -5 * s), 5 * s);
+    }
+
+    #[test]
     fn the_meter_shows_the_block_being_heard_not_the_ones_queued_ahead() {
         let mut blocks: super::Blocks = [
             (0, 1024, vec![(1, 0.1)]),
@@ -772,7 +848,7 @@ mod tests {
 
         let (mut mixer, mut sample) = (Mixer::new(48_000), 3 * 48_000);
         let mut heard = Vec::new();
-        while let Some(block) = next_block(&mut mixer, &project, &mut sample, -2) {
+        while let Some(block) = next_block(&mut mixer, &project, &mut sample, -2, None) {
             heard.extend(block.unwrap());
         }
         // Twice as fast: three seconds in one and a half.
@@ -831,7 +907,7 @@ mod tests {
         project.append(id);
         project.tracks[1].muted = true;
         let long = Arc::new(project);
-        let player = Player::start(long, 0, 1, errors.clone());
+        let player = Player::start(long, 0, 1, None, errors.clone());
         assert_eq!(*errors.lock().unwrap(), None);
         std::thread::sleep(Duration::from_secs(1));
         let first = player.now();

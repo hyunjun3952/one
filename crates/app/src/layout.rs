@@ -1,5 +1,6 @@
 //! Which panels and windows are open and how sharp the preview is: kept between runs, with a few ready-made sets.
 use crate::App;
+use crate::keys::Action;
 use crate::playback::Quality;
 use eframe::egui;
 use std::path::Path;
@@ -11,6 +12,8 @@ pub struct Layout {
     pub scopes: bool,
     pub mixer: bool,
     pub quality: Quality,
+    /// Timeline height, media panel width, properties panel width in pixels; 0 for the first-run size.
+    pub sizes: [u16; 3],
 }
 
 impl Default for Layout {
@@ -26,6 +29,7 @@ impl Layout {
         scopes: false,
         mixer: false,
         quality: Quality::Auto,
+        sizes: [0; 3],
     };
 
     /// By the use they are for. The preview quality is the user's own and stays.
@@ -61,8 +65,8 @@ impl Layout {
     fn text(self) -> String {
         let q = Quality::ALL.iter().position(|&q| q == self.quality).unwrap_or(0);
         format!(
-            "media={}\ninspector={}\nscopes={}\nmixer={}\nquality={q}\n",
-            self.media, self.inspector, self.scopes, self.mixer
+            "media={}\ninspector={}\nscopes={}\nmixer={}\nquality={q}\nsizes={},{},{}\n",
+            self.media, self.inspector, self.scopes, self.mixer, self.sizes[0], self.sizes[1], self.sizes[2]
         )
     }
 
@@ -83,6 +87,12 @@ impl Layout {
                         .and_then(|n| Quality::ALL.get(n).copied())
                         .unwrap_or_default()
                 }
+                "sizes" => {
+                    let n: Vec<u16> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let Ok(sizes) = n.try_into() {
+                        layout.sizes = sizes;
+                    }
+                }
                 _ => {}
             }
         }
@@ -99,7 +109,109 @@ impl Layout {
     }
 }
 
+/// What the user last chose, apart from the panels: kept between runs, and left alone by the workspaces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    pub snap: bool,
+    pub guides: bool,
+    pub looping: bool,
+    /// What the command palette ran lately, latest first.
+    pub recent: Vec<Action>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            snap: true,
+            guides: false,
+            looping: false,
+            // Until the user has used some, the ones that are easy to miss.
+            recent: vec![
+                Action::Split,
+                Action::ZoomFit,
+                Action::Snap,
+                Action::Guides,
+                Action::Loop,
+            ],
+        }
+    }
+}
+
+impl Prefs {
+    const FILE: &'static str = "prefs.txt";
+
+    fn text(&self) -> String {
+        let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
+        format!(
+            "snap={}\nguides={}\nloop={}\nrecent={}\n",
+            self.snap,
+            self.guides,
+            self.looping,
+            recent.join(",")
+        )
+    }
+
+    /// Like `Layout::parse`: what is missing or unreadable takes its default.
+    fn parse(text: &str) -> Self {
+        let mut prefs = Self::default();
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let on = value == "true";
+            match key {
+                "snap" => prefs.snap = on,
+                "guides" => prefs.guides = on,
+                "loop" => prefs.looping = on,
+                // An action that no longer exists is left out.
+                "recent" => {
+                    prefs.recent = value
+                        .split(',')
+                        .filter_map(|name| Action::ALL.iter().copied().find(|a| format!("{a:?}") == name))
+                        .collect()
+                }
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    pub fn load(data: &Path) -> Self {
+        std::fs::read_to_string(data.join(Self::FILE)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    }
+
+    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(data)?;
+        std::fs::write(data.join(Self::FILE), self.text())
+    }
+}
+
 impl App {
+    fn prefs(&self) -> Prefs {
+        Prefs {
+            snap: self.timeline.snapping,
+            guides: self.guides,
+            looping: self.looping,
+            recent: self.palette_recent.clone(),
+        }
+    }
+
+    pub(crate) fn apply_prefs(&mut self, prefs: Prefs) {
+        self.timeline.snapping = prefs.snap;
+        self.guides = prefs.guides;
+        self.looping = prefs.looping;
+        self.palette_recent = prefs.recent.clone();
+        self.saved_prefs = prefs;
+    }
+
+    /// Writes the preferences when they changed.
+    pub(crate) fn keep_prefs(&mut self) {
+        let now = self.prefs();
+        if now != self.saved_prefs {
+            if let Err(e) = now.save(&self.data) {
+                self.fail(format!("설정을 저장하지 못했습니다: {e}"));
+            }
+            self.saved_prefs = now;
+        }
+    }
+
     pub(crate) fn layout(&self) -> Layout {
         Layout {
             media: self.show_media,
@@ -107,6 +219,7 @@ impl App {
             scopes: self.scopes,
             mixer: self.mixer_window,
             quality: self.quality,
+            sizes: self.sizes,
         }
     }
 
@@ -115,6 +228,7 @@ impl App {
         self.show_inspector = layout.inspector;
         self.scopes = layout.scopes;
         self.mixer_window = layout.mixer;
+        self.sizes = layout.sizes;
         self.set_quality(layout.quality);
     }
 
@@ -141,6 +255,7 @@ impl App {
             for (name, layout) in Layout::PRESETS {
                 let layout = Layout {
                     quality: self.quality,
+                    sizes: self.sizes,
                     ..layout
                 };
                 if ui.selectable_label(self.layout() == layout, name).clicked() {
@@ -177,11 +292,19 @@ mod tests {
             media: false,
             mixer: true,
             quality: Quality::Fast,
+            sizes: [210, 240, 0],
             ..Layout::default()
         };
         layout.save(&dir).unwrap();
         assert_eq!(Layout::load(&dir), layout);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sizes_line_that_is_not_three_numbers_is_ignored() {
+        assert_eq!(Layout::parse("sizes=1,2").sizes, [0; 3]);
+        assert_eq!(Layout::parse("sizes=1,x,3").sizes, [0; 3]);
+        assert_eq!(Layout::parse("sizes=200,210,250").sizes, [200, 210, 250]);
     }
 
     #[test]
@@ -194,6 +317,24 @@ mod tests {
                 ..Layout::default()
             }
         );
+    }
+
+    #[test]
+    fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("one-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(Prefs::load(&dir), Prefs::default());
+        let prefs = Prefs {
+            snap: false,
+            guides: true,
+            looping: true,
+            recent: vec![Action::Undo, Action::Split],
+        };
+        prefs.save(&dir).unwrap();
+        assert_eq!(Prefs::load(&dir), prefs);
+        assert_eq!(Prefs::parse("recent=Gone,Undo\njunk").recent, [Action::Undo]);
+        assert!(Prefs::parse("recent=").recent.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

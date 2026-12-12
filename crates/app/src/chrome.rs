@@ -1,4 +1,5 @@
 //! The frame around the work: theme, menu bar, tool strip and transport.
+use crate::editor::Editor;
 use crate::keys::{self, Action};
 use crate::{App, sound};
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
@@ -104,9 +105,14 @@ const PLAY: Groups = &[
     &[StepBack, StepForward, SecondBack, SecondForward],
     &[PreviousCut, NextCut, Home, End],
     &[Marker, PreviousMarker, NextMarker],
+    &[Loop],
     &[Record],
 ];
-const VIEW: Groups = &[&[Fullscreen], &[ZoomIn, ZoomOut], &[Shortcuts]];
+const VIEW: Groups = &[
+    &[Fullscreen],
+    &[ZoomIn, ZoomOut, ZoomFit, Snap, Guides],
+    &[Palette, Shortcuts],
+];
 
 /// Whether an action only looks at the video, so it is safe with the timeline out of sight.
 pub fn watches(action: Action) -> bool {
@@ -169,6 +175,10 @@ pub fn theme(ctx: &egui::Context) {
         v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.hyperlink_color = ACCENT;
         v.window_corner_radius = CornerRadius::same(10);
+        // Depth comes from the fill and a thin line, not from shadows (DESIGN.md).
+        v.window_shadow = egui::Shadow::NONE;
+        v.popup_shadow = egui::Shadow::NONE;
+        v.window_stroke = Stroke::new(1.0, LINE);
         v.menu_corner_radius = CornerRadius::same(8);
         let w = &mut v.widgets;
         for (state, fill) in [
@@ -203,7 +213,7 @@ impl App {
     }
 
     fn keys_text(&self, action: Action) -> String {
-        let names: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
+        let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
         names.first().cloned().unwrap_or_default()
     }
 
@@ -302,6 +312,21 @@ impl App {
                 if item(ui, "열기", true) {
                     self.open_project();
                 }
+                let recent: Vec<_> = Editor::recent(&self.data)
+                    .into_iter()
+                    .filter(|p| *p != self.editor.path && p.exists())
+                    .collect();
+                ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                    ui.menu_button("최근 프로젝트", |ui| {
+                        for path in recent {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                            if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
+                                self.open_project_at(path);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 self.actions(ui, FILE);
                 if item(ui, "다른 이름으로 저장", true) {
                     self.save_as();
@@ -463,7 +488,8 @@ impl App {
 
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        // Wraps to a second row in a narrow window, instead of running off the edge.
+        ui.horizontal_wrapped(|ui| {
             self.tool_icon(ui, "실행 취소", Undo);
             self.tool_icon(ui, "다시 실행", Redo);
             ui.separator();

@@ -9,6 +9,7 @@ mod inspector;
 mod keys;
 mod layout;
 mod media_panel;
+mod palette;
 mod playback;
 mod presets;
 mod quick;
@@ -59,6 +60,14 @@ struct App {
     /// The action waiting for its new shortcut.
     rebinding: Option<Action>,
     keys_window: bool,
+    /// Playing between the in and out points goes round.
+    looping: bool,
+    /// Thirds and a safe box over the preview.
+    guides: bool,
+    /// What is typed in the command palette; None when it is closed.
+    palette: Option<String>,
+    /// What the palette ran lately, latest first.
+    palette_recent: Vec<Action>,
     proxies: Proxies,
     use_proxies: bool,
     /// Media whose proxy is being made.
@@ -74,6 +83,7 @@ struct App {
     thumbnails: timeline::Thumbnails,
     peaks: Peaks,
     search: String,
+    media_order: media_panel::Order,
     /// Media whose thumbnail and waveform were already asked for.
     analyzed: HashMap<u32, PathBuf>,
     export_window: Option<Form>,
@@ -95,6 +105,10 @@ struct App {
     quality: Quality,
     /// The layout as last written to disk.
     saved_layout: Layout,
+    /// The preferences as last written.
+    saved_prefs: layout::Prefs,
+    /// Panel sizes as last measured (timeline height, media width, properties width).
+    sizes: [u16; 3],
     show_inspector: bool,
     /// A colour of the subtitles is being dragged in the picker.
     picking: bool,
@@ -127,9 +141,16 @@ impl App {
             style_name: String::new(),
             quality: Quality::Auto,
             saved_layout: layout,
+            sizes: layout.sizes,
             keys: Keymap::load(&data),
             rebinding: None,
             keys_window: false,
+            guides: false,
+            looping: false,
+            palette: None,
+            palette_recent: Vec::new(),
+
+            saved_prefs: Default::default(),
             proxies: Default::default(),
             use_proxies: true,
             making: Default::default(),
@@ -150,6 +171,7 @@ impl App {
             thumbnails: HashMap::new(),
             peaks: Peaks::new(),
             search: String::new(),
+            media_order: Default::default(),
             analyzed: Default::default(),
             export_window: None,
             export: None,
@@ -174,6 +196,7 @@ impl App {
             fullscreen_sent: false,
         };
         app.apply_layout(layout);
+        app.apply_prefs(layout::Prefs::load(&app.data));
         app
     }
 
@@ -217,8 +240,28 @@ impl App {
             self.editor.snapshot.clone(),
             self.playhead,
             speed,
+            cycle(
+                self.looping,
+                self.timeline.marks,
+                self.editor.project.duration(),
+                self.playhead,
+                speed,
+            ),
             self.errors.clone(),
         ));
+    }
+
+    fn restart_loop(&mut self) {
+        if self.looping {
+            self.restart();
+        }
+    }
+
+    /// Starts playing again from here, so that a changed loop or in and out point takes hold.
+    fn restart(&mut self) {
+        if self.player.is_some() {
+            self.seek(self.playhead);
+        }
     }
 
     fn speed(&self) -> i32 {
@@ -478,6 +521,27 @@ impl App {
             Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
             Action::ZoomIn => self.timeline.zoom_by(1.25),
             Action::ZoomOut => self.timeline.zoom_by(0.8),
+            Action::Loop => {
+                self.looping ^= true;
+                self.restart();
+                self.message = if self.looping {
+                    "구간 반복 켬"
+                } else {
+                    "구간 반복 끔"
+                }
+                .into();
+            }
+            Action::Guides => self.guides ^= true,
+            Action::Snap => {
+                self.timeline.snapping ^= true;
+                self.message = if self.timeline.snapping {
+                    "자석 켬"
+                } else {
+                    "자석 끔"
+                }
+                .into();
+            }
+            Action::ZoomFit => self.timeline.fit(self.editor.project.duration()),
             Action::Undo => {
                 self.pause();
                 self.editor.undo();
@@ -492,12 +556,17 @@ impl App {
             Action::MarkIn => {
                 let out = self.timeline.marks.1.filter(|&o| o > t);
                 self.timeline.marks = (Some(t), out);
+                self.restart_loop();
             }
             Action::MarkOut => {
                 let start = self.timeline.marks.0.filter(|&i| i < t);
                 self.timeline.marks = (start, (t > 0).then_some(t));
+                self.restart_loop();
             }
-            Action::ClearMarks => self.timeline.marks = (None, None),
+            Action::ClearMarks => {
+                self.timeline.marks = (None, None);
+                self.restart_loop();
+            }
             Action::AddTitle => self.add_title(0),
             Action::AddAdjustment => self.add_adjustment(),
             Action::Nest => self.nest(),
@@ -505,6 +574,7 @@ impl App {
             Action::Record => self.toggle_recording(),
             Action::Fullscreen => self.fullscreen ^= true,
             Action::Shortcuts => self.keys_window ^= true,
+            Action::Palette => self.palette = self.palette.is_none().then(String::new),
         }
     }
 
@@ -572,9 +642,12 @@ impl App {
     }
 
     fn open_project(&mut self) {
-        let Some(path) = self.project_dialog().pick_file() else {
-            return;
-        };
+        if let Some(path) = self.project_dialog().pick_file() {
+            self.open_project_at(path);
+        }
+    }
+
+    fn open_project_at(&mut self, path: PathBuf) {
         match load(&path) {
             Ok(p) => {
                 self.replace(Editor::new(p, path));
@@ -686,7 +759,7 @@ impl App {
                             let text = if self.rebinding == Some(action) {
                                 "키를 누르세요".to_owned()
                             } else {
-                                let names: Vec<String> = self.keys.of(action).into_iter().map(keys::name).collect();
+                                let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
                                 if names.is_empty() {
                                     "없음".to_owned()
                                 } else {
@@ -740,6 +813,32 @@ impl App {
         );
     }
 
+    /// Lines that help to place things in a picture: the thirds, and a box 5 % in from every side.
+    fn guide_lines(canvas: egui::Rect) -> Vec<[egui::Pos2; 2]> {
+        let (l, t, r, b) = (canvas.left(), canvas.top(), canvas.right(), canvas.bottom());
+        let (w, h) = (canvas.width(), canvas.height());
+        let mut lines = Vec::new();
+        for i in 1..3 {
+            let (x, y) = (l + w * i as f32 / 3.0, t + h * i as f32 / 3.0);
+            lines.push([egui::pos2(x, t), egui::pos2(x, b)]);
+            lines.push([egui::pos2(l, y), egui::pos2(r, y)]);
+        }
+        let safe = egui::Rect::from_min_max(
+            egui::pos2(l + w * 0.05, t + h * 0.05),
+            egui::pos2(r - w * 0.05, b - h * 0.05),
+        );
+        let c = [
+            safe.left_top(),
+            safe.right_top(),
+            safe.right_bottom(),
+            safe.left_bottom(),
+        ];
+        for i in 0..4 {
+            lines.push([c[i], c[(i + 1) % 4]]);
+        }
+        lines
+    }
+
     fn viewer(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         let picture = ui.interact(area, ui.scope_id().with("viewer"), egui::Sense::click());
@@ -755,6 +854,12 @@ impl App {
             gpu::paint(ui.painter(), canvas, (w, h), layers);
         }
         self.paint_subtitle(ui, canvas);
+        if self.guides {
+            let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
+            for [a, b] in Self::guide_lines(canvas) {
+                ui.painter().line_segment([a, b], stroke);
+            }
+        }
         self.next_step_ui(ui, canvas);
     }
 
@@ -787,9 +892,13 @@ impl App {
         self.error_bar(ui);
         // Shorter in a short window, so that the picture keeps its room.
         let (width, height) = (ui.available_width(), ui.available_height());
-        egui::Panel::bottom("timeline")
+        // Not in the first frames, when the window has not got its size yet.
+        let settled = ui.ctx().cumulative_frame_nr() > 10;
+        let (still, saved) = (settled && !ui.input(|i| i.pointer.any_down()), self.sizes);
+        let size = |n: usize, fallback: f32| if saved[n] > 0 { saved[n] as f32 } else { fallback };
+        let timeline = egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size((height * 0.4).clamp(200.0, 300.0))
+            .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)))
             .show(ui, |ui| {
                 self.tool_strip(ui);
                 let before = self.playhead;
@@ -810,21 +919,37 @@ impl App {
                     self.pause();
                 }
             });
-        // The panels may be hidden from the View menu, to give the picture the room.
-        if self.show_media {
-            egui::Panel::left("media")
-                .default_size((width * 0.2).clamp(200.0, 260.0))
+        // Measured when no button is down, so that a drag does not write the file at every step.
+        if still {
+            self.sizes[0] = timeline.response.rect.height().round() as u16;
+        }
+        // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
+        // window.
+        let (media_on, inspector_on) = side_panels(
+            width,
+            (self.show_media, size(1, (width * 0.2).clamp(200.0, 260.0))),
+            (self.show_inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
+        );
+        if media_on {
+            let media = egui::Panel::left("media")
+                .default_size(size(1, (width * 0.2).clamp(200.0, 260.0)))
                 .min_size(160.0)
                 .frame(chrome::side())
                 .show(ui, |ui| self.media_list(ui));
+            if still {
+                self.sizes[1] = media.response.rect.width().round() as u16;
+            }
         }
         // Not hidden by a selection, so that the picture does not jump when something is selected.
-        if self.show_inspector {
-            egui::Panel::right("inspector")
-                .default_size((width * 0.22).clamp(240.0, 300.0))
+        if inspector_on {
+            let inspector = egui::Panel::right("inspector")
+                .default_size(size(2, (width * 0.22).clamp(240.0, 300.0)))
                 .min_size(200.0)
                 .frame(chrome::side())
                 .show(ui, |ui| self.inspector(ui));
+            if still {
+                self.sizes[2] = inspector.response.rect.width().round() as u16;
+            }
         }
     }
 
@@ -842,6 +967,33 @@ impl App {
             });
         }
     }
+}
+
+/// The least width the picture and its transport need between the side panels.
+const CENTRE_MIN: f32 = 320.0;
+
+/// Which side panels fit in a window `width` wide with their widths, leaving the middle `CENTRE_MIN`. The
+/// media list goes first: the properties panel is dropped when both together are too much.
+fn side_panels(width: f32, media: (bool, f32), inspector: (bool, f32)) -> (bool, bool) {
+    let media_on = media.0 && width - media.1 >= CENTRE_MIN;
+    let taken = if media_on { media.1 } else { 0.0 };
+    (media_on, inspector.0 && width - taken - inspector.1 >= CENTRE_MIN)
+}
+
+/// The in and out point to go round while playing from `start`, when looping. No out point, an out point
+/// before the in point, or nothing left between `start` and the end it is going towards: nothing to go round.
+/// Only an out point: round from the start.
+fn cycle(
+    looping: bool,
+    marks: (Option<Time>, Option<Time>),
+    duration: Time,
+    start: Time,
+    speed: i32,
+) -> Option<(Time, Time)> {
+    let out = marks.1?.min(duration);
+    let from = marks.0.unwrap_or(0);
+    let ahead = if speed > 0 { start < out } else { start > from };
+    (looping && from < out && ahead).then_some((from, out))
 }
 
 impl eframe::App for App {
@@ -882,6 +1034,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
         self.keys_ui(&ctx);
+        self.palette_ui(&ctx);
         self.export_ui(&ctx);
         self.mixer_ui(&ctx);
         self.silence_ui(&ctx);
@@ -895,6 +1048,7 @@ impl eframe::App for App {
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
         self.keep_layout();
+        self.keep_prefs();
 
         self.release_gesture(&ctx);
         self.follow_edits(revision);
@@ -1322,6 +1476,47 @@ mod tests {
         assert_eq!(faster(4, 1), 4);
         assert_eq!(faster(4, -1), -1);
         assert_eq!(faster(-1, -1), -2);
+    }
+
+    #[test]
+    fn the_guides_are_the_thirds_and_a_box_five_percent_in() {
+        let canvas = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(300.0, 150.0));
+        let lines = App::guide_lines(canvas);
+        assert_eq!(lines.len(), 8);
+        // The first vertical third.
+        assert_eq!(lines[0], [egui::pos2(110.0, 20.0), egui::pos2(110.0, 170.0)]);
+        // The box starts 15 px in from the left and 7.5 px from the top.
+        assert!(lines.contains(&[egui::pos2(25.0, 27.5), egui::pos2(295.0, 27.5)]));
+    }
+
+    #[test]
+    fn side_panels_give_way_when_the_middle_would_be_too_narrow() {
+        let both = ((true, 236.0), (true, 307.0));
+        assert_eq!(side_panels(1400.0, both.0, both.1), (true, true));
+        // 640 wide: the media list fits (404 left), the properties panel does not.
+        assert_eq!(side_panels(640.0, both.0, both.1), (true, false));
+        assert_eq!(side_panels(500.0, both.0, both.1), (false, false));
+        // A panel that is switched off takes no room.
+        assert_eq!(side_panels(640.0, (false, 236.0), both.1), (false, true));
+    }
+
+    #[test]
+    fn looping_goes_round_the_marks_only_when_on_and_playing_from_before_the_out_point() {
+        let marks = (Some(2 * SECOND), Some(5 * SECOND));
+        let d = 10 * SECOND;
+        assert_eq!(cycle(true, marks, d, 0, 1), Some((2 * SECOND, 5 * SECOND)));
+        assert_eq!(cycle(true, marks, d, 4 * SECOND, 1), Some((2 * SECOND, 5 * SECOND)));
+        assert_eq!(cycle(false, marks, d, 0, 1), None);
+        assert_eq!(cycle(true, marks, d, 5 * SECOND, 1), None, "already past it");
+        assert_eq!(cycle(true, (Some(2 * SECOND), None), d, 0, 1), None);
+        assert_eq!(cycle(true, (Some(7 * SECOND), Some(5 * SECOND)), d, 0, 1), None);
+        assert_eq!(cycle(true, (None, Some(5 * SECOND)), d, 0, 1), Some((0, 5 * SECOND)));
+        // An out point past the end is the end.
+        assert_eq!(cycle(true, (None, Some(99 * SECOND)), d, 0, 1), Some((0, d)));
+        // Backwards it goes round from anywhere after the in point, and not from at or before it.
+        assert_eq!(cycle(true, marks, d, 5 * SECOND, -1), Some((2 * SECOND, 5 * SECOND)));
+        assert_eq!(cycle(true, marks, d, 8 * SECOND, -2), Some((2 * SECOND, 5 * SECOND)));
+        assert_eq!(cycle(true, marks, d, 2 * SECOND, -1), None);
     }
 
     #[test]

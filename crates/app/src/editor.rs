@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How many projects the file menu remembers.
+const RECENT: usize = 8;
+
 pub struct Editor {
     pub project: Project,
     /// Shared with the playback threads, replaced after every change.
@@ -109,10 +112,32 @@ impl Editor {
         }
     }
 
+    /// The projects saved lately, newest first, as listed in `recent.txt`.
+    pub fn recent(data: &Path) -> Vec<PathBuf> {
+        std::fs::read_to_string(data.join("recent.txt"))
+            .unwrap_or_default()
+            .lines()
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    /// `path` at the head of `list`, once, with at most `RECENT` entries.
+    fn remember(mut list: Vec<PathBuf>, path: &Path) -> Vec<PathBuf> {
+        list.retain(|p| p != path);
+        list.insert(0, path.to_owned());
+        list.truncate(RECENT);
+        list
+    }
+
     pub fn save_now(&mut self, data: &Path) -> Result<()> {
         save(&self.project, &self.path)?;
         std::fs::create_dir_all(data)?;
         std::fs::write(data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
+        let list: Vec<String> = Self::remember(Self::recent(data), &self.path)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        std::fs::write(data.join("recent.txt"), list.join("\n"))?;
         self.dirty_since = None;
         Ok(())
     }
@@ -201,6 +226,22 @@ mod tests {
         let d = std::env::temp_dir().join(format!("one-editor-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn saved_projects_are_listed_newest_first_once_each_and_only_so_many() {
+        let dir = data("recent");
+        assert!(Editor::recent(&dir).is_empty());
+        let mut e = Editor::new(Project::default(), dir.join("a.one.json"));
+        e.save_now(&dir).unwrap();
+        e.path = dir.join("b.one.json");
+        e.save_now(&dir).unwrap();
+        e.path = dir.join("a.one.json");
+        e.save_now(&dir).unwrap();
+        assert_eq!(Editor::recent(&dir), [dir.join("a.one.json"), dir.join("b.one.json")]);
+        let many: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("{i}.json"))).collect();
+        assert_eq!(Editor::remember(many, Path::new("x.json")).len(), RECENT);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
