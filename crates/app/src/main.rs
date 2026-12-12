@@ -68,6 +68,8 @@ struct App {
     quitting: Arc<AtomicBool>,
     errors: Errors,
     message: String,
+    /// When the current message first showed in the status line.
+    message_since: Option<std::time::Instant>,
     jobs: (Sender<Job>, Receiver<Job>),
     thumbnails: timeline::Thumbnails,
     peaks: Peaks,
@@ -140,6 +142,7 @@ impl App {
             requested: None,
             errors,
             message: String::new(),
+            message_since: None,
             jobs: channel(),
             thumbnails: HashMap::new(),
             peaks: Peaks::new(),

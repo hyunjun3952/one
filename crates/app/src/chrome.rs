@@ -3,6 +3,25 @@ use crate::keys::{self, Action};
 use crate::{App, sound};
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
 use one_core::{Rate, SECOND, Time, Zoom};
+use std::time::{Duration, Instant};
+
+/// How long a note stays in the status line.
+const NOTE_FOR: Duration = Duration::from_secs(8);
+
+/// What the status line shows: `message` until it has been there for `NOTE_FOR`, then "준비됨".
+/// `seen` remembers when the message appeared.
+fn note<'a>(message: &'a str, seen: &mut Option<Instant>, now: Instant) -> &'a str {
+    if message.is_empty() {
+        *seen = None;
+        return "준비됨";
+    }
+    let since = *seen.get_or_insert(now);
+    if now.duration_since(since) >= NOTE_FOR {
+        "준비됨"
+    } else {
+        message
+    }
+}
 
 pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
 /// The playhead, and the time it stands at.
@@ -397,14 +416,17 @@ impl App {
                 ui.horizontal(|ui| {
                     let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.weak(name);
-                        let note = if self.message.is_empty() {
-                            "준비됨"
-                        } else {
-                            &self.message
-                        };
+                        ui.add(egui::Label::new(egui::RichText::new(name).small().weak()));
+                        let note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
+                        // The same words again are a new note: forget the old one once it has faded.
+                        if note == "준비됨" && !self.message.is_empty() {
+                            self.message.clear();
+                            self.message_since = None;
+                        } else if !self.message.is_empty() {
+                            ui.ctx().request_repaint_after(Duration::from_secs(1));
+                        }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).truncate());
+                            ui.add(egui::Label::new(egui::RichText::new(&note).small().weak()).truncate());
                         });
                     });
                 });
@@ -596,6 +618,19 @@ mod tests {
     fn a_timecode_counts_frames_after_the_seconds() {
         let rate = one_core::Rate { num: 30, den: 1 };
         assert_eq!(timecode(rate, 3661 * SECOND + SECOND / 2), "01:01:01.15");
+    }
+
+    #[test]
+    fn a_note_in_the_status_line_fades_after_a_few_seconds() {
+        let start = Instant::now();
+        let mut seen = None;
+        assert_eq!(note("", &mut seen, start), "준비됨");
+        assert_eq!(note("저장했습니다", &mut seen, start), "저장했습니다");
+        assert_eq!(note("저장했습니다", &mut seen, start + NOTE_FOR / 2), "저장했습니다");
+        assert_eq!(note("저장했습니다", &mut seen, start + NOTE_FOR), "준비됨");
+        // A new note of the same words is a new note.
+        assert_eq!(note("", &mut seen, start + NOTE_FOR), "준비됨");
+        assert_eq!(note("저장했습니다", &mut seen, start + NOTE_FOR), "저장했습니다");
     }
 
     #[test]
