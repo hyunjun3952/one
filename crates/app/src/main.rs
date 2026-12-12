@@ -85,7 +85,9 @@ struct App {
     search: String,
     media_order: media_panel::Order,
     /// Media whose thumbnail and waveform were already asked for.
-    analyzed: HashMap<u32, PathBuf>,
+    analyzed: HashMap<u32, (PathBuf, u64)>,
+    /// Analyses started so far, to tell the results of an old one from a new one.
+    analyses: u64,
     export_window: Option<Form>,
     /// Inspector sections that were folded away.
     closed: Vec<String>,
@@ -186,6 +188,7 @@ impl App {
             search: String::new(),
             media_order: Default::default(),
             analyzed: Default::default(),
+            analyses: 0,
             export_window: None,
             closed: Vec::new(),
             export: None,
@@ -789,20 +792,25 @@ impl App {
             return;
         }
         self.editor.finish_gesture();
-        let why = if self.export.is_some() || !self.queue.is_empty() {
-            "내보내는 중입니다. 끝내면 내보내기가 취소됩니다.".to_owned()
-        } else if self.editor.pending_save()
+        let mut why = Vec::new();
+        if self.export.is_some() || !self.queue.is_empty() {
+            why.push("내보내는 중입니다. 끝내면 내보내기가 취소됩니다.".to_owned());
+        }
+        if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
-            format!("프로젝트를 저장하지 못했습니다. 끝내면 마지막 편집이 사라집니다: {e:#}")
-        } else {
+            why.push(format!(
+                "프로젝트를 저장하지 못했습니다. 끝내면 마지막 편집이 사라집니다: {e:#}"
+            ));
+        }
+        if why.is_empty() {
             return;
-        };
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         // Asked from the task bar, the window may be out of sight.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.quit_question = Some(why);
+        self.quit_question = Some(why.join("\n"));
     }
 
     fn quit_ui(&mut self, ctx: &egui::Context) {
@@ -2053,7 +2061,7 @@ mod tests {
         let mut app = app("jobs");
         let old = app.jobs.0.clone();
         app.replace(Editor::new(Project::default(), app.data.join("other.one.json")));
-        let _ = old.send(Job::Peaks(1, 0, vec![1]));
+        let _ = old.send(Job::Peaks(1, 0, 0, vec![1]));
         app.analyze(&egui::Context::default());
         assert!(app.peaks.is_empty());
         std::fs::remove_dir_all(&app.data).unwrap();
@@ -2069,6 +2077,23 @@ mod tests {
         app.editor.edit(|p| p.media[0].path = "b.mp4".into());
         app.analyze(&ctx);
         assert!(app.peaks.is_empty());
+    }
+
+    #[test]
+    fn a_late_result_of_an_old_analysis_is_dropped() {
+        let mut app = app("late");
+        let ctx = egui::Context::default();
+        app.analyze(&ctx);
+        let id = app.editor.project.media[0].id;
+        let old = app.analyzed[&id].1;
+        app.editor.edit(|p| p.media[0].path = "b.mp4".into());
+        app.analyze(&ctx);
+        let _ = app.jobs.0.send(Job::Peaks(id, old, 0, vec![1]));
+        app.analyze(&ctx);
+        assert!(app.peaks.is_empty());
+        let _ = app.jobs.0.send(Job::Peaks(id, app.analyzed[&id].1, 0, vec![1]));
+        app.analyze(&ctx);
+        assert_eq!(app.peaks.len(), 1);
     }
 
     #[test]
@@ -2261,6 +2286,40 @@ mod tests {
         assert_eq!(app.editor.project.media[0].duration, 3 * SECOND);
         assert!(app.errors.lock().unwrap().is_some());
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// Same length and streams, other sound: what was worked out from the old file goes.
+    #[test]
+    fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
+        one_media::init().unwrap();
+        let data = std::env::temp_dir().join(format!("one-resound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let file = data.join("intro.wav");
+        let mut wav = one_media::Wav::create(&file, 8000, 1).unwrap();
+        wav.push(&vec![0.0; 16000]).unwrap();
+        wav.finish().unwrap();
+        let mut app = App::new(&egui::Context::default(), data.clone());
+        app.import(vec![file.clone()]);
+        let id = app.editor.project.media[0].id;
+        app.peaks.insert((id, 0), vec![0; 200]);
+        let settings = sound::Silence::default();
+        assert!(app.found_silences(&settings).is_some());
+        app.import(vec![file.clone()]);
+        assert!(app.peaks.is_empty());
+        assert_eq!(app.found_silences(&settings), None, "waits for the new waveform");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn closing_during_an_export_still_tells_of_a_project_that_cannot_be_saved() {
+        let mut app = app("close-both");
+        std::fs::create_dir_all(&app.data).unwrap();
+        app.editor.path = app.data.clone();
+        app.export = Some(running());
+        assert!(close_refused(&mut app, &egui::Context::default()));
+        let why = app.quit_question.unwrap();
+        assert!(why.contains("내보내기") && why.contains("저장하지 못했습니다"), "{why}");
     }
 
     #[test]

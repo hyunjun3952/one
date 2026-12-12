@@ -8,7 +8,7 @@ use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, pooled, sma
 use ringbuf::{HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -354,6 +354,8 @@ struct Request {
 /// Decodes the picture for the newest requested time on its own thread.
 pub struct Preview {
     quality: Arc<AtomicU8>,
+    /// Counts the calls to `reopen`.
+    stale: Arc<AtomicU64>,
     /// None once the thread was told to end.
     requests: Option<Sender<Request>>,
     thread: Option<JoinHandle<()>>,
@@ -366,14 +368,21 @@ impl Preview {
         let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
         let quality = Arc::new(AtomicU8::new(0));
-        let shared = quality.clone();
-        let thread = std::thread::spawn(move || Worker::new(shared).run(inbox, out, ctx, errors));
+        let stale = Arc::new(AtomicU64::new(0));
+        let shared = (quality.clone(), stale.clone());
+        let thread = std::thread::spawn(move || Worker::new(shared.0).run(shared.1, inbox, out, ctx, errors));
         Self {
             quality,
+            stale,
             requests: Some(requests),
             thread: Some(thread),
             latest,
         }
+    }
+
+    /// Drops the open decoders before the next picture: a file changed under its name.
+    pub fn reopen(&self) {
+        self.stale.fetch_add(1, Relaxed);
     }
 
     pub fn set_quality(&self, quality: Quality) {
@@ -466,10 +475,31 @@ impl Worker {
         }
     }
 
-    fn run(mut self, inbox: Receiver<Request>, out: Arc<Mutex<Layers>>, ctx: egui::Context, errors: Errors) {
+    fn run(
+        mut self,
+        stale: Arc<AtomicU64>,
+        inbox: Receiver<Request>,
+        out: Arc<Mutex<Layers>>,
+        ctx: egui::Context,
+        errors: Errors,
+    ) {
+        let mut seen = 0;
         while let Ok(mut request) = inbox.recv() {
             while let Ok(newer) = inbox.try_recv() {
                 request = newer;
+            }
+            let now = stale.load(Relaxed);
+            if now != seen {
+                seen = now;
+                // The one being prepared reads the old file too.
+                if let Some(thread) = self.preparation.take() {
+                    let _ = thread.join();
+                }
+                while self.prepared.1.try_recv().is_ok() {}
+                self.preparing = None;
+                self.pool.clear();
+                self.showing = 0;
+                self.renderer = Renderer::default();
             }
             while let Ok((path, cursor)) = self.prepared.1.try_recv() {
                 self.pool.extend(cursor.map(|c| (path, c)));
@@ -878,6 +908,51 @@ mod tests {
         assert_eq!(layers.len(), 1);
         assert!(layers[0].0.alpha.is_none());
         assert!(layers[0].0.nv12.data(0).iter().any(|&y| y > 200), "white letters");
+    }
+
+    /// A file rendered again under the same name must not be shown through the old decoder.
+    #[test]
+    fn reopening_shows_the_file_as_it_is_now() {
+        one_media::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("one-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.mkv");
+        let write = |colour: &str| {
+            let next = dir.join("next.mkv");
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={colour}:s=320x180:r=30:d=1"))
+                .args(["-pix_fmt", "yuv420p"])
+                .arg(&next)
+                .status()
+                .expect("ffmpeg command");
+            assert!(status.success());
+            std::fs::rename(next, &file).unwrap();
+        };
+        write("black");
+        let mut project = Project::default();
+        let info = one_core::VideoInfo {
+            width: 320,
+            height: 180,
+            rate: project.rate,
+        };
+        let id = project.add_media(file.clone(), SECOND, Some(info), 0);
+        project.append(id);
+        let project = Arc::new(project);
+        let preview = Preview::new(egui::Context::default(), Default::default());
+        let luma = |want: fn(u8) -> bool| {
+            preview.request(project.clone(), Default::default(), 0, false);
+            let end = Instant::now() + Duration::from_secs(5);
+            while !preview.layers().first().is_some_and(|l| want(l.0.nv12.data(0)[0])) {
+                assert!(Instant::now() < end, "the picture did not arrive");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        luma(|y| y < 60);
+        write("white");
+        preview.reopen();
+        luma(|y| y > 200);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

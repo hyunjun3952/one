@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
 pub enum Job {
-    Thumbnail(u32, egui::ColorImage),
-    Peaks(u32, u32, Vec<u8>),
+    Thumbnail(u32, u64, egui::ColorImage),
+    Peaks(u32, u64, u32, Vec<u8>),
     Proxy(u32),
 }
 
@@ -123,7 +123,11 @@ impl App {
             // A file rendered again under the same name is read again.
             let known = self.editor.project.media.iter().find(|m| m.path == path);
             let known = known.map(|m| (m.id, m.duration, m.video.clone(), m.audio_streams));
-            match one_media::probe(&path) {
+            let probed = one_media::probe(&path);
+            if let (Ok(_), Some((id, ..))) = (&probed, &known) {
+                self.forget(*id);
+            }
+            match probed {
                 Ok(info)
                     if let Some((id, duration, video, streams)) = known
                         && (duration, &video, streams) != (info.duration, &info.video, info.audio_streams) =>
@@ -142,6 +146,21 @@ impl App {
         }
     }
 
+    /// A file may have changed under its name: everything read from it is read again.
+    fn forget(&mut self, media: u32) {
+        self.pause();
+        self.analyzed.remove(&media);
+        self.drop_analysis(media);
+        self.preview.reopen();
+        self.requested = None;
+    }
+
+    fn drop_analysis(&mut self, media: u32) {
+        self.thumbnails.remove(&media);
+        self.peaks.retain(|key, _| key.0 != media);
+        self.silences = None;
+    }
+
     fn relink(&mut self, media: u32, path: PathBuf) {
         let path = stored_path(path);
         let mut result = one_media::probe(&path).map(|_| ());
@@ -154,8 +173,7 @@ impl App {
         }
         match result {
             Ok(()) => {
-                // Its pictures and waveform are made again, the same path or not.
-                self.analyzed.remove(&media);
+                self.forget(media);
                 self.message = format!("다시 연결했습니다: {}", path.display());
             }
             Err(e) => self.fail(format!("다시 연결할 수 없습니다: {e:#}")),
@@ -166,10 +184,12 @@ impl App {
     pub fn refresh_proxies(&mut self) {
         let found = self.editor.project.media.iter().filter_map(|m| {
             let proxy = proxy_path(&self.data, &m.path)?;
-            (self.use_proxies && proxy.exists()).then(|| {
-                used_now(&proxy);
-                (m.id, proxy)
-            })
+            if !proxy.exists() {
+                return None;
+            }
+            // Used by the open project, watched through or not.
+            used_now(&proxy);
+            self.use_proxies.then_some((m.id, proxy))
         });
         self.proxies = Arc::new(found.collect());
         self.requested = None;
@@ -202,15 +222,22 @@ impl App {
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
         let mut new = false;
-        for m in self.editor.project.media.iter().filter(|m| m.generated.is_none()) {
-            if self.analyzed.insert(m.id, m.path.clone()).as_ref() == Some(&m.path) {
-                continue;
-            }
+        let changed: Vec<Media> = self
+            .editor
+            .project
+            .media
+            .iter()
+            .filter(|m| m.generated.is_none() && self.analyzed.get(&m.id).is_none_or(|a| a.0 != m.path))
+            .cloned()
+            .collect();
+        for m in changed {
             // The id had another file before: after a relink, or an undo and a new import.
-            self.thumbnails.remove(&m.id);
-            self.peaks.retain(|key, _| key.0 != m.id);
+            self.drop_analysis(m.id);
+            self.analyses += 1;
+            let run = self.analyses;
+            self.analyzed.insert(m.id, (m.path.clone(), run));
             new = true;
-            let (m, jobs, ctx, errors) = (m.clone(), self.jobs.0.clone(), ctx.clone(), self.errors.clone());
+            let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
             if !m.path.exists() {
                 *errors.lock().unwrap() = Some(format!("파일이 없습니다: {}", m.path.display()));
                 continue;
@@ -222,7 +249,7 @@ impl App {
                     // A file whose pictures cannot be read still edits: it just has none.
                     let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
-                        let _ = jobs.send(Job::Thumbnail(id, image));
+                        let _ = jobs.send(Job::Thumbnail(id, run, image));
                         ctx.request_repaint();
                         !quitting.load(Relaxed)
                     });
@@ -232,21 +259,25 @@ impl App {
             std::thread::spawn(move || {
                 for stream in 0..m.audio_streams {
                     if let Ok(peaks) = one_media::peaks(&m.path, stream) {
-                        let _ = jobs.send(Job::Peaks(m.id, stream, peaks));
+                        let _ = jobs.send(Job::Peaks(m.id, run, stream, peaks));
                         ctx.request_repaint();
                     }
                 }
             });
         }
         while let Ok(job) = self.jobs.1.try_recv() {
+            // A thread started before the file changed still sends what it read then.
+            let current = |id: u32, run: u64| self.analyzed.get(&id).is_some_and(|a| a.1 == run);
             match job {
-                Job::Thumbnail(id, image) => {
+                Job::Thumbnail(id, run, _) | Job::Peaks(id, run, ..) if !current(id, run) => {}
+                Job::Thumbnail(id, _, image) => {
                     let strip = self.thumbnails.entry(id).or_default();
                     let name = format!("thumb{id}-{}", strip.len());
                     strip.push(ctx.load_texture(name, image, Default::default()));
                 }
-                Job::Peaks(media, stream, peaks) => {
+                Job::Peaks(media, _, stream, peaks) => {
                     self.peaks.insert((media, stream), peaks);
+                    self.silences = None;
                 }
                 Job::Proxy(media) => {
                     self.making.remove(&media);
@@ -449,6 +480,28 @@ mod tests {
         prune_proxies(&data);
         assert!(!old.exists() && used.exists() && new.exists());
         assert_eq!(fnv(b"a"), 0xaf63_dc4c_8601_ec8c);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_proxy_of_the_open_project_counts_as_used_with_proxies_off() {
+        let data = std::env::temp_dir().join(format!("one-off-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("proxies")).unwrap();
+        let source = data.join("a.mp4");
+        std::fs::write(&source, b"x").unwrap();
+        let mut app = App::new(&egui::Context::default(), data.clone());
+        app.editor.edit(|p| {
+            p.add_media(source.clone(), SECOND, None, 1);
+        });
+        let proxy = proxy_path(&data, &source).unwrap();
+        std::fs::write(&proxy, b"x").unwrap();
+        let file = std::fs::File::options().write(true).open(&proxy).unwrap();
+        file.set_modified(SystemTime::now() - PROXY_KEPT - Duration::from_secs(60))
+            .unwrap();
+        app.use_proxies = false;
+        app.refresh_proxies();
+        prune_proxies(&data);
+        assert!(proxy.exists() && app.proxies.is_empty());
         std::fs::remove_dir_all(data).unwrap();
     }
 

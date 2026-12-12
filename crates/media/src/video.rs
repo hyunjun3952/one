@@ -277,7 +277,6 @@ impl Cursor {
     }
 }
 
-/// How many pictures like this one `behind` holds.
 /// One picture of a file from the decoders of the last picture, the most recently used last. The last
 /// `taken` already serve other layers of this one. Kept by file, not by layer, so that a layer coming or
 /// going does not reopen the others.
@@ -305,6 +304,7 @@ pub fn pooled(
     pool.last_mut().unwrap().1.frame_at(source)
 }
 
+/// How many pictures like this one `behind` holds.
 fn kept(frame: &Frame) -> usize {
     BEHIND / (frame.nv12.width() as usize * frame.nv12.height() as usize * 3 / 2).max(1)
 }

@@ -1,6 +1,7 @@
 //! The open project, its undo history and where it is kept on disk.
 use anyhow::Result;
 use one_core::{History, Project, Time, load, save};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +13,11 @@ const RECENT: usize = 8;
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
-    std::fs::write(&part, bytes)?;
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(bytes)?;
+    // On disk before it takes the old file's place, or a power cut could leave it empty.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(part, path)
 }
 
