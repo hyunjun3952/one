@@ -255,9 +255,6 @@ impl App {
 
     pub fn media_list(&mut self, ui: &mut egui::Ui) {
         ui.heading("미디어");
-        if self.editor.project.media.is_empty() {
-            ui.label("영상을 창에 끌어다 놓거나 \"가져오기\"를 누르세요.");
-        }
         if !self.editor.project.media.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
         }

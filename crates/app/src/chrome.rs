@@ -102,6 +102,11 @@ pub fn bar(fill: Color32) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(12, 8))
 }
 
+/// The frame of the side panels: the same edge as the bars.
+pub fn side() -> egui::Frame {
+    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12))
+}
+
 /// Every action by menu; each inner slice is separated from the next by a line.
 #[cfg(test)]
 const MENUS: &[Groups] = &[FILE, EDIT, CLIP, PLAY, VIEW];

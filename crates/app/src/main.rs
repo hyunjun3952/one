@@ -688,7 +688,8 @@ impl App {
             NextStep::Import => ("영상 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
             NextStep::Add(_) => ("타임라인에 추가", "가져온 영상을 타임라인에 올리면 편집할 수 있습니다"),
         };
-        let button = egui::Button::new(egui::RichText::new(text).size(16.0).color(Color32::WHITE)).fill(chrome::ACCENT);
+        let button = egui::Button::new(egui::RichText::new(text).size(16.0).color(Color32::from_gray(24)))
+            .fill(Color32::from_gray(232));
         let at = egui::Rect::from_center_size(canvas.center(), vec2(200.0, 40.0));
         if ui.put(at, button).clicked() {
             match step {
@@ -782,6 +783,7 @@ impl App {
             egui::Panel::left("media")
                 .default_size((width * 0.2).clamp(200.0, 260.0))
                 .min_size(160.0)
+                .frame(chrome::side())
                 .show(ui, |ui| self.media_list(ui));
         }
         // Not hidden by a selection, so that the picture does not jump when something is selected.
@@ -789,6 +791,7 @@ impl App {
             egui::Panel::right("inspector")
                 .default_size((width * 0.22).clamp(240.0, 300.0))
                 .min_size(200.0)
+                .frame(chrome::side())
                 .show(ui, |ui| self.inspector(ui));
         }
     }
