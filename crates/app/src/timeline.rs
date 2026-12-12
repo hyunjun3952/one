@@ -175,6 +175,24 @@ impl Timeline {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
         self.paint(ui, area, &rows, editor, art, *playhead);
+        for (row, &(track, _)) in rows.iter().enumerate() {
+            let t = &editor.project.tracks[track];
+            let hint = match (t.kind, t.muted) {
+                (TrackKind::Video, false) => "이 트랙의 화면을 끕니다",
+                (TrackKind::Video, true) => "이 트랙의 화면을 다시 켭니다",
+                (TrackKind::Audio, false) => "이 트랙의 소리를 끕니다",
+                (TrackKind::Audio, true) => "이 트랙의 소리를 다시 켭니다",
+            };
+            let id = ui.scope_id().with(("switch", row));
+            ui.interact(Self::switch(area, row), id, Sense::hover())
+                .on_hover_text(hint);
+        }
+        if editor.project.duration() == 0 {
+            let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + ROW / 2.0);
+            let (font, ink) = (egui::FontId::proportional(13.0), ui.visuals().weak_text_color());
+            let hint = "미디어 목록에서 \"타임라인에 추가\"를 누르면 여기에 놓입니다";
+            ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, font, ink);
+        }
     }
 
     /// The clip under the pointer and the edge if the pointer is on one.
@@ -331,18 +349,15 @@ impl Timeline {
         {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
-        if response.hover_pos().is_some_and(|p| {
-            p.x < area.left() + HEADER && p.y >= area.top() + RULER && p.y < Self::cue_row(area, rows.len())
-        }) {
+        let switch_at = |p: Pos2| (0..rows.len()).find(|&row| Self::switch(area, row).contains(p));
+        if response.hover_pos().is_some_and(|p| switch_at(p).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        // Track headers toggle mute.
+        // The switch in a track header turns the track off and on.
         if response.clicked()
-            && let Some(p) = response
-                .interact_pointer_pos()
-                .filter(|p| p.x < area.left() + HEADER && p.y >= area.top() + RULER)
-            && let Some(&(track, _)) = rows.get(((p.y - area.top() - RULER) / ROW) as usize)
+            && let Some(row) = response.interact_pointer_pos().and_then(switch_at)
         {
+            let track = rows[row].0;
             editor.edit(|project| project.tracks[track].muted ^= true);
             return;
         }
@@ -451,6 +466,12 @@ impl Timeline {
         }
     }
 
+    /// The on/off switch in the header of the track in row `row`.
+    fn switch(area: Rect, row: usize) -> Rect {
+        let top = area.top() + RULER + row as f32 * ROW;
+        Rect::from_min_size(pos2(area.left() + 40.0, top + 12.0), vec2(26.0, 24.0))
+    }
+
     fn paint(
         &self,
         ui: &egui::Ui,
@@ -506,16 +527,15 @@ impl Timeline {
                 Color32::from_gray(220)
             };
             text(&painter, pos2(area.left() + 8.0, top + ROW / 2.0), name.clone(), color);
-            // Says what a click on the header does, and whether the track is on.
-            let switch = Rect::from_min_size(pos2(area.left() + 40.0, top + 14.0), vec2(24.0, 20.0));
-            let (fill, ink, word) = if track.muted {
-                (Color32::from_rgb(150, 60, 55), Color32::WHITE, "끔")
+            // An eye for a picture track and a speaker for a sound track, struck through when off.
+            let switch = Self::switch(area, row);
+            let (fill, ink) = if track.muted {
+                (Color32::from_rgb(150, 60, 55), Color32::WHITE)
             } else {
-                (Color32::from_gray(46), Color32::from_gray(170), "켬")
+                (Color32::from_gray(46), Color32::from_gray(170))
             };
             painter.rect_filled(switch, 4.0, fill);
-            let font = egui::FontId::proportional(11.0);
-            painter.text(switch.center(), egui::Align2::CENTER_CENTER, word, font, ink);
+            switch_icon(&painter, switch.center(), track.kind, track.muted, ink);
             for c in &track.clips {
                 let rect = Rect::from_min_max(
                     pos2(self.x(area, c.start), top + 2.0),
@@ -664,6 +684,47 @@ impl Timeline {
             pos2(x, area.top() + 9.0),
         ];
         body.add(egui::Shape::convex_polygon(head, red, Stroke::NONE));
+    }
+}
+
+fn switch_icon(painter: &egui::Painter, c: Pos2, kind: TrackKind, off: bool, ink: Color32) {
+    let line = Stroke::new(1.5, ink);
+    match kind {
+        TrackKind::Video => {
+            let lid = |sign: f32| -> Vec<Pos2> {
+                (0..=8)
+                    .map(|i| {
+                        let x = -7.0 + 14.0 * i as f32 / 8.0;
+                        c + vec2(x, sign * 4.5 * (1.0 - (x / 7.0).powi(2)))
+                    })
+                    .collect()
+            };
+            painter.add(egui::Shape::line(lid(-1.0), line));
+            painter.add(egui::Shape::line(lid(1.0), line));
+            painter.circle_filled(c, 2.2, ink);
+        }
+        TrackKind::Audio => {
+            painter.rect_filled(Rect::from_center_size(c + vec2(-5.0, 0.0), vec2(3.0, 5.0)), 0.0, ink);
+            let cone = vec![
+                c + vec2(-3.5, -2.5),
+                c + vec2(1.0, -6.0),
+                c + vec2(1.0, 6.0),
+                c + vec2(-3.5, 2.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(cone, ink, Stroke::NONE));
+            if !off {
+                let wave: Vec<Pos2> = (0..=6)
+                    .map(|i| {
+                        let a = -0.9 + 1.8 * i as f32 / 6.0;
+                        c + vec2(2.0 + 5.0 * a.cos(), 5.0 * a.sin())
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(wave, line));
+            }
+        }
+    }
+    if off {
+        painter.line_segment([c + vec2(-8.0, 8.0), c + vec2(8.0, -8.0)], Stroke::new(2.0, ink));
     }
 }
 
@@ -877,6 +938,20 @@ mod tests {
         );
         b.drag_with(Modifiers::COMMAND, at(3.0) + vec2(2.0, 0.0), at(4.0));
         assert_eq!((picture(&b, 0), picture(&b, 1)), ((0, 4, 0), (4, 7, 3)));
+    }
+
+    #[test]
+    fn only_the_switch_in_a_track_header_turns_the_track_off() {
+        let mut b = Bench::new();
+        let muted = |b: &Bench| b.editor.project.tracks[0].muted;
+        let name = pos2(10.0, RULER + ROW / 2.0);
+        b.drag(name, name);
+        assert!(!muted(&b), "the name is not a button");
+        let switch = Timeline::switch(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0)), 0);
+        b.drag(switch.center(), switch.center());
+        assert!(muted(&b));
+        b.drag(switch.center(), switch.center());
+        assert!(!muted(&b));
     }
 
     #[test]

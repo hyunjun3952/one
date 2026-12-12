@@ -73,6 +73,8 @@ struct App {
     overlay: subtitles::Overlay,
     listening: Option<subtitles::Listening>,
     mixer_window: bool,
+    show_media: bool,
+    show_inspector: bool,
     /// A colour of the subtitles is being dragged in the picker.
     picking: bool,
     silence_window: Option<sound::Silence>,
@@ -122,6 +124,8 @@ impl App {
             overlay: Default::default(),
             listening: None,
             mixer_window: false,
+            show_media: true,
+            show_inspector: true,
             picking: false,
             silence_window: None,
             recording: None,
@@ -720,10 +724,13 @@ impl App {
         egui::Panel::top("menu")
             .frame(chrome::bar(chrome::PANEL))
             .show(ui, |ui| self.menu_bar(ui));
+        self.status_bar(ui);
         self.error_bar(ui);
+        // Shorter in a short window, so that the picture keeps its room.
+        let (width, height) = (ui.available_width(), ui.available_height());
         egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size(260.0)
+            .default_size((height * 0.4).clamp(200.0, 300.0))
             .show(ui, |ui| {
                 self.tool_strip(ui);
                 let before = self.playhead;
@@ -744,13 +751,20 @@ impl App {
                     self.pause();
                 }
             });
-        egui::Panel::left("media")
-            .default_size(250.0)
-            .show(ui, |ui| self.media_list(ui));
-        // Always there, so that the picture does not jump when something is selected.
-        egui::Panel::right("inspector")
-            .default_size(300.0)
-            .show(ui, |ui| self.inspector(ui));
+        // The panels may be hidden from the View menu, to give the picture the room.
+        if self.show_media {
+            egui::Panel::left("media")
+                .default_size((width * 0.2).clamp(200.0, 260.0))
+                .min_size(160.0)
+                .show(ui, |ui| self.media_list(ui));
+        }
+        // Not hidden by a selection, so that the picture does not jump when something is selected.
+        if self.show_inspector {
+            egui::Panel::right("inspector")
+                .default_size((width * 0.22).clamp(240.0, 300.0))
+                .min_size(200.0)
+                .show(ui, |ui| self.inspector(ui));
+        }
     }
 
     // Only errors take a row of their own; other notes sit in the menu bar.
@@ -922,7 +936,14 @@ fn main() -> anyhow::Result<()> {
         .and_then(|p| Some(p.parent()?.join("fonts")));
     let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
     one_media::set_font_dirs(exe.into_iter().chain([data_dir().join("fonts"), source]).collect());
+    // Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
     let options = eframe::NativeOptions {
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 600.0])
@@ -936,14 +957,7 @@ fn main() -> anyhow::Result<()> {
             korean_font(&cc.egui_ctx);
             chrome::theme(&cc.egui_ctx);
             let rs = cc.wgpu_render_state.as_ref().ok_or("wgpu renderer required")?;
-    // Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
-    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
             rs.renderer
-        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
-            ..Default::default()
-        },
                 .write()
                 .callback_resources
                 .insert(gpu::Nv12::new(&rs.device, rs.target_format));

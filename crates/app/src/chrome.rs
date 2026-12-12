@@ -178,6 +178,41 @@ impl App {
         }
     }
 
+    /// A tool button: a small picture and the name, the shortcut in the tooltip.
+    fn tool_icon(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
+        let hint = format!("{} ({})", action.label(), self.keys_text(action));
+        let enabled = self.can(action);
+        let font = egui::FontId::proportional(13.0);
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+        let (icon, pad) = (14.0, 10.0);
+        let size = vec2(pad * 2.0 + icon + 6.0 + galley.size().x, 24.0);
+        let sense = if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(size, sense);
+        let style = *ui.style().interact(&response);
+        let mut response = response.on_hover_text(hint);
+        if matches!(action, RippleDelete) {
+            response = response.on_disabled_hover_text("지울 클립이나 자막을 먼저 고르세요");
+        }
+        let ink = if enabled {
+            style.fg_stroke.color
+        } else {
+            ui.visuals().weak_text_color().gamma_multiply(0.6)
+        };
+        ui.painter().rect_filled(rect, style.corner_radius, style.weak_bg_fill);
+        let centre = egui::pos2(rect.left() + pad + icon / 2.0, rect.center().y);
+        let on = matches!(action, Record) && self.recording();
+        tool_glyph(ui.painter(), centre, action, on, ink);
+        let at = egui::pos2(rect.left() + pad + icon + 6.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, ink);
+        if enabled && response.clicked() {
+            self.run(action);
+        }
+    }
+
     fn actions(&mut self, ui: &mut egui::Ui, groups: Groups) {
         for (i, group) in groups.iter().enumerate() {
             if i > 0 {
@@ -263,6 +298,9 @@ impl App {
             ui.menu_button("보기", |ui| {
                 self.actions(ui, VIEW);
                 ui.separator();
+                ui.checkbox(&mut self.show_media, "미디어 패널");
+                ui.checkbox(&mut self.show_inspector, "속성 패널");
+                ui.separator();
                 if item(ui, "믹서", true) {
                     self.mixer_window ^= true;
                 }
@@ -299,12 +337,35 @@ impl App {
                 {
                     self.import_dialog();
                 }
-                ui.add_space(8.0);
-                let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
-                ui.weak(name);
-                ui.add(egui::Label::new(egui::RichText::new(&self.message).weak()).truncate());
             });
         });
+    }
+
+    /// The bottom line: what just happened, and which project file this is.
+    pub fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("note")
+            .frame(
+                egui::Frame::new()
+                    .fill(WELL)
+                    .inner_margin(egui::Margin::symmetric(12, 3)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let name = self.editor.path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak(name);
+                        let note = if self.message.is_empty() {
+                            "준비됨"
+                        } else {
+                            &self.message
+                        };
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).truncate());
+                        });
+                    });
+                });
+            });
     }
 
     pub fn import_dialog(&mut self) {
@@ -316,17 +377,17 @@ impl App {
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            self.tool(ui, "실행 취소", Undo);
-            self.tool(ui, "다시 실행", Redo);
+            self.tool_icon(ui, "실행 취소", Undo);
+            self.tool_icon(ui, "다시 실행", Redo);
             ui.separator();
-            self.tool(ui, "자르기", Split);
-            self.tool(ui, "삭제", RippleDelete);
-            self.tool(ui, "마커", Marker);
+            self.tool_icon(ui, "자르기", Split);
+            self.tool_icon(ui, "삭제", RippleDelete);
+            self.tool_icon(ui, "마커", Marker);
             ui.separator();
             self.title_menu(ui);
             self.tool(ui, "자막", AddSubtitle);
             let record = if self.recording() { "녹음 끝" } else { "녹음" };
-            self.tool(ui, record, Record);
+            self.tool_icon(ui, record, Record);
             ui.separator();
             // In line with the rest: pinned to the right it would lie over them in a narrow window.
             self.tool(ui, "−", ZoomOut);
@@ -387,6 +448,52 @@ impl App {
             if button.on_hover_text(hint).clicked() {
                 self.run(action);
             }
+        }
+    }
+}
+
+/// The tool strip symbols, in a 14 pixel square around `c`.
+fn tool_glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color: Color32) {
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    let pen = Stroke::new(1.5, color);
+    let line = |points: Vec<egui::Pos2>| painter.add(egui::Shape::line(points, pen));
+    // An arc round to an arrowhead, mirrored for redo: `s` is 1 for undo and -1 for redo.
+    let turn = |s: f32| {
+        let p = |t: f32| at(s * 5.5 * t.cos(), 5.5 * t.sin() + 1.0);
+        let arc: Vec<_> = (0..=8).map(|i| p(1.2 - 3.6 * i as f32 / 8.0)).collect();
+        let tip = p(-2.4);
+        let d = (tip - arc[7]).normalized();
+        let side = vec2(-d.y, d.x) * 3.0;
+        line(arc);
+        line(vec![tip - d * 3.0 + side, tip, tip - d * 3.0 - side]);
+    };
+    match action {
+        Undo => turn(1.0),
+        Redo => turn(-1.0),
+        Split => {
+            line(vec![at(0.0, -7.0), at(0.0, 7.0)]);
+            let tip = |s: f32| {
+                let points = vec![at(s * 7.0, -3.0), at(s * 2.5, 0.0), at(s * 7.0, 3.0)];
+                painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+            };
+            tip(-1.0);
+            tip(1.0);
+        }
+        RippleDelete => {
+            line(vec![at(-6.0, -4.5), at(6.0, -4.5)]);
+            line(vec![at(-2.0, -4.5), at(-2.0, -7.0), at(2.0, -7.0), at(2.0, -4.5)]);
+            line(vec![at(-4.5, -4.5), at(-3.8, 7.0), at(3.8, 7.0), at(4.5, -4.5)]);
+        }
+        Marker => {
+            line(vec![at(-4.0, 7.0), at(-4.0, -7.0)]);
+            let flag = vec![at(-4.0, -7.0), at(6.0, -3.5), at(-4.0, 0.0)];
+            painter.add(egui::Shape::convex_polygon(flag, color, Stroke::NONE));
+        }
+        Record if on => {
+            painter.rect_filled(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, PLAYHEAD);
+        }
+        _ => {
+            painter.circle_filled(c, 5.5, PLAYHEAD);
         }
     }
 }
