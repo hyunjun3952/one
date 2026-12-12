@@ -724,7 +724,11 @@ mod tests {
 
         let preview = Preview::new(egui::Context::default(), Default::default());
         preview.request(project.clone(), Default::default(), SECOND, false);
-        std::thread::sleep(Duration::from_millis(500));
+        // The first picture takes longer on a busy machine; what is timed starts once there is one.
+        let waiting = Instant::now();
+        while preview.layers().is_empty() && waiting.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let frame = project.rate.frame_time(1);
         let (mut worst, mut late) = (0, 0);
         let mut tick = Instant::now();
