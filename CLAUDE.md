@@ -67,6 +67,7 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 - Write the failing test before the change (TDD).
 - `scripts/check.sh` must pass.
 - Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `scripts/package-windows.sh` fails when the changelog has no section for it.
+- UI colours, type, radii and spacing follow `DESIGN.md`. A new colour or a change to one of its values goes into `DESIGN.md` first.
 - Mark a known limit left in the code with a `shortcut:` comment that says when to upgrade it.
 
 ## Testing the UI
