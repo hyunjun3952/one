@@ -5,7 +5,7 @@ use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A decoded picture in NV12.
@@ -278,6 +278,33 @@ impl Cursor {
 }
 
 /// How many pictures like this one `behind` holds.
+/// One picture of a file from the decoders of the last picture, the most recently used last. The last
+/// `taken` already serve other layers of this one. Kept by file, not by layer, so that a layer coming or
+/// going does not reopen the others.
+pub fn pooled(
+    pool: &mut Vec<(PathBuf, Cursor)>,
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<Cursor>,
+    source: Time,
+    taken: usize,
+) -> Result<Arc<Frame>> {
+    let idle = pool.len() - taken;
+    // The decoder that reaches `source` soonest without seeking, else any of this file.
+    let found = (0..idle)
+        .filter(|&i| pool[i].0 == path && pool[i].1.is_near(source))
+        .min_by_key(|&i| (source - pool[i].1.position()).abs())
+        .or_else(|| (0..idle).find(|&i| pool[i].0 == path));
+    let entry = match found {
+        Some(i) => pool.remove(i),
+        None => {
+            let cursor = open(&path)?;
+            (path, cursor)
+        }
+    };
+    pool.push(entry);
+    pool.last_mut().unwrap().1.frame_at(source)
+}
+
 fn kept(frame: &Frame) -> usize {
     BEHIND / (frame.nv12.width() as usize * frame.nv12.height() as usize * 3 / 2).max(1)
 }

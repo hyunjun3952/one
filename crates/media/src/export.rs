@@ -1,6 +1,6 @@
 //! Writes the timeline to a file: MP4 for YouTube by default, and the other formats of [`Codec`].
 //! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
-use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles};
+use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles, pooled};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
     Dictionary, Packet, Rational, codec, color, encoder, filter, format, frame, software,
@@ -8,8 +8,6 @@ use ff::{
 };
 use ffmpeg_next as ff;
 use one_core::{Generated, Project, SECOND, Time};
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 const AUDIO_RATE: u32 = 48_000;
@@ -161,32 +159,35 @@ pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The decoders of the timeline's pictures, by layer so that two layers of one file do not fight.
+/// The decoders of the timeline's pictures.
 #[derive(Default)]
 pub(crate) struct Picture {
-    cursors: HashMap<(usize, PathBuf), Cursor>,
+    cursors: Vec<(PathBuf, Cursor)>,
     subtitles: Subtitles,
     renderer: Renderer,
+    /// Files opened so far.
+    opened: u32,
 }
 
 impl Picture {
     /// What shows at output frame `n`, bottom first.
     fn items(&mut self, project: &Project, n: i64) -> Result<Vec<Item>> {
-        let mut used = Vec::new();
+        let mut taken = 0;
         let cursors = &mut self.cursors;
+        let opened = &mut self.opened;
         let items = self
             .renderer
-            .items(project, project.rate.frame_time(n), &mut |slot, media, source| {
-                let key = (slot, media.path.clone());
-                used.push(key.clone());
-                let cursor = match cursors.entry(key) {
-                    Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(Cursor::open(&media.path)?),
+            .items(project, project.rate.frame_time(n), &mut |_, media, source| {
+                let open = |path: &Path| {
+                    *opened += 1;
+                    Cursor::open(path)
                 };
-                Ok(Some(cursor.frame_at(source)?))
+                let frame = pooled(cursors, media.path.clone(), open, source, taken)?;
+                taken += 1;
+                Ok(Some(frame))
             })?;
         // A decoder holds video memory: keep only those of the clips showing.
-        self.cursors.retain(|key, _| used.contains(key));
+        self.cursors.drain(..self.cursors.len() - taken);
         // An export that silently lacks an effect would look finished and is not.
         if let Some(problem) = self.renderer.problems.pop() {
             bail!("{problem}");
@@ -617,4 +618,50 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     octx.write_trailer()?;
     progress(lead + total, lead + total);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use one_core::{Transition, TransitionKind, VideoInfo};
+
+    #[test]
+    fn a_dissolve_below_does_not_reopen_the_layer_above() {
+        crate::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("one-pool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project::default();
+        let info = VideoInfo {
+            width: 320,
+            height: 180,
+            rate: p.rate,
+        };
+        let files = ["below.mkv", "above.mkv"].map(|name| {
+            let path = dir.join(name);
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=2"])
+                .args(["-pix_fmt", "yuv420p"])
+                .arg(&path)
+                .status()
+                .expect("ffmpeg command");
+            assert!(status.success());
+            p.add_media(path, 2 * SECOND, Some(info.clone()), 0)
+        });
+        p.append(files[0]);
+        p.split(SECOND, None);
+        let second = p.tracks[0].clips[1].id;
+        let transition = Transition {
+            kind: TransitionKind::Dissolve,
+            duration: SECOND / 2,
+        };
+        p.set_transition(second, Some(transition));
+        p.overlay(files[1], 0);
+        let mut picture = Picture::default();
+        for n in 0..p.rate.frame_at(2 * SECOND) {
+            picture.items(&p, n).unwrap();
+        }
+        // One for each file, and a second one for the file below while its two clips mix.
+        assert_eq!(picture.opened, 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

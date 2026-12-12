@@ -3,10 +3,10 @@ use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
 use one_core::{Media, SECOND, Time};
 use std::collections::BTreeMap;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
 pub enum Job {
@@ -15,12 +15,47 @@ pub enum Job {
     Proxy(u32),
 }
 
+/// FNV-1a. The names must stay the same from one build to the next, which `DefaultHasher` does not promise.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// Where the proxy of a file lives. A file that changes gets a new one.
 fn proxy_path(data: &Path, source: &Path) -> Option<PathBuf> {
     let meta = std::fs::metadata(source).ok()?;
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (source, meta.len(), meta.modified().ok()).hash(&mut hash);
-    Some(data.join("proxies").join(format!("{:016x}.mp4", hash.finish())))
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    let mut key = source.as_os_str().as_encoded_bytes().to_vec();
+    key.extend(meta.len().to_le_bytes());
+    key.extend(modified.map_or(0, |d| d.as_nanos()).to_le_bytes());
+    Some(data.join("proxies").join(format!("{:016x}.mp4", fnv(&key))))
+}
+
+/// A proxy no open project has used for this long is deleted. It can be made again.
+const PROXY_KEPT: Duration = Duration::from_secs(90 * 24 * 3600);
+
+/// The file time of a proxy says when it was last used.
+pub(crate) fn prune_proxies(data: &Path) {
+    let Ok(found) = std::fs::read_dir(data.join("proxies")) else {
+        return;
+    };
+    for entry in found.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > PROXY_KEPT));
+        if old && path.extension().is_some_and(|e| e == "mp4") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn used_now(proxy: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(proxy) {
+        let _ = file.set_modified(SystemTime::now());
+    }
 }
 
 /// The moments pictured for a file: one for about every ten seconds, at most 48.
@@ -85,7 +120,16 @@ impl App {
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             let path = stored_path(path);
+            // A file rendered again under the same name is read again.
+            let known = self.editor.project.media.iter().find(|m| m.path == path);
+            let known = known.map(|m| (m.id, m.duration, m.video.clone(), m.audio_streams));
             match one_media::probe(&path) {
+                Ok(info)
+                    if let Some((id, duration, video, streams)) = known
+                        && (duration, &video, streams) != (info.duration, &info.video, info.audio_streams) =>
+                {
+                    self.relink(id, path);
+                }
                 Ok(info) => self.editor.edit(|p| {
                     let empty = p.duration() == 0;
                     let id = p.add_media(path, info.duration, info.video, info.audio_streams);
@@ -109,7 +153,11 @@ impl App {
             });
         }
         match result {
-            Ok(()) => self.message = format!("다시 연결했습니다: {}", path.display()),
+            Ok(()) => {
+                // Its pictures and waveform are made again, the same path or not.
+                self.analyzed.remove(&media);
+                self.message = format!("다시 연결했습니다: {}", path.display());
+            }
             Err(e) => self.fail(format!("다시 연결할 수 없습니다: {e:#}")),
         }
     }
@@ -118,7 +166,10 @@ impl App {
     pub fn refresh_proxies(&mut self) {
         let found = self.editor.project.media.iter().filter_map(|m| {
             let proxy = proxy_path(&self.data, &m.path)?;
-            (self.use_proxies && proxy.exists()).then_some((m.id, proxy))
+            (self.use_proxies && proxy.exists()).then(|| {
+                used_now(&proxy);
+                (m.id, proxy)
+            })
         });
         self.proxies = Arc::new(found.collect());
         self.requested = None;
@@ -379,6 +430,26 @@ mod tests {
         assert_eq!(ids(Order::Added), [1, 2, 3]);
         assert_eq!(ids(Order::Name), [3, 1, 2]);
         assert_eq!(ids(Order::Length), [2, 3, 1]);
+    }
+
+    #[test]
+    fn a_proxy_unused_for_months_is_deleted_and_a_used_one_is_not() {
+        let data = std::env::temp_dir().join(format!("one-prune-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("proxies")).unwrap();
+        let [old, used, new] = ["a.mp4", "b.mp4", "c.mp4"].map(|n| data.join("proxies").join(n));
+        let long_ago = SystemTime::now() - PROXY_KEPT - Duration::from_secs(60);
+        for path in [&old, &used, &new] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        for path in [&old, &used] {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        used_now(&used);
+        prune_proxies(&data);
+        assert!(!old.exists() && used.exists() && new.exists());
+        assert_eq!(fnv(b"a"), 0xaf63_dc4c_8601_ec8c);
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

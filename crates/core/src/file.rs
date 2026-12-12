@@ -149,7 +149,24 @@ fn check(p: &Project) -> Result<()> {
     Ok(())
 }
 
-/// Undo by snapshot: a project is a few kilobytes of clips, so copies are cheap.
+const UNDO_STEPS: usize = 500;
+/// Clips and subtitles kept over all steps, about 100 MB: a long video is some thousands of them a copy.
+const UNDO_ITEMS: usize = 200_000;
+
+fn items(p: &Project) -> usize {
+    let clips: usize = p.tracks.iter().map(|t| t.clips.len()).sum();
+    let nested: usize = p
+        .media
+        .iter()
+        .filter_map(|m| match &m.generated {
+            Some(Generated::Sequence(inner)) => Some(items(inner)),
+            _ => None,
+        })
+        .sum();
+    1 + clips + p.subtitles.len() + nested
+}
+
+/// Undo by snapshot, the oldest forgotten when the copies get too many or too large.
 #[derive(Default)]
 pub struct History {
     undo: Vec<Project>,
@@ -160,8 +177,10 @@ impl History {
     /// Call with the state before a change.
     pub fn record(&mut self, before: Project) {
         self.undo.push(before);
-        if self.undo.len() > 500 {
-            self.undo.remove(0);
+        let mut kept: usize = self.undo.iter().map(items).sum();
+        // The last step stays, however large.
+        while self.undo.len() > 1 && (self.undo.len() > UNDO_STEPS || kept > UNDO_ITEMS) {
+            kept -= items(&self.undo.remove(0));
         }
         self.redo.clear();
     }
@@ -184,5 +203,37 @@ impl History {
         let Some(next) = self.redo.pop() else { return false };
         self.undo.push(std::mem::replace(current, next));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps(history: &mut History, p: &mut Project) -> usize {
+        std::iter::from_fn(|| history.undo(p).then_some(())).count()
+    }
+
+    #[test]
+    fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
+        let mut small = Project::default();
+        let id = small.add_media("a".into(), crate::SECOND, None, 1);
+        small.append(id);
+        let mut large = small.clone();
+        large.subtitles = vec![
+            crate::Cue {
+                start: 0,
+                duration: 1,
+                text: String::new()
+            };
+            2000
+        ];
+        for (mut p, want) in [(small, 500), (large, 99)] {
+            let mut history = History::default();
+            for _ in 0..600 {
+                history.record(p.clone());
+            }
+            assert_eq!(steps(&mut history, &mut p), want);
+        }
     }
 }

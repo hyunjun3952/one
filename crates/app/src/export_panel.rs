@@ -171,9 +171,13 @@ impl App {
         }
     }
 
-    pub fn export_ui(&mut self, ctx: &egui::Context) {
+    /// Takes in a finished export and starts the next one.
+    pub(crate) fn export_tick(&mut self, ctx: &egui::Context) {
         self.collect_finished();
         self.start_next(ctx);
+    }
+
+    pub fn export_ui(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.export_window else {
             return;
         };

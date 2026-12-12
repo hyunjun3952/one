@@ -1,8 +1,7 @@
 //! Speech recognition with the `whisper-cli` program of whisper.cpp, which the user puts next to the editor.
-use crate::Mixer;
+use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
 use one_core::{Cue, Project, SECOND, TrackMix, srt};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -111,17 +110,9 @@ fn write_wav(project: &Project, path: &Path, cancelled: &impl Fn() -> bool) -> R
     }
     let total = (voice.duration() as i128 * RATE as i128 / SECOND as i128) as i64;
     ensure!(total > 0, "the timeline is empty");
-    ensure!(total < i32::MAX as i64, "too long");
-    let data = total as u32 * 2;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    file.write_all(b"RIFF")?;
-    file.write_all(&(36 + data).to_le_bytes())?;
-    file.write_all(b"WAVEfmt ")?;
-    for v in [16u32, 0x0001_0001, RATE, RATE * 2, 0x0010_0002] {
-        file.write_all(&v.to_le_bytes())?;
-    }
-    file.write_all(b"data")?;
-    file.write_all(&data.to_le_bytes())?;
+    // A run that crashed may have left one behind.
+    let _ = std::fs::remove_file(path);
+    let mut wav = Wav::create(path, RATE, 1)?;
     let mut mixer = Mixer::new(RATE);
     let mut done = 0;
     while done < total {
@@ -129,15 +120,13 @@ fn write_wav(project: &Project, path: &Path, cancelled: &impl Fn() -> bool) -> R
             bail!("cancelled");
         }
         let count = (total - done).min(RATE as i64) as usize;
-        for pair in mixer.mix(&voice, done, count)?.as_chunks::<2>().0 {
-            let mono = ((pair[0] + pair[1]) * 0.5 * 32767.0) as i16;
-            file.write_all(&mono.to_le_bytes())?;
-        }
+        let mixed = mixer.mix(&voice, done, count)?;
+        let mono: Vec<f32> = mixed.as_chunks::<2>().0.iter().map(|p| (p[0] + p[1]) * 0.5).collect();
+        wav.push(&mono)?;
         if let Some(failure) = mixer.take_failure() {
             bail!("{failure}");
         }
         done += count as i64;
     }
-    file.flush()?;
-    Ok(())
+    wav.finish()
 }

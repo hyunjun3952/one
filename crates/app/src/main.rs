@@ -131,6 +131,14 @@ struct App {
     fullscreen: bool,
     /// What the window was last told.
     fullscreen_sent: bool,
+    /// Why closing the window was held back, while the question is on screen.
+    quit_question: Option<String>,
+    /// The user chose to close all the same.
+    quit_confirmed: bool,
+    /// The silences found last, with the revision and settings they are for.
+    silences: Option<sound::Found>,
+    /// The picture and canvas the scopes show.
+    measured: Option<(playback::Layers, (u32, u32))>,
 }
 
 impl App {
@@ -200,6 +208,10 @@ impl App {
             curve: 0,
             fullscreen: false,
             fullscreen_sent: false,
+            quit_question: None,
+            quit_confirmed: false,
+            silences: None,
+            measured: None,
         };
         app.apply_layout(layout);
         app.apply_prefs(layout::Prefs::load(&app.data));
@@ -639,6 +651,8 @@ impl App {
         (self.timeline.snapping, self.timeline.row) = (snapping, row);
         self.playhead = 0;
         self.requested = None;
+        // Revisions start over with the new editor.
+        self.silences = None;
         self.thumbnails.clear();
         self.peaks.clear();
         self.analyzed.clear();
@@ -755,7 +769,7 @@ impl App {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
         // An edit in the middle of a drag would be applied twice by the drag.
-        if ctx.egui_wants_keyboard_input() || self.export.is_some() || ctx.input(|i| i.pointer.primary_down()) {
+        if ctx.egui_wants_keyboard_input() || ctx.input(|i| i.pointer.primary_down()) {
             return;
         }
         for (action, (modifiers, key)) in self.keys.by_specificity() {
@@ -769,13 +783,55 @@ impl App {
         }
     }
 
+    /// Holds the window open when closing it would lose an export or the last edits.
+    fn ask_before_close(&mut self, ctx: &egui::Context) {
+        if self.quit_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        self.editor.finish_gesture();
+        let why = if self.export.is_some() || !self.queue.is_empty() {
+            "내보내는 중입니다. 끝내면 내보내기가 취소됩니다.".to_owned()
+        } else if self.editor.pending_save()
+            && let Err(e) = self.editor.save_now(&self.data)
+        {
+            format!("프로젝트를 저장하지 못했습니다. 끝내면 마지막 편집이 사라집니다: {e:#}")
+        } else {
+            return;
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // Asked from the task bar, the window may be out of sight.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.quit_question = Some(why);
+    }
+
+    fn quit_ui(&mut self, ctx: &egui::Context) {
+        let Some(why) = self.quit_question.clone() else { return };
+        let (mut quit, mut stay) = (false, false);
+        chrome::dialog(ctx, "끝낼까요?").show(ctx, |ui| {
+            ui.label(why);
+            chrome::footer(ui, |ui| {
+                stay = ui.add(chrome::primary("계속 작업")).clicked();
+                quit = ui.button("그래도 끝내기").clicked();
+            });
+        });
+        if quit {
+            self.quit_confirmed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if quit || stay {
+            self.quit_question = None;
+        }
+    }
+
     /// Closes one dialog or tool window. False when none is open.
     // shortcut: a fixed order, not the window in front; follow the layers if people keep several open.
     fn close_window(&mut self) -> bool {
         fn shut(open: &mut bool) -> bool {
             std::mem::take(open)
         }
-        self.export_window.take().is_some()
+        self.quit_question.take().is_some()
+            || self.export_window.take().is_some()
             || self.thumbnail_title.take().is_some()
             || self.silence_window.take().is_some()
             || self.versions_name.take().is_some()
@@ -1063,6 +1119,12 @@ fn cycle(
 }
 
 impl eframe::App for App {
+    /// Also runs while the window is hidden, when nothing is drawn.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.export_tick(ctx);
+        self.ask_before_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
@@ -1111,6 +1173,7 @@ impl eframe::App for App {
         self.fetching_ui(&ctx);
         self.script_ui(&ctx);
         self.bundle_ui(&ctx);
+        self.quit_ui(&ctx);
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
         self.keep_layout();
@@ -1163,6 +1226,7 @@ impl eframe::App for App {
         {
             eprintln!("save: {e:#}");
         }
+        media_panel::prune_proxies(&self.data);
     }
 }
 
@@ -1187,6 +1251,25 @@ fn data_dir() -> PathBuf {
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("one")))
         .or_else(|| var("HOME").map(|d| d.join(".local/share/one")))
         .unwrap_or_else(|| PathBuf::from("one-data"))
+}
+
+/// Keeps a second copy of the app off the same data: both would autosave one project. Err when another
+/// has it. Where files cannot be locked the app runs without.
+fn lock_data(data: &std::path::Path) -> Result<Option<std::fs::File>, ()> {
+    let _ = std::fs::create_dir_all(data);
+    let Ok(file) = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join("lock"))
+    else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(()),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
 }
 
 fn korean_font(ctx: &egui::Context) {
@@ -1230,6 +1313,15 @@ fn main() -> anyhow::Result<()> {
                 .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         }
     }
+    // Held until the app ends.
+    let Ok(_lock) = lock_data(&data_dir()) else {
+        eprintln!("one is already running");
+        rfd::MessageDialog::new()
+            .set_title("one")
+            .set_description("one이 이미 실행 중입니다.")
+            .show();
+        return Ok(());
+    };
     // Beside the program, in the data folder for the user's own, and in the source tree.
     let exe = std::env::current_exe()
         .ok()
@@ -2067,6 +2159,122 @@ mod tests {
         });
         press(&mut app, &egui::Context::default(), egui::Key::Escape);
         assert!(!app.fullscreen);
+    }
+
+    fn running() -> Running {
+        Running {
+            done: Default::default(),
+            total: Default::default(),
+            cancel: Default::default(),
+            result: Default::default(),
+            thread: None,
+        }
+    }
+
+    /// Whether the app refused to close when the window's close button was pressed.
+    fn close_refused(app: &mut App, ctx: &egui::Context) -> bool {
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.events.push(egui::ViewportEvent::Close);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(input, |ui| eframe::App::logic(app, ui.ctx(), &mut frame));
+        output.textures_delta.clear();
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        commands.contains(&egui::ViewportCommand::CancelClose)
+    }
+
+    #[test]
+    fn only_one_copy_holds_the_data_folder() {
+        let data = std::env::temp_dir().join(format!("one-lock-{}", std::process::id()));
+        let first = lock_data(&data).unwrap();
+        assert!(lock_data(&data).is_err());
+        drop(first);
+        assert!(lock_data(&data).is_ok());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn closing_during_an_export_asks_first() {
+        let mut app = app("close-export");
+        let ctx = egui::Context::default();
+        app.editor.save_now(&app.data).unwrap();
+        assert!(!close_refused(&mut app, &ctx), "nothing to lose");
+        app.export = Some(running());
+        assert!(close_refused(&mut app, &ctx));
+    }
+
+    #[test]
+    fn closing_when_the_project_cannot_be_saved_asks_first() {
+        let mut app = app("close-unsaved");
+        std::fs::create_dir_all(&app.data).unwrap();
+        // A folder where the file should go.
+        app.editor.path = app.data.clone();
+        assert!(close_refused(&mut app, &egui::Context::default()));
+    }
+
+    /// A hidden window draws nothing, so the next export must not wait for a drawing.
+    #[test]
+    fn the_next_export_starts_without_a_drawing() {
+        let mut app = app("queue");
+        app.open_export();
+        app.queue_export(app.export_window.unwrap(), app.data.join("out.mp4"));
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        eframe::App::logic(&mut app, &ctx, &mut frame);
+        assert!(app.export.is_some());
+        app.export.take().and_then(|r| r.thread).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn shortcuts_work_during_an_export() {
+        let mut app = app("export-keys");
+        app.export = Some(running());
+        app.playhead = 4 * SECOND;
+        press(&mut app, &egui::Context::default(), egui::Key::S);
+        assert_eq!(app.editor.project.clips().count(), 2);
+    }
+
+    /// A file rendered again under the same name and imported again is read again.
+    #[test]
+    fn importing_a_changed_file_takes_its_new_length() {
+        one_media::init().unwrap();
+        let data = std::env::temp_dir().join(format!("one-reimport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let file = data.join("intro.wav");
+        let write = |seconds: usize| {
+            let _ = std::fs::remove_file(&file);
+            let mut wav = one_media::Wav::create(&file, 8000, 1).unwrap();
+            wav.push(&vec![0.0; 8000 * seconds]).unwrap();
+            wav.finish().unwrap();
+        };
+        let mut app = App::new(&egui::Context::default(), data.clone());
+        write(2);
+        app.import(vec![file.clone()]);
+        write(3);
+        app.import(vec![file.clone()]);
+        assert_eq!(app.editor.project.media.len(), 1);
+        assert_eq!(app.editor.project.media[0].duration, 3 * SECOND);
+        // Shorter than the clip that uses it: refused and said so.
+        write(1);
+        app.import(vec![file.clone()]);
+        assert_eq!(app.editor.project.media[0].duration, 3 * SECOND);
+        assert!(app.errors.lock().unwrap().is_some());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn found_silences_are_kept_until_the_project_changes() {
+        let mut app = app("silence-kept");
+        let media = app.editor.project.media[0].id;
+        app.peaks.insert((media, 0), vec![0; 1000]);
+        let settings = sound::Silence::default();
+        let found = app.found_silences(&settings).unwrap();
+        assert!(!found.is_empty());
+        app.peaks.insert((media, 0), vec![255; 1000]);
+        assert_eq!(app.found_silences(&settings), Some(found), "not worked out again");
+        app.editor.edit(|p| p.toggle_marker(SECOND));
+        assert_eq!(app.found_silences(&settings), Some(Vec::new()));
     }
 
     #[test]

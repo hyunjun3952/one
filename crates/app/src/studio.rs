@@ -1,9 +1,11 @@
 //! Titles, adjustment layers, nesting, grading wheels and curves, keying, masks and scopes.
 use crate::App;
 use crate::inspector::{finished, slider};
+use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
 use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, Title, TrackKind};
 use one_media::{Canvas, VECTOR, WAVE, vectorscope, waveform};
+use std::sync::Arc;
 
 /// How long a new title or adjustment layer lasts.
 const NEW: one_core::Time = 3 * SECOND;
@@ -214,14 +216,23 @@ impl App {
         }
     }
 
-    /// Waveform and vectorscope of the picture in the preview, without subtitles.
-    pub fn scopes_ui(&mut self, ctx: &egui::Context) {
-        if !self.scopes {
-            return;
+    /// Whether the scopes have to be drawn again: another picture than last time.
+    fn measure(&mut self, layers: &Layers, size: (u32, u32)) -> bool {
+        let same = self.measured.as_ref().is_some_and(|(before, at)| {
+            *at == size
+                && before.len() == layers.len()
+                && before
+                    .iter()
+                    .zip(layers)
+                    .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && (a.1, a.2) == (b.1, b.2))
+        });
+        if !same {
+            self.measured = Some((layers.clone(), size));
         }
-        let mut open = true;
-        let (w, h) = self.editor.project.size;
-        let layers = self.preview.layers();
+        !same
+    }
+
+    fn draw_scopes(&mut self, ctx: &egui::Context, layers: &Layers, (w, h): (u32, u32)) {
         let refs: Vec<_> = layers.iter().map(|(f, t, o)| (f.as_ref(), *t, *o)).collect();
         let bt709 = layers.first().is_none_or(|l| l.0.bt709);
         // A small copy is enough to measure.
@@ -249,6 +260,19 @@ impl App {
                 }
             }
             Err(e) => self.fail(format!("스코프를 그릴 수 없습니다: {e:#}")),
+        }
+    }
+
+    /// Waveform and vectorscope of the picture in the preview, without subtitles.
+    pub fn scopes_ui(&mut self, ctx: &egui::Context) {
+        if !self.scopes {
+            return;
+        }
+        let mut open = true;
+        let (w, h) = self.editor.project.size;
+        let layers = self.preview.layers();
+        if self.measure(&layers, (w, h)) {
+            self.draw_scopes(ctx, &layers, (w, h));
         }
         egui::Window::new("스코프")
             .open(&mut open)
@@ -366,6 +390,7 @@ fn curve(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, points: &mut [f
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, RawInput, pos2};
+    use one_core::Transform;
 
     /// Draws a widget in a headless egui, presses at `from` and drags to `to`.
     fn drag(from: Pos2, to: Pos2, mut widget: impl FnMut(&mut egui::Ui, &mut Vec<egui::Response>)) {
@@ -425,5 +450,24 @@ mod tests {
         drag(rect.center(), to, |ui, r| curve(ui, r, &mut points));
         assert!((points[2] - 0.25).abs() < 0.05, "{points:?}");
         assert_eq!([points[0], points[1], points[3], points[4]], [0.0; 4]);
+    }
+
+    #[test]
+    fn scopes_are_measured_again_only_for_another_picture() {
+        let data = std::env::temp_dir().join(format!("one-scopes-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        let frame = Arc::new(one_media::Frame {
+            pts: 0,
+            nv12: Canvas::new((16, 16), true, false).compose(&[]).unwrap(),
+            bt709: true,
+            full_range: false,
+            turn: 0,
+            alpha: None,
+        });
+        let mut layers = vec![(frame, Transform::default(), 1.0)];
+        assert!(app.measure(&layers, (640, 360)));
+        assert!(!app.measure(&layers, (640, 360)));
+        layers[0].2 = 0.5;
+        assert!(app.measure(&layers, (640, 360)));
     }
 }

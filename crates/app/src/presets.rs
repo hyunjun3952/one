@@ -47,10 +47,7 @@ impl Presets {
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data)?;
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        // Written whole beside the old file, so that a crash cannot leave half of it.
-        let part = data.join(format!("{FILE}.part"));
-        std::fs::write(&part, text)?;
-        std::fs::rename(part, data.join(FILE))
+        crate::editor::replace_file(&data.join(FILE), text.as_bytes())
     }
 }
 

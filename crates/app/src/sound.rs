@@ -4,6 +4,9 @@ use crate::inspector::finished;
 use eframe::egui;
 use one_core::{SECOND, Time, TrackKind};
 
+/// The revision, track and settings (as bits) a list of silences was made with, and the list.
+pub type Found = ((u64, usize, [u32; 3]), Vec<(Time, Time)>);
+
 #[derive(Clone, Copy)]
 pub struct Silence {
     /// Which audio track carries the voice.
@@ -105,7 +108,13 @@ impl App {
     }
 
     /// What would be cut, or None while a waveform is still being made.
-    pub(crate) fn found_silences(&self, s: &Silence) -> Option<Vec<(Time, Time)>> {
+    pub(crate) fn found_silences(&mut self, s: &Silence) -> Option<Vec<(Time, Time)>> {
+        // The window asks on every redraw, and an hour is 360,000 pieces of 10 ms.
+        let settings = [s.threshold_db, s.shortest, s.keep].map(f32::to_bits);
+        let key = (self.editor.revision, s.track, settings);
+        if let Some((_, found)) = self.silences.as_ref().filter(|f| f.0 == key) {
+            return Some(found.clone());
+        }
         let &track = self.audio_tracks().get(s.track)?;
         let p = &self.editor.project;
         let ready = p.tracks[track]
@@ -120,7 +129,7 @@ impl App {
             .all(|c| self.peaks.contains_key(&(c.media, c.stream)));
         let ticks = |seconds: f32| (seconds as f64 * SECOND as f64) as Time;
         let level = (10f32.powf(s.threshold_db / 20.0) * 255.0).round().clamp(1.0, 255.0) as u8;
-        ready.then(|| {
+        let found = ready.then(|| {
             p.silences(
                 track,
                 |media, stream| self.peaks.get(&(media, stream)).map(Vec::as_slice),
@@ -128,7 +137,9 @@ impl App {
                 ticks(s.shortest),
                 ticks(s.keep),
             )
-        })
+        })?;
+        self.silences = Some((key, found.clone()));
+        Some(found)
     }
 
     /// Markers after every long pause, at least a minute apart.

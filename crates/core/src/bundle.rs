@@ -40,7 +40,9 @@ impl Project {
                     .into_owned(),
                 Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()),
             );
-            let taken = |p: &PathBuf| copies.iter().any(|c| &c.1 == p);
+            // Ignoring case, as Windows does.
+            let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+            let taken = |p: &PathBuf| copies.iter().any(|c| lower(&c.1) == lower(p));
             let mut to = dir.join(&name);
             for n in 2.. {
                 if !taken(&to) {
@@ -63,6 +65,16 @@ impl Project {
 mod tests {
     use super::*;
     use crate::{Look, SECOND};
+
+    /// Windows would write both to one file.
+    #[test]
+    fn names_that_differ_only_in_case_do_not_collide() {
+        let mut p = Project::default();
+        p.add_media("/x/Clip.mp4".into(), SECOND, None, 1);
+        p.add_media("/y/clip.MP4".into(), SECOND, None, 1);
+        let (_, copies) = p.bundle(Path::new("/out"));
+        assert_eq!(copies[1].1, Path::new("/out/clip-2.MP4"));
+    }
 
     #[test]
     fn every_file_goes_to_the_folder_and_equal_names_do_not_collide() {

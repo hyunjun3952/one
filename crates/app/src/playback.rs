@@ -4,7 +4,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use eframe::egui;
 use one_core::{Blend, Media, Project, SECOND, Time, Transform};
-use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, smaller};
+use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, pooled, smaller};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -443,31 +443,6 @@ fn file(r: &Request, media: &Media) -> (PathBuf, bool) {
     }
 }
 
-/// One picture of a file. The last `taken` decoders already serve other layers of this picture.
-fn decode(
-    pool: &mut Vec<(PathBuf, Cursor)>,
-    path: PathBuf,
-    proxy: bool,
-    source: Time,
-    taken: usize,
-) -> Result<Arc<Frame>> {
-    let idle = pool.len() - taken;
-    // The decoder that reaches `source` soonest without seeking, else any of this file.
-    let found = (0..idle)
-        .filter(|&i| pool[i].0 == path && pool[i].1.is_near(source))
-        .min_by_key(|&i| (source - pool[i].1.position()).abs())
-        .or_else(|| (0..idle).find(|&i| pool[i].0 == path));
-    let entry = match found {
-        Some(i) => pool.remove(i),
-        None => {
-            let cursor = open(&path, proxy)?;
-            (path, cursor)
-        }
-    };
-    pool.push(entry);
-    pool.last_mut().unwrap().1.frame_at(source)
-}
-
 fn open(path: &Path, proxy: bool) -> Result<Cursor> {
     if proxy {
         Cursor::open_proxy(path)
@@ -533,7 +508,8 @@ impl Worker {
         let pool = &mut self.pool;
         let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
             let (path, proxy) = file(r, media);
-            Ok(match decode(pool, path, proxy, source, taken) {
+            let open = |p: &Path| open(p, proxy);
+            Ok(match pooled(pool, path, open, source, taken) {
                 Ok(frame) => {
                     taken += 1;
                     Some(frame)

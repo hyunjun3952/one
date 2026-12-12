@@ -8,6 +8,14 @@ use std::time::{Duration, Instant};
 /// How many projects the file menu remembers.
 const RECENT: usize = 8;
 
+/// Writes a temporary file first, so a crash leaves either the old file or the new one.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    std::fs::write(&part, bytes)?;
+    std::fs::rename(part, path)
+}
+
 pub struct Editor {
     pub project: Project,
     /// Shared with the playback threads, replaced after every change.
@@ -140,12 +148,12 @@ impl Editor {
     pub fn save_now(&mut self, data: &Path) -> Result<()> {
         save(&self.project, &self.path)?;
         std::fs::create_dir_all(data)?;
-        std::fs::write(data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
+        replace_file(&data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
         let list: Vec<String> = Self::remember(Self::recent(data), &self.path)
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        std::fs::write(data.join("recent.txt"), list.join("\n"))?;
+        replace_file(&data.join("recent.txt"), list.join("\n").as_bytes())?;
         self.dirty_since = None;
         Ok(())
     }
@@ -249,6 +257,20 @@ mod tests {
         assert_eq!(Editor::recent(&dir), [dir.join("a.one.json"), dir.join("b.one.json")]);
         let many: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("{i}.json"))).collect();
         assert_eq!(Editor::remember(many, Path::new("x.json")).len(), RECENT);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_the_list_of_projects_as_it_was() {
+        let dir = data("atomic");
+        let mut e = Editor::new(Project::default(), dir.join("a.one.json"));
+        e.save_now(&dir).unwrap();
+        // A folder in the way of the temporary file makes the write fail.
+        std::fs::create_dir(dir.join("last.txt.part")).unwrap();
+        e.path = dir.join("b.one.json");
+        assert!(e.save_now(&dir).is_err());
+        let last = std::fs::read_to_string(dir.join("last.txt")).unwrap();
+        assert_eq!(PathBuf::from(last), dir.join("a.one.json"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
