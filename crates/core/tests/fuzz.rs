@@ -1,0 +1,206 @@
+//! Random edits must never break what every edit relies on: clips sorted, not overlapping, positive length,
+//! and a project that saves and loads back.
+use one_core::{Edge, Project, Rate, SECOND, Time, VideoInfo, load, save};
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+
+    fn time(&mut self, max_seconds: i64) -> Time {
+        (self.below(max_seconds as u64 * 1000) as i64) * SECOND / 1000
+    }
+}
+
+fn sound(p: &Project) -> Result<(), String> {
+    for (n, t) in p.tracks.iter().enumerate() {
+        let mut end = 0;
+        for c in &t.clips {
+            if c.duration <= 0 {
+                return Err(format!("track {n}: clip {} has length {}", c.id, c.duration));
+            }
+            if c.start < end {
+                return Err(format!("track {n}: clip {} starts at {} before {end}", c.id, c.start));
+            }
+            if c.start < 0 {
+                return Err(format!("track {n}: clip {} starts before zero", c.id));
+            }
+            end = c.end();
+        }
+    }
+    Ok(())
+}
+
+fn run(seed: u64, steps: usize) -> Result<(), String> {
+    let mut rng = Rng(seed * 2654435761 + 1);
+    let mut p = Project::default();
+    let info = Some(VideoInfo {
+        width: 1280,
+        height: 720,
+        rate: Rate { num: 30, den: 1 },
+    });
+    let media: Vec<u32> = (0..3)
+        .map(|i| {
+            p.add_media(
+                format!("m{i}.mkv").into(),
+                (8 + i * 5) * SECOND,
+                info.clone(),
+                1 + i as u32 % 2,
+            )
+        })
+        .collect();
+    for &m in &media[..2] {
+        p.append(m);
+    }
+    let mut log = Vec::new();
+    for step in 0..steps {
+        let clips: Vec<(u32, u32)> = p.clips().map(|c| (c.id, c.group)).collect();
+        let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
+        let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
+        let t = rng.time(40);
+        let op = rng.below(18);
+        let what = match op {
+            0 => {
+                let only = pick(&mut rng).map(|c| c.1).filter(|_| rng.below(2) == 0);
+                p.split(t, only);
+                format!("split {t} {only:?}")
+            }
+            1 | 2 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    let ripple = rng.below(2) == 0;
+                    p.delete(g, ripple);
+                    format!("delete {g} {ripple}")
+                }
+                None => continue,
+            },
+            3 | 4 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    let by = rng.time(20) - 10 * SECOND;
+                    p.move_group(g, by);
+                    format!("move {g} {by}")
+                }
+                None => continue,
+            },
+            5 | 6 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let e = edge(&mut rng);
+                    p.trim(c, e, t);
+                    format!("trim {c} {e:?} {t}")
+                }
+                None => continue,
+            },
+            7 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let e = edge(&mut rng);
+                    p.roll(c, e, t);
+                    format!("roll {c} {e:?} {t}")
+                }
+                None => continue,
+            },
+            8 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let by = rng.time(6) - 3 * SECOND;
+                    p.slip(c, by);
+                    format!("slip {c} {by}")
+                }
+                None => continue,
+            },
+            9 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let by = rng.time(6) - 3 * SECOND;
+                    p.slide(c, by);
+                    format!("slide {c} {by}")
+                }
+                None => continue,
+            },
+            10 => {
+                let e = edge(&mut rng);
+                p.ripple_trim(t, e);
+                format!("ripple_trim {t} {e:?}")
+            }
+            11 => {
+                let m = media[rng.below(3) as usize];
+                p.overlay(m, t);
+                format!("overlay {m} {t}")
+            }
+            12 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    let by = if rng.below(2) == 0 { 1 } else { -1 };
+                    p.shift_track(g, by);
+                    format!("shift_track {g} {by}")
+                }
+                None => continue,
+            },
+            13 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    let pct = [25, 50, 100, 200, 400, 0, -100][rng.below(7) as usize];
+                    p.set_speed(g, pct);
+                    format!("speed {g} {pct}")
+                }
+                None => continue,
+            },
+            14 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    let (a, b) = (
+                        [50, 100, 300][rng.below(3) as usize],
+                        [100, 200, 25][rng.below(3) as usize],
+                    );
+                    p.set_ramp(g, a, b);
+                    format!("ramp {g} {a} {b}")
+                }
+                None => continue,
+            },
+            15 => {
+                let ids: Vec<u32> = (0..2).filter_map(|_| pick(&mut rng).map(|c| c.0)).collect();
+                p.link(&ids);
+                format!("link {ids:?}")
+            }
+            16 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    p.unlink(g);
+                    format!("unlink {g}")
+                }
+                None => continue,
+            },
+            _ => {
+                p.remove_empty_tracks();
+                let m = media[rng.below(3) as usize];
+                p.append(m);
+                format!("clean+append {m}")
+            }
+        };
+        log.push(what);
+        if let Err(e) = sound(&p) {
+            let from = log.len().saturating_sub(8);
+            return Err(format!(
+                "seed {seed} step {step}: {e}\n  last edits: {:#?}",
+                &log[from..]
+            ));
+        }
+    }
+    let path = std::env::temp_dir().join(format!("one-fuzz-{}-{seed}.json", std::process::id()));
+    save(&p, &path).map_err(|e| format!("seed {seed}: save: {e:#}"))?;
+    let back = load(&path).map_err(|e| format!("seed {seed}: the saved project does not load: {e:#}"));
+    let _ = std::fs::remove_file(&path);
+    back.map(|_| ())
+}
+
+#[test]
+fn random_edits_keep_the_tracks_valid_and_the_file_loadable() {
+    let failures: Vec<String> = (1..=400).filter_map(|seed| run(seed, 60).err()).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of 400 runs failed; first:\n{}",
+        failures.len(),
+        failures[0]
+    );
+}
