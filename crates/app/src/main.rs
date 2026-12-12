@@ -81,6 +81,9 @@ struct App {
     queue: Queue,
     overlay: subtitles::Overlay,
     listening: Option<subtitles::Listening>,
+    fetching: Option<subtitles::Fetching>,
+    /// The speech request that waits for the download to be agreed to.
+    ask_fetch: Option<(bool, bool)>,
     script: Option<subtitles::Script>,
     mixer_window: bool,
     show_media: bool,
@@ -153,6 +156,8 @@ impl App {
             queue: Default::default(),
             overlay: Default::default(),
             listening: None,
+            fetching: None,
+            ask_fetch: None,
             script: None,
             mixer_window: false,
             show_media: true,
@@ -883,6 +888,8 @@ impl eframe::App for App {
         self.thumbnail_ui(&ctx);
         self.versions_ui(&ctx);
         self.listening_ui(&ctx);
+        self.ask_fetch_ui(&ctx);
+        self.fetching_ui(&ctx);
         self.script_ui(&ctx);
         self.bundle_ui(&ctx);
         self.recording_tick(&ctx);

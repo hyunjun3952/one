@@ -8,7 +8,8 @@ one 사용법 (Windows 11, NVIDIA 그래픽카드 필요)
 
 자막
   "자막" 줄을 두 번 누르거나 T로 넣고, 오른쪽에서 글을 고칩니다.
-  자동 자막을 쓰려면 one.exe 옆에 whisper 폴더를 만들고
+  자동 자막은 처음 쓸 때 필요한 파일을 받을지 물어봅니다(약 1 GB, 처음 한 번).
+  직접 넣으려면 one.exe 옆에 whisper 폴더를 만들고
   whisper.cpp 배포본(https://github.com/ggml-org/whisper.cpp/releases)의
   whisper-cli.exe와 DLL, 모델 파일(ggml-*.bin)을 넣으세요.
 

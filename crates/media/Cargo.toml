@@ -8,3 +8,5 @@ one-core = { path = "../core" }
 ffmpeg-next = "9.1.0"
 anyhow = "1"
 ab_glyph = "0.2"
+ureq = "3.6.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

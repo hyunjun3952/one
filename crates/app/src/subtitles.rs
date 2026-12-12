@@ -15,6 +15,9 @@ fn timing(p: &Project) -> Vec<(u32, u32, Time, Time, Time, i32)> {
         .collect()
 }
 
+/// What was asked of the speech recognition: words, and for the script window.
+type Request = (bool, bool);
+
 type Recognised = Result<Vec<Cue>, String>;
 
 /// Speech recognition running in the background.
@@ -27,6 +30,22 @@ pub struct Listening {
     words: bool,
     /// The words are for the script window, not for cutting at once.
     script: bool,
+}
+
+/// The speech recognition program and model being downloaded.
+pub struct Fetching {
+    cancel: Arc<AtomicBool>,
+    /// What is being fetched, bytes so far, bytes in all.
+    progress: Arc<Mutex<(String, u64, Option<u64>)>>,
+    result: Arc<Mutex<Option<Result<(), String>>>>,
+    /// What to do once it is there.
+    then: Request,
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
 }
 
 /// The words of the speech, to read and cut out: the timeline they were heard on, and which are marked.
@@ -316,38 +335,35 @@ impl App {
         }
     }
 
-    /// The speech recognition program, or a message about where to put it.
-    fn find_whisper(&mut self) -> Option<Whisper> {
+    /// The speech recognition program. When it is missing, asks to download it and then does `request`.
+    fn find_whisper(&mut self, request: Request) -> Option<Whisper> {
         let exe = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_owned()));
         let roots: Vec<_> = exe.into_iter().chain([self.data.clone()]).collect();
         let found = Whisper::find(&roots);
         if found.is_none() {
-            self.fail(format!(
-                "음성 인식 프로그램이 없습니다. {} 에 whisper-cli와 모델(.bin)을 넣으세요",
-                roots.last().unwrap().join("whisper").display()
-            ));
+            self.ask_fetch = Some(request);
         }
         found
     }
 
-    pub fn recognise_speech(&mut self, ctx: &egui::Context) {
-        if let Some(whisper) = self.find_whisper() {
-            self.start_listening(whisper, ctx, false, false);
+    fn listen(&mut self, ctx: &egui::Context, request: Request) {
+        if let Some(whisper) = self.find_whisper(request) {
+            self.start_listening(whisper, ctx, request.0, request.1);
         }
+    }
+
+    pub fn recognise_speech(&mut self, ctx: &egui::Context) {
+        self.listen(ctx, (false, false));
     }
 
     /// Finds the "음" and "어" of the speech, to cut them out.
     pub fn find_fillers(&mut self, ctx: &egui::Context) {
-        if let Some(whisper) = self.find_whisper() {
-            self.start_listening(whisper, ctx, true, false);
-        }
+        self.listen(ctx, (true, false));
     }
 
     /// Listens for every word, then shows them to pick the ones to cut.
     pub fn open_script(&mut self, ctx: &egui::Context) {
-        if let Some(whisper) = self.find_whisper() {
-            self.start_listening(whisper, ctx, true, true);
-        }
+        self.listen(ctx, (true, true));
     }
 
     pub fn script_ui(&mut self, ctx: &egui::Context) {
@@ -491,6 +507,97 @@ impl App {
             found.len(),
             total as f64 / one_core::SECOND as f64
         );
+    }
+
+    /// Downloads the speech recognition program and model into the data folder, in the background.
+    pub fn fetch_whisper(&mut self, ctx: &egui::Context, then: Request) {
+        let job = Fetching {
+            cancel: Default::default(),
+            progress: Default::default(),
+            result: Default::default(),
+            then,
+        };
+        let (cancel, progress, result) = (job.cancel.clone(), job.progress.clone(), job.result.clone());
+        let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), ctx.clone());
+        // Joined on exit, like the other background work.
+        self.decoding.push(std::thread::spawn(move || {
+            let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
+            let mut report = |label: &str, done, total| {
+                *progress.lock().unwrap() = (label.to_owned(), done, total);
+                ctx.request_repaint();
+            };
+            let outcome = one_media::install_whisper(
+                &data,
+                one_media::PROGRAM_URL,
+                one_media::MODEL_URL,
+                &mut report,
+                &cancelled,
+            );
+            *result.lock().unwrap() = Some(outcome.map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        }));
+        self.fetching = Some(job);
+    }
+
+    /// Asks before downloading about 1 GB.
+    pub fn ask_fetch_ui(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.ask_fetch else { return };
+        let mut answer = None;
+        egui::Window::new("음성 인식 구성 요소")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.");
+                ui.label("지금 받을까요? (약 1 GB, 처음 한 번만. 끝나면 이어서 실행합니다.)");
+                ui.horizontal(|ui| {
+                    if ui.button("받기").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("취소").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(yes) = answer {
+            self.ask_fetch = None;
+            if yes {
+                self.fetch_whisper(ctx, request);
+            }
+        }
+    }
+
+    pub fn fetching_ui(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.fetching else { return };
+        let result = job.result.lock().unwrap().take();
+        if let Some(result) = result {
+            let then = job.then;
+            self.fetching = None;
+            match result {
+                Ok(()) => self.listen(ctx, then),
+                Err(e) => self.fail(format!("음성 인식 구성 요소를 받지 못했습니다: {e}")),
+            }
+            return;
+        }
+        let (label, done, total) = job.progress.lock().unwrap().clone();
+        let mut cancel = false;
+        egui::Window::new("자동 자막 구성 요소")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let mb = |n: u64| n as f64 / 1e6;
+                let (fraction, text) = match total {
+                    Some(t) if t > 0 => (
+                        done as f32 / t as f32,
+                        format!("{label} {:.0} / {:.0} MB", mb(done), mb(t)),
+                    ),
+                    _ => (0.0, format!("{label} {:.0} MB", mb(done))),
+                };
+                ui.add(egui::ProgressBar::new(fraction).text(text).desired_width(280.0));
+                cancel = ui.button("취소").clicked();
+            });
+        if cancel {
+            self.fetching = None;
+        }
     }
 
     pub fn listening_ui(&mut self, ctx: &egui::Context) {
