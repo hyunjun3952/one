@@ -36,6 +36,8 @@ fn export_note(done: i64, total: i64, queued: usize) -> String {
 }
 
 pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
+/// The fill of the main button: dark enough to read white words on.
+pub const PRIMARY: Color32 = Color32::from_rgb(48, 108, 210);
 /// The playhead, and the time it stands at.
 pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
 /// The record button.
@@ -114,6 +116,7 @@ const PLAY: Groups = &[
 const VIEW: Groups = &[
     &[Fullscreen],
     &[ZoomIn, ZoomOut, ZoomFit, Snap, Guides],
+    &[UiLarger, UiSmaller, UiReset],
     &[Palette, Shortcuts],
 ];
 
@@ -136,6 +139,9 @@ pub fn watches(action: Action) -> bool {
             | Home
             | End
             | Fullscreen
+            | UiLarger
+            | UiSmaller
+            | UiReset
     )
 }
 
@@ -162,9 +168,9 @@ fn menus() -> egui::MenuBar {
         })
 }
 
-/// The one button that goes ahead: the accent, as on 내보내기.
+/// The one button that goes ahead: filled, as on 내보내기.
 pub fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(ACCENT)
+    egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(PRIMARY)
 }
 
 /// A window that asks or tells something: in the middle of the screen until moved, the size of what is in it.
@@ -195,6 +201,8 @@ const MENUS: &[Groups] = &[FILE, EDIT, CLIP, PLAY, VIEW];
 /// The look of every panel and control.
 pub fn theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    // The size of the interface has actions of its own, so that it is in the menu and kept.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 4.0);
@@ -634,6 +642,7 @@ impl App {
                 _ => self.player.is_some(),
             };
             glyph(ui.painter(), button.rect.center(), action, on, color);
+            named(&button, true, action);
             // Above, so that it does not cover the tool strip.
             let mut tip = egui::Tooltip::for_enabled(&button);
             tip.popup = tip.popup.align(egui::RectAlign::TOP);
@@ -689,7 +698,13 @@ fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on:
     tool_glyph(ui.painter(), centre, action, on, ink);
     let at = egui::pos2(rect.left() + pad + icon + 6.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, ink);
+    named(&response, enabled, action);
     response
+}
+
+/// A drawn button has no words of its own for a screen reader.
+fn named(response: &egui::Response, enabled: bool, action: Action) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, action.label()));
 }
 
 /// The tool strip symbols, in a 14 pixel square around `c`.

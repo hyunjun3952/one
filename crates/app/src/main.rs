@@ -109,6 +109,8 @@ struct App {
     saved_layout: Layout,
     /// The preferences as last written.
     saved_prefs: layout::Prefs,
+    /// Size of the whole interface, in percent.
+    zoom: u16,
     /// Panel sizes as last measured (timeline height, media width, properties width).
     sizes: [u16; 3],
     show_inspector: bool,
@@ -153,6 +155,7 @@ impl App {
             palette_recent: Vec::new(),
 
             saved_prefs: Default::default(),
+            zoom: 100,
             proxies: Default::default(),
             use_proxies: true,
             making: Default::default(),
@@ -531,6 +534,9 @@ impl App {
             Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
             Action::ZoomIn => self.timeline.zoom_by(1.25),
             Action::ZoomOut => self.timeline.zoom_by(0.8),
+            Action::UiLarger => self.zoom = (self.zoom + 10).min(*layout::UI_ZOOM.end()),
+            Action::UiSmaller => self.zoom = (self.zoom - 10).max(*layout::UI_ZOOM.start()),
+            Action::UiReset => self.zoom = 100,
             Action::Loop => {
                 self.looping ^= true;
                 self.restart();
@@ -1109,6 +1115,7 @@ impl eframe::App for App {
         self.scopes_ui(&ctx);
         self.keep_layout();
         self.keep_prefs();
+        self.apply_zoom(&ctx);
 
         self.release_gesture(&ctx);
         self.follow_edits(revision);
@@ -1316,6 +1323,62 @@ mod tests {
             "the old work is saved"
         );
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// WCAG 2 contrast between two colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let light = |c: egui::Color32| {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (hi, lo) = (light(a).max(light(b)), light(a).min(light(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_words_on_the_main_button_can_be_read() {
+        let ratio = contrast(egui::Color32::WHITE, chrome::PRIMARY);
+        assert!(ratio >= 4.5, "{ratio}");
+    }
+
+    #[test]
+    fn the_size_of_the_interface_is_changed_by_actions_and_kept() {
+        let ctx = egui::Context::default();
+        chrome::theme(&ctx);
+        let mut app = app("ui-size");
+        app.run(Action::UiLarger);
+        app.run(Action::UiLarger);
+        app.apply_zoom(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        assert_eq!(ctx.zoom_factor(), 1.2);
+        app.keep_prefs();
+        assert_eq!(layout::Prefs::load(&app.data).zoom, 120);
+        for _ in 0..30 {
+            app.run(Action::UiSmaller);
+        }
+        assert_eq!(app.zoom, 80, "it stops before it is too small to read");
+        app.run(Action::UiReset);
+        assert_eq!(app.zoom, 100);
+    }
+
+    #[test]
+    fn buttons_that_are_pictures_have_names() {
+        let ctx = egui::Context::default();
+        chrome::theme(&ctx);
+        ctx.enable_accesskit();
+        let mut app = app("names");
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.tool_strip(ui);
+            app.transport(ui);
+        });
+        output.textures_delta.clear();
+        let update = output.platform_output.accesskit_update.unwrap();
+        let names: Vec<&str> = update.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        use Action::*;
+        for action in [Undo, Redo, Split, PlayPause, Home, End, Fullscreen] {
+            assert!(names.contains(&action.label()), "{action:?} in {names:?}");
+        }
     }
 
     fn app(name: &str) -> App {

@@ -72,6 +72,9 @@ actions! {
     Guides, "화면 가이드 (3분할, 안전 영역)", [(NONE, Key::G)];
     Snap, "자석 켜기, 끄기 (편집점에 붙기)", [(NONE, Key::N)];
     ZoomFit, "타임라인 전체 보기", [(SHIFT, Key::Z)];
+    UiLarger, "화면 글자와 단추 크게", [(CTRL, Key::Equals), (CTRL, Key::Plus)];
+    UiSmaller, "화면 글자와 단추 작게", [(CTRL, Key::Minus)];
+    UiReset, "화면 크기 원래대로", [(CTRL, Key::Num0)];
     Undo, "실행 취소", [(CTRL, Key::Z)];
     Redo, "다시 실행", [(CTRL, Key::Y), (CTRL_SHIFT, Key::Z)];
     Save, "저장", [(CTRL, Key::S)];

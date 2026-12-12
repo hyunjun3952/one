@@ -109,6 +109,9 @@ impl Layout {
     }
 }
 
+/// The sizes the interface can be shown at, in percent.
+pub const UI_ZOOM: std::ops::RangeInclusive<u16> = 80..=200;
+
 /// What the user last chose, apart from the panels: kept between runs, and left alone by the workspaces.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -117,6 +120,8 @@ pub struct Prefs {
     pub looping: bool,
     /// Height of a timeline track in pixels.
     pub row: u16,
+    /// Size of the whole interface, in percent.
+    pub zoom: u16,
     /// Inspector sections that were folded away.
     pub closed: Vec<String>,
     /// What the command palette ran lately, latest first.
@@ -130,6 +135,7 @@ impl Default for Prefs {
             guides: false,
             looping: false,
             row: crate::timeline::ROW as u16,
+            zoom: 100,
             closed: Vec::new(),
             // Until the user has used some, the ones that are easy to miss.
             recent: vec![
@@ -149,11 +155,12 @@ impl Prefs {
     fn text(&self) -> String {
         let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
         format!(
-            "snap={}\nguides={}\nloop={}\nrow={}\nclosed={}\nrecent={}\n",
+            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\n",
             self.snap,
             self.guides,
             self.looping,
             self.row,
+            self.zoom,
             self.closed.join(","),
             recent.join(",")
         )
@@ -169,6 +176,7 @@ impl Prefs {
                 "guides" => prefs.guides = on,
                 "loop" => prefs.looping = on,
                 "row" => prefs.row = value.parse().unwrap_or(prefs.row),
+                "zoom" => prefs.zoom = value.parse().unwrap_or(prefs.zoom),
                 "closed" => prefs.closed = value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 // An action that no longer exists is left out.
                 "recent" => {
@@ -200,12 +208,14 @@ impl App {
             guides: self.guides,
             looping: self.looping,
             row: self.timeline.row.round() as u16,
+            zoom: self.zoom,
             closed: self.closed.clone(),
             recent: self.palette_recent.clone(),
         }
     }
 
     pub(crate) fn apply_prefs(&mut self, prefs: Prefs) {
+        self.zoom = prefs.zoom.clamp(*UI_ZOOM.start(), *UI_ZOOM.end());
         self.timeline.snapping = prefs.snap;
         self.guides = prefs.guides;
         self.looping = prefs.looping;
@@ -213,6 +223,13 @@ impl App {
         self.palette_recent = prefs.recent.clone();
         self.closed = prefs.closed.clone();
         self.saved_prefs = prefs;
+    }
+
+    pub(crate) fn apply_zoom(&self, ctx: &egui::Context) {
+        let zoom = f32::from(self.zoom) / 100.0;
+        if ctx.zoom_factor() != zoom {
+            ctx.set_zoom_factor(zoom);
+        }
     }
 
     /// Writes the preferences when they changed.
@@ -340,6 +357,7 @@ mod tests {
         assert_eq!(Prefs::load(&dir), Prefs::default());
         let prefs = Prefs {
             row: 96,
+            zoom: 130,
             closed: vec!["소리".to_owned()],
             snap: false,
             guides: true,
