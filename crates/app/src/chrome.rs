@@ -190,6 +190,17 @@ fn roomy(s: &mut egui::Style) {
 }
 
 /// The menu bar and the menus that drop from it.
+/// A menu of the bar. egui cuts off what does not fit the window, so it scrolls.
+fn menu(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.menu_button(name, |ui| {
+        let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, add);
+    });
+}
+
 fn menus() -> egui::MenuBar {
     egui::MenuBar::new()
         .config(egui::containers::menu::MenuConfig::new().style(roomy))
@@ -291,6 +302,7 @@ impl App {
                 self.recording.is_none() && media.is_some_and(|m| m.generated.is_none() && !m.is_still())
             }
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
+            Record => self.recording() || self.microphone,
             RippleDelete | Delete => selected || self.timeline.cue.is_some(),
             Link => self.timeline.selected.len() > 1,
             Copy | Duplicate => selected,
@@ -448,7 +460,7 @@ impl App {
         };
         let filled = self.editor.project.duration() > 0;
         menus().ui(ui, |ui| {
-            ui.menu_button("파일", |ui| {
+            menu(ui, "파일", |ui| {
                 if item(ui, "새 프로젝트", true) {
                     self.new_project();
                 }
@@ -495,8 +507,8 @@ impl App {
                     self.open_export();
                 }
             });
-            ui.menu_button("편집", |ui| self.actions(ui, EDIT));
-            ui.menu_button("클립", |ui| {
+            menu(ui, "편집", |ui| self.actions(ui, EDIT));
+            menu(ui, "클립", |ui| {
                 self.actions(ui, CLIP);
                 ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
                 ui.separator();
@@ -532,8 +544,8 @@ impl App {
                     }
                 }
             });
-            ui.menu_button("재생", |ui| self.actions(ui, PLAY));
-            ui.menu_button("자막", |ui| {
+            menu(ui, "재생", |ui| self.actions(ui, PLAY));
+            menu(ui, "자막", |ui| {
                 if self.editor.nested() {
                     ui.disable();
                 }
@@ -562,7 +574,7 @@ impl App {
                     }
                 });
             });
-            ui.menu_button("보기", |ui| {
+            menu(ui, "보기", |ui| {
                 self.actions(ui, VIEW);
                 ui.separator();
                 ui.checkbox(&mut self.show_media, "미디어 패널");
@@ -669,7 +681,7 @@ impl App {
                 self.tool_icon(ui, "삭제", RippleDelete);
                 self.tool_icon(ui, "마커", Marker);
                 ui.separator();
-                let title = icon_button(ui, "제목 추가 ⏷", AddTitle, true, false);
+                let title = icon_button(ui, "제목 추가", AddTitle, true, false);
                 egui::Popup::menu(&title).show(|ui| self.title_templates(ui));
                 self.tool_icon(ui, "자막 추가", AddSubtitle);
                 let record = if self.recording() { "녹음 끝" } else { "녹음" };
@@ -766,6 +778,7 @@ fn why_not(action: Action) -> Option<&'static str> {
         MakeMulticam => Some("같은 장면을 찍은 녹화 클립을 둘 이상 고르세요"),
         angle if angle.angle().is_some() => Some("재생 위치에 멀티캠 클립이 없습니다. 먼저 멀티캠을 만드세요"),
         CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),
+        Record => Some("마이크를 연결하세요"),
         AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
         AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
         SaveFrame => Some("타임라인에 영상을 올리세요"),
@@ -793,7 +806,9 @@ fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on:
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
     let (icon, pad) = (14.0, 10.0);
     let gap = if text.is_empty() { 0.0 } else { 6.0 };
-    let size = vec2(pad * 2.0 + icon + gap + galley.size().x, 28.0);
+    // Drawn, not written: the arrow character comes out wrong with some system fonts.
+    let menu = if action == AddTitle { 14.0 } else { 0.0 };
+    let size = vec2(pad * 2.0 + icon + gap + galley.size().x + menu, 28.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -811,6 +826,11 @@ fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on:
     tool_glyph(ui.painter(), centre, action, on, ink);
     let at = egui::pos2(rect.left() + pad + icon + 6.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, ink);
+    if menu > 0.0 {
+        let c = egui::pos2(rect.right() - pad - 3.0, rect.center().y);
+        let points = vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)];
+        ui.painter().add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+    }
     named(&response, enabled, action);
     response
 }

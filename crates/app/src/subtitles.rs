@@ -1,6 +1,7 @@
 //! Subtitles: the text and look of the selected cue, files, speech recognition, and the preview.
 use crate::App;
 use crate::inspector::finished;
+use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, vec2};
 use one_core::{Cue, Project, SubtitleStyle, Time, load, srt};
 use one_media::{Bitmap, Whisper};
@@ -106,7 +107,36 @@ const NAMES: &[(&str, &str)] = &[
     ("NEXONLv2Gothic-Bold", "넥슨 Lv.2 고딕"),
     ("KCC-Ganpan", "KCC 간판체"),
     ("GyeonggiTitle-Bold", "경기 제목"),
+    ("BlackHanSans-Regular", "검은고딕"),
+    ("Gugi-Regular", "구기"),
+    ("SongMyung-Regular", "송명"),
+    ("EastSeaDokdo-Regular", "동해 독도"),
+    ("Gaegu-Bold", "개구"),
+    ("SingleDay-Regular", "싱글데이"),
+    ("YeonSung-Regular", "연성"),
+    ("PoorStory-Regular", "서툰 이야기"),
+    ("GowunDodum-Regular", "고운돋움"),
+    ("Anton-Regular", "Anton"),
+    ("BebasNeue-Regular", "Bebas Neue"),
+    ("Poppins-Bold", "Poppins"),
+    ("ArchivoBlack-Regular", "Archivo Black"),
+    ("AlfaSlabOne-Regular", "Alfa Slab One"),
+    ("AbrilFatface-Regular", "Abril Fatface"),
+    ("Bangers-Regular", "Bangers"),
+    ("Lobster-Regular", "Lobster"),
+    ("Pacifico-Regular", "Pacifico"),
+    ("PermanentMarker-Regular", "Permanent Marker"),
+    ("PressStart2P-Regular", "Press Start 2P (도트)"),
+    ("Creepster-Regular", "Creepster"),
 ];
+
+/// A downloaded font without Korean letters: its name here is its own.
+fn latin_only(font: &str) -> bool {
+    let stem = font.rsplit_once('.').map_or(font, |f| f.0);
+    NAMES
+        .iter()
+        .any(|n| n.0 == stem && n.1.starts_with(|c: char| c.is_ascii_uppercase()) && !stem.starts_with("KCC"))
+}
 
 fn font_label(font: &str) -> String {
     let file = font.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -123,25 +153,76 @@ fn footer_height(ui: &egui::Ui) -> f32 {
     4.0 + 6.0 + ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y
 }
 
-/// The list of fonts, with a way to any other file. Returns the new choice.
 /// What would replace the subtitles.
 pub(crate) enum Replace {
     Import(std::path::PathBuf),
     Recognise,
 }
 
+/// The egui family that draws with a project's font.
+fn face(font: &str) -> egui::FontFamily {
+    egui::FontFamily::Name(font.into())
+}
+
+/// Gives each font its family, from the next frame on. A file that is no font gets the UI's faces,
+/// so that it is not read again every frame.
+fn load_faces(ctx: &egui::Context, fonts: &[String]) {
+    let new: Vec<&String> = ctx.fonts(|f| {
+        let families = &f.definitions().families;
+        fonts.iter().filter(|n| !families.contains_key(&face(n))).collect()
+    });
+    if new.is_empty() {
+        return;
+    }
+    let mut definitions = ctx.fonts(|f| f.definitions().clone());
+    let fallback = definitions.families[&egui::FontFamily::Proportional].clone();
+    for font in new {
+        let mut faces = fallback.clone();
+        if let Some(bytes) = one_media::font_bytes(font) {
+            let key = format!("face:{font}");
+            let data = egui::FontData::from_owned(bytes);
+            definitions.font_data.insert(key.clone(), data.into());
+            faces.insert(0, key);
+        }
+        definitions.families.insert(face(font), faces);
+    }
+    ctx.set_fonts(definitions);
+    ctx.request_repaint();
+}
+
+/// A font's name, written in that font once it is loaded.
+fn face_label(ui: &egui::Ui, font: &str) -> egui::RichText {
+    let text = egui::RichText::new(font_label(font)).size(15.0);
+    let family = face(font);
+    match ui.ctx().fonts(|f| f.definitions().families.contains_key(&family)) {
+        true => text.family(family),
+        false => text,
+    }
+}
+
+/// The list of fonts, with a way to any other file. Returns the new choice.
 pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<String> {
     let mut chosen = None;
     ui.horizontal(|ui| {
         ui.label("글꼴");
+        load_faces(ui.ctx(), &[font.to_owned()]);
         egui::ComboBox::from_id_salt(salt)
-            .selected_text(font_label(font))
+            .selected_text(face_label(ui, font))
             .width(180.0)
             .height(320.0)
             .show_ui(ui, |ui| {
-                let names = std::iter::once(String::new()).chain(one_media::fonts());
+                let mut names: Vec<String> = std::iter::once(String::new()).chain(one_media::fonts()).collect();
+                load_faces(ui.ctx(), &names);
+                // Korean ones first: the list is long.
+                names.sort_by_key(|n| latin_only(n));
+                let mut heading = true;
                 for name in names {
-                    if ui.selectable_label(name == font, font_label(&name)).clicked() {
+                    if heading && latin_only(&name) {
+                        heading = false;
+                        ui.separator();
+                        ui.weak("영문 (한글은 기본 글꼴)");
+                    }
+                    if ui.selectable_label(name == font, face_label(ui, &name)).clicked() {
                         chosen = Some(name);
                     }
                 }
@@ -167,9 +248,21 @@ impl App {
             return;
         };
         let text = cue.text.clone();
+        // Folded away, there would be no box to type in.
+        if self.timeline.type_cue {
+            self.closed.retain(|c| c != "자막");
+        }
         self.section(ui, "자막", "자막", |app, ui| {
             let mut text = text;
-            let field = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3));
+            let mut edit = egui::TextEdit::multiline(&mut text).desired_rows(3).show(ui);
+            let field = edit.response.response;
+            // Asked for after the field is drawn: the key that added the cue is not typed into it.
+            if std::mem::take(&mut app.timeline.type_cue) {
+                field.request_focus();
+                let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+                edit.state.cursor.set_char_range(Some(all));
+                edit.state.store(ui.ctx(), field.id);
+            }
             if field.changed() {
                 app.set_cue_text(start, &text);
             }
@@ -192,6 +285,10 @@ impl App {
                     }
                 }
             });
+            if let Some(font) = font_picker(ui, "subtitle font", &app.editor.project.style.font) {
+                app.editor.edit(|p| p.style.font = font);
+                style = app.editor.project.style.clone();
+            }
             let mut responses = Vec::new();
             for (value, range, name) in [
                 (&mut style.size, 0.03..=0.15, "크기 %"),
@@ -232,9 +329,6 @@ impl App {
             }
             if responses.iter().any(finished) {
                 app.editor.finish_gesture();
-            }
-            if let Some(font) = font_picker(ui, "subtitle font", &app.editor.project.style.font) {
-                app.editor.edit(|p| p.style.font = font);
             }
         });
     }
@@ -721,17 +815,18 @@ impl App {
     }
 
     /// Draws the cue at the playhead over the preview, from the same bitmap as the export.
-    pub fn paint_subtitle(&mut self, ui: &egui::Ui, canvas: egui::Rect) {
+    pub fn paint_subtitle(&mut self, ui: &egui::Ui, canvas: egui::Rect) -> Option<egui::Rect> {
         let p = &self.editor.project;
         let size = p.size;
-        let Some(cue) = p.subtitle_at(self.playhead) else {
-            return;
-        };
+        let cue = p.subtitle_at(self.playhead)?;
         let word = Some(cue.word_at(self.playhead - cue.start));
         let bitmap = match self.overlay.renderer.bitmap_at(&cue.text, &p.style, size, word) {
             Ok(Some(b)) => b,
-            Ok(None) => return,
-            Err(e) => return self.fail(format!("자막을 그릴 수 없습니다: {e:#}")),
+            Ok(None) => return None,
+            Err(e) => {
+                self.fail(format!("자막을 그릴 수 없습니다: {e:#}"));
+                return None;
+            }
         };
         if self
             .overlay
@@ -751,6 +846,18 @@ impl App {
         ui.painter()
             .with_clip_rect(canvas)
             .image(texture, rect, uv, Color32::WHITE);
+        Some(rect)
+    }
+
+    /// Selects the cue that is on screen and puts the keyboard in its text.
+    pub(crate) fn edit_cue_at_playhead(&mut self, ctx: &egui::Context) {
+        let Some(start) = self.editor.project.subtitle_at(self.playhead).map(|c| c.start) else {
+            return;
+        };
+        self.pause();
+        (self.timeline.cue, self.timeline.type_cue) = (Some(start), true);
+        self.timeline.selected.clear();
+        ctx.request_repaint();
     }
 }
 

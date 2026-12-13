@@ -350,7 +350,7 @@ fn the_add_buttons_say_that_they_add() {
     let mut app = with_a_clip("strip");
     let ctx = egui::Context::default();
     let drawn = texts(&ctx, |ui| app.tool_strip(ui));
-    for name in ["제목 추가 ⏷", "자막 추가", "전체 보기"] {
+    for name in ["제목 추가", "자막 추가", "전체 보기"] {
         assert!(drawn.iter().any(|t| t.0 == name), "{name}: {drawn:?}");
     }
 }
@@ -1213,4 +1213,240 @@ fn a_lost_sound_device_stops_playback_and_says_so() {
     app.follow_player();
     assert_eq!(app.speed(), 0);
     assert!(app.errors.lock().unwrap().is_some());
+}
+
+#[test]
+fn the_font_picker_writes_a_name_in_its_own_font() {
+    let builtin = egui::FontDefinitions::default();
+    let file = std::env::temp_dir().join(format!("one-face-{}.ttf", std::process::id()));
+    std::fs::write(&file, &*builtin.font_data["Hack"].font).unwrap();
+    let path = file.to_str().unwrap().to_owned();
+    let stem = file.file_stem().unwrap().to_str().unwrap().to_owned();
+    let ctx = egui::Context::default();
+    let mut families = Vec::new();
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::subtitles::font_picker(ui, "face", &path);
+        });
+        output.textures_delta.clear();
+        families = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == stem => {
+                    Some(t.galley.job.sections[0].format.font_id.family.clone())
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    assert_eq!(families, [egui::FontFamily::Name(path.into())]);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn typing_right_after_adding_a_subtitle_replaces_its_placeholder() {
+    let mut app = app("type-cue");
+    let ctx = egui::Context::default();
+    app.run(Action::AddSubtitle);
+    texts(&ctx, |ui| app.inspector(ui));
+    let input = egui::RawInput {
+        events: vec![egui::Event::Text("안녕".into())],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.inspector(ui));
+    output.textures_delta.clear();
+    assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+}
+
+#[test]
+fn the_font_is_chosen_before_the_sliders() {
+    let mut app = app("font-row");
+    app.run(Action::AddSubtitle);
+    let found = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    let height = |name: &str| found.iter().find(|(t, _)| t == name).unwrap().1.y;
+    assert!(height("글꼴") < height("크기 %"));
+}
+
+#[test]
+fn the_shortcut_window_can_be_searched() {
+    let mut app = app("key-search");
+    app.keys_window = true;
+    app.keys_search = "자막".into();
+    let ctx = egui::Context::default();
+    let found = texts(&ctx, |ui| app.keys_ui(ui.ctx()));
+    let shows = |a: Action| found.iter().any(|(t, _)| t == a.label());
+    assert!(shows(Action::AddSubtitle) && !shows(Action::PlayPause));
+}
+
+#[test]
+fn without_a_microphone_recording_is_off_and_says_why() {
+    let mut app = app("no-mic");
+    app.microphone = false;
+    assert!(!app.can(Action::Record));
+    app.microphone = true;
+    assert!(app.can(Action::Record));
+}
+
+#[test]
+fn the_buttons_of_a_media_card_can_be_clicked() {
+    for still in [false, true] {
+        let mut app = app(if still { "card-still" } else { "card-take" });
+        let file = app.data.join("take.wav");
+        std::fs::create_dir_all(&app.data).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        let duration = if still { one_core::SECOND } else { 3 * one_core::SECOND };
+        app.editor.edit(|p| {
+            p.add_media(file.clone(), duration, None, 1);
+        });
+        let ctx = egui::Context::default();
+        let found = texts(&ctx, |ui| app.media_list(ui));
+        let at = found.iter().find(|t| t.0 == "타임라인에 추가").unwrap().1 + egui::vec2(20.0, 6.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut cursor = egui::CursorIcon::Default;
+        let shaky = egui::Event::PointerMoved(at + egui::vec2(9.0, 0.0));
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![shaky],
+            vec![button(false)],
+            vec![],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.media_list(ui));
+            output.textures_delta.clear();
+            cursor = output.platform_output.cursor_icon;
+        }
+        assert_eq!(app.editor.project.clips().count(), 1);
+        assert_ne!(cursor, egui::CursorIcon::Grab);
+    }
+}
+
+#[test]
+fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
+    let mut app = with_a_clip("tall-menu");
+    let ctx = egui::Context::default();
+    crate::chrome::theme(&ctx);
+    let mut frame = |events: Vec<egui::Event>| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.workspace(ui));
+        output.textures_delta.clear();
+        let texts = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if s.clip_rect.contains(t.pos) => Some((t.galley.text().to_owned(), t.pos)),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    let at = frame(vec![]).iter().find(|t| t.0 == "클립").unwrap().1 + egui::vec2(8.0, 6.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+        vec![],
+    ] {
+        frame(events);
+    }
+    // Under the bar, not over it: the other menu names stay in reach.
+    for _ in 0..5 {
+        let open = frame(vec![]);
+        let first = open.iter().find(|t| t.0 == "선택한 클립 묶기");
+        assert!(first.is_some_and(|t| t.1.y > at.y + 20.0), "{first:?}");
+    }
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -4000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(at + egui::vec2(20.0, 200.0)), wheel]);
+    let mut shown = Vec::new();
+    for _ in 0..30 {
+        shown = frame(vec![]);
+    }
+    let last = shown.iter().find(|t| t.0 == "천천히 축소");
+    assert!(last.is_some_and(|t| t.1.y < 600.0), "{shown:?}");
+}
+
+#[test]
+fn double_clicking_the_subtitle_on_the_picture_edits_it() {
+    let mut app = app("cue-on-picture");
+    app.run(Action::AddSubtitle);
+    (app.timeline.cue, app.timeline.type_cue) = (None, false);
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.viewer(ui));
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let shapes = frame(&mut app, vec![]);
+    let words = shapes
+        .iter()
+        .rev()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Mesh(m) => Some(m.calc_bounds()),
+            egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            _ => None,
+        })
+        .expect("the subtitle is drawn");
+    let mut double = |app: &mut App, at: egui::Pos2| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        // Long after the last one, or three clicks in a row are counted.
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            frame(app, events);
+        }
+        frame(app, vec![button(true)]);
+        frame(app, vec![button(false)]);
+    };
+    double(&mut app, words.center());
+    assert_eq!(
+        (app.timeline.cue, app.timeline.type_cue, app.fullscreen),
+        (Some(0), true, false)
+    );
+}
+
+#[test]
+fn asking_to_type_in_a_subtitle_unfolds_its_section() {
+    let mut app = app("folded-cue");
+    app.closed.push("자막".into());
+    app.run(Action::AddSubtitle);
+    let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    assert!(drawn.iter().any(|t| t.0 == "자막 지우기"), "{drawn:?}");
 }

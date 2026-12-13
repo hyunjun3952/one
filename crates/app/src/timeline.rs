@@ -117,6 +117,8 @@ pub struct Timeline {
     pub selected: Vec<u32>,
     /// Start of the selected subtitle.
     pub cue: Option<Time>,
+    /// The text of that cue is to take the keyboard, all of it selected: typing replaces it.
+    pub type_cue: bool,
     /// In and out points for export.
     pub marks: Marks,
     drag: Option<Drag>,
@@ -146,6 +148,7 @@ impl Default for Timeline {
             snapping: true,
             selected: Vec::new(),
             cue: None,
+            type_cue: false,
             marks: (None, None),
             drag: None,
             grabbed: None,
@@ -647,6 +650,7 @@ impl Timeline {
             match self.hit_cue(area, editor, p) {
                 Some((start, edge)) => {
                     self.cue = Some(start);
+                    self.type_cue |= response.double_clicked();
                     self.drag = response.drag_started().then_some(Drag::Cue {
                         start,
                         edge,
@@ -711,6 +715,7 @@ impl Timeline {
         editor.edit(|p| added = p.add_cue(at, 2 * SECOND, "자막").map(|i| p.subtitles[i].start));
         if added.is_some() {
             self.cue = added;
+            self.type_cue = true;
             self.selected.clear();
         }
     }

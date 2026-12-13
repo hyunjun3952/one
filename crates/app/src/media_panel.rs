@@ -305,18 +305,24 @@ impl App {
     }
 
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        // Drag the entry onto the timeline to lay it there (see `Timeline::take_drop`).
-        // A file that is gone cannot be laid on the timeline.
-        if !m.path.exists() {
-            return self.media_card(ui, m, click);
-        }
-        let source = ui.scope_id().with(("media", m.id));
-        ui.dnd_drag_source(source, m.id, |ui| self.media_card(ui, m, click));
-    }
-
-    fn media_card(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
+            // Drag the picture or the name onto the timeline to lay it there (see `Timeline::take_drop`).
+            // Not the whole card: a hand that moves while clicking a button would drag instead.
+            // A file that is gone cannot be laid on the timeline.
+            if m.path.exists() {
+                let source = ui.scope_id().with(("media", m.id));
+                ui.dnd_drag_source(source, m.id, |ui| self.media_face(ui, m));
+            } else {
+                self.media_face(ui, m);
+            }
+            self.media_buttons(ui, m, click);
+        });
+    }
+
+    /// The picture, name and length of a file.
+    fn media_face(&self, ui: &mut egui::Ui, m: &Media) {
+        ui.vertical(|ui| {
             if let Some(t) = self.thumbnails.get(&m.id).and_then(|s| s.first()) {
                 let width = ui.available_width();
                 let size = egui::vec2(width, width / t.aspect_ratio());
@@ -333,45 +339,48 @@ impl App {
                     };
                     crate::chrome::digits(ui, &length, 12.0, ui.visuals().weak_text_color());
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(name).truncate())
+                        // Not selectable: a press on the name is the start of a drag.
+                        ui.add(egui::Label::new(name).truncate().selectable(false))
                             .on_hover_text(m.path.display().to_string());
                     });
                 });
             });
-            if !m.path.exists() {
-                ui.colored_label(Color32::LIGHT_RED, "파일 없음");
-                if ui.button("다시 연결").clicked() {
-                    *click = Some(Click::Relink(m.id));
-                }
-                return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button("타임라인에 추가")
-                    .on_hover_text("타임라인 끝에 붙이기")
-                    .clicked()
-                {
-                    *click = Some(Click::Append(m.id));
-                }
-                if ui
-                    .button("위에 겹치기")
-                    .on_hover_text("재생 위치의 위 트랙에 올리기")
-                    .clicked()
-                {
-                    *click = Some(Click::Overlay(m.id));
-                }
-                if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked()
-                {
-                    *click = Some(Click::Source(m.id));
-                }
-                if self.making.contains(&m.id) {
-                    ui.spinner();
-                }
-            });
-            egui::CollapsingHeader::new("더 보기 (프록시, 폴더)")
-                .id_salt(("more", m.id))
-                .show(ui, |ui| self.media_more(ui, m, click));
         });
+    }
+
+    fn media_buttons(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
+        if !m.path.exists() {
+            ui.colored_label(Color32::LIGHT_RED, "파일 없음");
+            if ui.button("다시 연결").clicked() {
+                *click = Some(Click::Relink(m.id));
+            }
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("타임라인에 추가")
+                .on_hover_text("타임라인 끝에 붙이기")
+                .clicked()
+            {
+                *click = Some(Click::Append(m.id));
+            }
+            if ui
+                .button("위에 겹치기")
+                .on_hover_text("재생 위치의 위 트랙에 올리기")
+                .clicked()
+            {
+                *click = Some(Click::Overlay(m.id));
+            }
+            if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked() {
+                *click = Some(Click::Source(m.id));
+            }
+            if self.making.contains(&m.id) {
+                ui.spinner();
+            }
+        });
+        egui::CollapsingHeader::new("더 보기 (프록시, 폴더)")
+            .id_salt(("more", m.id))
+            .show(ui, |ui| self.media_more(ui, m, click));
     }
 
     /// The proxy and the folder of a file, which are not needed often.

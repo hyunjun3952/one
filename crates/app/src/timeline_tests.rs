@@ -583,3 +583,27 @@ fn a_box_over_a_recording_ends_on_its_picture() {
     assert_eq!(b.timeline.selected.len(), 2);
     assert_eq!(b.timeline.selected.last(), Some(&video));
 }
+
+#[test]
+fn double_clicking_a_subtitle_asks_to_type_in_it() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        p.add_cue(SECOND, 2 * SECOND, "a");
+    });
+    let on = at(2.0) + vec2(0.0, 2.0 * ROW);
+    b.drag(on, on);
+    assert!(!b.timeline.type_cue, "one click only selects");
+    // Two clicks quick enough to count as one double click, well after the first one.
+    b.time += 1.0;
+    for pressed in [true, false, true, false] {
+        let button = Event::PointerButton {
+            pos: on,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        b.frame(vec![button]);
+    }
+    assert!(b.timeline.type_cue);
+    assert_eq!(b.editor.project.subtitles.len(), 1);
+}

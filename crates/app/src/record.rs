@@ -26,6 +26,18 @@ pub struct Recording {
     lead: Option<i64>,
 }
 
+/// What the microphone stream reports while it runs.
+fn failed(errors: &crate::playback::Errors, e: cpal::Error) {
+    if !crate::playback::plays_on(e.kind()) {
+        *errors.lock().unwrap() = Some(format!("녹음이 끊겼습니다: {e}"));
+    }
+}
+
+/// Whether there is a microphone to record.
+pub(crate) fn microphone() -> bool {
+    cpal::default_host().default_input_device().is_some()
+}
+
 /// `block` with the front taken off, or silence put before it, as far as `lead` still asks.
 fn lined_up(mut block: Vec<f32>, lead: &mut i64) -> Vec<f32> {
     if *lead > 0 {
@@ -53,7 +65,7 @@ impl Recording {
             let age = t.callback.checked_duration_since(t.capture).unwrap_or_default();
             first.get_or_init(|| Instant::now().checked_sub(age).unwrap_or_else(Instant::now));
         };
-        let failed = move |e| *errors.lock().unwrap() = Some(format!("녹음이 끊겼습니다: {e}"));
+        let failed = move |e| failed(&errors, e);
         // One voice: the channels of the microphone averaged.
         let send = move |samples: &mut dyn Iterator<Item = f32>| {
             let mut mono = Vec::new();
@@ -230,6 +242,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glitch_does_not_report_the_recording_as_cut_off() {
+        let errors = crate::playback::Errors::default();
+        failed(&errors, cpal::Error::new(cpal::ErrorKind::Xrun));
+        assert_eq!(*errors.lock().unwrap(), None);
+        failed(&errors, cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(errors.lock().unwrap().is_some());
+    }
 
     /// What was picked up before the timeline was heard is dropped, a late start is filled with silence.
     #[test]

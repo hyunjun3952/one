@@ -67,6 +67,15 @@ pub fn system_font() -> Option<Vec<u8>> {
     .find_map(|p| std::fs::read(p).ok())
 }
 
+/// The bytes of a project's font ("" for the default one), only when they parse as a font.
+pub fn font_bytes(font: &str) -> Option<Vec<u8>> {
+    let bytes = match font {
+        "" => system_font()?,
+        _ => read_font(&font_file(font)?)?,
+    };
+    FontVec::try_from_vec_and_index(bytes.clone(), 0).ok().map(|_| bytes)
+}
+
 /// The path comes from the project file: only a file of a sensible size is read.
 fn read_font(path: &Path) -> Option<Vec<u8>> {
     let meta = std::fs::metadata(path).ok()?;
@@ -84,20 +93,24 @@ pub struct Bitmap {
     pub rgba: Vec<u8>,
 }
 
+fn parse(bytes: Vec<u8>) -> Option<FontVec> {
+    FontVec::try_from_vec_and_index(bytes, 0).ok()
+}
+
 /// Splits into lines no wider than `width`, between words where possible.
-fn wrap<F: Font>(font: &impl ScaleFont<F>, text: &str, width: f32) -> Vec<String> {
+fn wrap(advance_of: &impl Fn(char) -> f32, text: &str, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for source in text.lines() {
         let (mut line, mut used) = (String::new(), 0.0);
         for c in source.chars() {
-            let advance = font.h_advance(font.glyph_id(c));
+            let advance = advance_of(c);
             if used + advance > width && !line.is_empty() {
                 let rest = match line.rfind(' ') {
                     Some(space) if c != ' ' => line.split_off(space + 1),
                     _ => String::new(),
                 };
                 lines.push(line.trim_end().to_owned());
-                used = rest.chars().map(|c| font.h_advance(font.glyph_id(c))).sum();
+                used = rest.chars().map(advance_of).sum();
                 line = rest;
             }
             line.push(c);
@@ -150,15 +163,22 @@ fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
     edge
 }
 
-fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32), word: Option<usize>) -> Option<Bitmap> {
+/// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font).
+fn draw(
+    fonts: [&FontArc; 2],
+    text: &str,
+    style: &SubtitleStyle,
+    canvas: (u32, u32),
+    word: Option<usize>,
+) -> Option<Bitmap> {
+    let font = fonts[0];
     let size = style.size * canvas.1 as f32;
     // PxScale is the height from ascent to descent.
     let scaled = font.as_scaled(PxScale::from(size));
-    let lines = wrap(&scaled, text.trim(), canvas.0 as f32 * 0.92);
-    let widths: Vec<f32> = lines
-        .iter()
-        .map(|l| l.chars().map(|c| scaled.h_advance(scaled.glyph_id(c))).sum())
-        .collect();
+    let face = |c: char| fonts[(font.glyph_id(c).0 == 0) as usize].as_scaled(PxScale::from(size));
+    let advance = |c: char| face(c).h_advance(face(c).glyph_id(c));
+    let lines = wrap(&advance, text.trim(), canvas.0 as f32 * 0.92);
+    let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
     let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
     if widest <= 0.0 {
         return None;
@@ -186,10 +206,11 @@ fn draw(font: &FontArc, text: &str, style: &SubtitleStyle, canvas: (u32, u32), w
                 (inside, counted) = (true, counted + 1);
             }
             let spoken = word.is_some_and(|w| w + 1 == counted) && !c.is_whitespace();
-            let mut glyph = scaled.scaled_glyph(c);
+            let face = face(c);
+            let mut glyph = face.scaled_glyph(c);
             glyph.position = point(x, baseline);
-            x += scaled.h_advance(glyph.id);
-            if let Some(g) = font.outline_glyph(glyph) {
+            x += face.h_advance(glyph.id);
+            if let Some(g) = face.font.outline_glyph(glyph) {
                 let bounds = g.px_bounds();
                 g.draw(|gx, gy, coverage| {
                     let (px, py) = (bounds.min.x as isize + gx as isize, bounds.min.y as isize + gy as isize);
@@ -252,19 +273,27 @@ type Key = (String, SubtitleStyle, (u32, u32), Option<usize>);
 #[derive(Default)]
 pub struct Subtitles {
     font: Option<(String, FontArc)>,
+    system: Option<FontArc>,
     last: Option<(Key, Option<Arc<Bitmap>>)>,
 }
 
 impl Subtitles {
+    fn system(&mut self) -> Result<FontArc> {
+        if self.system.is_none() {
+            let bytes = system_font().context("no Korean font found")?;
+            self.system = Some(parse(bytes).context("unusable system font")?.into());
+        }
+        Ok(self.system.clone().unwrap())
+    }
+
     /// The chosen font, or the system's when that cannot be used (a project moved to another PC).
     fn font(&mut self, path: &str) -> Result<FontArc> {
         if self.font.as_ref().is_none_or(|(p, _)| p != path) {
-            let parse = |bytes| FontVec::try_from_vec_and_index(bytes, 0).ok();
             let font = match font_file(path).and_then(|p| read_font(&p)).and_then(parse) {
-                Some(font) => font,
-                None => parse(system_font().context("no Korean font found")?).context("unusable system font")?,
+                Some(font) => font.into(),
+                None => self.system()?,
             };
-            self.font = Some((path.to_owned(), font.into()));
+            self.font = Some((path.to_owned(), font));
         }
         Ok(self.font.as_ref().unwrap().1.clone())
     }
@@ -286,7 +315,8 @@ impl Subtitles {
         let key = (text.to_owned(), style.clone(), canvas, word);
         if self.last.as_ref().is_none_or(|l| l.0 != key) {
             let font = self.font(&style.font)?;
-            let bitmap = draw(&font, text, style, canvas, word).map(Arc::new);
+            let system = self.system()?;
+            let bitmap = draw([&font, &system], text, style, canvas, word).map(Arc::new);
             self.last = Some((key, bitmap));
         }
         Ok(self.last.as_ref().unwrap().1.clone())
@@ -443,9 +473,17 @@ mod downloaded_fonts {
         for name in names(&dirs) {
             let bytes = read_font(&resolve(&dirs, &name).unwrap()).unwrap();
             let font = FontVec::try_from_vec_and_index(bytes, 0).unwrap_or_else(|_| panic!("{name}"));
-            for c in "한글Ab1".chars() {
+            for c in "Ab1".chars() {
                 assert!(font.outline(font.glyph_id(c)).is_some(), "{name} {c}");
             }
+            // Two different syllables look different: neither is the box of a missing letter,
+            // whether the font has Korean or not.
+            let style = SubtitleStyle {
+                font: dirs[0].join(&name).to_string_lossy().into_owned(),
+                ..SubtitleStyle::default()
+            };
+            let draw = |text| Subtitles::default().bitmap(text, &style, (640, 360)).unwrap().unwrap();
+            assert!(draw("글").rgba != draw("뷁").rgba, "{name}");
         }
     }
 }

@@ -245,10 +245,14 @@ fn looped(start: Time, (a, b): (Time, Time), played: Time) -> Time {
     }
 }
 
-fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {
+/// A glitch, or a stream that follows the new default device: it carries on.
+pub(crate) fn plays_on(kind: cpal::ErrorKind) -> bool {
     use cpal::ErrorKind as K;
-    // A glitch, or a stream that follows the new default device: it plays on.
-    if matches!(e.kind(), K::Xrun | K::DeviceChanged | K::RealtimeDenied) {
+    matches!(kind, K::Xrun | K::DeviceChanged | K::RealtimeDenied)
+}
+
+fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {
+    if plays_on(e.kind()) {
         return;
     }
     *errors.lock().unwrap() = Some(format!("소리 장치가 끊겨 재생을 멈췄습니다: {e}"));

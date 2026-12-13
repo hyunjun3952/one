@@ -65,6 +65,11 @@ struct App {
     /// The action waiting for its new shortcut.
     rebinding: Option<Action>,
     keys_window: bool,
+    /// Whether there is a microphone, and when that was last asked.
+    microphone: bool,
+    microphone_asked: Option<std::time::Instant>,
+    /// What the shortcut window is narrowed to.
+    keys_search: String,
     /// Playing between the in and out points goes round.
     looping: bool,
     /// Thirds and a safe box over the preview.
@@ -184,6 +189,9 @@ impl App {
             keys: Keymap::load(&data),
             rebinding: None,
             keys_window: false,
+            microphone: true,
+            microphone_asked: None,
+            keys_search: String::new(),
             guides: false,
             looping: false,
             palette: None,
@@ -1049,9 +1057,14 @@ impl App {
         let mut open = true;
         crate::chrome::dialog(ctx, "단축키").open(&mut open).show(ctx, |ui| {
             ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
+            ui.add(egui::TextEdit::singleline(&mut self.keys_search).hint_text("기능 검색"));
+            let wanted = self.keys_search.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 egui::Grid::new("keys").striped(true).show(ui, |ui| {
                     for &action in Action::ALL {
+                        if !action.label().to_lowercase().contains(&wanted) {
+                            continue;
+                        }
                         ui.label(action.label());
                         let text = if self.rebinding == Some(action) {
                             "키를 누르세요".to_owned()
@@ -1143,9 +1156,6 @@ impl App {
     fn viewer(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         let picture = ui.interact(area, ui.scope_id().with("viewer"), egui::Sense::click());
-        if picture.double_clicked() {
-            self.run(Action::Fullscreen);
-        }
         let (w, h) = self.watched().size;
         let scale = (area.width() / w as f32).min(area.height() / h as f32);
         let canvas = egui::Rect::from_center_size(area.center(), vec2(w as f32, h as f32) * scale);
@@ -1154,8 +1164,21 @@ impl App {
         if !layers.is_empty() {
             gpu::paint(ui.painter(), canvas, (w, h), layers);
         }
-        if self.source.is_none() {
-            self.paint_subtitle(ui, canvas);
+        let words = match self.source {
+            None => self.paint_subtitle(ui, canvas),
+            Some(_) => None,
+        };
+        if picture.double_clicked() {
+            let on_words = picture
+                .interact_pointer_pos()
+                .zip(words)
+                .is_some_and(|(at, r)| r.contains(at));
+            // In full screen there is no box to type in.
+            if on_words && !self.fullscreen {
+                self.edit_cue_at_playhead(ui.ctx());
+            } else {
+                self.run(Action::Fullscreen);
+            }
         }
         if self.guides {
             let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
@@ -1340,6 +1363,10 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         if !dropped.is_empty() {
             self.import(dropped);
+        }
+        // Asked again now and then: one may be plugged in while the editor is open.
+        if self.microphone_asked.is_none_or(|t| t.elapsed().as_secs() >= 2) {
+            (self.microphone, self.microphone_asked) = (record::microphone(), Some(std::time::Instant::now()));
         }
         self.keyboard(&ctx);
         self.run_picked();
@@ -1538,7 +1565,14 @@ fn main() -> anyhow::Result<()> {
     one_media::set_font_dirs(exe.into_iter().chain([data_dir().join("fonts"), source]).collect());
     // Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+    // Not Vulkan on Windows: NVIDIA's driver takes a window that fills the screen into exclusive full
+    // screen, which blanks the display on the way in and out.
+    let backends = if cfg!(windows) {
+        eframe::wgpu::Backends::DX12
+    } else {
+        eframe::wgpu::Backends::PRIMARY
+    };
+    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(backends);
     let options = eframe::NativeOptions {
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
