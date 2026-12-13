@@ -36,11 +36,12 @@ pub struct Cursor {
     pub hardware: bool,
     turn: u8,
     scaler: Option<software::scaling::Context>,
+    downloads: Option<Pool>,
     picture: bool,
     /// The width with square pixels, from the width the file stores.
     wide: u32,
-    current: Option<Arc<Frame>>,
-    next: Option<Arc<Frame>>,
+    current: Option<Picture>,
+    next: Option<Picture>,
     /// `current` is the right answer from here up to `next`.
     from: Time,
     /// The pictures just before `current`, oldest first. Filled only while reading backwards, where each
@@ -48,6 +49,31 @@ pub struct Cursor {
     behind: VecDeque<Arc<Frame>>,
     backwards: bool,
     pub seeks: u32,
+}
+
+/// A picture as the decoder gave it, or once handed out, as a `Frame`. Most pictures read after a jump
+/// are passed over, and copying them off the GPU and converting them was most of the jump's cost.
+enum Picture {
+    Decoded { pts: Time, raw: frame::Video },
+    Ready(Arc<Frame>),
+}
+
+impl Picture {
+    fn pts(&self) -> Time {
+        match self {
+            Self::Decoded { pts, .. } => *pts,
+            Self::Ready(f) => f.pts,
+        }
+    }
+
+    /// How many pictures like this one `behind` holds.
+    fn kept(&self) -> usize {
+        let (w, h) = match self {
+            Self::Decoded { raw, .. } => (raw.width(), raw.height()),
+            Self::Ready(f) => (f.nv12.width(), f.nv12.height()),
+        };
+        BEHIND / (w as usize * h as usize * 3 / 2).max(1)
+    }
 }
 
 /// The longest side a picture file is read at.
@@ -111,6 +137,84 @@ fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
     Ok(())
 }
 
+/// One CUDA device for every decoder: each of its own would cost a context and its memory.
+fn cuda() -> Option<Device> {
+    static DEVICE: std::sync::OnceLock<Option<Device>> = std::sync::OnceLock::new();
+    *DEVICE.get_or_init(|| {
+        let mut device = std::ptr::null_mut();
+        let made = unsafe {
+            ff::ffi::av_hwdevice_ctx_create(
+                &mut device,
+                ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (made >= 0).then_some(Device(device))
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Device(*mut ff::ffi::AVBufferRef);
+// A reference counted FFmpeg buffer, never freed, whose counting is atomic.
+unsafe impl Send for Device {}
+unsafe impl Sync for Device {}
+
+/// Memory for pictures copied off the GPU, used again and again like a decoder's own. A fresh buffer
+/// for every picture made the conversions that read it run at uneven speed: a 4K export at 1.2x to 1.9x.
+struct Pool {
+    pool: *mut ff::ffi::AVBufferPool,
+    size: usize,
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        // Buffers still in use are freed when they come back.
+        unsafe { ff::ffi::av_buffer_pool_uninit(&mut self.pool) }
+    }
+}
+
+/// A picture in GPU memory copied into system memory, in the format it was decoded in (NV12 or P010).
+fn download(pool: &mut Option<Pool>, gpu: &frame::Video) -> Result<frame::Video> {
+    let mut out = frame::Video::empty();
+    unsafe {
+        let frames = (*(*gpu.as_ptr()).hw_frames_ctx).data as *const ff::ffi::AVHWFramesContext;
+        let format = (*frames).sw_format;
+        let (w, h) = (gpu.width() as i32, gpu.height() as i32);
+        let size = ff::ffi::av_image_get_buffer_size(format, w, h, 64);
+        ensure!(size > 0, "GPU picture of unknown size");
+        let size = size as usize;
+        if pool.as_ref().is_none_or(|p| p.size != size) {
+            *pool = Some(Pool {
+                pool: ff::ffi::av_buffer_pool_init(size, None),
+                size,
+            });
+        }
+        let buffer = ff::ffi::av_buffer_pool_get(pool.as_ref().unwrap().pool);
+        ensure!(!buffer.is_null(), "out of memory");
+        let f = out.as_mut_ptr();
+        (*f).buf[0] = buffer;
+        let filled = ff::ffi::av_image_fill_arrays(
+            (*f).data.as_mut_ptr(),
+            (*f).linesize.as_mut_ptr(),
+            (*buffer).data,
+            format,
+            w,
+            h,
+            64,
+        );
+        ensure!(filled >= 0, "GPU copy failed");
+        ((*f).format, (*f).width, (*f).height) = (format as i32, w, h);
+        ensure!(
+            ff::ffi::av_hwframe_transfer_data(f, gpu.as_ptr(), 0) >= 0,
+            "GPU copy failed"
+        );
+        ensure!(ff::ffi::av_frame_copy_props(f, gpu.as_ptr()) >= 0, "GPU copy failed");
+    }
+    Ok(out)
+}
+
 /// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
 const BEHIND: usize = 256 << 20;
 
@@ -148,17 +252,19 @@ impl Cursor {
         let stored = unsafe { (*stream.parameters().as_ptr()).width as u32 };
         let wide = square_width(&input, &stream, stored);
         let demux = Demux::new(input, index);
-        let nvdec = match id {
-            codec::Id::H264 => Some("h264_cuvid"),
-            codec::Id::HEVC => Some("hevc_cuvid"),
-            codec::Id::VP9 => Some("vp9_cuvid"),
-            codec::Id::AV1 => Some("av1_cuvid"),
-            _ => None,
-        };
+        let nvdec = matches!(id, codec::Id::H264 | codec::Id::HEVC | codec::Id::VP9 | codec::Id::AV1);
         if hardware
-            && let Some(codec) = nvdec.and_then(decoder::find_by_name)
-            && let Ok(decoder) = demux.context()?.decoder().open_as(codec).and_then(|o| o.video())
+            && nvdec
+            && let Some(device) = cuda()
         {
+            let mut context = demux.context()?;
+            unsafe { (*context.as_mut_ptr()).hw_device_ctx = ff::ffi::av_buffer_ref(device.0) };
+            // Pictures in flight on the GPU while the last is used. More threads make each jump wait longer.
+            context.set_threading(codec::threading::Config {
+                kind: codec::threading::Type::Frame,
+                count: 3,
+            });
+            let decoder = context.decoder().video()?;
             return Ok(Self::new(demux, decoder, true, turn, picture, wide));
         }
         let mut context = demux.context()?;
@@ -177,6 +283,7 @@ impl Cursor {
             hardware,
             turn,
             scaler: None,
+            downloads: None,
             picture,
             wide,
             current: None,
@@ -188,7 +295,7 @@ impl Cursor {
         }
     }
 
-    fn decode(&mut self) -> Result<Option<Arc<Frame>>> {
+    fn decode(&mut self) -> Result<Option<Picture>> {
         let mut raw = frame::Video::empty();
         let mut errors = 0;
         loop {
@@ -207,9 +314,25 @@ impl Cursor {
                 }
             }
         }
+        if self.hardware {
+            // FFmpeg falls back to the CPU on its own for a format NVDEC lacks, without threads: refuse it.
+            ensure!(raw.format() == Pixel::CUDA, "not decoded on the GPU");
+        }
         let pts = self.demux.time(raw.timestamp().context("frame without a time")?);
         if self.picture {
-            return Ok(Some(Arc::new(still_frame(&raw, pts, self.turn)?)));
+            return Ok(Some(Picture::Ready(Arc::new(still_frame(&raw, pts, self.turn)?))));
+        }
+        Ok(Some(Picture::Decoded { pts, raw }))
+    }
+
+    /// The `Frame` of a picture, converting it if this is the first time it is handed out.
+    fn finish(&mut self, picture: Picture) -> Result<Arc<Frame>> {
+        let (pts, mut raw) = match picture {
+            Picture::Ready(frame) => return Ok(frame),
+            Picture::Decoded { pts, raw } => (pts, raw),
+        };
+        if self.hardware {
+            raw = download(&mut self.downloads, &raw)?;
         }
         let bt709 = match raw.color_space() {
             color::Space::BT709 | color::Space::BT2020NCL => true,
@@ -247,14 +370,22 @@ impl Cursor {
         if let Some(top) = fields {
             keep_one_field(&mut nv12, top)?;
         }
-        Ok(Some(Arc::new(Frame {
+        Ok(Arc::new(Frame {
             pts,
             nv12,
             bt709,
             full_range,
             turn: self.turn,
             alpha: None,
-        })))
+        }))
+    }
+
+    /// The current picture, ready to show.
+    fn shown(&mut self) -> Result<Arc<Frame>> {
+        let current = self.current.take().expect("restart leaves a frame");
+        let frame = self.finish(current)?;
+        self.current = Some(Picture::Ready(frame.clone()));
+        Ok(frame)
     }
 
     fn restart(&mut self, t: Time) -> Result<()> {
@@ -269,7 +400,7 @@ impl Cursor {
         let Some(first) = &self.current else {
             bail!("no frame at {:.2}s", t as f64 / SECOND as f64)
         };
-        self.from = first.pts.min(t);
+        self.from = first.pts().min(t);
         self.next = self.decode()?;
         Ok(())
     }
@@ -285,7 +416,8 @@ impl Cursor {
             return Ok(None);
         };
         self.behind.clear();
-        (self.from, self.current) = (next.pts, Some(next.clone()));
+        let next = self.finish(next)?;
+        (self.from, self.current) = (next.pts, Some(Picture::Ready(next.clone())));
         self.next = self.decode()?;
         Ok(Some(next))
     }
@@ -297,12 +429,12 @@ impl Cursor {
 
     /// True when `t` is reachable without seeking.
     pub fn is_near(&self, t: Time) -> bool {
-        self.current.is_some() && t >= self.oldest() && self.next.as_ref().is_none_or(|n| t < n.pts + 2 * SECOND)
+        self.current.is_some() && t >= self.oldest() && self.next.as_ref().is_none_or(|n| t < n.pts() + 2 * SECOND)
     }
 
     /// Time of the current picture.
     pub fn position(&self) -> Time {
-        self.current.as_ref().map_or(0, |f| f.pts)
+        self.current.as_ref().map_or(0, Picture::pts)
     }
 
     /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
@@ -318,7 +450,7 @@ impl Cursor {
         }
         // Pictures well before `t` are never shown. Reading backwards, those that fit in `behind` are.
         let margin = match (&self.current, &self.next) {
-            (Some(c), Some(n)) if self.backwards => (n.pts - c.pts) * kept(c) as Time,
+            (Some(c), Some(n)) if self.backwards => (n.pts() - c.pts()) * c.kept() as Time,
             _ => SECOND / 10,
         };
         self.demux.skip_before = t - margin;
@@ -329,26 +461,27 @@ impl Cursor {
             self.restart(t)?;
             self.read_to(t)?;
         }
-        Ok(self.current.clone().expect("restart leaves a frame"))
+        self.shown()
     }
 
     fn read_to(&mut self, t: Time) -> Result<()> {
-        while self.next.as_ref().is_some_and(|n| n.pts <= t) {
+        while self.next.as_ref().is_some_and(|n| n.pts() <= t) {
             if self.backwards
                 && let Some(passed) = self.current.take()
             {
                 // Pictures kept must follow each other with none left out.
-                if passed.pts < self.demux.skip_before {
+                if passed.pts() < self.demux.skip_before {
                     self.behind.clear();
                 } else {
-                    if self.behind.len() >= kept(&passed) {
+                    if self.behind.len() >= passed.kept() {
                         self.behind.pop_front();
                     }
+                    let passed = self.finish(passed)?;
                     self.behind.push_back(passed);
                 }
             }
             self.current = self.next.take();
-            self.from = self.current.as_ref().unwrap().pts;
+            self.from = self.current.as_ref().unwrap().pts();
             self.next = self.decode()?;
         }
         Ok(())
@@ -380,11 +513,6 @@ pub fn pooled(
     };
     pool.push(entry);
     pool.last_mut().unwrap().1.frame_at(source)
-}
-
-/// How many pictures like this one `behind` holds.
-fn kept(frame: &Frame) -> usize {
-    BEHIND / (frame.nv12.width() as usize * frame.nv12.height() as usize * 3 / 2).max(1)
 }
 
 /// Small RGB pictures (width, height, pixels) of a file at `times`, in order, for the media list and

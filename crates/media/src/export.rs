@@ -276,6 +276,11 @@ fn drain(
     let mut packet = Packet::empty();
     while encoder.receive_packet(&mut packet).is_ok() {
         packet.set_stream(stream);
+        // NVENC leaves the length out. A video tick is one frame; without it the last packet has none, the
+        // MP4 edit list ends a frame early and players drop the last picture.
+        if packet.duration() == 0 && encoder.medium() == ff::media::Type::Video {
+            packet.set_duration(1);
+        }
         packet.rescale_ts(from, to);
         packet.write_interleaved(octx)?;
     }
