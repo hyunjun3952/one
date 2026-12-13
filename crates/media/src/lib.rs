@@ -5,6 +5,8 @@ mod compose;
 mod dsp;
 mod export;
 mod look;
+mod matte;
+mod motion;
 mod proxy;
 mod render;
 mod scope;
@@ -20,17 +22,19 @@ pub use compose::{Canvas, Item, Placement, place, rgb};
 pub use dsp::Loudness;
 pub use export::{Codec, Export, YOUTUBE_LOUDNESS, export};
 pub use look::{Grader, Lut};
+pub use matte::{Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, Modnet, find_person};
+pub use motion::{stabilize, track};
 pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};
 pub use scope::{VECTOR, WAVE, vectorscope, waveform};
-pub use setup::{MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_whisper};
+pub use setup::{MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_matting, install_whisper};
 pub use speech::Whisper;
 pub use still::{still, thumbnail};
 pub use text::{Bitmap, Subtitles, font_file, fonts, set_font_dirs, system_font};
 pub use video::{Cursor, Frame, fit, pooled, thumbnails};
 pub use wav::Wav;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ff::{codec, decoder, format, media::Type};
 use ffmpeg_next as ff;
 use one_core::{Rate, SECOND, Time, VideoInfo};
@@ -52,8 +56,14 @@ pub fn probe(path: &Path) -> Result<Info> {
     let input = open(path)?;
     let duration = unsafe { (*input.as_ptr()).duration };
     // A picture file has no length: zero says so.
-    let duration = if is_picture(&input) { 0 } else { duration };
-    if !is_picture(&input) && (duration == ff::ffi::AV_NOPTS_VALUE || duration <= 0) {
+    let duration = if is_picture(&input) {
+        0
+    } else if duration == ff::ffi::AV_NOPTS_VALUE || duration <= 0 {
+        measure(open(path)?)
+    } else {
+        duration
+    };
+    if !is_picture(&input) && duration <= 0 {
         bail!("{}: unknown length", path.display());
     }
     let video = match picture_stream(&input) {
@@ -63,12 +73,14 @@ pub fn probe(path: &Path) -> Result<Info> {
             let width = square_width(&input, &s, width);
             let average = s.avg_frame_rate();
             let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
-            // A phone held upright records sideways and says so.
-            let (width, height) = if quarter_turns(&s) % 2 == 1 {
-                (height, width)
-            } else {
-                (width, height)
-            };
+            // A phone held upright records sideways and says so, a camera in a photo's EXIF.
+            let sideways = quarter_turns(&s) % 2 == 1
+                || is_picture(&input)
+                    && first_picture(path)?
+                        .as_ref()
+                        .and_then(orientation)
+                        .is_some_and(|m| m[0] == 0);
+            let (width, height) = if sideways { (height, width) } else { (width, height) };
             (width >= 2 && height >= 2).then_some(VideoInfo { width, height, rate })
         }
         None => None,
@@ -86,6 +98,22 @@ pub fn probe(path: &Path) -> Result<Info> {
         video,
         audio_streams,
     })
+}
+
+/// The length of a file whose header does not give it (a Matroska file written as a stream, by a live or
+/// crashed recorder), in AV_TIME_BASE units: where its last packet ends.
+/// shortcut: reads every packet, a few seconds for hours of recording; seek near the end if that is slow.
+fn measure(mut input: format::context::Input) -> i64 {
+    let start = unsafe { (*input.as_ptr()).start_time };
+    let start = if start == ff::ffi::AV_NOPTS_VALUE { 0 } else { start };
+    let mut end = i64::MIN;
+    for (stream, packet) in input.packets() {
+        if let Some(pts) = packet.pts() {
+            let last = pts + packet.duration().max(0);
+            end = end.max(unsafe { ff::ffi::av_rescale_q(last, stream.time_base().into(), ff::ffi::AV_TIME_BASE_Q) });
+        }
+    }
+    end.saturating_sub(start)
 }
 
 /// Variable frame rate recordings report odd averages: take the nearest usual rate.
@@ -150,6 +178,33 @@ fn square_width(input: &format::context::Input, stream: &ff::format::stream::Str
     (half.clamp(1, 8192) * 2) as u32
 }
 
+/// How a picture is turned and mirrored to be shown, from its display matrix, where FFmpeg puts a photo's
+/// EXIF orientation: entries (a, b, c, d), each -1, 0 or 1. With y pointing down, the pixel at (x, y) from
+/// the centre is shown at (a x + c y, b x + d y). None when it is shown as stored.
+fn orientation(raw: &ff::frame::Video) -> Option<[i32; 4]> {
+    let side = raw.side_data(ff::frame::side_data::Type::DisplayMatrix)?;
+    let entry = |i: usize| Some(i32::from_ne_bytes(side.data().get(i * 4..i * 4 + 4)?.try_into().ok()?).signum());
+    let matrix = [entry(0)?, entry(1)?, entry(3)?, entry(4)?];
+    (matrix != [1, 0, 0, 1]).then_some(matrix)
+}
+
+/// The first picture of a file, decoded.
+fn first_picture(path: &Path) -> Result<Option<ff::frame::Video>> {
+    let input = open(path)?;
+    let index = picture_stream(&input).context("no video stream")?.index();
+    let mut demux = Demux::new(input, index);
+    let mut decoder = demux.context()?.decoder().video()?;
+    let mut raw = ff::frame::Video::empty();
+    loop {
+        if decoder.receive_frame(&mut raw).is_ok() {
+            return Ok(Some(raw));
+        }
+        if !demux.feed(&mut decoder)? {
+            return Ok(None);
+        }
+    }
+}
+
 /// Quarter turns clockwise needed to show the stream upright.
 fn quarter_turns(stream: &ff::format::stream::Stream) -> u8 {
     unsafe {
@@ -183,6 +238,9 @@ struct Demux {
     skipped: u32,
     /// How slices are told apart in this stream, when unreferenced pictures can be: see `slice_framing`.
     framing: Option<Framing>,
+    /// A seek in a stream without an index (MPEG-TS) lands anywhere: pictures before the next keyframe
+    /// would decode as garbage. True from a seek in a video stream until a keyframe is sent.
+    wait_key: bool,
 }
 
 impl Demux {
@@ -201,6 +259,7 @@ impl Demux {
             dropped: None,
             skipped: 0,
             framing,
+            wait_key: false,
         }
     }
 
@@ -213,9 +272,16 @@ impl Demux {
 
     fn seek(&mut self, to: Time) -> Result<()> {
         let ts = (to as i128 * ff::ffi::AV_TIME_BASE as i128 / SECOND as i128) as i64 + self.origin;
-        self.input.seek(ts, ..ts + 1)?;
+        if to <= 0 && self.input.format().name() == "mpegts" {
+            // Without an index a seek by time is a guess, which can land past the first keyframe even for 0.
+            let done = unsafe { ff::ffi::av_seek_frame(self.input.as_mut_ptr(), -1, 0, ff::ffi::AVSEEK_FLAG_BYTE) };
+            ensure!(done >= 0, "seek to the start failed");
+        } else {
+            self.input.seek(ts, ..ts + 1)?;
+        }
         self.eof = false;
         (self.skip_before, self.dropped) = (Time::MIN, None);
+        self.wait_key = self.input.stream(self.index).unwrap().parameters().medium() == Type::Video;
         Ok(())
     }
 
@@ -236,6 +302,10 @@ impl Demux {
             let found = self.input.packets().next().map(|(s, packet)| (s.index(), packet));
             match found {
                 Some((index, packet)) if index == self.index => {
+                    if self.wait_key && !packet.is_key() {
+                        continue;
+                    }
+                    self.wait_key = false;
                     if let Some(t) = packet.pts().map(|ts| self.time(ts))
                         && t < self.skip_before
                         && let Some(framing) = self.framing

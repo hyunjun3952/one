@@ -52,3 +52,24 @@ fn the_two_fields_of_an_interlaced_picture_do_not_comb() {
         .collect();
     assert!(rows.iter().all(|&y| y > 200), "{rows:?}");
 }
+
+#[test]
+fn detail_that_stood_still_between_the_fields_keeps_every_line() {
+    one_media::init().unwrap();
+    // Stripes two lines tall, the same in both fields: nothing moved, so nothing combs.
+    let filter = "nullsrc=s=64x64:r=30,geq=lum='if(mod(floor(Y/2),2),16,235)':cb=128:cr=128,setfield=tff";
+    let path = video(
+        "still-fields.mpg",
+        filter,
+        &["-c:v", "mpeg2video", "-q:v", "1", "-flags", "+ildct+ilme"],
+    );
+    let frame = Cursor::open(&path).unwrap().frame_at(0).unwrap();
+    let rows: Vec<u8> = (0..64)
+        .map(|y| frame.nv12.data(0)[y * frame.nv12.stride(0) + 32])
+        .collect();
+    let sharp = rows
+        .iter()
+        .enumerate()
+        .all(|(y, &l)| if y / 2 % 2 == 1 { l < 50 } else { l > 200 });
+    assert!(sharp, "{rows:?}");
+}

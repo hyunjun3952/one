@@ -22,6 +22,7 @@ impl Project {
             audio_streams,
             bin: String::new(),
             generated: None,
+            matte: None,
         });
         id
     }
@@ -43,7 +44,46 @@ impl Project {
 
     /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
     pub fn append(&mut self, media: u32) -> Option<u32> {
+        let length = self.media(media)?.new_clip().0;
+        self.append_range(media, 0, length)
+    }
+
+    /// Like `append`, with only `from..to` of the source.
+    pub fn append_range(&mut self, media: u32, from: Time, to: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
+        let (from, length) = within(&m, from, to)?;
+        self.take_format(&m);
+        let start = self.end_frame();
+        self.lay(&m, start, from, length)
+    }
+
+    /// Puts `from..to` of the source at `at`. What is there and after moves on, all tracks by the same
+    /// amount so they stay in sync.
+    pub fn insert_range(&mut self, media: u32, from: Time, to: Time, at: Time) -> Option<u32> {
+        let m = self.media(media)?.clone();
+        let (from, length) = within(&m, from, to)?;
+        self.take_format(&m);
+        let at = self.rate.snap(at.max(0));
+        let start = if at >= self.duration() { self.end_frame() } else { at };
+        self.split_at(start, None);
+        self.open_gap(start, self.whole_frames(length));
+        self.lay(&m, start, from, length)
+    }
+
+    /// A project of this one file, whole, to look at before putting a part of it on the timeline. The
+    /// media keeps its id.
+    pub fn source(&self, media: u32) -> Option<Project> {
+        let mut p = Project {
+            media: vec![self.media(media)?.clone()],
+            next_id: self.next_id,
+            ..Project::default()
+        };
+        p.append(media)?;
+        Some(p)
+    }
+
+    /// The first picture on the timeline decides the output format.
+    fn take_format(&mut self, m: &Media) {
         let filmed = self
             .tracks
             .iter()
@@ -58,37 +98,45 @@ impl Project {
             && !m.is_still()
             && let Some(v) = &m.video
         {
-            // The first picture on the timeline decides the output format.
             self.rate = v.rate;
             self.size = (v.width & !1, v.height & !1);
         }
-        // The first frame boundary at or after the end: rounding to the nearest would overlap.
-        let end = self.duration();
-        let start = if end == 0 {
-            0
-        } else {
-            self.rate.frame_time(self.rate.frame_at(end - 1) + 1)
-        };
-        let (length, speed) = m.new_clip();
-        let duration = self
-            .rate
+    }
+
+    /// The first frame boundary at or after the end: rounding to the nearest would overlap.
+    fn end_frame(&self) -> Time {
+        match self.duration() {
+            0 => 0,
+            end => self.rate.frame_time(self.rate.frame_at(end - 1) + 1),
+        }
+    }
+
+    fn whole_frames(&self, length: Time) -> Time {
+        self.rate
             .frame_time(self.rate.frame_at(length))
-            .max(self.rate.frame_time(1));
+            .max(self.rate.frame_time(1))
+    }
+
+    fn lay(&mut self, m: &Media, start: Time, from: Time, length: Time) -> Option<u32> {
+        let speed = m.new_clip().1;
+        let duration = self.whole_frames(length);
+        let media = m.id;
         let group = self.id();
         let clip = |p: &mut Project, stream| {
             let mut c = Clip::new(p.id(), media, stream, group, start, duration);
             c.speed = speed;
+            c.source_in = from;
             c
         };
         if m.video.is_some() {
             let c = clip(self, 0);
             let v = self.track_of(TrackKind::Video, 0);
-            self.tracks[v].clips.push(c);
+            self.insert(v, c);
         }
         for stream in 0..m.audio_streams {
             let c = clip(self, stream);
             let a = self.track_of(TrackKind::Audio, stream as usize);
-            self.tracks[a].clips.push(c);
+            self.insert(a, c);
         }
         Some(group)
     }
@@ -96,13 +144,19 @@ impl Project {
     /// Index of the n-th track of a kind, creating tracks as needed.
     fn track_of(&mut self, kind: TrackKind, n: usize) -> usize {
         loop {
-            if let Some((i, _)) = self.tracks.iter().enumerate().filter(|(_, t)| t.kind == kind).nth(n) {
+            let open = self
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.kind == kind && !t.locked);
+            if let Some((i, _)) = { open }.nth(n) {
                 return i;
             }
             self.tracks.push(Track {
                 kind,
                 muted: false,
                 solo: false,
+                locked: false,
                 clips: Vec::new(),
                 mix: Default::default(),
             });
@@ -126,7 +180,7 @@ impl Project {
             next_id += 1;
             next_id - 1
         };
-        for track in &mut self.tracks {
+        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
             let Some(i) = track
                 .clips
                 .iter()
@@ -163,11 +217,11 @@ impl Project {
 
     /// Removes a group. With `ripple`, later clips close the gap, all tracks by the same amount so they stay in sync.
     pub fn delete(&mut self, group: u32, ripple: bool) -> bool {
-        let Some(from) = self.group(group).map(|c| c.start).min() else {
+        let Some(from) = self.open_group(group).map(|c| c.start).min() else {
             return false;
         };
-        let to = self.group(group).map(Clip::end).max().unwrap();
-        for track in &mut self.tracks {
+        let to = self.open_group(group).map(Clip::end).max().unwrap();
+        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
             track.clips.retain(|c| c.group != group);
         }
         if !ripple {
@@ -180,7 +234,7 @@ impl Project {
     /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for.
     pub(crate) fn close_gap(&mut self, from: Time, to: Time) -> Time {
         let mut shift = to - from;
-        for track in &self.tracks {
+        for track in self.tracks.iter().filter(|t| !t.locked) {
             let Some(later) = track.clips.iter().find(|c| c.start >= to) else {
                 continue;
             };
@@ -195,7 +249,7 @@ impl Project {
         }
         let shift = shift.max(0);
         self.cut_time(to - shift, to);
-        for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        for clip in self.open_clips_mut() {
             if clip.start >= to {
                 clip.start -= shift;
             }
@@ -205,7 +259,7 @@ impl Project {
 
     /// Moves everything from `at` on later by `by`.
     pub(crate) fn open_gap(&mut self, at: Time, by: Time) {
-        for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        for clip in self.open_clips_mut() {
             if clip.start >= at {
                 clip.start += by;
             }
@@ -227,7 +281,7 @@ impl Project {
     }
 
     fn fits(&self, group: u32, delta: Time) -> bool {
-        self.tracks.iter().all(|track| {
+        self.tracks.iter().filter(|t| !t.locked).all(|track| {
             track.clips.iter().filter(|c| c.group == group).all(|c| {
                 c.start + delta >= 0
                     && track
@@ -241,8 +295,11 @@ impl Project {
 
     /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
     pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
+        if self.open_group(group).next().is_none() {
+            return 0;
+        }
         let mut candidates = vec![delta];
-        for track in &self.tracks {
+        for track in self.tracks.iter().filter(|t| !t.locked) {
             for c in track.clips.iter().filter(|c| c.group == group) {
                 candidates.push(-c.start);
                 for o in track.clips.iter().filter(|o| o.group != group) {
@@ -254,7 +311,7 @@ impl Project {
         // Nearest first: checking whether one fits reads every clip, and a long video has thousands.
         candidates.sort_by_key(|&d| (d - delta).abs());
         let best = candidates.into_iter().find(|&d| self.fits(group, d)).unwrap_or(0);
-        for track in &mut self.tracks {
+        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
             for c in track.clips.iter_mut().filter(|c| c.group == group) {
                 c.start += best;
             }
@@ -265,7 +322,7 @@ impl Project {
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
     pub fn trim(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
-        let Some(target) = self.clip(clip).cloned() else {
+        let Some(target) = self.clip(clip).filter(|_| !self.locked(clip)).cloned() else {
             return false;
         };
         let at = |c: &Clip| match edge {
@@ -274,7 +331,7 @@ impl Project {
         };
         let frame = self.rate.frame_time(1);
         let members: Vec<Clip> = self
-            .group(target.group)
+            .open_group(target.group)
             .filter(|c| at(c) == at(&target))
             .cloned()
             .collect();
@@ -316,7 +373,7 @@ impl Project {
         if to == at(&target) {
             return false;
         }
-        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        for c in self.open_clips_mut() {
             if !members.iter().any(|m| m.id == c.id) {
                 continue;
             }
@@ -329,7 +386,7 @@ impl Project {
     }
 
     pub fn set_sound(&mut self, clip: u32, volume: f32, fade_in: Time, fade_out: Time) {
-        if let Some(c) = self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == clip) {
+        if let Some(c) = self.clip_mut(clip) {
             c.volume = volume.clamp(0.0, 4.0);
             c.fade_in = fade_in.clamp(0, c.duration);
             c.fade_out = fade_out.clamp(0, c.duration);
@@ -352,7 +409,7 @@ impl Project {
 
 impl Project {
     pub fn set_transform(&mut self, clip: u32, to: Transform) {
-        if let Some(c) = self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == clip) {
+        if let Some(c) = self.clip_mut(clip) {
             c.transform = to.clamped();
         }
     }
@@ -422,4 +479,12 @@ impl Project {
                     .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
             })
     }
+}
+
+/// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
+/// A still has no source time: any length of it will do.
+fn within(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
+    let from = from.max(0);
+    let to = if m.is_still() { to } else { to.min(m.duration) };
+    (to > from).then_some((if m.is_still() { 0 } else { from }, to - from))
 }

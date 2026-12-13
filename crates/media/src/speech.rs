@@ -1,7 +1,7 @@
 //! Speech recognition with the `whisper-cli` program of whisper.cpp, which the user puts next to the editor.
 use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
-use one_core::{Cue, Project, SECOND, TrackMix, srt};
+use one_core::{Cue, Project, SECOND, TrackMix, srt, whisper};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -66,19 +66,24 @@ impl Whisper {
         let result = write_wav(project, &wav, &cancelled).and_then(|()| {
             let srt_file = out.with_extension("srt");
             let _ = std::fs::remove_file(&srt_file);
+            let _ = std::fs::remove_file(out.with_extension("json"));
             let mut command = Command::new(&self.program);
             command
                 .arg("-m")
                 .arg(&self.model)
                 .arg("-f")
                 .arg(&wav)
-                .args(["-l", &self.language, "-osrt"])
+                // The full JSON also has when each word begins, from the same run.
+                .args(["-l", &self.language, "-osrt", "-ojf"])
                 .args(extra)
                 .arg("-of")
                 .arg(&out)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            // A console program started from a window opens a console window of its own on Windows.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
             let mut child = command
                 .spawn()
                 .with_context(|| format!("run {}", self.program.display()))?;
@@ -96,14 +101,19 @@ impl Whisper {
             ensure!(status.success(), "whisper failed: {status}");
             let text = std::fs::read_to_string(&srt_file).context("whisper wrote no subtitles")?;
             // Silence gives an empty file.
-            Ok(if text.trim().is_empty() {
-                Vec::new()
-            } else {
-                srt::parse(&text)?
-            })
+            if text.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut cues = srt::parse(&text)?;
+            // Without it the words are timed by their letters, as typed ones are.
+            if let Ok(json) = std::fs::read(out.with_extension("json")) {
+                whisper::add_word_times(&mut cues, &json);
+            }
+            Ok(cues)
         });
         let _ = std::fs::remove_file(&wav);
         let _ = std::fs::remove_file(out.with_extension("srt"));
+        let _ = std::fs::remove_file(out.with_extension("json"));
         result
     }
 }

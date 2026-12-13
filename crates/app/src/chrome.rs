@@ -105,6 +105,7 @@ const CLIP: Groups = &[
     &[AddVideoTrack, AddAudioTrack, RemoveEmptyTracks],
     &[Nest, Unnest, OpenSequence, CloseSequence],
     &[AddTitle, AddAdjustment, AddSubtitle],
+    &[OpenSource, InsertSource, AppendSource, CloseSource],
 ];
 const PLAY: Groups = &[
     &[PlayPause, Backward, Stop, Forward],
@@ -114,6 +115,8 @@ const PLAY: Groups = &[
     &[Loop],
     &[Record],
 ];
+/// A submenu of 클립.
+const MULTICAM: Groups = &[&[MakeMulticam], &keys::ANGLES, &keys::WHOLE_ANGLES];
 const VIEW: Groups = &[
     &[Fullscreen],
     &[ZoomIn, ZoomOut, ZoomFit, Snap, Guides],
@@ -144,6 +147,33 @@ pub fn watches(action: Action) -> bool {
             | UiSmaller
             | UiReset
     )
+}
+
+/// Whether an action works with a source open: it watches, marks or takes the source, or leaves the
+/// timeline's clips alone.
+pub fn in_source(action: Action) -> bool {
+    watches(action)
+        || matches!(
+            action,
+            MarkIn
+                | MarkOut
+                | ClearMarks
+                | Loop
+                | ZoomIn
+                | ZoomOut
+                | ZoomFit
+                | Snap
+                | Guides
+                | OpenSource
+                | InsertSource
+                | AppendSource
+                | CloseSource
+                | Undo
+                | Redo
+                | Save
+                | Shortcuts
+                | Palette
+        )
 }
 
 /// The frame of the menu and transport rows.
@@ -197,7 +227,7 @@ pub fn side() -> egui::Frame {
 
 /// Every action by menu; each inner slice is separated from the next by a line.
 #[cfg(test)]
-const MENUS: &[Groups] = &[FILE, EDIT, CLIP, PLAY, VIEW];
+const MENUS: &[Groups] = &[FILE, EDIT, CLIP, MULTICAM, PLAY, VIEW];
 
 /// The look of every panel and control.
 pub fn theme(ctx: &egui::Context) {
@@ -250,14 +280,25 @@ pub fn theme(ctx: &egui::Context) {
 
 impl App {
     pub fn can(&self, action: Action) -> bool {
+        if self.source.is_some() && !in_source(action) {
+            return false;
+        }
         let selected = self.selected_group().is_some();
         match action {
+            OpenSource => {
+                let clip = self.target().and_then(|id| self.editor.project.clip(id));
+                let media = clip.and_then(|c| self.editor.project.media(c.media));
+                self.recording.is_none() && media.is_some_and(|m| m.generated.is_none() && !m.is_still())
+            }
+            InsertSource | AppendSource | CloseSource => self.source.is_some(),
             RippleDelete | Delete => selected || self.timeline.cue.is_some(),
             Link => self.timeline.selected.len() > 1,
             Copy | Duplicate => selected,
             Paste => !self.copied.is_empty(),
             Unlink | LayerUp | LayerDown | Nest => selected,
             Unnest | OpenSequence => self.selected_sequence(),
+            MakeMulticam => self.timeline.selected.len() > 1,
+            angle if angle.angle().is_some() => self.editor.project.multicam_at(self.playhead).is_some(),
             CloseSequence => self.editor.nested(),
             // A sequence is shown without subtitles, so none can be made in one.
             AddSubtitle => !self.editor.nested(),
@@ -286,6 +327,15 @@ impl App {
                 "keys" => self.keys_window = true,
                 "thumbnail" => self.thumbnail_title = Some(String::new()),
                 "scopes" => self.scopes = true,
+                "source" => {
+                    if let Some(m) = self.editor.project.media.first().map(|m| m.id) {
+                        self.open_source(m);
+                        if let Some(s) = &mut self.source {
+                            let d = s.project.duration();
+                            (s.playhead, s.marks) = (d / 2, (Some(d / 4), Some(d * 3 / 4)));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -328,7 +378,7 @@ impl App {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let button = egui::Button::new(text);
         let response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
-        if explain(response, action).clicked() {
+        if self.explain_here(response, action).clicked() {
             self.run(action);
         }
     }
@@ -338,9 +388,19 @@ impl App {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let enabled = self.can(action);
         let on = matches!(action, Record) && self.recording();
-        let response = explain(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
+        let response = self.explain_here(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
         if enabled && response.clicked() {
             self.run(action);
+        }
+    }
+
+    /// `explain`, or that the open source is in the way.
+    // shortcut: the timeline's right-click menu still gives the plain reason; pass the flag if that misleads.
+    fn explain_here(&self, response: egui::Response, action: Action) -> egui::Response {
+        if self.source.is_some() && !in_source(action) {
+            response.on_disabled_hover_text("원본 보기를 닫으면 쓸 수 있습니다 (Esc)")
+        } else {
+            explain(response, action)
         }
     }
 
@@ -355,7 +415,8 @@ impl App {
                     continue;
                 }
                 let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
-                if explain(ui.add_enabled(self.can(action), button), action).clicked() {
+                let response = ui.add_enabled(self.can(action), button);
+                if self.explain_here(response, action).clicked() {
                     self.run(action);
                     ui.close();
                 }
@@ -437,6 +498,7 @@ impl App {
             ui.menu_button("편집", |ui| self.actions(ui, EDIT));
             ui.menu_button("클립", |ui| {
                 self.actions(ui, CLIP);
+                ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
                 ui.separator();
                 if item(ui, "무음 삭제", true) {
                     self.silence_window = match self.silence_window {
@@ -449,6 +511,9 @@ impl App {
                 }
                 if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", filled) {
                     self.suggest_chapters();
+                }
+                if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", filled) {
+                    self.suggest_highlights();
                 }
                 if item(ui, "대본으로 편집", filled && self.listening.is_none()) {
                     self.open_script(ui.ctx());
@@ -648,10 +713,10 @@ impl App {
     }
 
     fn clock(&self, ui: &mut egui::Ui) {
-        let rate = self.editor.project.rate;
-        digits(ui, &timecode(rate, self.playhead), 18.0, PLAYHEAD);
+        let rate = self.watched().rate;
+        digits(ui, &timecode(rate, self.head()), 18.0, PLAYHEAD);
         let quiet = ui.visuals().weak_text_color();
-        let total = format!("/ {}", timecode(rate, self.editor.project.duration()));
+        let total = format!("/ {}", timecode(rate, self.watched().duration()));
         digits(ui, &total, 13.0, quiet);
         if !matches!(self.speed(), 0 | 1) {
             ui.monospace(format!("{}x", self.speed()));
@@ -698,10 +763,14 @@ fn why_not(action: Action) -> Option<&'static str> {
         Paste => Some("먼저 클립을 복사하세요"),
         Unlink | LayerUp | LayerDown | Nest => Some("클립을 먼저 고르세요"),
         Unnest | OpenSequence => Some("중첩 시퀀스 클립을 고르세요"),
+        MakeMulticam => Some("같은 장면을 찍은 녹화 클립을 둘 이상 고르세요"),
+        angle if angle.angle().is_some() => Some("재생 위치에 멀티캠 클립이 없습니다. 먼저 멀티캠을 만드세요"),
         CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),
         AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
         AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
         SaveFrame => Some("타임라인에 영상을 올리세요"),
+        OpenSource => Some("파일에서 온 영상이나 소리 클립을 고르세요"),
+        InsertSource | AppendSource | CloseSource => Some("원본 보기를 먼저 여세요"),
         Split => Some("재생 위치를 클립 안으로 옮기세요"),
         Undo => Some("되돌릴 작업이 없습니다"),
         Redo => Some("다시 실행할 작업이 없습니다"),

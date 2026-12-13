@@ -7,8 +7,8 @@ use std::{fs, io::Write, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
-/// sequences. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 6;
+/// sequences, 7 track locks, heard word times and multicam angles. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
+const VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 struct File<P> {
@@ -102,6 +102,8 @@ fn check(p: &Project) -> Result<()> {
             Some(Generated::Adjustment) | None => {}
         }
     }
+    let leads = p.multicams.iter().flatten().map(|a| a.lead);
+    ensure!(leads.into_iter().all(|l| (-LIMIT..LIMIT).contains(&l)), "bad multicam");
     let mut end = 0;
     for c in &p.subtitles {
         ensure!(
@@ -243,7 +245,8 @@ mod tests {
             crate::Cue {
                 start: 0,
                 duration: 1,
-                text: String::new()
+                text: String::new(),
+                words: Vec::new(),
             };
             2000
         ];

@@ -1,0 +1,188 @@
+//! Background removal: the model is fetched and the person found on a thread of its own; the result is one undo step.
+use crate::App;
+use eframe::egui;
+use one_core::{Look, Matte};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+/// The mattes, None when cancelled, or why it failed.
+type Outcome = Result<Option<Matte>, String>;
+
+pub struct Removing {
+    media: u32,
+    /// What it does now, and thousandths of it done.
+    stage: Arc<Mutex<(String, u32)>>,
+    cancel: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Outcome>>>,
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
+}
+
+impl App {
+    /// "Background removal" among the chroma key and mask of a video clip.
+    pub(crate) fn matte_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        responses: &mut Vec<egui::Response>,
+        look: &mut Look,
+        clip: u32,
+    ) {
+        let p = &self.editor.project;
+        let Some(media) = p.clip(clip).and_then(|c| p.media(c.media)) else {
+            return;
+        };
+        if media.generated.is_some() || media.is_still() {
+            return;
+        }
+        let fetched = self.data.join("matting/modnet.onnx").is_file();
+        let label = if fetched {
+            "배경 제거 (사람만 남기기)"
+        } else {
+            "배경 제거 (사람만 남기기, 처음에 모델 26 MB를 받습니다)"
+        };
+        let range = p
+            .clip(clip)
+            .map(|c| (c.source_in, c.source_in + c.source_len()))
+            .unwrap_or_default();
+        let analysed = media.matte.as_ref().is_some_and(|m| m.covers(range));
+        let toggled = ui.checkbox(&mut look.matte, label);
+        // The box ticked now is not in the project yet.
+        let missing = look.matte && !analysed;
+        if toggled.changed() && missing && self.matting.is_none() {
+            self.remove_background(clip);
+        } else if missing {
+            ui.weak("찾지 않은 부분은 배경이 그대로 보입니다.");
+            let button = ui
+                .add_enabled(self.matting.is_none(), egui::Button::new("사람 찾기"))
+                .on_disabled_hover_text("분석이 끝나면 할 수 있습니다");
+            if button.clicked() {
+                self.remove_background(clip);
+            }
+        }
+        responses.push(toggled);
+    }
+
+    fn remove_background(&mut self, clip: u32) {
+        let project = self.editor.project.clone();
+        let Some(media) = project.clip(clip).map(|c| c.media) else {
+            return;
+        };
+        let job = Removing {
+            media,
+            stage: Default::default(),
+            cancel: Default::default(),
+            result: Default::default(),
+        };
+        let (stage, cancel, result) = (job.stage.clone(), job.cancel.clone(), job.result.clone());
+        let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), self.ctx.clone());
+        // Holds a decoder: waited for on exit, which the cancel makes quick.
+        // shortcut: a stalled download holds the exit up to its 60 s timeout, fetch apart once that bothers anyone.
+        self.decoding.push(std::thread::spawn(move || {
+            let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
+            let outcome = (|| {
+                let mut fetching = |label: &str, done: u64, total: Option<u64>| {
+                    let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
+                    *stage.lock().unwrap() = (format!("{label}을 받고 있습니다"), part);
+                    ctx.request_repaint();
+                };
+                let model = one_media::install_matting(
+                    &data,
+                    (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
+                    &mut fetching,
+                    &cancelled,
+                )?;
+                *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 0);
+                let net = one_media::Modnet::load(&model)?;
+                let mut progress = |part: f32| {
+                    stage.lock().unwrap().1 = (part * 1000.0) as u32;
+                    !cancelled()
+                };
+                one_media::find_person(
+                    &project,
+                    clip,
+                    &data.join("mattes"),
+                    &|i, s| net.run(i, s),
+                    &mut progress,
+                )
+            })();
+            let cancelled = outcome.as_ref().is_err_and(|_| cancelled());
+            *result.lock().unwrap() = Some(if cancelled {
+                Ok(None)
+            } else {
+                outcome.map_err(|e| format!("{e:#}"))
+            });
+            ctx.request_repaint();
+        }));
+        self.matting = Some(job);
+    }
+
+    /// The progress window while it runs, and the result once it is done.
+    pub fn matting_ui(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.matting else { return };
+        let finished = job.result.lock().unwrap().take();
+        if let Some(outcome) = finished {
+            let media = job.media;
+            self.matting = None;
+            return self.finish_matte(media, outcome);
+        }
+        let (text, done) = job.stage.lock().unwrap().clone();
+        let mut cancel = false;
+        crate::chrome::dialog(ctx, "배경 제거").show(ctx, |ui| {
+            ui.label(if text.is_empty() {
+                "준비하고 있습니다"
+            } else {
+                &text
+            });
+            ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
+            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if cancel {
+            self.matting = None;
+        }
+    }
+
+    fn finish_matte(&mut self, media: u32, outcome: Outcome) {
+        match outcome {
+            Ok(Some(matte)) => {
+                self.editor.edit(|p| p.set_matte(media, matte));
+                self.message = "배경을 지웠습니다".to_owned();
+            }
+            Ok(None) => {}
+            Err(e) => self.fail(format!("배경을 지우지 못했습니다: {e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use one_core::SECOND;
+
+    #[test]
+    fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
+        let data = std::env::temp_dir().join(format!("one-matte-app-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data.clone());
+        app.editor.edit(|p| {
+            let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
+            p.append(m);
+        });
+        let media = app.editor.project.media[0].id;
+        app.finish_matte(media, Err("모델 없음".to_owned()));
+        assert!(app.editor.project.media[0].matte.is_none());
+        let matte = Matte {
+            path: "m.zip".into(),
+            ..Matte::default()
+        }
+        .with((0, 4 * SECOND));
+        app.finish_matte(media, Ok(Some(matte.clone())));
+        assert_eq!(app.editor.project.media[0].matte, Some(matte));
+        app.editor.undo();
+        assert!(app.editor.project.media[0].matte.is_none());
+        let _ = std::fs::remove_dir_all(data);
+    }
+}

@@ -42,6 +42,7 @@ fn speed_keeps_the_source_range_and_moves_what_follows() {
         start: 13 * S,
         duration: S,
         text: "a".into(),
+        words: Vec::new(),
     }]);
     assert!(p.set_speed(g, 50));
     for track in &p.tracks {
@@ -317,6 +318,7 @@ fn speeding_up_keeps_the_subtitles_and_markers_inside_the_clip() {
         start,
         duration: S,
         text: "a".into(),
+        words: Vec::new(),
     };
     p.set_cues(vec![cue(6 * S), cue(12 * S)]);
     p.set_speed(g, 200);

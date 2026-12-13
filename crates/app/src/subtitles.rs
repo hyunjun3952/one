@@ -242,8 +242,9 @@ impl App {
     /// Only the text: times from files and speech fall between frames and must not move.
     pub(crate) fn set_cue_text(&mut self, start: Time, text: &str) {
         self.adjust(|p| {
-            if let Some(c) = p.subtitles.iter_mut().find(|c| c.start == start) {
-                c.text = text.to_owned();
+            if let Some(c) = p.subtitles.iter_mut().find(|c| c.start == start && c.text != text) {
+                // The heard word times were of the old words.
+                (c.text, c.words) = (text.to_owned(), Vec::new());
             }
         });
     }
@@ -844,5 +845,25 @@ mod tests {
         app.request_subtitles(Replace::Import(file), &ctx);
         assert_eq!(app.editor.project.subtitles[0].text, "손본 것");
         assert!(app.close_window(&ctx) && app.ask_replace.is_none());
+    }
+
+    #[test]
+    fn typing_over_a_heard_cue_drops_its_word_times() {
+        let mut app = app("retyped");
+        let heard = one_core::Cue {
+            start: 0,
+            duration: 2 * one_core::SECOND,
+            text: "안녕 여러분".to_owned(),
+            words: vec![0, one_core::SECOND],
+        };
+        app.editor.edit(|p| p.set_cues(vec![heard]));
+        app.set_cue_text(0, "안녕 여러분");
+        assert_eq!(
+            app.editor.project.subtitles[0].words,
+            [0, one_core::SECOND],
+            "same words"
+        );
+        app.set_cue_text(0, "안녕하세요 여러분");
+        assert!(app.editor.project.subtitles[0].words.is_empty());
     }
 }

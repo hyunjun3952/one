@@ -1,6 +1,6 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
-use crate::{Project, SECOND, Time};
+use crate::{Clip, MarkerColor, Project, SECOND, Time, TrackKind};
 
 impl Project {
     /// Takes `from .. to` out of the subtitles and markers; later ones move earlier.
@@ -20,6 +20,9 @@ impl Project {
         }
         for c in &mut self.subtitles {
             let (start, end) = (map(c.start), map(c.end()));
+            for w in &mut c.words {
+                *w = map(c.start + *w) - start;
+            }
             (c.start, c.duration) = (start, end - start);
         }
         self.subtitles.retain(|c| c.duration > 0);
@@ -34,7 +37,7 @@ impl Project {
         for (from, to) in ranges {
             self.split_at(from, None);
             self.split_at(to, None);
-            for track in &mut self.tracks {
+            for track in self.tracks.iter_mut().filter(|t| !t.locked) {
                 track.clips.retain(|c| c.end() <= from || c.start >= to);
                 for c in track.clips.iter_mut().filter(|c| c.start >= to) {
                     c.start -= to - from;
@@ -55,7 +58,6 @@ impl Project {
         shortest: Time,
         keep: Time,
     ) -> Vec<(Time, Time)> {
-        const BIN: Time = SECOND / 100;
         let mut found = Vec::new();
         let Some(track) = self.tracks.get(track) else {
             return found;
@@ -66,23 +68,10 @@ impl Project {
             let Some(peaks) = peaks(clip.media, clip.stream) else {
                 continue;
             };
-            // A frozen clip is a picture put there on purpose, not a pause to cut.
-            if !clip.audible() {
-                continue;
-            }
-            let end = clip.source_in + clip.source_len();
-            // Where a source time is heard on the timeline, whichever way and however fast the clip runs.
-            let heard = |source: Time| clip.start + offset_of(clip, source);
-            let mut bins: Vec<Time> = (clip.source_in / BIN..(end + BIN - 1) / BIN).collect();
-            if clip.speed < 0 {
-                bins.reverse();
-            }
-            for bin in bins {
-                if peaks.get(bin as usize).is_some_and(|&p| p >= threshold) {
+            for (from, to, peak) in heard_peaks(clip, peaks) {
+                if peak.is_some_and(|p| p >= threshold) {
                     continue;
                 }
-                let (a, b) = (heard(bin * BIN), heard((bin + 1) * BIN));
-                let (from, to) = (a.min(b).max(clip.start), a.max(b).min(clip.end()));
                 match runs.last_mut() {
                     Some(run) if run.1 >= from => run.1 = to,
                     _ => runs.push((from, to)),
@@ -100,6 +89,102 @@ impl Project {
             }
         }
         found
+    }
+
+    /// The `count` stretches of `length` most likely to be highlights, best first and never overlapping: where
+    /// the voice is louder than it usually is (laughing, shouting) and, if there are subtitles, where the most
+    /// words are said. Background tracks (those that duck) and muted ones are not the voice. A recording that
+    /// stays even gives none. `peaks` is as for `silences`.
+    pub fn highlights<'a>(
+        &self,
+        peaks: impl Fn(u32, u32) -> Option<&'a [u8]>,
+        length: Time,
+        count: usize,
+    ) -> Vec<(Time, Time)> {
+        let seconds = (self.duration() + SECOND - 1) / SECOND;
+        let span = (length / SECOND).max(1);
+        if seconds < span {
+            return Vec::new();
+        }
+        let second = |t: Time| (t / SECOND).clamp(0, seconds - 1) as usize;
+        // How loud each second is, the mean of its 10 ms peaks over every voice track.
+        let (mut sum, mut bins) = (vec![0.0; seconds as usize], vec![0u32; seconds as usize]);
+        let voices = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio && !t.muted && !t.mix.duck);
+        for clip in voices.flat_map(|t| &t.clips) {
+            let Some(peaks) = peaks(clip.media, clip.stream) else {
+                continue;
+            };
+            for (from, _, peak) in heard_peaks(clip, peaks) {
+                sum[second(from)] += f64::from(peak.unwrap_or(0));
+                bins[second(from)] += 1;
+            }
+        }
+        let loud: Vec<f64> = sum.iter().zip(&bins).map(|(s, &n)| s / f64::from(n.max(1))).collect();
+        // Louder than the voice usually is; pauses are not the usual voice.
+        let mut heard: Vec<f64> = loud.iter().copied().filter(|&l| l > 0.0).collect();
+        heard.sort_by(f64::total_cmp);
+        let usual = heard.get(heard.len() / 2).copied().unwrap_or(0.0);
+        let above: Vec<f64> = loud.iter().map(|l| (l - usual).max(0.0)).collect();
+        // Words said each second, a cue's words spread evenly over it.
+        let mut words = vec![0.0; seconds as usize];
+        for c in self.subtitles.iter().filter(|c| c.duration > 0) {
+            let each = c.text.split_whitespace().count() as f64 / c.duration as f64;
+            let (first, last) = (second(c.start), second(c.end() - 1));
+            for (s, said) in words.iter_mut().enumerate().take(last + 1).skip(first) {
+                let (a, b) = (s as Time * SECOND, (s as Time + 1) * SECOND);
+                *said += each * (b.min(c.end()) - a.max(c.start)) as f64;
+            }
+        }
+        let scaled = |v: &[f64]| {
+            let top = v.iter().copied().fold(0.0, f64::max);
+            v.iter()
+                .map(|x| if top > 0.0 { x / top } else { 0.0 })
+                .collect::<Vec<_>>()
+        };
+        let (above, words) = (scaled(&above), scaled(&words));
+        // Plenty of words alone is talk; a reaction weighs twice as much.
+        let mut total = vec![0.0];
+        for (a, w) in above.iter().zip(&words) {
+            total.push(total.last().unwrap() + a + w / 2.0);
+        }
+        let span = span as usize;
+        let score = |s: usize| total[s + span] - total[s];
+        let mut found: Vec<usize> = Vec::new();
+        while found.len() < count {
+            let free = (0..=total.len() - 1 - span).filter(|&s| found.iter().all(|&f| s + span <= f || f + span <= s));
+            // The earliest of equals, so the same recording always gives the same.
+            let best = free.max_by(|&a, &b| score(a).total_cmp(&score(b)).then(b.cmp(&a)));
+            match best {
+                Some(s) if score(s) > 0.0 => found.push(s),
+                _ => break,
+            }
+        }
+        let at = |s: usize| self.rate.snap((s as Time * SECOND).min(self.duration()));
+        found.into_iter().map(|s| (at(s), at(s + span))).collect()
+    }
+
+    /// A red marker at both ends of each of the `ranges`, named "하이라이트 1" and "하이라이트 1 끝" in order. An end
+    /// that already has a marker keeps it. Returns how many ranges got a new marker.
+    pub fn mark_highlights(&mut self, ranges: &[(Time, Time)]) -> usize {
+        let mut marked = 0;
+        for (i, &(from, to)) in ranges.iter().enumerate() {
+            let mut added = false;
+            for (at, note) in [
+                (from, format!("하이라이트 {}", i + 1)),
+                (to, format!("하이라이트 {} 끝", i + 1)),
+            ] {
+                if self.marker_at(at).is_none() {
+                    self.toggle_marker(at);
+                    self.set_marker(at, MarkerColor::Red, &note);
+                    added = true;
+                }
+            }
+            marked += usize::from(added);
+        }
+        marked
     }
 
     /// Stretches of the timeline where one of the `words` (one cue each) is only a hesitation: "음", "어" and
@@ -161,7 +246,8 @@ impl Project {
 
     /// Puts a marker where speech resumes after the longest `pauses` (start, end), none closer than `gap` to
     /// another marker, the start or the end. Returns how many were added.
-    // shortcut: a long pause is the only sign of a new topic; use the transcript when chapters should follow the words.
+    /// The words said as the chapter begins become its name, if there are subtitles.
+    // shortcut: a long pause is the only sign of a new topic; judge topics from the transcript if the places are poor.
     pub fn suggest_chapters(&mut self, pauses: &[(Time, Time)], gap: Time) -> usize {
         let mut longest = pauses.to_vec();
         longest.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
@@ -175,6 +261,10 @@ impl Project {
                 continue;
             }
             self.toggle_marker(at);
+            let said = self.subtitles.iter().find(|c| c.end() > at && c.start <= b + SECOND);
+            if let Some(name) = said.map(|c| c.text.split_whitespace().take(5).collect::<Vec<_>>().join(" ")) {
+                self.set_marker(at, Default::default(), &name);
+            }
             added += 1;
         }
         added
@@ -195,6 +285,26 @@ impl Project {
             })
             .collect()
     }
+}
+
+/// Every 10 ms of `clip`'s sound in the order it is heard: where on the timeline, and its loudest sample if the
+/// waveform reaches that far. A frozen clip is a picture put there on purpose and gives nothing.
+fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Time, Time, Option<u8>)> + 'a {
+    const BIN: Time = SECOND / 100;
+    let end = clip.source_in + clip.source_len();
+    let bins = clip.source_in / BIN..(end + BIN - 1) / BIN;
+    let bins: Box<dyn Iterator<Item = Time>> = match (clip.audible(), clip.speed < 0) {
+        (false, _) => Box::new(std::iter::empty()),
+        (true, true) => Box::new(bins.rev()),
+        (true, false) => Box::new(bins),
+    };
+    // Where a source time is heard on the timeline, whichever way and however fast the clip runs.
+    let heard = move |source: Time| clip.start + offset_of(clip, source);
+    bins.map(move |bin| {
+        let (a, b) = (heard(bin * BIN), heard((bin + 1) * BIN));
+        let (from, to) = (a.min(b).max(clip.start), a.max(b).min(clip.end()));
+        (from, to, peaks.get(bin as usize).copied())
+    })
 }
 
 /// Only the sounds of hesitating, once punctuation and brackets are gone.

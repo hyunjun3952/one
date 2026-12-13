@@ -102,6 +102,9 @@ pub enum Pick {
     SyncSound,
 }
 
+/// In and out points.
+pub type Marks = (Option<Time>, Option<Time>);
+
 pub struct Timeline {
     /// Chosen from the right-click menu, until the app takes it.
     pub picked: Option<Pick>,
@@ -115,7 +118,7 @@ pub struct Timeline {
     /// Start of the selected subtitle.
     pub cue: Option<Time>,
     /// In and out points for export.
-    pub marks: (Option<Time>, Option<Time>),
+    pub marks: Marks,
     drag: Option<Drag>,
     /// The clip a drag took and where what it changes stood then, to say how far it has gone.
     grabbed: Option<(u32, Time)>,
@@ -315,6 +318,13 @@ impl Timeline {
             let id = ui.scope_id().with(("switch", row));
             ui.interact(self.switch(area, row), id, Sense::hover())
                 .on_hover_text(hint);
+            let locking = if t.locked {
+                "잠금을 풉니다"
+            } else {
+                "이 트랙을 잠급니다. 잠근 트랙의 클립은 편집해도 그대로입니다"
+            };
+            ui.interact(self.lock(area, row), ui.scope_id().with(("lock", row)), Sense::hover())
+                .on_hover_text(locking);
             if t.kind == TrackKind::Audio {
                 let solo = if t.solo {
                     "솔로를 끕니다"
@@ -405,9 +415,13 @@ impl Timeline {
                 let Some(t) = editor.project.tracks.get(track) else {
                     return ui.close();
                 };
-                let (muted, solo, sound) = (t.muted, t.solo, t.kind == TrackKind::Audio);
+                let (muted, solo, locked, sound) = (t.muted, t.solo, t.locked, t.kind == TrackKind::Audio);
                 if ui.button(if muted { "트랙 켜기" } else { "트랙 끄기" }).clicked() {
                     editor.edit(|p| p.tracks[track].muted ^= true);
+                    ui.close();
+                }
+                if ui.button(if locked { "잠금 풀기" } else { "트랙 잠그기" }).clicked() {
+                    editor.edit(|p| p.tracks[track].locked ^= true);
                     ui.close();
                 }
                 if sound {
@@ -557,10 +571,16 @@ impl Timeline {
             return None;
         }
         let (track, _) = rows.get(((p.y - area.top() - RULER) / self.row) as usize)?;
-        editor.project.tracks[*track].clips.iter().find_map(|c| {
+        let track = &editor.project.tracks[*track];
+        track.clips.iter().find_map(|c| {
             let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
             // On a narrow clip the middle must stay grabbable.
-            let grab = GRAB.min((right - left) / 3.0);
+            // A locked clip has no edge to take hold of.
+            let grab = if track.locked {
+                0.0
+            } else {
+                GRAB.min((right - left) / 3.0)
+            };
             (p.x >= left && p.x < right).then(|| {
                 let edge = if p.x < left + grab {
                     Some(Edge::Start)
@@ -683,6 +703,10 @@ impl Timeline {
 
     /// A two-second subtitle at `at`, selected.
     pub fn add_cue(&mut self, editor: &mut Editor, at: Time) {
+        // A sequence is exported without its subtitles: see `App::can`.
+        if editor.nested() {
+            return;
+        }
         let mut added = None;
         editor.edit(|p| added = p.add_cue(at, 2 * SECOND, "자막").map(|i| p.subtitles[i].start));
         if added.is_some() {
@@ -716,6 +740,17 @@ impl Timeline {
                     && rect(self, area, row).expand(grow).contains(p)
             })
         };
+        let lock_at = |p: Pos2| (0..rows.len()).find(|&row| self.lock(area, row).contains(p));
+        if response.hover_pos().is_some_and(|p| lock_at(p).is_some()) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if response.clicked()
+            && let Some(row) = response.interact_pointer_pos().and_then(lock_at)
+        {
+            let track = rows[row].0;
+            editor.edit(|project| project.tracks[track].locked ^= true);
+            return;
+        }
         // The solo button of a sound track.
         if response.clicked()
             && let Some(row) = response
@@ -812,6 +847,8 @@ impl Timeline {
             let from = self.time(area, p.x);
             self.drag = match hit {
                 _ if in_header => None,
+                // Selected, but nothing to drag: not even what is linked to it.
+                Some((clip, _)) if editor.project.locked(clip) => None,
                 Some((clip, Some(edge))) if modifiers.command => Some(Drag::Roll { clip, edge }),
                 Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge }),
                 Some((clip, None)) if modifiers.alt => Some(Drag::Slip { clip, from }),
@@ -991,20 +1028,25 @@ impl Timeline {
     /// The on/off switch in the header of the track in row `row`.
     fn switch(&self, area: Rect, row: usize) -> Rect {
         let top = area.top() + RULER + row as f32 * self.row;
-        Rect::from_min_size(pos2(area.left() + 38.0, top + 6.0), vec2(26.0, 24.0))
+        Rect::from_min_size(pos2(area.left() + 32.0, top + 6.0), vec2(24.0, 24.0))
     }
 
     /// The master meter in the corner of the ruler: the whole mix, not one track.
     fn master_bar(area: Rect) -> Rect {
         Rect::from_min_max(
-            pos2(area.left() + 38.0, area.top() + RULER / 2.0 - 2.0),
+            pos2(area.left() + 32.0, area.top() + RULER / 2.0 - 2.0),
             pos2(area.left() + HEADER - 8.0, area.top() + RULER / 2.0 + 2.0),
         )
     }
 
     /// The solo button, right of the switch. Sound tracks only.
     fn solo(&self, area: Rect, row: usize) -> Rect {
-        self.switch(area, row).translate(vec2(30.0, 0.0))
+        self.switch(area, row).translate(vec2(28.0, 0.0))
+    }
+
+    /// The lock, third of the switches, on every track.
+    fn lock(&self, area: Rect, row: usize) -> Rect {
+        self.switch(area, row).translate(vec2(56.0, 0.0))
     }
 
     /// The volume bar under the switches: the left end is silence, the right end 200 %.
@@ -1135,6 +1177,14 @@ impl Timeline {
             };
             painter.rect_filled(switch, 4.0, fill);
             switch_icon(&painter, switch.center(), track.kind, track.muted, ink);
+            let lock = self.lock(area, row);
+            let (fill, ink) = if track.locked {
+                (Color32::from_gray(200), Color32::from_gray(25))
+            } else {
+                (Color32::from_gray(46), Color32::from_gray(170))
+            };
+            painter.rect_filled(lock, 4.0, fill);
+            padlock(&painter, lock.center(), track.locked, ink);
             if track.kind == TrackKind::Audio {
                 let solo = self.solo(area, row);
                 let (fill, ink) = if track.solo {
@@ -1348,6 +1398,23 @@ impl Timeline {
 }
 
 /// Solo: only this track is heard.
+/// Closed, the shackle goes back into the body on both sides; open, it stands free on one.
+fn padlock(painter: &egui::Painter, c: Pos2, closed: bool, ink: Color32) {
+    let lift = if closed { 0.0 } else { -2.0 };
+    let mut shackle: Vec<Pos2> = (0..=8)
+        .map(|i| {
+            let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+            c + vec2(3.5 * a.cos(), 3.5 * a.sin() - 2.0 + lift)
+        })
+        .collect();
+    shackle.insert(0, c + vec2(-3.5, 0.0));
+    if closed {
+        shackle.push(c + vec2(3.5, 0.0));
+    }
+    painter.add(egui::Shape::line(shackle, Stroke::new(1.5, ink)));
+    painter.rect_filled(Rect::from_center_size(c + vec2(0.0, 3.0), vec2(11.0, 8.0)), 1.0, ink);
+}
+
 fn headphones(painter: &egui::Painter, c: Pos2, ink: Color32) {
     let band = (0..=8)
         .map(|i| {
@@ -1868,6 +1935,39 @@ mod tests {
         assert!(muted(&b));
         b.drag(switch.center(), switch.center());
         assert!(!muted(&b));
+    }
+
+    #[test]
+    fn the_lock_in_a_track_header_locks_the_track_as_one_undo_step() {
+        let mut b = Bench::new();
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0));
+        for row in [0, 1] {
+            let lock = Timeline::default().lock(area, row).center();
+            b.drag(lock, lock);
+            assert!(b.editor.project.tracks[row].locked);
+            b.drag(lock, lock);
+            assert!(!b.editor.project.tracks[row].locked);
+        }
+        b.editor.undo();
+        assert!(b.editor.project.tracks[1].locked);
+    }
+
+    #[test]
+    fn a_clip_on_a_locked_track_is_selected_but_not_dragged() {
+        let mut b = Bench::new();
+        b.editor.edit(|p| p.tracks[0].locked = true);
+        let before = b.editor.project.clone();
+        // Its middle, its end, and with the slip and slide keys: the linked sound stays too.
+        for (from, modifiers) in [
+            (at(5.0), Modifiers::NONE),
+            (at(10.0) - vec2(2.0, 0.0), Modifiers::NONE),
+            (at(5.0), Modifiers::ALT),
+            (at(5.0), Modifiers::COMMAND),
+        ] {
+            b.drag_with(modifiers, from, from + vec2(120.0, 0.0));
+            assert_eq!(b.editor.project, before);
+        }
+        assert_eq!(b.timeline.selected, [before.tracks[0].clips[0].id]);
     }
 
     #[test]

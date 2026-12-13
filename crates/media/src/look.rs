@@ -636,7 +636,13 @@ impl Grader {
 
     /// `slot` names the layer, so that two layers do not push each other out of the memory.
     pub fn apply(&mut self, slot: usize, frame: &Arc<Frame>, look: &Look) -> Result<Arc<Frame>> {
-        if *look == Look::default() {
+        // The matte is applied before, by the renderer.
+        if *look
+            == (Look {
+                matte: look.matte,
+                ..Look::default()
+            })
+        {
             return Ok(frame.clone());
         }
         let lut = look.lut.as_deref().map(|p| self.lut(p)).transpose()?;

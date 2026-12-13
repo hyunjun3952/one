@@ -49,6 +49,9 @@ pub struct Player {
     rate: u32,
     stop: Arc<AtomicBool>,
     blocks: Arc<Mutex<Blocks>>,
+    errors: Errors,
+    /// The device went away (headphones pulled out): its clock no longer runs.
+    lost: Arc<AtomicBool>,
 }
 
 impl Drop for Player {
@@ -70,6 +73,8 @@ impl Player {
             rate: 0,
             stop: Default::default(),
             blocks: Default::default(),
+            errors: errors.clone(),
+            lost: Default::default(),
         };
         if speed != 0
             && let Err(e) = player.open_audio(project, errors.clone())
@@ -156,11 +161,23 @@ impl Player {
             F::U16 => output::<u16>,
             other => anyhow::bail!("device format {other}"),
         };
-        let stream = build(&device, config.config(), rx, position, channels)?;
+        let (errors, lost) = (self.errors.clone(), self.lost.clone());
+        let failed = move |e: cpal::Error| lose_device(&errors, &lost, e);
+        let stream = build(&device, config.config(), rx, position, channels, failed)?;
         stream.play()?;
         self._stream = Some(stream);
         self.rate = rate;
         Ok(())
+    }
+
+    /// What the device says when it stops for good.
+    #[cfg(test)]
+    pub fn lose_device(&self, e: cpal::Error) {
+        lose_device(&self.errors, &self.lost, e);
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.lost.load(Relaxed)
     }
 
     /// When the first sample was heard, once the device has taken some. Without sound it is the start.
@@ -228,6 +245,16 @@ fn looped(start: Time, (a, b): (Time, Time), played: Time) -> Time {
     }
 }
 
+fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {
+    use cpal::ErrorKind as K;
+    // A glitch, or a stream that follows the new default device: it plays on.
+    if matches!(e.kind(), K::Xrun | K::DeviceChanged | K::RealtimeDenied) {
+        return;
+    }
+    *errors.lock().unwrap() = Some(format!("소리 장치가 끊겨 재생을 멈췄습니다: {e}"));
+    lost.store(true, Relaxed);
+}
+
 /// A stream in the device's sample format that plays the ring and keeps the clock.
 fn output<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
@@ -235,6 +262,7 @@ fn output<T: SizedSample + FromSample<f32>>(
     mut rx: impl Consumer<Item = f32> + Send + 'static,
     position: Arc<Mutex<Position>>,
     channels: usize,
+    failed: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     Ok(device.build_output_stream(
         config,
@@ -247,7 +275,7 @@ fn output<T: SizedSample + FromSample<f32>>(
             p.last = (n / channels) as u64;
             p.at = Some(Instant::now());
         },
-        |e| eprintln!("audio stream: {e}"),
+        failed,
         None,
     )?)
 }

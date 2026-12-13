@@ -5,11 +5,15 @@ use serde::{Deserialize, Serialize};
 /// No cue starts or lasts beyond this; edits and the file check agree on it.
 pub(crate) const CUE_LIMIT: Time = Time::MAX / 16;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cue {
     pub start: Time,
     pub duration: Time,
     pub text: String,
+    /// When each word of `text` begins, from the start of the cue, as speech recognition heard it. Empty for
+    /// typed and edited cues, and used only while there is one for every word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Time>,
 }
 
 impl Cue {
@@ -17,11 +21,13 @@ impl Cue {
         self.start + self.duration
     }
 
-    /// Which word (counting from 0) is being said `t` after the cue began.
-    // shortcut: the time of a word is guessed from its share of the letters; use the word times of the speech
-    // recognition when cues should follow slow or hurried words exactly.
+    /// Which word (counting from 0) is being said `t` after the cue began: as heard, or else guessed from
+    /// each word's share of the letters.
     pub fn word_at(&self, t: Time) -> usize {
         let weights: Vec<usize> = self.text.split_whitespace().map(|w| w.chars().count()).collect();
+        if !weights.is_empty() && self.words.len() == weights.len() {
+            return self.words.partition_point(|&w| w <= t).saturating_sub(1);
+        }
         let total: usize = weights.iter().sum();
         if total == 0 || self.duration <= 0 {
             return 0;
@@ -141,6 +147,7 @@ impl Project {
                 start,
                 duration,
                 text: text.to_owned(),
+                words: Vec::new(),
             },
         );
         Some(i)
@@ -156,10 +163,18 @@ impl Project {
         let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start);
         let start = self.rate.snap(start).min(high - frame).max(low);
         let end = self.rate.snap(end).min(high).max(start + frame).min(high);
+        let old = &self.subtitles[index];
+        // Heard times belong to the words heard; a new start leaves them where they were said.
+        let words = if old.text == text {
+            old.words.iter().map(|w| w + old.start - start).collect()
+        } else {
+            Vec::new()
+        };
         self.subtitles[index] = Cue {
             start,
             duration: end - start,
             text: text.to_owned(),
+            words,
         };
     }
 
@@ -256,6 +271,7 @@ pub mod srt {
                 start,
                 duration: (end - start).max(0),
                 text: lines.collect::<Vec<_>>().join("\n").trim().to_owned(),
+                words: Vec::new(),
             });
         }
         ensure!(!cues.is_empty(), "no subtitles in the file");
@@ -287,5 +303,62 @@ pub mod srt {
                 )
             })
             .collect()
+    }
+}
+
+/// The full JSON that `whisper-cli -ojf` writes next to its subtitles, in the same run.
+pub mod whisper {
+    use super::Cue;
+    use crate::{SECOND, Time};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Full {
+        transcription: Vec<Segment>,
+    }
+
+    #[derive(Deserialize)]
+    struct Segment {
+        offsets: Span,
+        tokens: Vec<Token>,
+    }
+
+    #[derive(Deserialize)]
+    struct Token {
+        text: String,
+        offsets: Span,
+    }
+
+    /// Milliseconds.
+    #[derive(Deserialize)]
+    struct Span {
+        from: Time,
+    }
+
+    /// Gives each cue that starts where a segment of `json` does the times its words begin. A token that starts
+    /// with a space starts a word; "[_BEG_]" and the like are not said. A cue whose words do not match is left.
+    pub fn add_word_times(cues: &mut [Cue], json: &[u8]) {
+        // A token may end inside a letter, so the file is not always UTF-8. Spaces survive the repair.
+        let Ok(full) = serde_json::from_str::<Full>(&String::from_utf8_lossy(json)) else {
+            return;
+        };
+        let ms = |t: Time| t * (SECOND / 1000);
+        for segment in full.transcription {
+            let start = ms(segment.offsets.from);
+            let Some(cue) = cues.iter_mut().find(|c| c.start == start) else {
+                continue;
+            };
+            let said = segment.tokens.iter().filter(|t| !t.text.starts_with("[_"));
+            let words: Vec<Time> = said
+                .enumerate()
+                .filter(|(i, t)| *i == 0 || t.text.starts_with(' '))
+                .map(|(_, t)| ms(t.offsets.from) - start)
+                .collect();
+            // Without token times whisper writes -10 for each: in order and not before the cue, or not at all.
+            let timed = words.first().is_some_and(|&w| w >= 0) && words.is_sorted();
+            if timed && words.len() == cue.text.split_whitespace().count() {
+                cue.words = words;
+            }
+        }
     }
 }

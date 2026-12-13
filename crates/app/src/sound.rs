@@ -157,7 +157,33 @@ impl App {
         self.message = if added == 0 {
             "챕터로 삼을 긴 쉼(2초 이상)을 찾지 못했습니다".into()
         } else {
-            format!("챕터 마커 {added}개를 넣었습니다. 메모를 달아 이름을 정하세요")
+            format!("챕터 마커 {added}개를 넣었습니다. 메모에서 이름을 확인하고 고치세요")
+        };
+    }
+
+    /// Red markers around the three likeliest highlights, half a minute each: louder reactions and quick talk.
+    pub fn suggest_highlights(&mut self) {
+        let p = &self.editor.project;
+        let waiting = p
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .flat_map(|t| &t.clips)
+            .filter(|c| {
+                p.media(c.media)
+                    .is_some_and(|m| m.generated.is_none() && m.path.exists())
+            })
+            .any(|c| !self.peaks.contains_key(&(c.media, c.stream)));
+        if waiting {
+            return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
+        }
+        let found = p.highlights(|m, s| self.peaks.get(&(m, s)).map(Vec::as_slice), 30 * SECOND, 3);
+        let mut added = 0;
+        self.editor.edit(|p| added = p.mark_highlights(&found));
+        self.message = match (found.len(), added) {
+            (0, _) => "평소보다 큰 소리나 말이 몰린 구간을 찾지 못했습니다".into(),
+            (_, 0) => "추천 구간에 이미 마커가 있습니다".into(),
+            (n, _) => format!("하이라이트 {n}곳의 앞뒤에 빨간 마커를 넣었습니다. 확인하고 필요 없으면 실행 취소하세요"),
         };
     }
 
@@ -224,5 +250,32 @@ impl App {
             self.remove_silences(&found);
         }
         self.silence_window = open.then_some(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::App;
+    use eframe::egui;
+    use one_core::SECOND;
+
+    #[test]
+    fn highlights_wait_for_the_waveform_and_come_off_in_one_undo() {
+        let data = std::env::temp_dir().join(format!("one-highlights-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        app.editor.edit(|p| {
+            let id = p.add_media(env!("CARGO_MANIFEST_DIR").into(), 600 * SECOND, None, 1);
+            p.append(id);
+        });
+        app.suggest_highlights();
+        assert!(app.editor.project.markers.is_empty(), "no waveform yet");
+        let mut wave = vec![60u8; 60_000];
+        wave[20_000..21_000].fill(230);
+        app.peaks.insert((app.editor.project.media[0].id, 0), wave);
+        app.suggest_highlights();
+        let marked: Vec<_> = app.editor.project.markers.iter().map(|m| m.note.as_str()).collect();
+        assert_eq!(marked, ["하이라이트 1", "하이라이트 1 끝"]);
+        app.editor.undo();
+        assert!(app.editor.project.markers.is_empty());
     }
 }

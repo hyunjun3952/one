@@ -24,6 +24,8 @@ struct Source {
     exact: (u32, u32),
     /// Where the next block read must begin; samples before it are dropped, a late start is padded.
     start: Option<Time>,
+    /// File time of the first block and the samples handed on since, which say when the next block is due.
+    clock: Option<(Time, i64)>,
     fifo: VecDeque<f32>,
 }
 
@@ -52,6 +54,7 @@ impl Source {
             rate,
             exact: (base, speed.max(1)),
             start: Some(start),
+            clock: None,
             fifo: VecDeque::new(),
         })
     }
@@ -97,7 +100,7 @@ impl Source {
         raw.set_rate(raw.rate() * self.exact.1);
         out.set_rate(self.exact.0 * 100);
         resampler.run(&raw, &mut out)?;
-        let pts = raw.timestamp().map(|t| self.demux.time(t)).or(self.start).unwrap_or(0);
+        let (mut out, pts) = self.realign(out, raw.timestamp().map(|t| self.demux.time(t)));
         let Some(graph) = &mut self.denoise else {
             self.queue(&out, pts);
             return Ok(true);
@@ -111,6 +114,44 @@ impl Source {
             self.drain_filter()?;
         }
         Ok(true)
+    }
+
+    /// Keeps blocks back to back with the file's time stamps: a jump forward (sound the recorder lost) becomes
+    /// silence and sound stamped before the end of the last block is dropped, so what follows plays when the
+    /// file says. Returns the block and its time.
+    fn realign(&mut self, block: frame::Audio, stamp: Option<Time>) -> (frame::Audio, Time) {
+        let Some((first, count)) = self.clock else {
+            let pts = stamp.or(self.start).unwrap_or(0);
+            self.clock = Some((pts, block.samples() as i64));
+            return (block, pts);
+        };
+        let rate = self.rate as i64;
+        let due = first + (count as i128 * SECOND as i128 / rate as i128) as Time;
+        let off = stamp.map_or(0, |pts| ((pts - due) as i128 * rate as i128 / SECOND as i128) as i64);
+        // Stamps a little off are rounding or jitter; a jump of over a minute is a broken stamp, not lost sound.
+        let block = if off.abs() <= rate / 50 || off > rate * 60 {
+            block
+        } else {
+            let width = CHANNELS * 4;
+            let samples = (block.samples() as i64 + off).max(0) as usize;
+            let mut out = frame::Audio::new(block.format(), samples.max(1), ChannelLayout::STEREO);
+            out.set_rate(block.rate());
+            let (from, to) = (
+                &block.data(0)[..block.samples() * width],
+                &mut out.data_mut(0)[..samples * width],
+            );
+            if off > 0 {
+                let (silence, rest) = to.split_at_mut(off as usize * width);
+                silence.fill(0);
+                rest.copy_from_slice(from);
+            } else {
+                to.copy_from_slice(&from[from.len() - samples * width..]);
+            }
+            out.set_samples(samples);
+            out
+        };
+        self.clock = Some((first, count + block.samples() as i64));
+        (block, due)
     }
 
     fn drain_filter(&mut self) -> Result<()> {

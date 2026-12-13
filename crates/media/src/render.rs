@@ -1,5 +1,6 @@
 //! Turns a moment of the timeline into things to draw. Export, preview and the saved frame all go
 //! through here; they differ only in how a file's pictures are decoded.
+use crate::matte::Mattes;
 use crate::{Canvas, Frame, Grader, Item, Subtitles, compose};
 use anyhow::{Context as _, Result};
 use one_core::{Generated, Look, Media, Project, Time, Title, Transform};
@@ -15,6 +16,7 @@ type Drawn = (Title, (u32, u32), Arc<Frame>);
 #[derive(Default)]
 pub struct Renderer {
     grader: Grader,
+    mattes: Mattes,
     text: Subtitles,
     /// By slot: the last title drawn there.
     titles: HashMap<usize, Drawn>,
@@ -73,8 +75,14 @@ impl Renderer {
             let frame = match &media.generated {
                 None => fetch(mine, media, layer.source)?,
                 Some(Generated::Adjustment) => {
+                    // Its position moves where the blur and mosaic go, which is what tracking animates.
+                    // shortcut: scale and rotation are ignored, use them once an area can turn.
+                    let mut look = layer.look.clone();
+                    let [l, t, r, b] = look.area;
+                    let (x, y) = (layer.transform.x, layer.transform.y);
+                    look.area = [l + x, t + y, r - x, b - y];
                     items.push(Item::Adjust {
-                        look: Box::new(layer.look.clone()),
+                        look: Box::new(look),
                         opacity: layer.opacity,
                         slot: mine,
                     });
@@ -106,6 +114,13 @@ impl Renderer {
                 }
             };
             let Some(frame) = frame else { continue };
+            let frame = match media.matte.as_ref().filter(|_| layer.look.matte) {
+                Some(matte) => self.mattes.apply(mine, frame.clone(), &matte.path).unwrap_or_else(|e| {
+                    self.problems.push(format!("{e:#}"));
+                    frame
+                }),
+                None => frame,
+            };
             let frame = self.look(mine, frame, layer.look)?;
             items.push(Item::Picture {
                 frame,
@@ -202,6 +217,36 @@ mod tests {
             },
         );
         assert!(brightness(&p, &mut r).0 < 120);
+    }
+
+    #[test]
+    fn moving_an_adjustment_moves_where_its_blur_goes() {
+        let mut p = Project::default();
+        let adjust = p.add_adjustment(0, SECOND).unwrap();
+        p.set_look(
+            adjust,
+            Look {
+                mosaic: 0.5,
+                area: [0.1, 0.2, 0.6, 0.5],
+                ..Look::default()
+            },
+        );
+        p.set_transform(
+            adjust,
+            Transform {
+                x: 0.2,
+                y: -0.1,
+                ..Transform::default()
+            },
+        );
+        let items = Renderer::default().items(&p, SECOND / 2, &mut nothing()).unwrap();
+        let Item::Adjust { look, .. } = &items[0] else { panic!() };
+        let want = [0.3, 0.1, 0.4, 0.6];
+        assert!(
+            look.area.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+            "{:?}",
+            look.area
+        );
     }
 
     #[test]

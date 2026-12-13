@@ -165,29 +165,31 @@ impl App {
         ui.separator();
         self.marker_controls(ui);
         if self.selected_group().is_none() && self.timeline.cue.is_none() {
-            let p = &self.editor.project;
-            ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
-            ui.add_space(8.0);
-            let (mut size, mut rate) = (p.size, p.rate);
-            egui::Grid::new("summary")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    for (name, value) in summary(p) {
-                        ui.weak(name);
-                        match name {
-                            "해상도" => pick(ui, name, value, &SIZES, size_name, &mut size),
-                            "프레임" => pick(ui, name, value, &RATES, rate_name, &mut rate),
-                            _ => {
-                                ui.label(value);
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let p = &self.editor.project;
+                ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
+                ui.add_space(8.0);
+                let (mut size, mut rate) = (p.size, p.rate);
+                egui::Grid::new("summary")
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        for (name, value) in summary(p) {
+                            ui.weak(name);
+                            match name {
+                                "해상도" => pick(ui, name, value, &SIZES, size_name, &mut size),
+                                "프레임" => pick(ui, name, value, &RATES, rate_name, &mut rate),
+                                _ => {
+                                    ui.label(value);
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
-                });
-            if (size, rate) != (p.size, p.rate) {
-                self.editor.edit(|p| p.set_format(size, rate));
-            }
+                    });
+                if (size, rate) != (p.size, p.rate) {
+                    self.editor.edit(|p| p.set_format(size, rate));
+                }
+            });
             return;
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -196,10 +198,12 @@ impl App {
             // An adjustment layer has no picture of its own to move, only a look.
             if self.selected_adjustment() {
                 self.look_controls(ui);
+                self.motion_controls(ui);
                 return;
             }
             self.speed_controls(ui);
             self.picture_controls(ui);
+            self.motion_controls(ui);
             // Before the long colour section, so that the volume is not below the fold.
             self.sound_controls(ui);
             self.transition_controls(ui);
@@ -518,6 +522,7 @@ impl App {
             }
             ui.collapsing("크로마키·마스크", |ui| {
                 app.cut_out_controls(ui, &mut responses, &mut look);
+                app.matte_controls(ui, &mut responses, &mut look, id);
             });
             ui.collapsing("필터", |ui| {
                 let r = &mut responses;

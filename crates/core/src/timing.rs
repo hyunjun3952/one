@@ -23,7 +23,7 @@ impl Project {
     }
 
     pub(crate) fn clip_mut(&mut self, id: u32) -> Option<&mut Clip> {
-        self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id)
+        self.open_clips_mut().find(|c| c.id == id)
     }
 
     pub(crate) fn source_length(&self, media: u32) -> Time {
@@ -32,8 +32,9 @@ impl Project {
 
     /// Gives every clip of a group its own, so picture and sound move apart.
     pub fn unlink(&mut self, group: u32) -> bool {
-        let ids: Vec<u32> = self.group(group).map(|c| c.id).collect();
-        if ids.len() < 2 {
+        let ids: Vec<u32> = self.open_group(group).map(|c| c.id).collect();
+        // A locked member keeps the old group, so one other clip is enough to part from it.
+        if ids.is_empty() || self.group(group).count() < 2 {
             return false;
         }
         for id in ids {
@@ -45,12 +46,13 @@ impl Project {
 
     /// Joins the groups of these clips into one.
     pub fn link(&mut self, clips: &[u32]) -> bool {
-        let groups: Vec<u32> = clips.iter().filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let open = clips.iter().filter(|&&id| !self.locked(id));
+        let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
         let Some(&first) = groups.first() else { return false };
         if groups.iter().all(|&g| g == first) {
             return false;
         }
-        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        for c in self.open_clips_mut() {
             if groups.contains(&c.group) {
                 c.group = first;
             }
@@ -60,7 +62,9 @@ impl Project {
 
     /// Moves the cut at one edge of a clip: one side gets longer as the other gets shorter.
     pub fn roll(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
-        let Some(target) = self.clip(clip) else { return false };
+        let Some(target) = self.clip(clip).filter(|_| !self.locked(clip)) else {
+            return false;
+        };
         let (group, at) = match edge {
             Edge::Start => (target.group, target.start),
             Edge::End => (target.group, target.end()),
@@ -68,7 +72,7 @@ impl Project {
         let frame = self.rate.frame_time(1);
         let (mut low, mut high) = (0, Time::MAX);
         let mut pairs = Vec::new();
-        for track in &self.tracks {
+        for track in self.tracks.iter().filter(|t| !t.locked) {
             let left = track.clips.iter().find(|c| c.end() == at);
             let right = track.clips.iter().find(|c| c.start == at);
             if !left.iter().chain(&right).any(|c| c.group == group) {
@@ -100,11 +104,12 @@ impl Project {
 
     /// Shows an earlier or later part of the source without moving the clip.
     pub fn slip(&mut self, clip: u32, delta: Time) -> bool {
-        let Some(group) = self.clip(clip).map(|c| c.group) else {
+        let Some(group) = self.clip(clip).filter(|_| !self.locked(clip)).map(|c| c.group) else {
             return false;
         };
         let (mut low, mut high) = (Time::MIN, Time::MAX);
-        for c in self.group(group) {
+        // A frozen member (title, still) shows one picture and has no source to slip.
+        for c in self.open_group(group).filter(|c| c.speed != 0) {
             low = low.max(-c.source_in);
             high = high.min((self.source_length(c.media) - c.source_len() - c.source_in).max(0));
         }
@@ -112,8 +117,8 @@ impl Project {
         if delta == 0 {
             return false;
         }
-        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-            if c.group == group {
+        for c in self.open_clips_mut() {
+            if c.group == group && c.speed != 0 {
                 c.source_in += delta;
             }
         }
@@ -122,14 +127,14 @@ impl Project {
 
     /// Moves a clip along its track; touching neighbours stretch and shrink to make room.
     pub fn slide(&mut self, clip: u32, delta: Time) -> bool {
-        let Some(group) = self.clip(clip).map(|c| c.group) else {
+        let Some(group) = self.clip(clip).filter(|_| !self.locked(clip)).map(|c| c.group) else {
             return false;
         };
         let frame = self.rate.frame_time(1);
         let (mut low, mut high) = (Time::MIN, Time::MAX);
         // (clip, previous that touches it, next that touches it)
         let mut moved = Vec::new();
-        for track in &self.tracks {
+        for track in self.tracks.iter().filter(|t| !t.locked) {
             for c in track.clips.iter().filter(|c| c.group == group) {
                 let others = || track.clips.iter().filter(|o| o.group != group);
                 let previous = others().filter(|o| o.end() <= c.start).max_by_key(|o| o.start);
@@ -184,14 +189,15 @@ impl Project {
     /// Returns where the removed stretch began.
     pub fn ripple_trim(&mut self, t: Time, side: Edge) -> Option<Time> {
         let t = self.rate.snap(t);
-        let cuts = self.clips().flat_map(|c| [c.start, c.end()]).chain([0]);
+        let open = || self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
+        let cuts = open().flat_map(|c| [c.start, c.end()]).chain([0]);
         let (from, to) = match side {
             Edge::Start => (cuts.filter(|&c| c < t).max(), Some(t)),
             Edge::End => (Some(t), cuts.filter(|&c| c > t).min()),
         };
         let (from, to) = (from?, to?);
         // Nothing under the playhead means a gap, which is not what these keys are for.
-        if !self.clips().any(|c| c.start < to && c.end() > from) {
+        if !open().any(|c| c.start < to && c.end() > from) {
             return None;
         }
         // Exactly there: a cut between frames must not drag its neighbour into the removed stretch.
@@ -201,7 +207,8 @@ impl Project {
 
     /// Whether a new clip can go between `from` and `to` and be seen or heard.
     fn open_for(&self, track: usize, from: Time, to: Time, group: u32) -> bool {
-        !self.tracks[track].muted && self.free(track, from, to, group)
+        let t = &self.tracks[track];
+        !t.muted && !t.locked && self.free(track, from, to, group)
     }
 
     /// Whether nothing on the track is between `from` and `to`.
@@ -223,6 +230,7 @@ impl Project {
             kind,
             muted: false,
             solo: false,
+            locked: false,
             clips: Vec::new(),
             mix: Default::default(),
         });
@@ -230,14 +238,15 @@ impl Project {
     }
 
     /// Drops every track without clips except the first video track, and except a track the user set up
-    /// (a mix, mute or solo): that is work, not clutter. Whether anything went.
+    /// (a mix, mute, solo or lock): that is work, not clutter. Whether anything went.
     pub fn remove_empty_tracks(&mut self) -> bool {
         let first = self.tracks_of(TrackKind::Video).first().copied();
         let before = self.tracks.len();
         let mut i = 0;
         self.tracks.retain(|t| {
             i += 1;
-            !t.clips.is_empty() || Some(i - 1) == first || t.muted || t.solo || t.mix != Default::default()
+            let set = t.muted || t.solo || t.locked || t.mix != Default::default();
+            !t.clips.is_empty() || Some(i - 1) == first || set
         });
         self.tracks.len() != before
     }
@@ -293,7 +302,7 @@ impl Project {
     pub fn shift_track(&mut self, group: u32, by: i32) -> bool {
         let mut video = self.tracks_of(TrackKind::Video);
         let mut moves = Vec::new();
-        for c in self.group(group) {
+        for c in self.open_group(group) {
             let from = self.track_index(c.id).unwrap();
             let Some(n) = video.iter().position(|&i| i == from) else {
                 continue;
@@ -301,7 +310,7 @@ impl Project {
             let Some(to) = n.checked_add_signed(by as isize) else {
                 return false;
             };
-            if to < video.len() && !self.free(video[to], c.start, c.end(), group) {
+            if to < video.len() && (self.tracks[video[to]].locked || !self.free(video[to], c.start, c.end(), group)) {
                 return false;
             }
             moves.push((c.id, from, to));

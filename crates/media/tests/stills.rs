@@ -119,3 +119,16 @@ fn a_picture_on_the_timeline_is_exported() {
 
     still(&p, SECOND, &d.join("frame.png")).unwrap();
 }
+
+/// A 4K timeline zoomed in on a camera photo shows more of its pixels than 4096 across; past what every GPU
+/// takes as a texture (8192) it is made smaller.
+#[test]
+fn a_large_photo_keeps_the_pixels_a_zoom_shows() {
+    one_media::init().unwrap();
+    let d = dir("large");
+    for (width, read) in [(6000, 6000), (10_000, 8192)] {
+        let path = picture(&d, &format!("{width}.png"), &format!("color=gray:s={width}x200"));
+        let f = Cursor::open(&path).unwrap().frame_at(0).unwrap();
+        assert_eq!(f.nv12.width(), read, "{width} wide");
+    }
+}

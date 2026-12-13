@@ -38,7 +38,8 @@ impl Project {
             Zoom::Punch => {
                 drop_punches(c, from, until);
                 c.keys.retain(|k| k.at < from || k.at > until);
-                c.transform_at(from)
+                // Between keyframes the mix of two can land a rounding past what a file may hold.
+                c.transform_at(from).clamped()
             }
             _ => c
                 .keys
@@ -194,6 +195,34 @@ mod tests {
         let keys = &p.tracks[0].clips[0].keys;
         assert!(keys.windows(2).all(|w| w[0].at < w[1].at));
         assert!(keys.iter().all(|k| k.at <= 10 * SECOND));
+    }
+
+    #[test]
+    fn a_punch_between_keyframes_stores_only_what_a_file_may_hold() {
+        let mut x: u32 = 12345;
+        let mut r = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 8) as f32 / (1 << 24) as f32
+        };
+        for _ in 0..500 {
+            let (mut p, id) = project();
+            for at in [0, 10 * SECOND] {
+                let crop = [r(), r(), r(), r()];
+                let t = Transform {
+                    x: r() * 4.0 - 2.0,
+                    scale: 0.05 + r() * 9.0,
+                    rotate: r() * 360.0 - 180.0,
+                    crop,
+                    ..Default::default()
+                };
+                p.set_key(id, at, t);
+            }
+            p.zoom(id, Zoom::Punch, (r() * 7.0 * SECOND as f32) as Time);
+            let keys = &p.tracks[0].clips[0].keys;
+            assert!(keys.iter().all(|k| k.transform == k.transform.clamped()), "{keys:?}");
+        }
     }
 
     #[test]

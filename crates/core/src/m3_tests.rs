@@ -56,6 +56,7 @@ fn imported_subtitles_are_put_in_order_without_overlap() {
         start,
         duration,
         text: text.into(),
+        words: Vec::new(),
     };
     p.set_cues(vec![cue(4 * S, 4 * S, "b"), cue(0, 6 * S, "a"), cue(9 * S, 0, "empty")]);
     assert_eq!(cues(&p), [(0, 4, "a"), (4, 8, "b")]);
@@ -188,6 +189,7 @@ fn a_file_with_a_subtitle_beyond_what_edits_allow_is_refused() {
         start: Time::MAX / 12,
         duration: S,
         text: String::new(),
+        words: Vec::new(),
     });
     let path = std::env::temp_dir().join(format!("one-far-{}.json", std::process::id()));
     save(&p, &path).unwrap();
@@ -200,6 +202,7 @@ fn word(start: f64, end: f64, text: &str) -> Cue {
         start: (start * S as f64) as Time,
         duration: ((end - start) * S as f64) as Time,
         text: text.to_owned(),
+        words: Vec::new(),
     }
 }
 
@@ -231,6 +234,7 @@ fn the_word_being_said_follows_the_letters_of_the_cue() {
         start: 10 * S,
         duration: 6 * S,
         text: "가 나나나 다다".to_owned(),
+        words: Vec::new(),
     };
     // 1 + 3 + 2 letters over 6 s: one second each.
     let word = |s: f64| cue.word_at((s * S as f64) as Time);
@@ -274,6 +278,7 @@ fn a_translation_joins_cue_by_cue_whatever_its_times() {
         start,
         duration: S,
         text: text.into(),
+        words: Vec::new(),
     };
     assert!(p.add_translation(&[line(0, "hello")]).is_err(), "count differs");
     assert_eq!(cues(&p)[0].2, "안녕");
@@ -298,4 +303,112 @@ fn chapters_are_suggested_after_the_longest_pauses_far_enough_apart() {
     assert_eq!(at.len(), 3);
     assert!(at.contains(&30) && at.iter().any(|&t| (10..=12).contains(&t)));
     assert!(p.markers.windows(2).all(|w| w[0].at < w[1].at), "sorted");
+}
+
+#[test]
+fn a_suggested_chapter_is_named_by_what_is_said_as_it_begins() {
+    let mut p = project();
+    p.append(p.media[0].id);
+    p.append(p.media[0].id); // 60 s
+    p.add_cue(12 * S, 2 * S, "두 번째 주제를\n시작합니다 여러분 반갑습니다 오늘은");
+    p.suggest_chapters(&[(10 * S, 12 * S), (40 * S, 42 * S)], 10 * S);
+    let notes: Vec<&str> = p.markers.iter().map(|m| m.note.as_str()).collect();
+    assert_eq!(
+        notes,
+        ["두 번째 주제를 시작합니다 여러분", ""],
+        "nothing is said at 42 s"
+    );
+}
+
+#[test]
+fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
+    let mut p = project();
+    p.set_cues(vec![Cue {
+        start: 10 * S,
+        duration: 6 * S,
+        text: "가 나나나 다다".to_owned(),
+        // Said slowly at first: the letters would put the second word at 1 s.
+        words: vec![0, 3 * S, 5 * S],
+    }]);
+    let word = |p: &Project, s: f64| p.subtitles[0].word_at((s * S as f64) as Time);
+    assert_eq!(
+        (word(&p, 2.9), word(&p, 3.0), word(&p, 4.9), word(&p, 5.0)),
+        (0, 1, 1, 2)
+    );
+    // Moving a cue or its start keeps the words where they were said.
+    p.move_cue(0, 12 * S);
+    p.set_cue(0, 13 * S, 18 * S, "가 나나나 다다");
+    assert_eq!((word(&p, 1.9), word(&p, 2.0)), (0, 1));
+    // Edited text has no heard times: back to the share of the letters.
+    p.set_cue(0, 13 * S, 18 * S, "가 나나나 다다라");
+    assert!(p.subtitles[0].words.is_empty());
+    // A cut out of the middle of a cue pulls the later words up with it.
+    p.set_cues(vec![Cue {
+        start: 0,
+        duration: 6 * S,
+        text: "가 나 다".to_owned(),
+        words: vec![0, 2 * S, 4 * S],
+    }]);
+    p.cut_time(S, 3 * S);
+    assert_eq!(p.subtitles[0].words, [0, S, 2 * S]);
+}
+
+#[test]
+fn a_cue_from_an_older_file_has_no_word_times_and_one_without_them_is_saved_as_before() {
+    let cue: Cue = serde_json::from_str(r#"{"start":0,"duration":10,"text":"가 나"}"#).unwrap();
+    assert!(cue.words.is_empty());
+    assert_eq!(
+        serde_json::to_string(&cue).unwrap(),
+        r#"{"start":0,"duration":10,"text":"가 나"}"#
+    );
+}
+
+/// What `whisper-cli -ojf` writes, cut down. A token can end in the middle of a letter, which leaves the file
+/// with bytes that are not UTF-8.
+#[test]
+fn word_times_come_from_the_tokens_whisper_writes_with_its_subtitles() {
+    let token = |text: &[u8], from: i64| {
+        [
+            &br#"{"text": ""#[..],
+            text,
+            format!(
+                r#"", "offsets": {{"from": {from}, "to": {}}}, "id": 1, "p": 0.9, "t_dtw": -1}}"#,
+                from + 100
+            )
+            .as_bytes(),
+        ]
+        .concat()
+    };
+    let tokens = [
+        token(b"[_BEG_]", 1000),
+        token(b" \xec\x95", 1000),
+        token(&[&b"\x88"[..], "녕하세요".as_bytes()].concat(), 1200),
+        token(" 여러".as_bytes(), 2500),
+        token("분.".as_bytes(), 2700),
+        token(b"[_TT_150]", 3000),
+    ]
+    .join(&b","[..]);
+    let json = [
+        r#"{"result": {"language": "ko"}, "transcription": [{"timestamps": {"from": "00:00:01,000", "to": "00:00:03,000"}, "offsets": {"from": 1000, "to": 3000}, "text": " 안녕하세요 여러분.", "tokens": ["#.as_bytes(),
+        &tokens,
+        r#"]}, {"offsets": {"from": 4000, "to": 5000}, "text": " 네", "tokens": []}]}"#.as_bytes(),
+    ]
+    .concat();
+    let mut cues =
+        srt::parse("1\n00:00:01,000 --> 00:00:03,000\n안녕하세요 여러분.\n\n2\n00:00:04,000 --> 00:00:05,000\n네\n")
+            .unwrap();
+    whisper::add_word_times(&mut cues, &json);
+    assert_eq!(cues[0].words, [0, 3 * S / 2]);
+    assert!(cues[1].words.is_empty(), "no tokens, no times");
+    // Nothing usable: the cues stay as they were.
+    let before = cues.clone();
+    whisper::add_word_times(&mut cues, b"not json");
+    let untimed = [
+        r#"{"transcription": [{"offsets": {"from": 4000, "to": 5000}, "tokens": ["#.as_bytes(),
+        &token(" 네".as_bytes(), -10),
+        b"]}]}",
+    ]
+    .concat();
+    whisper::add_word_times(&mut cues, &untimed);
+    assert_eq!(cues, before);
 }

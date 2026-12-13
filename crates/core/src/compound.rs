@@ -1,5 +1,5 @@
 //! Media that is not a file: titles, adjustment layers and nested sequences.
-use crate::{Clip, Media, Project, SubtitleStyle, Time, TrackKind, VideoInfo};
+use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -67,7 +67,12 @@ impl Project {
         while title.text.len() > 10_000 {
             title.text.pop();
         }
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media)
+        let held = self
+            .tracks
+            .iter()
+            .any(|t| t.locked && t.clips.iter().any(|c| c.media == media));
+        if !held
+            && let Some(m) = self.media.iter_mut().find(|m| m.id == media)
             && matches!(m.generated, Some(Generated::Title(_)))
         {
             m.generated = Some(Generated::Title(title));
@@ -108,6 +113,7 @@ impl Project {
             audio_streams,
             bin: String::new(),
             generated: Some(generated),
+            matte: None,
         });
         id
     }
@@ -121,7 +127,12 @@ impl Project {
             .map_or(0, |n| n + 1);
         video
             .get(first_free..)
-            .and_then(|above| above.iter().copied().find(|&i| !self.tracks[i].muted))
+            .and_then(|above| {
+                above
+                    .iter()
+                    .copied()
+                    .find(|&i| !self.tracks[i].muted && !self.tracks[i].locked)
+            })
             .unwrap_or_else(|| self.add_track(TrackKind::Video))
     }
 
@@ -150,8 +161,11 @@ impl Project {
     /// Gives every title clip its own text again, after a cut made two of one.
     pub(crate) fn separate_titles(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        let again: Vec<(u32, u32)> = self
-            .clips()
+        // Locked clips claim their text first: they are not the ones to change.
+        let locked = self.tracks.iter().filter(|t| t.locked);
+        let again: Vec<(u32, u32)> = locked
+            .chain(self.tracks.iter().filter(|t| !t.locked))
+            .flat_map(|t| &t.clips)
             .filter(|c| self.title(c.media).is_some() && !seen.insert(c.media))
             .map(|c| (c.id, c.media))
             .collect();
@@ -165,11 +179,13 @@ impl Project {
     /// Moves the groups of these clips into a sequence of their own and puts one clip of it in their
     /// place. Returns its group.
     pub fn nest(&mut self, clips: &[u32]) -> Option<u32> {
-        let groups: Vec<u32> = clips.iter().filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let open = clips.iter().filter(|&&id| !self.locked(id));
+        let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
         let picked = |c: &Clip| groups.contains(&c.group);
-        let from = self.clips().filter(|c| picked(c)).map(|c| c.start).min()?;
-        let to = self.clips().filter(|c| picked(c)).map(Clip::end).max()?;
-        let used: Vec<u32> = self.clips().filter(|c| picked(c)).map(|c| c.media).collect();
+        let open: Vec<&Clip> = groups.iter().flat_map(|&g| self.open_group(g)).collect();
+        let from = open.iter().map(|c| c.start).min()?;
+        let to = open.iter().map(|c| c.end()).max()?;
+        let used: Vec<u32> = open.iter().map(|c| c.media).collect();
         let mut inner = Project {
             media: self.media.iter().filter(|m| used.contains(&m.id)).cloned().collect(),
             tracks: Vec::new(),
@@ -179,6 +195,9 @@ impl Project {
         };
         let (mut video, mut sounds, mut solo) = (None, 0, false);
         for i in 0..self.tracks.len() {
+            if self.tracks[i].locked {
+                continue;
+            }
             let mut track = self.tracks[i].clone();
             track.clips.retain(|c| picked(c));
             if track.clips.is_empty() {
@@ -202,7 +221,7 @@ impl Project {
         let media = self.add_generated(Generated::Sequence(Box::new(inner)), (sounds > 0) as u32);
         let group = self.id();
         if let Some(lowest) = video {
-            let track = if self.free(lowest, from, to, group) {
+            let track = if !self.tracks[lowest].locked && self.free(lowest, from, to, group) {
                 lowest
             } else {
                 self.track_above(from, to)
@@ -211,20 +230,29 @@ impl Project {
             self.insert(track, Clip::new(id, media, 0, group, from, duration));
         }
         if sounds > 0 {
-            // Its sound is already mixed inside: a track without settings of its own.
-            let track = self
-                .tracks_of(TrackKind::Audio)
-                .into_iter()
-                .find(|&i| {
-                    let t = &self.tracks[i];
-                    !t.muted && t.solo == solo && t.mix == Default::default() && self.free(i, from, to, group)
-                })
-                .unwrap_or_else(|| self.add_track(TrackKind::Audio));
-            self.tracks[track].solo = solo;
             let id = self.id();
-            self.insert(track, Clip::new(id, media, 0, group, from, duration));
+            self.put_sound(Clip::new(id, media, 0, group, from, duration), solo);
         }
         Some(group)
+    }
+
+    /// Puts the sound of a nested sequence on a track that changes nothing about it: its sound is already
+    /// mixed inside.
+    fn put_sound(&mut self, clip: Clip, solo: bool) {
+        let track = self
+            .tracks_of(TrackKind::Audio)
+            .into_iter()
+            .find(|&i| {
+                let t = &self.tracks[i];
+                !t.muted
+                    && !t.locked
+                    && t.solo == solo
+                    && t.mix == Default::default()
+                    && self.free(i, clip.start, clip.end(), 0)
+            })
+            .unwrap_or_else(|| self.add_track(TrackKind::Audio));
+        self.tracks[track].solo = solo;
+        self.insert(track, clip);
     }
 
     /// A nested sequence as a project to edit by itself. `set_sequence` puts it back.
@@ -237,42 +265,33 @@ impl Project {
 
     /// Makes `inner` the content of a sequence. Its clips here are cut back to what is left of it, and go
     /// with it when nothing is.
-    /// shortcut: sound added to a silent sequence gets no clip here; add one when that is asked for.
     pub fn set_sequence(&mut self, media: u32, inner: Project) -> bool {
         if self.sequence(media).is_none() {
             return false;
         }
+        let silent = self.media(media).is_some_and(|m| m.audio_streams == 0);
         self.next_id = self.next_id.max(inner.next_id);
         let length = inner.duration();
         let sound = inner
             .tracks
             .iter()
             .any(|t| t.kind == TrackKind::Audio && !t.clips.is_empty());
-        for track in &mut self.tracks {
-            track.clips.retain_mut(|c| {
-                if c.media != media {
-                    return true;
-                }
-                if c.source_in >= length {
-                    return false;
-                }
-                let excess = c.source_in + c.source_len() - length;
-                if excess > 0 && c.speed != 0 {
-                    (c.ramp, c.transition) = (None, None);
-                    let excess = c.source_in + c.source_len() - length;
-                    let speed = c.speed.unsigned_abs() as i128;
-                    let delta = ((excess as i128 * 100 + speed - 1) / speed) as Time;
-                    // Backwards, the end of the source is what the clip shows first.
-                    if c.speed > 0 {
-                        c.cut_end(delta)
-                    } else {
-                        c.cut_start(delta)
-                    }
-                }
-                c.duration > 0
-            });
+        // A locked clip is not cut back: it shows nothing past the new end.
+        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
+            track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
         }
-        if length == 0 {
+        if silent && sound {
+            let pictures: Vec<Clip> = self
+                .clips()
+                .filter(|c| c.media == media && c.speed != 0 && !self.locked(c.id))
+                .cloned()
+                .collect();
+            for mut clip in pictures {
+                clip.id = self.id();
+                self.put_sound(clip, false);
+            }
+        }
+        if length == 0 && !self.clips().any(|c| c.media == media) {
             self.media.retain(|m| m.id != media);
         } else if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
             m.duration = length;
@@ -290,29 +309,32 @@ impl Project {
     /// Puts the clips of a nested sequence back where its clip is, as far as that clip was trimmed.
     /// The clip's own transform, look and sound settings are lost. Not for a changed speed.
     pub fn unnest(&mut self, group: u32) -> bool {
-        let outer: Vec<(Clip, TrackKind, usize)> = self
+        let outer: Vec<(Clip, TrackKind, usize, Track)> = self
             .tracks
             .iter()
             .enumerate()
-            .flat_map(|(i, t)| t.clips.iter().map(move |c| (c.clone(), t.kind, i)))
+            .filter(|(_, t)| !t.locked)
+            .flat_map(|(i, t)| t.clips.iter().map(move |c| (c.clone(), t.kind, i, t.clone())))
             .filter(|(c, ..)| c.group == group && self.sequence(c.media).is_some())
             .collect();
         if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != 100 || c.ramp.is_some()) {
             return false;
         }
-        for t in &mut self.tracks {
+        for t in self.tracks.iter_mut().filter(|t| !t.locked) {
             t.clips.retain(|c| !outer.iter().any(|o| o.0.id == c.id));
         }
         let mut groups = HashMap::new();
         let mut medias = HashMap::new();
         let mut used = Vec::new();
-        for (clip, kind, home) in outer {
+        for (clip, kind, home, around) in outer {
             let mut inner = self.sequence(clip.media).unwrap().clone();
             let (from, to) = (clip.source_in, clip.source_in + clip.duration);
+            // All of it comes out: a lock inside holds for edits in there, and goes with its track.
+            let locks: Vec<bool> = inner.tracks.iter_mut().map(|t| std::mem::take(&mut t.locked)).collect();
             inner.split_at(from, None);
             inner.split_at(to, None);
             let mut next = Some(home);
-            for track in inner.tracks.iter().filter(|t| t.kind == kind) {
+            for (track, &lock) in inner.tracks.iter().zip(&locks).filter(|(t, _)| t.kind == kind) {
                 let kept: Vec<&Clip> = track
                     .clips
                     .iter()
@@ -322,18 +344,29 @@ impl Project {
                     continue;
                 }
                 let shift = clip.start - from;
-                let span =
-                    |i: &usize, p: &Project| kept.iter().all(|c| p.free(*i, c.start + shift, c.end() + shift, 0));
+                // Solo was moved to the track of the nested clip; the mix stayed inside.
+                // shortcut: a mix set both inside and on the nested clip's track keeps the inside one; combine them if asked.
+                let mix = if track.mix == Default::default() {
+                    around.mix
+                } else {
+                    track.mix
+                };
+                let want = (track.muted || around.muted, around.solo, mix);
+                let fits = |i: &usize, p: &Project| {
+                    let t = &p.tracks[*i];
+                    !t.locked
+                        // A lock comes onto a track of its own: it must not take other clips with it.
+                        && (t.clips.is_empty() || !lock && (t.muted, t.solo, t.mix) == want)
+                        && kept.iter().all(|c| p.free(*i, c.start + shift, c.end() + shift, 0))
+                };
                 let index = self
                     .tracks_of(kind)
                     .into_iter()
-                    .find(|i| next.is_some_and(|n| *i >= n) && span(i, self))
+                    .find(|i| next.is_some_and(|n| *i >= n) && fits(i, self))
                     .unwrap_or_else(|| self.add_track(kind));
                 next = Some(index + 1);
-                if kind == TrackKind::Audio && self.tracks[index].clips.is_empty() {
-                    self.tracks[index].mix = track.mix;
-                }
-                self.tracks[index].muted |= track.muted;
+                let t = &mut self.tracks[index];
+                (t.muted, t.solo, t.mix) = want;
                 for c in kept {
                     let mut c = c.clone();
                     c.start += shift;
@@ -350,6 +383,7 @@ impl Project {
                     }
                     self.insert(index, c);
                 }
+                self.tracks[index].locked = lock;
             }
             used.push(clip.media);
         }
@@ -357,6 +391,31 @@ impl Project {
         let left: Vec<u32> = self.clips().map(|c| c.media).collect();
         self.media.retain(|m| !used.contains(&m.id) || left.contains(&m.id));
         true
+    }
+}
+
+impl Clip {
+    /// Cuts the clip back to the first `length` of its source. Whether anything of it is left.
+    pub(crate) fn fit_source(&mut self, length: Time) -> bool {
+        if self.source_in >= length {
+            return false;
+        }
+        if self.source_in + self.source_len() > length && self.speed != 0 {
+            // Without the ramp the clip uses less source, so what is too much is measured after.
+            (self.ramp, self.transition) = (None, None);
+            let excess = self.source_in + self.source_len() - length;
+            if excess > 0 {
+                let speed = self.speed.unsigned_abs() as i128;
+                let delta = ((excess as i128 * 100 + speed - 1) / speed) as Time;
+                // Backwards, the end of the source is what the clip shows first.
+                if self.speed > 0 {
+                    self.cut_end(delta)
+                } else {
+                    self.cut_start(delta)
+                }
+            }
+        }
+        self.duration > 0
     }
 }
 

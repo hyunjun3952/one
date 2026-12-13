@@ -1,0 +1,198 @@
+//! Needs the ffmpeg command and an NVIDIA GPU.
+use one_core::{Look, Project, SECOND};
+use one_media::{Item, Modnet, Renderer, find_person, plain, probe};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Instant;
+
+fn ffmpeg(args: &[&str]) {
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(args)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success(), "ffmpeg {args:?}");
+}
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("one-matte-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// One clip of `source`, with its background removed.
+fn project(source: &Path) -> (Project, u32) {
+    let info = probe(source).unwrap();
+    let mut p = Project::default();
+    p.size = (640, 360);
+    p.rate = one_core::Rate { num: 30, den: 1 };
+    let media = p.add_media(source.to_owned(), info.duration, info.video, info.audio_streams);
+    p.append(media).unwrap();
+    let clip = p.clips().next().unwrap().id;
+    p.set_look(
+        clip,
+        Look {
+            matte: true,
+            ..Look::default()
+        },
+    );
+    (p, clip)
+}
+
+/// 1 s at 30 fps.
+fn video(d: &Path) -> PathBuf {
+    let out = d.join("in.mp4");
+    let to = out.to_str().unwrap();
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=640x360:r=30:d=1",
+        "-c:v",
+        "h264_nvenc",
+        "-pix_fmt",
+        "yuv420p",
+        to,
+    ]);
+    out
+}
+
+/// A pretend model: the left half of the picture is the person.
+fn left_half(calls: &AtomicUsize) -> impl Fn(&[f32], (usize, usize)) -> anyhow::Result<Vec<f32>> + Sync + '_ {
+    move |input, (w, h)| {
+        assert_eq!(input.len(), 3 * w * h);
+        calls.fetch_add(1, Relaxed);
+        Ok((0..w * h).map(|i| if i % w < w / 2 { 1.0 } else { 0.0 }).collect())
+    }
+}
+
+#[test]
+fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
+    let d = dir("cut");
+    let (mut p, clip) = project(&video(&d));
+    let media = p.clip(clip).unwrap().media;
+    assert!(p.matte_missing(clip).is_some());
+    // Only the first half of the file at first.
+    p.split(SECOND / 2, None);
+    let second = p.clips().find(|c| c.id != clip).unwrap().id;
+    let calls = AtomicUsize::new(0);
+    let matte = find_person(&p, clip, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(calls.load(Relaxed), 15);
+    p.set_matte(media, matte);
+    assert_eq!(p.matte_missing(clip), None);
+    assert!(p.matte_missing(second).is_some());
+
+    // The rest: the frames done before are kept, not worked out again.
+    let matte = find_person(&p, second, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(calls.load(Relaxed), 30);
+    p.set_matte(media, matte);
+    assert_eq!(p.matte_missing(second), None);
+
+    let mut renderer = Renderer::default();
+    for t in [SECOND / 4, 3 * SECOND / 4] {
+        let mut fetch = |_: usize, m: &one_core::Media, at| {
+            let mut cursor = one_media::Cursor::open(&m.path)?;
+            cursor.frame_at(at).map(Some)
+        };
+        let items = renderer.items(&p, t, &mut fetch).unwrap();
+        assert!(renderer.problems.is_empty(), "{:?}", renderer.problems);
+        let Item::Picture { frame, .. } = &items[0] else {
+            panic!()
+        };
+        let alpha = frame.alpha.as_ref().expect("a matte");
+        let w = frame.nv12.width() as usize;
+        let row = &alpha[180 * w..][..w];
+        assert_eq!((row[10], row[w - 10]), (255, 0), "at {t}");
+        // The preview composes it on the CPU, with the export's code.
+        assert!(plain(&items).is_none());
+    }
+
+    // Without background removal the picture stays whole.
+    p.set_look(clip, Look::default());
+    let mut fetch = |_: usize, m: &one_core::Media, at| one_media::Cursor::open(&m.path)?.frame_at(at).map(Some);
+    let items = renderer.items(&p, SECOND / 4, &mut fetch).unwrap();
+    let Item::Picture { frame, .. } = &items[0] else {
+        panic!()
+    };
+    assert!(frame.alpha.is_none());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_cancelled_analysis_leaves_no_file() {
+    let d = dir("cancel");
+    let (p, clip) = project(&video(&d));
+    let calls = AtomicUsize::new(0);
+    let mut asked = 0;
+    let outcome = find_person(&p, clip, &d, &left_half(&calls), &mut |_| {
+        asked += 1;
+        asked < 2
+    });
+    assert!(outcome.unwrap().is_none());
+    let left: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x != "mp4"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The real model on a photo of a person: `ONE_MATTE_MODEL=modnet.onnx ONE_MATTE_PHOTO=person.png`.
+/// Writes the matte of the first frame to `matte.pgm` in the temporary folder and prints the time per frame.
+#[test]
+#[ignore]
+fn the_model_finds_a_person() {
+    let (Ok(model), Ok(photo)) = (std::env::var("ONE_MATTE_MODEL"), std::env::var("ONE_MATTE_PHOTO")) else {
+        panic!("set ONE_MATTE_MODEL and ONE_MATTE_PHOTO");
+    };
+    let d = dir("model");
+    let source = d.join("person.mp4");
+    let to = source.to_str().unwrap();
+    let scale = "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080";
+    ffmpeg(&[
+        "-loop",
+        "1",
+        "-i",
+        &photo,
+        "-t",
+        "1",
+        "-r",
+        "30",
+        "-vf",
+        scale,
+        "-c:v",
+        "h264_nvenc",
+        "-pix_fmt",
+        "yuv420p",
+        to,
+    ]);
+    let (p, clip) = project(&source);
+    let net = Modnet::load(Path::new(&model)).unwrap();
+    let began = Instant::now();
+    let matte = find_person(&p, clip, &d, &|i, s| net.run(i, s), &mut |_| true)
+        .unwrap()
+        .unwrap();
+    println!("{:?} per frame", began.elapsed() / 30);
+    let mut p = p;
+    p.set_matte(p.clip(clip).unwrap().media, matte);
+    let mut fetch = |_: usize, m: &one_core::Media, at| one_media::Cursor::open(&m.path)?.frame_at(at).map(Some);
+    let items = Renderer::default().items(&p, SECOND / 2, &mut fetch).unwrap();
+    let Item::Picture { frame, .. } = &items[0] else {
+        panic!()
+    };
+    let alpha = frame.alpha.as_ref().unwrap();
+    let (w, h) = (frame.nv12.width(), frame.nv12.height());
+    let mut pgm = format!("P5 {w} {h} 255\n").into_bytes();
+    pgm.extend_from_slice(alpha);
+    std::fs::write(std::env::temp_dir().join("matte.pgm"), pgm).unwrap();
+    let seen = alpha.iter().filter(|&&a| a > 128).count() as f64 / alpha.len() as f64;
+    println!("{:.0} % kept", seen * 100.0);
+    assert!(seen > 0.05 && seen < 0.95);
+}

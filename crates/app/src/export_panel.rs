@@ -21,13 +21,13 @@ pub struct Form {
     codec: Codec,
     mbps: f32,
     level: bool,
-    marked_only: bool,
+    pub(crate) marked_only: bool,
 }
 
 /// One export waiting its turn, with the timeline as it was when it was added.
 pub struct Queued {
-    project: Arc<Project>,
-    settings: Export,
+    pub(crate) project: Arc<Project>,
+    pub(crate) settings: Export,
 }
 
 pub type Queue = VecDeque<Queued>;
@@ -95,10 +95,20 @@ impl App {
         });
     }
 
+    /// What is exported: the whole project and its marks, also while a sequence in it is open.
+    fn exported(&self) -> (Arc<Project>, crate::timeline::Marks) {
+        let marks = self.returns.first().map_or(self.timeline.marks, |r| r.2);
+        if self.editor.nested() {
+            (Arc::new(self.editor.root()), marks)
+        } else {
+            (self.editor.snapshot.clone(), marks)
+        }
+    }
+
     pub(crate) fn queue_export(&mut self, form: Form, path: PathBuf) {
         // The whole timeline goes along, so that transitions and fades at the marks look as they do here.
-        let project = self.editor.snapshot.clone();
-        let range = form.marked_only.then(|| ranged(&project, self.timeline.marks));
+        let (project, marks) = self.exported();
+        let range = form.marked_only.then(|| ranged(&project, marks));
         let settings = Export {
             path,
             range,
@@ -168,7 +178,7 @@ impl App {
             .set_file_name("chapters.txt")
             .save_file()
         {
-            self.save_text(&path, &self.editor.project.chapters());
+            self.save_text(&path, &self.exported().0.chapters());
         }
     }
 
@@ -184,6 +194,8 @@ impl App {
         };
         let mut open = true;
         let (mut start, mut chapters, mut copy, mut clear) = (false, false, false, false);
+        // The window stays open while a sequence is opened and closed.
+        let (project, marks) = self.exported();
         crate::chrome::dialog(ctx, "내보내기").open(&mut open).show(ctx, |ui| {
             if let Some(running) = &self.export {
                 let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
@@ -203,7 +215,7 @@ impl App {
                 }
                 ui.separator();
             }
-            let p = &self.editor.project;
+            let p = &project;
             ui.label(format!(
                 "{}x{}, {:.2}fps",
                 p.size.0,
@@ -227,7 +239,7 @@ impl App {
             if form.codec.has_sound() {
                 ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
             }
-            if self.timeline.marks == (None, None) {
+            if marks == (None, None) {
                 form.marked_only = false;
                 ui.weak("구간만 내보내려면 타임라인에서 I, O로 표시하세요.");
             } else {
@@ -238,7 +250,7 @@ impl App {
             } else {
                 "저장 위치 고르고 시작"
             };
-            if let Some(problem) = self.editor.project.chapter_problem() {
+            if let Some(problem) = project.chapter_problem() {
                 ui.weak(problem);
             }
             crate::chrome::footer(ui, |ui| {
@@ -262,7 +274,7 @@ impl App {
             self.save_chapters();
         }
         if copy {
-            ctx.copy_text(self.editor.project.chapters());
+            ctx.copy_text(project.chapters());
             self.message = "챕터를 복사했습니다".to_owned();
         }
         if start && let Some(path) = save_dialog(form.codec) {

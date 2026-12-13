@@ -96,6 +96,61 @@ actions! {
     Fullscreen, "전체화면 (Esc로 나가기)", [(NONE, Key::F)];
     Shortcuts, "단축키 목록", [(NONE, Key::F1)];
     Palette, "명령 찾기", [(CTRL, Key::K)];
+    OpenSource, "원본 보기 (선택한 클립의 파일)", [(NONE, Key::V)];
+    InsertSource, "원본 구간을 재생 위치에 넣기", [(NONE, Key::B)];
+    AppendSource, "원본 구간을 끝에 붙이기", [(NONE, Key::A)];
+    CloseSource, "원본 보기 닫기", [(NONE, Key::Escape)];
+    MakeMulticam, "선택한 녹화로 멀티캠 만들기 (소리로 맞춤)", [(CTRL_SHIFT, Key::M)];
+    Angle1, "재생 위치부터 1번 각도", [(NONE, Key::Num1)];
+    Angle2, "재생 위치부터 2번 각도", [(NONE, Key::Num2)];
+    Angle3, "재생 위치부터 3번 각도", [(NONE, Key::Num3)];
+    Angle4, "재생 위치부터 4번 각도", [(NONE, Key::Num4)];
+    Angle5, "재생 위치부터 5번 각도", [(NONE, Key::Num5)];
+    Angle6, "재생 위치부터 6번 각도", [(NONE, Key::Num6)];
+    Angle7, "재생 위치부터 7번 각도", [(NONE, Key::Num7)];
+    Angle8, "재생 위치부터 8번 각도", [(NONE, Key::Num8)];
+    Angle9, "재생 위치부터 9번 각도", [(NONE, Key::Num9)];
+    WholeAngle1, "이 구간 전체를 1번 각도로", [(CTRL, Key::Num1)];
+    WholeAngle2, "이 구간 전체를 2번 각도로", [(CTRL, Key::Num2)];
+    WholeAngle3, "이 구간 전체를 3번 각도로", [(CTRL, Key::Num3)];
+    WholeAngle4, "이 구간 전체를 4번 각도로", [(CTRL, Key::Num4)];
+    WholeAngle5, "이 구간 전체를 5번 각도로", [(CTRL, Key::Num5)];
+    WholeAngle6, "이 구간 전체를 6번 각도로", [(CTRL, Key::Num6)];
+    WholeAngle7, "이 구간 전체를 7번 각도로", [(CTRL, Key::Num7)];
+    WholeAngle8, "이 구간 전체를 8번 각도로", [(CTRL, Key::Num8)];
+    WholeAngle9, "이 구간 전체를 9번 각도로", [(CTRL, Key::Num9)];
+}
+
+/// The multicam angle actions in number order: cut at the playhead, then change a whole part.
+pub const ANGLES: [Action; 9] = [
+    Action::Angle1,
+    Action::Angle2,
+    Action::Angle3,
+    Action::Angle4,
+    Action::Angle5,
+    Action::Angle6,
+    Action::Angle7,
+    Action::Angle8,
+    Action::Angle9,
+];
+pub const WHOLE_ANGLES: [Action; 9] = [
+    Action::WholeAngle1,
+    Action::WholeAngle2,
+    Action::WholeAngle3,
+    Action::WholeAngle4,
+    Action::WholeAngle5,
+    Action::WholeAngle6,
+    Action::WholeAngle7,
+    Action::WholeAngle8,
+    Action::WholeAngle9,
+];
+
+impl Action {
+    /// The angle (0 is the first) of a multicam action, and whether it changes the whole part.
+    pub fn angle(self) -> Option<(usize, bool)> {
+        let cut = ANGLES.iter().position(|&a| a == self).map(|n| (n, false));
+        cut.or_else(|| WHOLE_ANGLES.iter().position(|&a| a == self).map(|n| (n, true)))
+    }
 }
 
 /// One spelling per key press: Windows and Linux report Ctrl as both `ctrl` and `command`.

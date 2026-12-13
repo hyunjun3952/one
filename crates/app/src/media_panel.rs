@@ -116,6 +116,7 @@ enum Click {
     Relink(u32),
     Bin(u32, String),
     Remove(u32),
+    Source(u32),
 }
 
 impl App {
@@ -225,12 +226,19 @@ impl App {
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
         let mut new = false;
+        // A missing file is looked for again on every frame, and analysed once it is there (a drive plugged in).
         let changed: Vec<Media> = self
             .editor
             .project
             .media
             .iter()
-            .filter(|m| m.generated.is_none() && self.analyzed.get(&m.id).is_none_or(|a| a.0 != m.path))
+            .filter(|m| {
+                m.generated.is_none()
+                    && self
+                        .analyzed
+                        .get(&m.id)
+                        .is_none_or(|a| a.0 != m.path || a.2 && m.path.exists())
+            })
             .cloned()
             .collect();
         for m in changed {
@@ -238,10 +246,11 @@ impl App {
             self.drop_analysis(m.id);
             self.analyses += 1;
             let run = self.analyses;
-            self.analyzed.insert(m.id, (m.path.clone(), run));
+            let missing = !m.path.exists();
+            self.analyzed.insert(m.id, (m.path.clone(), run, missing));
             new = true;
             let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
-            if !m.path.exists() {
+            if missing {
                 *errors.lock().unwrap() = Some(format!("파일이 없습니다: {}", m.path.display()));
                 continue;
             }
@@ -336,7 +345,7 @@ impl App {
                 }
                 return;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("타임라인에 추가")
                     .on_hover_text("타임라인 끝에 붙이기")
@@ -350,6 +359,10 @@ impl App {
                     .clicked()
                 {
                     *click = Some(Click::Overlay(m.id));
+                }
+                if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked()
+                {
+                    *click = Some(Click::Source(m.id));
                 }
                 if self.making.contains(&m.id) {
                     ui.spinner();
@@ -452,6 +465,7 @@ impl App {
             Some(Click::Remove(id)) => self.editor.edit(|p| {
                 p.remove_media(id);
             }),
+            Some(Click::Source(id)) => self.open_source(id),
             None => {}
         }
     }
@@ -471,6 +485,7 @@ mod tests {
             audio_streams: 1,
             bin: String::new(),
             generated: None,
+            matte: None,
         };
         let all = [file(1, "b.mp4", 5), file(2, "C.mp4", 50), file(3, "a.mp4", 20)];
         let ids = |order: Order| {

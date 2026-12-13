@@ -1,5 +1,5 @@
 use crate::{Canvas, rgb};
-use crate::{Demux, is_picture, open, picture_stream, quarter_turns, square_width};
+use crate::{Demux, is_picture, open, orientation, picture_stream, quarter_turns, square_width};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -36,6 +36,7 @@ pub struct Cursor {
     pub hardware: bool,
     turn: u8,
     scaler: Option<software::scaling::Context>,
+    tone: Option<Tone>,
     downloads: Option<Pool>,
     picture: bool,
     /// The width with square pixels, from the width the file stores.
@@ -76,34 +77,44 @@ impl Picture {
     }
 }
 
-/// The longest side a picture file is read at.
-/// shortcut: a bigger one is scaled down to fit a GPU texture; raise it with a zoom that needs the pixels.
-const PICTURE_MAX: u32 = 4096;
+/// The longest side a picture file is read at: the largest texture every GPU takes (wgpu's default limit).
+/// A zoom on a 4K timeline shows more than 4096 pixels of a camera photo, so less would blur it.
+/// shortcut: a bigger one is scaled down; split it into tiles if a zoom past 8192 pixels across must stay sharp.
+const PICTURE_MAX: u32 = 8192;
 
 /// A picture file as a frame: converted to NV12 (BT.601, limited range, as swscale writes it) at an even
-/// size, with its transparency if it has any.
+/// size, turned and mirrored as its EXIF says, with its transparency if it has any.
 fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Frame> {
     let (w, h) = (raw.width(), raw.height());
     let shrink = (w.max(h) as f64 / PICTURE_MAX as f64).max(1.0);
     let side = |v: u32| ((v as f64 / shrink) as u32 & !1).max(2);
     let size = (side(w), side(h));
-    let convert = |format| -> Result<frame::Video> {
+    let convert = |from: &frame::Video, format, (width, height): (u32, u32)| -> Result<frame::Video> {
         let flags = software::scaling::Flags::BILINEAR;
-        let mut scaler = software::scaling::Context::get(raw.format(), w, h, format, size.0, size.1, flags)?;
+        let (fw, fh) = (from.width(), from.height());
+        let mut scaler = software::scaling::Context::get(from.format(), fw, fh, format, width, height, flags)?;
         let mut out = frame::Video::empty();
-        scaler.run(raw, &mut out)?;
+        scaler.run(from, &mut out)?;
         Ok(out)
     };
-    let rgba = convert(Pixel::RGBA)?;
+    let mut rgba = convert(raw, Pixel::RGBA, size)?;
+    let nv12 = match orientation(raw) {
+        None => convert(raw, Pixel::NV12, size)?,
+        Some(matrix) => {
+            rgba = reorient(&rgba, matrix);
+            convert(&rgba, Pixel::NV12, (rgba.width(), rgba.height()))?
+        }
+    };
+    let width = rgba.width() as usize;
     let alpha: Vec<u8> = rgba
         .data(0)
         .chunks(rgba.stride(0))
-        .take(size.1 as usize)
-        .flat_map(|row| row[..size.0 as usize * 4].iter().skip(3).step_by(4).copied())
+        .take(rgba.height() as usize)
+        .flat_map(|row| row[..width * 4].iter().skip(3).step_by(4).copied())
         .collect();
     Ok(Frame {
         pts,
-        nv12: convert(Pixel::NV12)?,
+        nv12,
         bt709: false,
         full_range: false,
         turn,
@@ -112,9 +123,31 @@ fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Frame> {
     })
 }
 
-/// An interlaced frame holds two moments, which comb when shown together. Keeps the first and fills the
-/// lines of the other from the ones around them.
-/// shortcut: half the vertical detail; a motion adaptive filter (bwdif) if such footage matters.
+/// `rgba` turned and mirrored as the display matrix entries from `orientation` say.
+fn reorient(rgba: &frame::Video, [a, b, c, d]: [i32; 4]) -> frame::Video {
+    let (w, h) = (rgba.width() as i32, rgba.height() as i32);
+    let (ow, oh) = if a == 0 { (h, w) } else { (w, h) };
+    let mut out = frame::Video::new(Pixel::RGBA, ow as u32, oh as u32);
+    let (stride, out_stride) = (rgba.stride(0), out.stride(0));
+    let (from, to) = (rgba.data(0), out.data_mut(0));
+    for y in 0..oh {
+        for x in 0..ow {
+            // Twice the distance from the centre, so that pixel centres are whole numbers.
+            let (p, q) = (2 * x + 1 - ow, 2 * y + 1 - oh);
+            let (sx, sy) = ((a * p + b * q + w - 1) / 2, (c * p + d * q + h - 1) / 2);
+            let at = sy as usize * stride + sx as usize * 4;
+            to[y as usize * out_stride + x as usize * 4..][..4].copy_from_slice(&from[at..at + 4]);
+        }
+    }
+    out
+}
+
+/// An interlaced frame holds two moments, which comb where something moved between them. There a line of the
+/// second field is lighter or darker than both lines of the first around it, and is filled from them; where
+/// the picture stood still both fields stay, with all their detail. Only this frame is read, so a picture
+/// looks the same however it was reached, by playing or by a jump, in the preview and in the export.
+/// shortcut: still detail one line thin in the second field (a hairline in a caption) passes for combing and
+/// softens; compare the frames around (as bwdif does, keeping the frames before a jump) if such footage shows it.
 fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
     // The decoder may still be predicting other pictures from this one.
     ensure!(
@@ -126,15 +159,34 @@ fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
         let height = nv12.plane_height(plane) as usize;
         let data = nv12.data_mut(plane);
         for y in (usize::from(top_first)..height).step_by(2) {
-            let above = if y > 0 { y - 1 } else { y + 1 };
-            let below = if y + 1 < height { y + 1 } else { above };
-            for x in 0..stride {
-                data[y * stride + x] =
-                    (data[above * stride + x] as u16 + data[below * stride + x] as u16).div_ceil(2) as u8;
-            }
+            let (before, from) = data.split_at_mut(y * stride);
+            let (line, after) = from.split_at_mut(stride);
+            let above = (y > 0).then(|| &before[(y - 1) * stride..]);
+            let below = (y + 1 < height).then(|| &after[..stride]);
+            // An edge line has one neighbour, used for both.
+            let (Some(above), Some(below)) = (above.or(below), below.or(above)) else {
+                continue;
+            };
+            unweave(line, &above[..stride], &below[..stride]);
         }
     }
     Ok(())
+}
+
+/// Fills the bytes of `line` that comb from the lines `above` and `below` it. A function of its own: inlined
+/// into the loop over lines it was not vectorised, and took 2.5 ms of a 1080p picture instead of 0.1 ms.
+fn unweave(line: &mut [u8], above: &[u8], below: &[u8]) {
+    // Lighter or darker than both neighbours by more than this is combing, not noise.
+    const COMB: u8 = 12;
+    for ((c, &a), &b) in line.iter_mut().zip(above).zip(below) {
+        let v = *c;
+        // How far it stands out beyond both neighbours, either way.
+        let out = a.min(b).saturating_sub(v) | v.saturating_sub(a.max(b));
+        let middle = ((a as u16 + b as u16 + 1) >> 1) as u8;
+        // A mask, not a branch, so that it runs on whole vectors.
+        let mask = 0u8.wrapping_sub(u8::from(out > COMB));
+        *c = (middle & mask) | (v & !mask);
+    }
 }
 
 /// One CUDA device for every decoder: each of its own would cost a context and its memory.
@@ -215,6 +267,46 @@ fn download(pool: &mut Option<Pool>, gpu: &frame::Video) -> Result<frame::Video>
     Ok(out)
 }
 
+/// A scaler that converts between colour spaces, HDR to SDR among them.
+struct Tone(*mut ff::ffi::SwsContext);
+
+impl Drop for Tone {
+    fn drop(&mut self) {
+        unsafe { ff::ffi::sws_free_context(&mut self.0) }
+    }
+}
+
+/// An HDR picture (PQ or HLG, BT.2020) as BT.709 SDR NV12 in limited range, `width` wide. Reference white
+/// (203 nits) becomes white.
+/// shortcut: brighter highlights clip (relative colorimetric); swscale's perceptual intent darkens the
+/// whole picture when the file gives no mastering peak, as phones do not. Write a roll-off curve if
+/// clipped skies matter. Cost on 6 cores: 13 ms a 1080p picture and 41 ms a 4K one, against 1.7 and
+/// 6.9 ms for SDR 10-bit, so 4K HDR plays smoothly only from a proxy.
+fn to_sdr(tone: &mut Option<Tone>, raw: &frame::Video, width: u32) -> Result<frame::Video> {
+    use ff::ffi::*;
+    if tone.is_none() {
+        let context = unsafe { sws_alloc_context() };
+        ensure!(!context.is_null(), "out of memory");
+        unsafe {
+            (*context).intent = SwsIntent::SWS_INTENT_RELATIVE_COLORIMETRIC as i32;
+            (*context).flags = SwsFlags::SWS_BILINEAR as u32;
+            (*context).threads = 0;
+        }
+        *tone = Some(Tone(context));
+    }
+    let mut out = frame::Video::new(Pixel::NV12, width, raw.height());
+    unsafe {
+        let f = out.as_mut_ptr();
+        (*f).colorspace = AVColorSpace::AVCOL_SPC_BT709;
+        (*f).color_primaries = AVColorPrimaries::AVCOL_PRI_BT709;
+        (*f).color_trc = AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+        (*f).color_range = AVColorRange::AVCOL_RANGE_MPEG;
+        let done = sws_scale_frame(tone.as_ref().unwrap().0, f, raw.as_ptr());
+        ensure!(done >= 0, "HDR picture could not be converted");
+    }
+    Ok(out)
+}
+
 /// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
 const BEHIND: usize = 256 << 20;
 
@@ -283,6 +375,7 @@ impl Cursor {
             hardware,
             turn,
             scaler: None,
+            tone: None,
             downloads: None,
             picture,
             wide,
@@ -334,7 +427,7 @@ impl Cursor {
         if self.hardware {
             raw = download(&mut self.downloads, &raw)?;
         }
-        let bt709 = match raw.color_space() {
+        let mut bt709 = match raw.color_space() {
             color::Space::BT709 | color::Space::BT2020NCL => true,
             color::Space::BT470BG | color::Space::SMPTE170M => false,
             _ => raw.height() >= 720,
@@ -343,7 +436,14 @@ impl Cursor {
         let fields = raw.is_interlaced().then(|| raw.is_top_first());
         // A file that stores no width until it is decoded has square pixels.
         let width = if self.wide >= 2 { self.wide } else { raw.width() };
-        let mut nv12 = if raw.format() == Pixel::NV12 && raw.width() == width {
+        let hdr = matches!(
+            raw.color_transfer_characteristic(),
+            color::TransferCharacteristic::SMPTE2084 | color::TransferCharacteristic::ARIB_STD_B67
+        );
+        let mut nv12 = if hdr {
+            (bt709, full_range) = (true, false);
+            to_sdr(&mut self.tone, &raw, width)?
+        } else if raw.format() == Pixel::NV12 && raw.width() == width {
             raw
         } else {
             // swscale turns the J formats into limited range while converting.
@@ -391,12 +491,22 @@ impl Cursor {
     fn restart(&mut self, t: Time) -> Result<()> {
         // A fresh file is already at its start, and some containers cannot seek to before their first packet.
         self.behind.clear();
-        if self.current.is_some() || t > 0 {
-            self.seeks += 1;
-            self.demux.seek(t)?;
-            self.decoder.flush();
+        // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
+        // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier.
+        let mut back = 0;
+        loop {
+            if self.current.is_some() || t > 0 {
+                self.seeks += 1;
+                self.demux.seek((t - back).max(0))?;
+                self.decoder.flush();
+            }
+            self.current = self.decode()?;
+            let late = self.current.as_ref().is_none_or(|first| first.pts() > t);
+            if !late || t - back <= 0 || back >= 16 * SECOND {
+                break;
+            }
+            back = (back * 2).max(SECOND);
         }
-        self.current = self.decode()?;
         let Some(first) = &self.current else {
             bail!("no frame at {:.2}s", t as f64 / SECOND as f64)
         };

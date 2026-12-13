@@ -10,12 +10,18 @@ mod edit;
 mod effects;
 mod file;
 #[cfg(test)]
+mod highlight_tests;
+#[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 mod m3_tests;
 #[cfg(test)]
 mod m4_tests;
 #[cfg(test)]
 mod m5_tests;
 mod marker;
+mod matte;
+mod multicam;
 mod ranges;
 #[cfg(test)]
 mod still_tests;
@@ -32,8 +38,10 @@ pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
 pub use file::{History, load, save};
 pub use marker::{Marker, MarkerColor};
+pub use matte::Matte;
+pub use multicam::Angle;
 pub use ranges::after_cut;
-pub use subtitle::{Cue, SubtitleStyle, srt};
+pub use subtitle::{Cue, SubtitleStyle, srt, whisper};
 pub use zoom::Zoom;
 
 use serde::{Deserialize, Serialize};
@@ -92,6 +100,9 @@ pub struct Media {
     /// Set for media that is not a file: its `path` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<Generated>,
+    /// Background removal worked out for this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<Matte>,
 }
 
 /// How long a still picture is when it is put on the timeline.
@@ -204,6 +215,9 @@ pub struct Track {
     /// Sound tracks only: while any track is solo, only solo tracks are heard.
     #[serde(default)]
     pub solo: bool,
+    /// No edit moves, trims, cuts or deletes its clips, or puts any on it. Playback and export ignore it.
+    #[serde(default)]
+    pub locked: bool,
     pub clips: Vec<Clip>,
     /// How an audio track sounds. Unused on video tracks.
     #[serde(default)]
@@ -278,6 +292,9 @@ pub struct Project {
     pub subtitles: Vec<Cue>,
     #[serde(default)]
     pub style: SubtitleStyle,
+    /// Cameras filming one moment, by angle number. A file is an angle of one multicam at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multicams: Vec<Vec<Angle>>,
     next_id: u32,
 }
 
@@ -289,6 +306,7 @@ impl Default for Project {
                 kind: TrackKind::Video,
                 muted: false,
                 solo: false,
+                locked: false,
                 clips: Vec::new(),
                 mix: TrackMix::default(),
             }],
@@ -298,6 +316,7 @@ impl Default for Project {
             markers: Vec::new(),
             subtitles: Vec::new(),
             style: SubtitleStyle::default(),
+            multicams: Vec::new(),
             next_id: 1,
         }
     }
@@ -323,6 +342,24 @@ impl Project {
 
     pub fn clip(&self, id: u32) -> Option<&Clip> {
         self.clips().find(|c| c.id == id)
+    }
+
+    /// Whether the clip is on a locked track.
+    pub fn locked(&self, clip: u32) -> bool {
+        self.tracks
+            .iter()
+            .any(|t| t.locked && t.clips.iter().any(|c| c.id == clip))
+    }
+
+    /// The members of a group that edits may change: those not on a locked track.
+    pub fn open_group(&self, group: u32) -> impl Iterator<Item = &Clip> {
+        let open = self.tracks.iter().filter(|t| !t.locked);
+        open.flat_map(|t| &t.clips).filter(move |c| c.group == group)
+    }
+
+    /// The clips edits may change.
+    pub(crate) fn open_clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
+        self.tracks.iter_mut().filter(|t| !t.locked).flat_map(|t| &mut t.clips)
     }
 
     /// The picture at `t`: the highest unmuted video track that has a clip there.

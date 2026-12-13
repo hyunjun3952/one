@@ -51,7 +51,9 @@ impl App {
             return;
         };
         self.pause();
-        self.returns.push((self.playhead, self.timeline.selected.clone()));
+        let marks = std::mem::take(&mut self.timeline.marks);
+        self.returns
+            .push((self.playhead, self.timeline.selected.clone(), marks));
         self.editor.open_sequence(media);
         (self.playhead, self.timeline.cue) = (0, None);
         self.timeline.selected.clear();
@@ -63,8 +65,9 @@ impl App {
         }
         self.pause();
         self.editor.close_sequence();
-        let (playhead, selected) = self.returns.pop().unwrap_or_default();
+        let (playhead, selected, marks) = self.returns.pop().unwrap_or_default();
         self.playhead = self.editor.clamp(playhead);
+        self.timeline.marks = marks;
         // Clips that the shorter sequence took with it are not selected.
         self.timeline.selected = selected
             .into_iter()

@@ -173,6 +173,22 @@ pub fn install_whisper(
     Ok(())
 }
 
+/// Fetches the background removal model into `<data>/matting` unless it is there. Returns its path.
+pub fn install_matting(
+    data: &Path,
+    (url, sha256): (&str, &str),
+    progress: &mut Progress,
+    cancelled: &impl Fn() -> bool,
+) -> Result<PathBuf> {
+    let dir = data.join("matting");
+    std::fs::create_dir_all(&dir)?;
+    let model = dir.join("modnet.onnx");
+    if !model.is_file() {
+        download(url, sha256, &model, "배경 제거 모델", progress, cancelled)?;
+    }
+    Ok(model)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +394,17 @@ mod tests {
             &|| false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_matting_model_is_fetched_once() {
+        let data = temp("matting");
+        let url = serve(b"onnx".to_vec(), 4);
+        let model = install_matting(&data, (&url, &sha(b"onnx")), &mut |_, _, _| {}, &|| false).unwrap();
+        assert_eq!(std::fs::read(&model).unwrap(), b"onnx");
+        // A second run needs no server at all.
+        let again = install_matting(&data, ("http://127.0.0.1:1/x", ""), &mut |_, _, _| {}, &|| false).unwrap();
+        assert_eq!(again, model);
     }
 
     #[test]

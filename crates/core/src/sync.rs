@@ -1,5 +1,5 @@
 //! Lining up two recordings of the same sound, such as a camera's own microphone and a separate one.
-use crate::{Project, SECOND, Time};
+use crate::{Clip, Project, SECOND, Time};
 
 /// The peaks are one per 10 ms.
 const BIN: Time = SECOND / 100;
@@ -84,19 +84,25 @@ impl Project {
         peaks: impl Fn(u32, u32) -> Option<&'a [u8]>,
     ) -> Option<(Time, Time)> {
         let (a, b) = (self.clip(still)?.clone(), self.clip(mover)?.clone());
-        let plain = |c: &crate::Clip| c.speed == 100 && c.ramp.is_none();
+        let plain = |c: &Clip| c.speed == 100 && c.ramp.is_none();
         if !plain(&a) || !plain(&b) || a.group == b.group {
             return None;
         }
-        // Both start at their first used sample, so that bins are comparable.
-        let from = |c: &crate::Clip| (c.source_in / BIN) as usize;
-        let slice = |c: &crate::Clip| peaks(c.media, c.stream).map(|p| p.get(from(c)..).unwrap_or_default().to_vec());
-        let (lag, _) = best_lag(&slice(&a)?, &slice(&b)?)?;
-        // Where bin 0 of each slice is on the timeline.
-        let origin = |c: &crate::Clip| c.start + from(c) as Time * BIN - c.source_in;
-        let wanted = origin(&a) + lag as Time * BIN - origin(&b);
+        let wanted = offset(&a, &b, &peaks)?;
         Some((wanted, self.move_group(b.group, wanted)))
     }
+}
+
+/// How far `mover` has to move for its sound to line up with that of `still`. None when a peak list is
+/// missing or the two do not sound alike.
+pub(crate) fn offset<'a>(still: &Clip, mover: &Clip, peaks: &impl Fn(u32, u32) -> Option<&'a [u8]>) -> Option<Time> {
+    // Both start at their first used sample, so that bins are comparable.
+    let from = |c: &Clip| (c.source_in / BIN) as usize;
+    let slice = |c: &Clip| peaks(c.media, c.stream).map(|p| p.get(from(c)..).unwrap_or_default().to_vec());
+    let (lag, _) = best_lag(&slice(still)?, &slice(mover)?)?;
+    // Where bin 0 of each slice is on the timeline.
+    let origin = |c: &Clip| c.start + from(c) as Time * BIN - c.source_in;
+    Some(origin(still) + lag as Time * BIN - origin(mover))
 }
 
 #[cfg(test)]

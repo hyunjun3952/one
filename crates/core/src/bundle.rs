@@ -18,7 +18,12 @@ impl Project {
     fn map_files(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
         for m in &mut self.media {
             match &mut m.generated {
-                None => m.path = change(&m.path),
+                None => {
+                    m.path = change(&m.path);
+                    if let Some(matte) = &mut m.matte {
+                        matte.path = change(&matte.path);
+                    }
+                }
                 Some(Generated::Sequence(inner)) => inner.map_files(change),
                 Some(Generated::Title(title)) => map_font(&mut title.style.font, change),
                 Some(Generated::Adjustment) => {}

@@ -311,3 +311,179 @@ fn an_emptied_sequence_leaves_with_its_clips() {
     assert!(p.set_sequence(media, inner));
     assert_eq!((p.clips().count(), p.media(media)), (0, None));
 }
+
+#[test]
+fn sound_added_to_a_silent_sequence_gets_a_clip_outside() {
+    let (mut p, _, v) = project();
+    let audio = p.tracks_of(TrackKind::Audio)[0];
+    p.tracks[audio].clips.clear();
+    let g = p.nest(&[v]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    assert_eq!(p.group(g).count(), 1);
+    let mut inner = p.open_sequence(media).unwrap();
+    let music = inner.add_media("m.mp3".into(), 4 * S, None, 1);
+    inner.append(music).unwrap();
+    assert!(p.set_sequence(media, inner));
+    // Picture and sound in one group, over the same span.
+    let spans: Vec<(Time, Time)> = p.group(g).map(|c| (c.start, c.duration)).collect();
+    assert_eq!(spans, [(0, 10 * S), (0, 10 * S)]);
+    assert!(
+        p.tracks_of(TrackKind::Audio)
+            .iter()
+            .any(|&i| p.tracks[i].clips.iter().any(|c| c.media == media))
+    );
+}
+
+#[test]
+fn a_ramped_clip_of_a_shortened_sequence_stays_clear_of_its_neighbour() {
+    let (mut p, _, v) = project();
+    let tracks = p.tracks.len();
+    let g = p.nest(&[v]).unwrap();
+    let after = p.add_media("b.mkv".into(), 10 * S, p.media[0].video.clone(), 0);
+    p.append(after).unwrap();
+    assert!(p.set_ramp(g, 50, 200));
+    let media = p.group(g).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    let ic = inner.tracks[0].clips[0].id;
+    assert!(inner.trim(ic, Edge::End, 6 * S));
+    assert!(p.set_sequence(media, inner));
+    for t in &p.tracks[..tracks] {
+        assert!(t.clips.windows(2).all(|w| w[0].end() <= w[1].start), "{:?}", t.clips);
+    }
+    let c = p.group(g).next().unwrap();
+    assert!(c.source_in + c.source_len() <= p.media(media).unwrap().duration);
+    let path = std::env::temp_dir().join(format!("one-m5-ramp-{}.json", std::process::id()));
+    save(&p, &path).unwrap();
+    let loaded = load(&path);
+    std::fs::remove_file(&path).ok();
+    assert!(loaded.is_ok(), "{loaded:?}");
+}
+
+#[test]
+fn a_ramp_with_an_odd_sum_of_speeds_stays_inside_its_source() {
+    let (mut p, g, v) = project();
+    assert!(p.set_ramp(g, 100, 301));
+    let c = p.clip(v).unwrap();
+    assert!(c.source_in + c.source_len() <= 10 * S, "{}", c.source_len());
+}
+
+#[test]
+fn unnesting_a_muted_inner_track_mutes_nothing_else() {
+    let (mut p, g, v) = project();
+    let b = p.add_media("b.mkv".into(), 5 * S, p.media[0].video.clone(), 0);
+    p.append(b).unwrap();
+    let after = p.tracks[0].clips[1].id;
+    let nested = p.nest(&[v]).unwrap();
+    let _ = g;
+    let media = p.group(nested).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    inner.tracks[0].muted = true;
+    assert!(p.set_sequence(media, inner));
+    assert!(p.unnest(nested));
+    let home = p.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == after)).unwrap();
+    assert!(!home.muted);
+    assert_eq!(p.visible(12 * S).map(|c| c.id), Some(after));
+    // The unnested picture is still muted.
+    assert!(
+        p.tracks
+            .iter()
+            .any(|t| t.muted && t.kind == TrackKind::Video && !t.clips.is_empty())
+    );
+}
+
+#[test]
+fn unnesting_gives_back_the_solo_and_mix_of_the_sound() {
+    let mut p = Project::default();
+    let info = Some(VideoInfo {
+        width: 1920,
+        height: 1080,
+        rate: Rate { num: 60, den: 1 },
+    });
+    let a = p.add_media("a.mkv".into(), 10 * S, info, 2);
+    let music = p.add_media("m.mp3".into(), 30 * S, None, 1);
+    p.append(a).unwrap();
+    p.overlay(music, 0);
+    let audio = p.tracks_of(TrackKind::Audio);
+    for &i in &audio[..2] {
+        p.tracks[i].solo = true;
+        p.tracks[i].mix.volume = 0.5;
+    }
+    let v = p.tracks[0].clips[0].id;
+    let g = p.nest(&[v]).unwrap();
+    assert!(p.unnest(g));
+    let sound: Vec<(bool, f32)> = p
+        .tracks
+        .iter()
+        .filter(|t| t.clips.iter().any(|c| c.media == a && t.kind == TrackKind::Audio))
+        .map(|t| (t.solo, t.mix.volume))
+        .collect();
+    assert_eq!(sound, [(true, 0.5), (true, 0.5)]);
+    // The music keeps its track as it was.
+    let m = p
+        .tracks
+        .iter()
+        .find(|t| t.clips.iter().any(|c| c.media == music))
+        .unwrap();
+    assert_eq!((m.solo, m.mix.volume), (false, 1.0));
+}
+
+#[test]
+fn slipping_a_clip_moves_past_a_linked_title_and_still() {
+    let (mut p, _, v) = project();
+    assert!(p.trim(v, Edge::Start, 2 * S));
+    assert!(p.trim(v, Edge::End, 6 * S));
+    let title = p.add_title(2 * S, 2 * S, Title::default()).unwrap();
+    let png = p.add_media("logo.png".into(), 0, p.media[0].video.clone(), 0);
+    p.overlay(png, 2 * S);
+    let still = p.clips().find(|c| c.media == png).unwrap().id;
+    assert!(p.link(&[v, title, still]));
+    let before = p.clip(v).unwrap().source_in;
+    assert!(p.slip(v, S));
+    assert_eq!(p.clip(v).unwrap().source_in, before + S);
+    assert!(p.slip(v, -S));
+    assert_eq!(p.clip(v).unwrap().source_in, before);
+}
+
+#[test]
+fn a_clip_copied_outside_pastes_into_a_nested_sequence_and_back() {
+    let (mut p, _, v) = project();
+    let b = p.add_media("b.mkv".into(), 5 * S, p.media[0].video.clone(), 0);
+    p.append(b).unwrap();
+    let other = p.tracks[0].clips[1].id;
+    let title = p.add_title(0, S, Title::default()).unwrap();
+    let copied = p.copy_clips(&[other, title]);
+    let g = p.nest(&[v]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    let new = inner.paste(&copied, 5 * S);
+    assert_eq!(new.len(), 2);
+    assert!(
+        new.iter()
+            .all(|&id| inner.media(inner.clip(id).unwrap().media).is_some())
+    );
+    assert!(inner.media.iter().any(|m| m.path == std::path::Path::new("b.mkv")));
+    // And from inside out: the file is found by its path, not added twice.
+    let back = inner.copy_clips(&[inner.tracks[0].clips[0].id]);
+    let files = p.media.len();
+    assert_eq!(p.paste(&back, 30 * S).len(), 2);
+    assert_eq!(p.media.len(), files);
+}
+
+#[test]
+fn a_nested_clip_pasted_after_its_sequence_got_shorter_fits_it() {
+    let (mut p, _, v) = project();
+    let g = p.nest(&[v]).unwrap();
+    let nested = p.group(g).next().unwrap().id;
+    let media = p.clip(nested).unwrap().media;
+    let copied = p.copy_clips(&[nested]);
+    let mut inner = p.open_sequence(media).unwrap();
+    let ic = inner.tracks[0].clips[0].id;
+    assert!(inner.trim(ic, Edge::End, 4 * S));
+    assert!(p.set_sequence(media, inner));
+    let new = p.paste(&copied, 20 * S);
+    assert!(!new.is_empty());
+    for id in new {
+        let c = p.clip(id).unwrap();
+        assert!(c.source_in + c.source_len() <= 4 * S, "{}", c.duration);
+    }
+}

@@ -1,9 +1,10 @@
 //! Copies of clips, to put somewhere else on the timeline.
-use crate::{Clip, Project, Time, TrackKind};
+use crate::{Clip, Media, Project, Time, TrackKind};
 
-/// Clips taken off a timeline, each with the place of its track among those of its kind.
+/// Clips taken off a timeline, each with the place of its track among those of its kind, and their media,
+/// for a timeline that lacks them (a nested sequence and the one around it).
 #[derive(Clone, Debug, Default)]
-pub struct Copied(Vec<(TrackKind, usize, Clip)>);
+pub struct Copied(Vec<(TrackKind, usize, Clip)>, Vec<Media>);
 
 impl Copied {
     pub fn is_empty(&self) -> bool {
@@ -22,7 +23,35 @@ impl Project {
                 copied.extend(picked.map(|c| (kind, n, c.clone())));
             }
         }
-        Copied(copied)
+        let media = self
+            .media
+            .iter()
+            .filter(|m| copied.iter().any(|c| c.2.media == m.id))
+            .cloned()
+            .collect();
+        Copied(copied, media)
+    }
+
+    /// The media a copied clip uses here: its own, the file at the same path, or one added.
+    fn paste_media(&mut self, copied: &Copied, id: u32, added: &mut Vec<(u32, u32)>) -> Option<u32> {
+        let m = copied.1.iter().find(|m| m.id == id)?;
+        let same = |o: &Media| o.path == m.path && o.generated.is_some() == m.generated.is_some();
+        if self.media(id).is_some_and(same) {
+            return Some(id);
+        }
+        if let Some(&(_, here)) = added.iter().find(|a| a.0 == id) {
+            return Some(here);
+        }
+        let here = match self.media.iter().find(|o| m.generated.is_none() && o.path == m.path) {
+            Some(file) => file.id,
+            None => {
+                let here = self.id();
+                self.media.push(Media { id: here, ..m.clone() });
+                here
+            }
+        };
+        added.push((id, here));
+        Some(here)
     }
 
     /// Puts the copies down, the earliest at `at`: each on its own track, or on one above where that is
@@ -34,8 +63,14 @@ impl Project {
         let shift = self.rate.snap(at.max(0)) - first;
         let mut groups: Vec<(u32, u32)> = Vec::new();
         let mut new = Vec::new();
+        let mut medias: Vec<(u32, u32)> = Vec::new();
         for (kind, n, clip) in &copied.0 {
-            if self.media(clip.media).is_none() {
+            let Some(media) = self.paste_media(copied, clip.media, &mut medias) else {
+                continue;
+            };
+            let mut clip = Clip { media, ..clip.clone() };
+            // The sequence may have got shorter since the copy.
+            if clip.speed != 0 && !clip.fit_source(self.source_length(media)) {
                 continue;
             }
             let group = match groups.iter().find(|g| g.0 == clip.group) {
@@ -52,19 +87,22 @@ impl Project {
                 start: clip.start + shift,
                 // It dissolved from a neighbour it does not have here.
                 transition: None,
-                ..clip.clone()
+                ..clip
             };
             let tracks = self.tracks_of(*kind);
             // Its own track, then those above, which show over it, never one below.
             let own = tracks
                 .get(*n)
                 .copied()
-                .filter(|&i| self.free(i, clip.start, clip.end(), 0));
+                .filter(|&i| !self.tracks[i].locked && self.free(i, clip.start, clip.end(), 0));
             let track = own
                 .or_else(|| {
                     let above = tracks.iter().skip(n + 1).copied();
                     above
-                        .filter(|&i| !self.tracks[i].muted && !self.tracks[i].mix.duck)
+                        .filter(|&i| {
+                            let t = &self.tracks[i];
+                            !t.muted && !t.locked && !t.mix.duck
+                        })
                         .find(|&i| self.free(i, clip.start, clip.end(), 0))
                 })
                 .unwrap_or_else(|| self.add_track(*kind));
@@ -138,10 +176,12 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_whose_media_is_gone_is_not_pasted() {
+    fn a_clip_pasted_elsewhere_brings_its_media() {
         let p = project();
         let copied = p.copy_clips(&all(&p));
-        assert!(Project::default().paste(&copied, 0).is_empty());
+        let mut other = Project::default();
+        assert_eq!(other.paste(&copied, 0).len(), 2);
+        assert_eq!(other.files(), p.files());
         assert!(p.copy_clips(&[9999]).is_empty());
     }
 }

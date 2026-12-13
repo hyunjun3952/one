@@ -144,6 +144,8 @@ pub struct Look {
     pub sharpen: f32,
     /// Fraction of the picture left out of blur and mosaic: left, top, right, bottom.
     pub area: [f32; 4],
+    /// Background removed: only the person the analysis found stays, see [`crate::Matte`].
+    pub matte: bool,
 }
 
 /// Each side in range, and opposite sides together leaving something of the picture.
@@ -202,6 +204,7 @@ impl Look {
             mosaic: or(self.mosaic, 0.0, 1.0),
             sharpen: or(self.sharpen, 0.0, 1.0),
             area: clamp_sides(self.area),
+            matte: self.matte,
         }
     }
 }
@@ -573,6 +576,20 @@ impl Project {
         }
     }
 
+    /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
+    pub fn set_keys(&mut self, clip: u32, mut keys: Vec<Keyframe>) {
+        let Some(c) = self.clip_mut(clip) else { return };
+        if keys.is_empty() {
+            return;
+        }
+        keys.sort_by_key(|k| k.at);
+        keys.dedup_by_key(|k| k.at);
+        for k in &mut keys {
+            k.transform = k.transform.clamped();
+        }
+        c.keys = keys;
+    }
+
     /// The keyframe at timeline time `t`, within half a frame.
     pub fn key_at(&self, clip: u32, t: Time) -> Option<usize> {
         let (c, half) = (self.clip(clip)?, self.rate.frame_time(1) / 2);
@@ -639,8 +656,9 @@ impl Project {
     }
 
     fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {
-        // The speed that takes the same time over the same source.
-        let mean = ramp.map_or(speed.abs(), |end| (speed + end) / 2);
+        // The speed that takes the same time over the same source, as a fraction: halving an odd sum would
+        // round down and use more source than there is.
+        let (num, den) = ramp.map_or((100, speed.abs()), |end| (200, speed + end));
         // A title or an adjustment linked to the clip is a still: it has no speed and no source to scale.
         let moves = |p: &Project, c: &Clip| {
             let still = p.media(c.media).is_some_and(|m| {
@@ -648,7 +666,11 @@ impl Project {
             });
             !still && (c.speed, c.ramp) != (speed, ramp)
         };
-        let mut starts: Vec<Time> = self.group(group).filter(|c| moves(self, c)).map(|c| c.start).collect();
+        let mut starts: Vec<Time> = self
+            .open_group(group)
+            .filter(|c| moves(self, c))
+            .map(|c| c.start)
+            .collect();
         // Latest first, so that moving what follows one member does not move the members still to go.
         starts.sort_unstable_by_key(|&s| std::cmp::Reverse(s));
         starts.dedup();
@@ -657,7 +679,7 @@ impl Project {
         let whole = |t: Time| rate.frame_time(rate.frame_at(t)).max(frame);
         for &start in &starts {
             let sources: Vec<(u32, Time)> = self
-                .group(group)
+                .open_group(group)
                 .filter(|c| c.start == start && moves(self, c))
                 .map(|c| (c.id, self.source_length(c.media)))
                 .collect();
@@ -672,9 +694,9 @@ impl Project {
                         c.source_in += (span - frame).max(0);
                     }
                 } else if c.speed == 0 {
-                    c.duration = old.min(whole(scaled(source - c.source_in, 100, mean)));
+                    c.duration = old.min(whole(scaled(source - c.source_in, num, den)));
                 } else {
-                    c.duration = whole(scaled(span, 100, mean));
+                    c.duration = whole(scaled(span, num, den));
                 }
                 (c.speed, c.ramp) = (speed, ramp);
                 // Keyframes follow the content.

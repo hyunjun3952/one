@@ -8,13 +8,16 @@ mod gpu;
 mod inspector;
 mod keys;
 mod layout;
+mod matte;
 mod media_panel;
+mod motion;
 mod palette;
 mod playback;
 mod presets;
 mod quick;
 mod record;
 mod sound;
+mod source;
 mod studio;
 mod subtitles;
 mod thumb;
@@ -50,6 +53,8 @@ struct App {
     editor: Editor,
     timeline: Timeline,
     playhead: Time,
+    /// The file of the media list shown in place of the timeline.
+    source: Option<source::Source>,
     player: Option<Player>,
     /// Speed to go back to once a drag that stopped playback ends.
     resume: Option<i32>,
@@ -82,8 +87,8 @@ struct App {
     language: String,
     /// Subtitles are on the timeline and something is about to replace them.
     ask_replace: Option<subtitles::Replace>,
-    /// Playhead and selection to come back to, one for each sequence that was opened.
-    returns: Vec<(Time, Vec<u32>)>,
+    /// Playhead, selection and in and out marks to come back to, one for each sequence that was opened.
+    returns: Vec<(Time, Vec<u32>, timeline::Marks)>,
     message: String,
     /// When the current message first showed in the status line.
     message_since: Option<std::time::Instant>,
@@ -92,8 +97,9 @@ struct App {
     peaks: Peaks,
     search: String,
     media_order: media_panel::Order,
-    /// Media whose thumbnail and waveform were already asked for.
-    analyzed: HashMap<u32, (PathBuf, u64)>,
+    /// Media whose thumbnail and waveform were already asked for: the path, the analysis, and whether the
+    /// file was missing then.
+    analyzed: HashMap<u32, (PathBuf, u64, bool)>,
     /// Analyses started so far, to tell the results of an old one from a new one.
     analyses: u64,
     export_window: Option<Form>,
@@ -110,6 +116,10 @@ struct App {
     mixer_window: bool,
     show_media: bool,
     bundling: Option<bundle::Bundling>,
+    /// Stabilizing or tracking in the background.
+    motion: Option<motion::Analysis>,
+    /// Finding the person for background removal.
+    matting: Option<matte::Removing>,
     presets: presets::Presets,
     /// What is typed in the name fields of the preset rows.
     preset_name: String,
@@ -163,6 +173,8 @@ impl App {
             ask_replace: None,
             returns: Vec::new(),
             bundling: None,
+            motion: None,
+            matting: None,
             presets: presets::Presets::load(&data),
             preset_name: String::new(),
             style_name: String::new(),
@@ -188,6 +200,7 @@ impl App {
             editor,
             timeline: Timeline::default(),
             playhead: 0,
+            source: None,
             player: None,
             resume: None,
             preview: Preview::new(ctx.clone(), errors.clone()),
@@ -239,16 +252,25 @@ impl App {
     }
 
     fn pause(&mut self) {
-        self.player = None;
+        // The clock stops between two frames: stay on the one on screen, where a cut or a mark lands.
+        if self.player.take().is_some() {
+            let rate = self.watched().rate;
+            let at = rate.frame_time(rate.frame_at(self.head()));
+            *self.head_mut() = at;
+        }
         self.resume = None;
     }
 
     /// Playback holds a copy of the project: an edit made while playing restarts it.
     fn follow_edits(&mut self, seen: u64) {
+        self.keep_source();
         if seen != self.editor.revision {
             self.playhead = self.editor.clamp(self.playhead);
+            // A source plays a project of its own, which no edit changes.
             let speed = self.player.as_ref().map(|p| p.speed).or(self.resume);
-            if speed.is_some() {
+            let speed = speed.filter(|_| self.source.is_none());
+            // A take is lined up with the playback it started with: that plays on, as it was.
+            if speed.is_some() && self.recording.is_none() {
                 self.pause();
                 self.resume = speed;
             }
@@ -262,18 +284,36 @@ impl App {
         }
     }
 
+    /// Moves the playhead with playback. Returns whether it is still playing.
+    fn follow_player(&mut self) -> bool {
+        let Some(player) = &self.player else {
+            return false;
+        };
+        let (t, speed, lost) = (player.now(), player.speed, player.device_lost());
+        let duration = self.watched().duration();
+        if lost {
+            self.pause();
+        } else if t >= duration || t <= 0 && speed < 0 {
+            *self.head_mut() = t.clamp(0, duration);
+            self.pause();
+        } else {
+            *self.head_mut() = t;
+            return true;
+        }
+        false
+    }
+
     fn play(&mut self, speed: i32) {
-        let duration = self.editor.project.duration();
-        if duration == 0 {
+        if self.watched().duration() == 0 {
             return;
         }
         if speed > 0 && self.at_end() {
-            self.playhead = 0;
+            *self.head_mut() = 0;
         }
-        let cycle = self.cycle_for(self.playhead, speed, self.recording.is_some());
+        let cycle = self.cycle_for(self.head(), speed, self.recording.is_some());
         self.player = Some(Player::start(
-            self.editor.snapshot.clone(),
-            self.playhead,
+            self.watched_snapshot(),
+            self.head(),
             speed,
             cycle,
             self.errors.clone(),
@@ -283,13 +323,7 @@ impl App {
     /// A take is one straight clip, so the picture it is spoken over does not go round.
     fn cycle_for(&self, start: Time, speed: i32, recording: bool) -> Option<(Time, Time)> {
         let looping = self.looping && !recording;
-        cycle(
-            looping,
-            self.timeline.marks,
-            self.editor.project.duration(),
-            start,
-            speed,
-        )
+        cycle(looping, self.marks(), self.watched().duration(), start, speed)
     }
 
     fn restart_loop(&mut self) {
@@ -301,7 +335,7 @@ impl App {
     /// Starts playing again from here, so that a changed loop or in and out point takes hold.
     fn restart(&mut self) {
         if self.player.is_some() {
-            self.seek(self.playhead);
+            self.seek(self.head());
         }
     }
 
@@ -319,24 +353,25 @@ impl App {
 
     /// On the last frame or past it: playing forwards from here would start over.
     fn at_end(&self) -> bool {
-        self.playhead >= self.editor.project.duration() - self.editor.project.rate.frame_time(1)
+        self.head() >= self.watched().duration() - self.watched().rate.frame_time(1)
     }
 
     fn seek(&mut self, t: Time) {
         let speed = self.speed();
         self.pause();
-        self.playhead = self.editor.clamp(self.editor.project.rate.snap(t.max(0)));
+        let p = self.watched();
+        let at = p.rate.snap(t.max(0)).clamp(0, p.duration());
+        *self.head_mut() = at;
         if speed < 0 || speed > 0 && !self.at_end() {
             self.play(speed);
         }
     }
 
     fn step(&mut self, frames: i64) {
-        let rate = self.editor.project.rate;
+        let rate = self.watched().rate;
         self.pause();
-        self.playhead = self
-            .editor
-            .clamp(rate.frame_time(rate.frame_at(self.playhead) + frames));
+        let at = rate.frame_time(rate.frame_at(self.head()) + frames);
+        *self.head_mut() = at.clamp(0, self.watched().duration());
     }
 
     fn copy(&mut self) {
@@ -447,8 +482,8 @@ impl App {
         groups.sort_unstable();
         groups.dedup();
         // Latest first, so that closing one gap does not move the ones still to go.
-        groups.sort_by_key(|&g| std::cmp::Reverse(p.group(g).map(|c| c.start).min()));
-        let Some(start) = groups.last().and_then(|&g| p.group(g).map(|c| c.start).min()) else {
+        groups.sort_by_key(|&g| std::cmp::Reverse(p.open_group(g).map(|c| c.start).min()));
+        let Some(start) = groups.last().and_then(|&g| p.open_group(g).map(|c| c.start).min()) else {
             return;
         };
         self.editor.edit(|p| {
@@ -464,7 +499,7 @@ impl App {
 
     /// The nearest point before or after the playhead.
     fn jump(&mut self, points: impl Iterator<Item = Time>, forward: bool) {
-        let here = self.playhead;
+        let here = self.head();
         let found = if forward {
             points.filter(|&t| t > here).min()
         } else {
@@ -494,12 +529,16 @@ impl App {
 
     /// Everything a shortcut or a button can do.
     fn run(&mut self, action: Action) {
-        let t = self.playhead;
-        let rate = self.editor.project.rate;
+        // The timeline is not what is on screen: nothing may edit it unseen.
+        if self.source.is_some() && !chrome::in_source(action) {
+            return;
+        }
+        let t = self.head();
+        let rate = self.watched().rate;
         let frame = rate.frame_time(1);
         let second = ((rate.num + rate.den / 2) / rate.den) as i64;
         let (group, target) = (self.selected_group(), self.target());
-        let cuts = || self.editor.project.clips().flat_map(|c| [c.start, c.end()]);
+        let cuts = || self.watched().clips().flat_map(|c| [c.start, c.end()]);
         match action {
             Action::PlayPause => self.toggle_play(),
             Action::Forward | Action::Backward => {
@@ -519,11 +558,11 @@ impl App {
                 self.jump(points.into_iter(), action == Action::NextCut);
             }
             Action::PreviousMarker | Action::NextMarker => {
-                let points: Vec<Time> = self.editor.project.markers.iter().map(|m| m.at).collect();
+                let points: Vec<Time> = self.watched().markers.iter().map(|m| m.at).collect();
                 self.jump(points.into_iter(), action == Action::NextMarker);
             }
             Action::Home => self.seek(0),
-            Action::End => self.seek(self.editor.project.duration()),
+            Action::End => self.seek(self.watched().duration()),
             Action::Split => self.editor.edit(|p| {
                 p.split(t, None);
             }),
@@ -642,22 +681,22 @@ impl App {
             Action::MarkIn => {
                 // The playhead lies between frames while playing.
                 let t = rate.snap(t);
-                let out = self.timeline.marks.1.filter(|&o| o > t);
-                self.timeline.marks = (Some(t), out);
+                let out = self.marks().1.filter(|&o| o > t);
+                *self.marks_mut() = (Some(t), out);
                 self.restart_loop();
             }
             Action::MarkOut => {
                 let t = rate.snap(t);
-                let start = self.timeline.marks.0.filter(|&i| i < t);
-                self.timeline.marks = (start, (t > 0).then_some(t));
+                let start = self.marks().0.filter(|&i| i < t);
+                *self.marks_mut() = (start, (t > 0).then_some(t));
                 // Marked while playing: that was the end of the round, go to its start.
                 if self.looping && self.speed() > 0 && t > 0 {
-                    self.playhead = start.unwrap_or(0);
+                    *self.head_mut() = start.unwrap_or(0);
                 }
                 self.restart_loop();
             }
             Action::ClearMarks => {
-                self.timeline.marks = (None, None);
+                *self.marks_mut() = (None, None);
                 self.restart_loop();
             }
             Action::AddTitle => self.add_title(0),
@@ -670,6 +709,33 @@ impl App {
             Action::Fullscreen => self.fullscreen ^= true,
             Action::Shortcuts => self.keys_window ^= true,
             Action::Palette => self.palette = self.palette.is_none().then(String::new),
+            Action::OpenSource => {
+                if let Some(media) = target.and_then(|id| self.editor.project.clip(id)).map(|c| c.media) {
+                    self.open_source(media);
+                }
+            }
+            Action::InsertSource => self.take_source(true),
+            Action::AppendSource => self.take_source(false),
+            Action::CloseSource => self.close_source(),
+            Action::MakeMulticam => self.make_multicam(),
+            Action::Angle1
+            | Action::Angle2
+            | Action::Angle3
+            | Action::Angle4
+            | Action::Angle5
+            | Action::Angle6
+            | Action::Angle7
+            | Action::Angle8
+            | Action::Angle9
+            | Action::WholeAngle1
+            | Action::WholeAngle2
+            | Action::WholeAngle3
+            | Action::WholeAngle4
+            | Action::WholeAngle5
+            | Action::WholeAngle6
+            | Action::WholeAngle7
+            | Action::WholeAngle8
+            | Action::WholeAngle9 => self.angle(action),
         }
     }
 
@@ -714,6 +780,7 @@ impl App {
         if self.recording.is_some() {
             self.toggle_recording();
         }
+        self.close_source();
         self.pause();
         // The old project is saved before it is let go.
         if self.editor.pending_save()
@@ -849,11 +916,14 @@ impl App {
         if ctx.egui_wants_keyboard_input() || ctx.input(|i| i.pointer.primary_down()) {
             return;
         }
-        // The window system turns Ctrl+C and Ctrl+V into events of their own: they are those keys again here.
+        // The window system turns Ctrl+C, Ctrl+V, Ctrl+X and (on Windows) Shift+Delete into events of their
+        // own: they are those keys again here, with whether the key was held with Shift rather than Ctrl.
         let clipboard = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
-                egui::Event::Copy => Some(egui::Key::C),
-                egui::Event::Paste(_) => Some(egui::Key::V),
+                egui::Event::Copy => Some((egui::Key::C, false)),
+                egui::Event::Paste(_) => Some((egui::Key::V, false)),
+                egui::Event::Cut if i.modifiers.shift => Some((egui::Key::Delete, true)),
+                egui::Event::Cut => Some((egui::Key::X, false)),
                 _ => None,
             })
         });
@@ -862,7 +932,19 @@ impl App {
             if self.fullscreen && !chrome::watches(action) {
                 continue;
             }
-            if ctx.input_mut(|i| i.consume_key(modifiers, key)) || (modifiers.command_only() && clipboard == Some(key))
+            let held = |shift| {
+                if shift {
+                    modifiers.shift_only()
+                } else {
+                    modifiers.command_only()
+                }
+            };
+            // Escape closes an open list before it leaves the source.
+            if action == Action::CloseSource && (self.source.is_none() || egui::Popup::is_any_open(ctx)) {
+                continue;
+            }
+            if ctx.input_mut(|i| i.consume_key(modifiers, key))
+                || clipboard.is_some_and(|(k, shift)| k == key && held(shift))
             {
                 self.run(action);
             }
@@ -1064,7 +1146,7 @@ impl App {
         if picture.double_clicked() {
             self.run(Action::Fullscreen);
         }
-        let (w, h) = self.editor.project.size;
+        let (w, h) = self.watched().size;
         let scale = (area.width() / w as f32).min(area.height() / h as f32);
         let canvas = egui::Rect::from_center_size(area.center(), vec2(w as f32, h as f32) * scale);
         ui.painter().rect_filled(canvas, 0.0, Color32::BLACK);
@@ -1072,14 +1154,18 @@ impl App {
         if !layers.is_empty() {
             gpu::paint(ui.painter(), canvas, (w, h), layers);
         }
-        self.paint_subtitle(ui, canvas);
+        if self.source.is_none() {
+            self.paint_subtitle(ui, canvas);
+        }
         if self.guides {
             let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
             for [a, b] in Self::guide_lines(canvas) {
                 ui.painter().line_segment([a, b], stroke);
             }
         }
-        self.next_step_ui(ui, canvas);
+        if self.source.is_none() {
+            self.next_step_ui(ui, canvas);
+        }
     }
 
     /// The transport with the picture above it.
@@ -1095,7 +1181,10 @@ impl App {
             .show(ui, |ui| {
                 egui::Panel::bottom("transport")
                     .frame(chrome::bar(chrome::PANEL))
-                    .show(ui, |ui| self.transport(ui));
+                    .show(ui, |ui| {
+                        self.source_bar(ui);
+                        self.transport(ui);
+                    });
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(behind).inner_margin(margin))
                     .show(ui, |ui| self.viewer(ui));
@@ -1138,11 +1227,12 @@ impl App {
                             &mut self.editor,
                             (&self.thumbnails, &self.peaks),
                             &mut self.playhead,
-                            self.player.is_some(),
+                            self.player.is_some() && self.source.is_none(),
                         );
                     });
                 // The user dragged the playhead.
                 if self.playhead != before {
+                    self.close_source();
                     self.pause();
                 }
             });
@@ -1256,19 +1346,14 @@ impl eframe::App for App {
         self.analyze(&ctx);
 
         let revision = self.editor.revision;
-        let peaks = self.player.as_ref().map(Player::peaks).unwrap_or_default();
+        // The meters belong to the timeline's tracks, not to a source's.
+        let heard = self.player.as_ref().filter(|_| self.source.is_none());
+        let peaks = heard.map(Player::peaks).unwrap_or_default();
         if self.timeline.hear(&peaks) {
             ctx.request_repaint();
         }
-        if let Some(player) = &self.player {
-            let t = player.now();
-            if t >= self.editor.project.duration() || t <= 0 && player.speed < 0 {
-                self.playhead = self.editor.clamp(t);
-                self.pause();
-            } else {
-                self.playhead = t;
-                ctx.request_repaint();
-            }
+        if self.follow_player() {
+            ctx.request_repaint();
         }
 
         if self.fullscreen {
@@ -1294,6 +1379,8 @@ impl eframe::App for App {
         self.fetching_ui(&ctx);
         self.script_ui(&ctx);
         self.bundle_ui(&ctx);
+        self.motion_ui(&ctx);
+        self.matting_ui(&ctx);
         self.quit_ui(&ctx);
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
@@ -1304,13 +1391,13 @@ impl eframe::App for App {
         self.release_gesture(&ctx);
         self.follow_edits(revision);
         // Ask for the picture one frame ahead while playing, it is on screen by then.
-        let rate = self.editor.project.rate;
-        let wanted = rate.frame_at(self.playhead) + self.speed().signum() as i64;
-        let wanted = wanted.clamp(0, rate.frame_at((self.editor.project.duration() - 1).max(0)));
+        let rate = self.watched().rate;
+        let wanted = rate.frame_at(self.head()) + self.speed().signum() as i64;
+        let wanted = wanted.clamp(0, rate.frame_at((self.watched().duration() - 1).max(0)));
         if self.requested != Some((self.editor.revision, wanted)) {
             self.requested = Some((self.editor.revision, wanted));
             self.preview.request(
-                self.editor.snapshot.clone(),
+                self.watched_snapshot(),
                 self.proxies.clone(),
                 rate.frame_time(wanted),
                 self.speed() > 0,
@@ -1927,6 +2014,7 @@ mod tests {
                 start,
                 duration: SECOND,
                 text: "a".into(),
+                words: Vec::new(),
             }])
         });
         app.timeline.cue = Some(start);
@@ -1959,6 +2047,7 @@ mod tests {
             start: SECOND,
             duration: SECOND,
             text: "말".into(),
+            words: Vec::new(),
         }];
         app.editor.edit(|p| p.style.size = 0.1);
         app.recognised(&heard, cues.clone());
@@ -2589,5 +2678,132 @@ mod tests {
         app.timeline.marks = (Some(SECOND), Some(2 * SECOND));
         assert!(app.cycle_for(0, 1, false).is_some());
         assert_eq!(app.cycle_for(0, 1, true), None);
+    }
+
+    #[test]
+    fn stopping_leaves_the_playhead_on_the_frame_on_screen() {
+        let mut app = app("pause-frame");
+        let rate = app.editor.project.rate;
+        app.play(1);
+        // Where the clock leaves the playhead between two frames.
+        app.playhead = rate.frame_time(100) + rate.frame_time(1) * 6 / 10;
+        app.run(Action::PlayPause);
+        assert_eq!(app.playhead, rate.frame_time(100));
+        app.run(Action::Split);
+        assert!(app.editor.project.clips().any(|c| c.start == rate.frame_time(100)));
+    }
+
+    #[test]
+    fn shift_delete_that_windows_turns_into_a_cut_still_deletes() {
+        let ctx = egui::Context::default();
+        let cut = |app: &mut App, modifiers| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Cut],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
+            output.textures_delta.clear();
+        };
+        let mut app = app("shift-delete");
+        app.run(Action::SelectAtPlayhead);
+        cut(&mut app, egui::Modifiers::COMMAND);
+        assert_eq!(app.editor.project.clips().count(), 1, "Ctrl+X is not Shift+Delete");
+        cut(&mut app, egui::Modifiers::SHIFT);
+        assert_eq!(app.editor.project.clips().count(), 0);
+    }
+
+    fn inside_a_sequence(name: &str) -> App {
+        let mut app = with_a_clip(name);
+        app.run(Action::Nest);
+        app.run(Action::OpenSequence);
+        assert!(app.editor.nested());
+        app
+    }
+
+    #[test]
+    fn the_export_is_of_the_whole_project_after_entering_a_sequence() {
+        let mut app = with_a_clip("export-nest");
+        app.run(Action::Nest);
+        app.timeline.marks = (Some(SECOND), Some(2 * SECOND));
+        app.open_export();
+        app.run(Action::OpenSequence);
+        app.timeline.marks = (Some(3 * SECOND), None);
+        let mut form = app.export_window.unwrap();
+        form.marked_only = true;
+        app.queue_export(form, "/nowhere/x.mp4".into());
+        let queued = &app.queue[0];
+        assert!(
+            queued.project.media.iter().any(|m| m.generated.is_some()),
+            "the sequence clip"
+        );
+        assert_eq!(queued.settings.range, Some((SECOND, 2 * SECOND)));
+    }
+
+    #[test]
+    fn marks_set_inside_a_sequence_stay_there() {
+        let mut app = with_a_clip("marks-nest");
+        app.run(Action::Nest);
+        app.timeline.marks = (Some(SECOND), None);
+        app.run(Action::OpenSequence);
+        assert_eq!(app.timeline.marks, (None, None));
+        app.playhead = 2 * SECOND;
+        app.run(Action::MarkOut);
+        app.run(Action::CloseSequence);
+        assert_eq!(app.timeline.marks, (Some(SECOND), None));
+    }
+
+    #[test]
+    fn no_subtitle_is_made_inside_a_sequence() {
+        let mut app = inside_a_sequence("cue-nest");
+        app.playhead = SECOND;
+        app.run(Action::AddSubtitle);
+        assert!(app.editor.project.subtitles.is_empty());
+        app.run(Action::CloseSequence);
+        assert!(app.editor.project.subtitles.is_empty());
+    }
+
+    #[test]
+    fn a_file_missing_at_the_start_is_analysed_when_it_comes_back() {
+        one_media::init().unwrap();
+        let data = std::env::temp_dir().join(format!("one-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let wav = data.join("voice.wav");
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, data.clone());
+        app.editor.edit(|p| {
+            let id = p.add_media(wav.clone(), 2 * SECOND, None, 1);
+            p.append(id);
+        });
+        app.analyze(&ctx);
+        assert!(app.errors.lock().unwrap().take().is_some());
+        app.analyze(&ctx);
+        assert_eq!(*app.errors.lock().unwrap(), None, "said once");
+        let mut w = one_media::Wav::create(&wav, 48_000, 1).unwrap();
+        w.push(&vec![0.0; 96_000]).unwrap();
+        w.finish().unwrap();
+        for _ in 0..100 {
+            app.analyze(&ctx);
+            if !app.peaks.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(app.peaks.len(), 1);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_lost_sound_device_stops_playback_and_says_so() {
+        let mut app = app("device-lost");
+        app.play(1);
+        *app.errors.lock().unwrap() = None;
+        app.player
+            .as_ref()
+            .unwrap()
+            .lose_device(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        app.follow_player();
+        assert_eq!(app.speed(), 0);
+        assert!(app.errors.lock().unwrap().is_some());
     }
 }

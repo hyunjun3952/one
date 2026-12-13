@@ -103,6 +103,7 @@ fn ripple_never_desyncs_or_overlaps() {
         kind: TrackKind::Audio,
         muted: false,
         solo: false,
+        locked: false,
         mix: Default::default(),
         clips: vec![long, late],
     });
@@ -506,6 +507,7 @@ fn two_subtitles_of_one_moment_are_both_kept() {
         start: S,
         duration: S,
         text: text.to_owned(),
+        words: Vec::new(),
     };
     p.set_cues(vec![cue("안녕"), cue("Hello")]);
     assert_eq!(p.subtitles.len(), 1);
@@ -541,4 +543,50 @@ fn moving_up_stops_at_the_track_limit() {
         p.shift_track(group, 1);
     }
     assert_eq!(p.tracks_of(TrackKind::Video).len(), MAX_TRACKS);
+}
+
+#[test]
+fn a_range_is_appended_from_the_middle_of_its_source() {
+    let (mut p, ..) = project();
+    let a = p.media[0].id;
+    let group = p.append_range(a, 2 * S, 5 * S).unwrap();
+    let got: Vec<_> = p
+        .group(group)
+        .map(|c| (c.start / S, c.duration / S, c.source_in / S))
+        .collect();
+    assert_eq!(got, [(20, 3, 2); 3], "picture and both sounds");
+}
+
+#[test]
+fn a_range_inserted_mid_clip_pushes_the_rest_on_and_stays_in_sync() {
+    let (mut p, ..) = project();
+    let a = p.media[0].id;
+    let group = p.insert_range(a, S, 3 * S, 4 * S).unwrap();
+    for t in 0..3 {
+        assert_eq!(spans(&p, t), [(0, 4), (4, 6), (6, 12), (12, 22)]);
+        assert_eq!(p.tracks[t].clips[1].group, group);
+        assert_eq!(p.tracks[t].clips[1].source_in, S);
+    }
+}
+
+#[test]
+fn a_range_stays_inside_its_file_and_an_empty_one_is_refused() {
+    let (mut p, ..) = project();
+    let a = p.media[0].id;
+    let before = p.clone();
+    assert_eq!(p.insert_range(a, 5 * S, 5 * S, 0), None);
+    assert_eq!(p, before, "refused, nothing is cut");
+    let group = p.append_range(a, 8 * S, 30 * S).unwrap();
+    assert_eq!(p.group(group).next().unwrap().duration, 2 * S);
+}
+
+#[test]
+fn a_source_holds_the_one_file_whole() {
+    let (p, ..) = project();
+    let a = p.media[0].id;
+    let source = p.source(a).unwrap();
+    assert_eq!((source.media.len(), source.duration()), (1, 10 * S));
+    assert_eq!(source.media[0].id, a, "proxies are found by the same id");
+    assert_eq!((source.size, source.rate), ((1920, 1080), Rate { num: 60, den: 1 }));
+    assert_eq!(p.source(999), None);
 }
