@@ -79,10 +79,13 @@ pub(crate) fn turned([u, v]: [f32; 2], turn: u8) -> [f32; 2] {
     }
 }
 
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// Splits the rows of a plane over all cores. `draw` gets the index of its first row.
 pub(crate) fn parallel_rows(out: &mut [u8], stride: usize, draw: impl Fn(usize, &mut [u8]) + Sync) {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let band = (out.len() / stride).div_ceil(threads).max(1);
+    let band = (out.len() / stride).div_ceil(cores()).max(1);
     std::thread::scope(|scope| {
         for (i, rows) in out.chunks_mut(stride * band).enumerate() {
             let draw = &draw;

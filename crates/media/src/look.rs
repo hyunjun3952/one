@@ -1,7 +1,7 @@
 //! Colour and filters, applied to a decoded picture before it is placed. Preview and export both go
 //! through here, so there is no second version of any effect in a shader.
 use crate::Frame;
-use crate::compose::{byte, from_rgb, parallel_rows, to_rgb, turned, weights};
+use crate::compose::{byte, cores, from_rgb, parallel_rows, to_rgb, turned, weights};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{frame, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -290,8 +290,7 @@ fn colour(picture: &mut frame::Video, table: &Baked) {
     // One plane at a time can be borrowed from the frame.
     let mut chroma = picture.data(1)[..uvs * h.div_ceil(2)].to_vec();
     let luma = &mut picture.data_mut(0)[..ys * h];
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let band = h.div_ceil(2).div_ceil(threads).max(1);
+    let band = h.div_ceil(2).div_ceil(cores()).max(1);
     std::thread::scope(|scope| {
         for (ys_band, uv_band) in luma.chunks_mut(ys * 2 * band).zip(chroma.chunks_mut(uvs * band)) {
             scope.spawn(move || {

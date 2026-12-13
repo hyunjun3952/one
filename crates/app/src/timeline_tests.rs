@@ -1,0 +1,585 @@
+#[test]
+fn the_ruler_has_small_ticks_between_the_labels() {
+    let mut b = Bench::new();
+    b.frame(vec![]);
+    // 40 px a second labels every 2 s, so a small tick falls every 20 px.
+    let ticks = b.shapes.iter().filter(|s| {
+        matches!(s, egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x && points[1].y == RULER && points[0].x == HEADER + 20.0)
+    });
+    assert_eq!(ticks.count(), 1);
+}
+
+#[test]
+fn a_clip_lights_up_under_the_pointer_and_shows_the_edge_that_can_be_trimmed() {
+    let mut b = Bench::new();
+    let outlines = |b: &Bench| {
+        let lit = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.stroke.color == HOVER);
+        b.shapes.iter().filter(lit).count()
+    };
+    let handle = |b: &Bench| {
+        let lit = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == HANDLE);
+        b.shapes.iter().filter(lit).map(|s| s.visual_bounding_rect()).next()
+    };
+    b.frame(vec![]);
+    assert_eq!((outlines(&b), handle(&b)), (0, None));
+    b.frame(vec![Event::PointerMoved(pos2(HEADER + 200.0, RULER + 24.0))]);
+    b.frame(vec![]);
+    assert_eq!((outlines(&b), handle(&b)), (1, None));
+    b.frame(vec![Event::PointerMoved(pos2(HEADER + 398.0, RULER + 24.0))]);
+    b.frame(vec![]);
+    assert!((handle(&b).unwrap().right() - (HEADER + 400.0)).abs() < 1.0);
+}
+
+#[test]
+fn a_ruler_label_at_the_right_edge_ends_at_its_tick_instead_of_being_cut() {
+    assert_eq!(super::ruler_label_x(100.0, 900.0, 24.0), (108.0, false));
+    assert_eq!(super::ruler_label_x(890.0, 900.0, 24.0), (887.0, true));
+}
+
+use super::*;
+
+#[test]
+fn the_view_follows_playback_a_screen_at_a_time_either_way() {
+    let span = 10 * SECOND;
+    assert_eq!(follow(0, span, 5 * SECOND), 0);
+    assert_eq!(follow(0, span, 11 * SECOND), 11 * SECOND);
+    assert_eq!(follow(20 * SECOND, span, 19 * SECOND), 9 * SECOND);
+}
+use egui::{Event, Modifiers, PointerButton, RawInput};
+use one_core::Project;
+
+/// Runs the widget in a headless egui with scripted pointer events.
+struct Bench {
+    ctx: egui::Context,
+    timeline: Timeline,
+    editor: Editor,
+    playhead: Time,
+    time: f64,
+    modifiers: Modifiers,
+    /// What the last frame drew.
+    shapes: Vec<egui::Shape>,
+    /// The part of the screen each of them may draw in.
+    clips: Vec<Rect>,
+}
+
+impl Bench {
+    /// One 10 s clip with sound at 40 px per second.
+    fn new() -> Self {
+        let mut editor = Editor::new(Project::default(), "unused".into());
+        editor.edit(|p| {
+            let info = one_core::VideoInfo {
+                width: 640,
+                height: 360,
+                rate: one_core::Rate { num: 60, den: 1 },
+            };
+            let id = p.add_media("a.mp4".into(), 10 * SECOND, Some(info), 1);
+            p.append(id);
+        });
+        let mut b = Self {
+            ctx: egui::Context::default(),
+            timeline: Timeline::default(),
+            editor,
+            playhead: 0,
+            time: 0.0,
+            modifiers: Modifiers::NONE,
+            shapes: Vec::new(),
+            clips: Vec::new(),
+        };
+        b.frame(vec![]);
+        b
+    }
+
+    /// Returns the texts that were drawn.
+    fn frame(&mut self, events: Vec<Event>) -> Vec<String> {
+        self.time += 0.1;
+        let mut events = events;
+        events.insert(0, Event::ModifiersChanged(self.modifiers));
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                self.timeline.show(
+                    ui,
+                    &mut self.editor,
+                    (&Thumbnails::new(), &Peaks::new()),
+                    &mut self.playhead,
+                    false,
+                );
+            });
+        });
+        // Nothing is drawn: there is no GPU to hand the font texture to.
+        output.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        };
+        self.shapes = output.shapes.iter().map(|s| s.shape.clone()).collect();
+        self.clips = output.shapes.iter().map(|s| s.clip_rect).collect();
+        output.shapes.iter().filter_map(text).collect()
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.drag_with(Modifiers::NONE, from, to);
+    }
+
+    fn drag_with(&mut self, modifiers: Modifiers, from: Pos2, to: Pos2) {
+        self.modifiers = modifiers;
+        let button = |pressed, pos| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![button(true, from)]);
+        self.frame(vec![Event::PointerMoved(from + (to - from) / 2.0)]);
+        self.frame(vec![Event::PointerMoved(to)]);
+        self.frame(vec![button(false, to)]);
+        self.frame(vec![]);
+    }
+
+    fn video(&self) -> (f64, f64) {
+        let c = &self.editor.project.tracks[0].clips[0];
+        (c.start as f64 / SECOND as f64, c.end() as f64 / SECOND as f64)
+    }
+}
+
+/// Screen position of `seconds` on the first row (video).
+fn at(seconds: f32) -> Pos2 {
+    pos2(HEADER + seconds * 40.0, RULER + ROW / 2.0)
+}
+
+fn button(b: &mut Bench, button: PointerButton, pos: Pos2, pressed: bool) -> Vec<String> {
+    b.frame(vec![Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }])
+}
+
+fn right_click(b: &mut Bench, pos: Pos2) -> Vec<String> {
+    b.frame(vec![Event::PointerMoved(pos)]);
+    button(b, PointerButton::Secondary, pos, true);
+    button(b, PointerButton::Secondary, pos, false);
+    b.frame(vec![])
+}
+
+#[test]
+fn an_empty_timeline_only_points_at_the_media_list_once_there_is_media_in_it() {
+    let mut b = Bench::new();
+    let hinted = |texts: Vec<String>| texts.iter().any(|t| t.contains("타임라인에 추가"));
+    b.editor = Editor::new(Project::default(), "unused".into());
+    assert!(!hinted(b.frame(vec![])), "the preview already asks for an import");
+    b.editor.edit(|p| {
+        p.add_media("a.mp4".into(), SECOND, None, 1);
+    });
+    assert!(hinted(b.frame(vec![])));
+}
+
+#[test]
+fn the_playhead_at_the_start_is_drawn_whole() {
+    let mut b = Bench::new();
+    b.frame(vec![]);
+    let head = b
+        .shapes
+        .iter()
+        .zip(&b.clips)
+        .find(|(s, _)| matches!(s, egui::Shape::Path(p) if p.fill == PLAYHEAD))
+        .unwrap();
+    assert!(head.1.left() <= HEADER - 6.0, "{:?}", head.1);
+}
+
+#[test]
+fn a_bar_under_the_tracks_scrolls_a_film_longer_than_the_view() {
+    let mut b = Bench::new();
+    b.timeline.zoom = 400.0;
+    b.frame(vec![]);
+    // 10 s at 400 px a second in a view of 880 px.
+    b.drag(pos2(HEADER + 5.0, 295.0), pos2(HEADER + 445.0, 295.0));
+    let seconds = b.timeline.scroll as f64 / SECOND as f64;
+    assert!(seconds > 3.0, "{seconds}");
+    assert_eq!(b.video(), (0.0, 10.0));
+}
+
+#[test]
+fn dragging_the_line_under_a_track_header_makes_the_tracks_taller() {
+    let mut b = Bench::new();
+    let tallest = |b: &Bench| {
+        let clip = |s: &egui::Shape| match s {
+            egui::Shape::Rect(r) if r.fill == Color32::from_rgb(52, 86, 140) => Some(r.rect.height()),
+            _ => None,
+        };
+        b.shapes.iter().filter_map(clip).fold(0.0, f32::max)
+    };
+    b.frame(vec![]);
+    assert_eq!(tallest(&b), ROW - 4.0);
+    b.drag(pos2(60.0, RULER + ROW), pos2(60.0, RULER + ROW + 40.0));
+    assert_eq!(tallest(&b), ROW + 36.0);
+}
+
+#[test]
+fn a_right_click_offers_something_on_the_ruler_the_headers_and_empty_tracks() {
+    for (pos, offered) in [
+        (pos2(HEADER + 80.0, RULER / 2.0), "마커"),
+        (pos2(20.0, RULER + 14.0), "트랙 끄기"),
+        (pos2(HEADER + 600.0, RULER + 24.0), "영상 트랙 추가"),
+    ] {
+        let mut b = Bench::new();
+        let texts = right_click(&mut b, pos);
+        assert!(texts.iter().any(|t| t.contains(offered)), "{offered}: {texts:?}");
+    }
+}
+
+#[test]
+fn a_drag_shows_how_far_it_has_gone() {
+    let mut b = Bench::new();
+    b.frame(vec![Event::PointerMoved(at(5.0))]);
+    button(&mut b, PointerButton::Primary, at(5.0), true);
+    b.frame(vec![Event::PointerMoved(at(6.0))]);
+    let texts = b.frame(vec![Event::PointerMoved(at(7.0))]);
+    assert!(texts.iter().any(|t| t.contains("+2.00초")), "{texts:?}");
+}
+
+#[test]
+fn a_right_click_selects_the_clip_under_it_and_empty_space_selects_nothing() {
+    let mut b = Bench::new();
+    let click = |b: &mut Bench, pos: Pos2| {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        b.frame(vec![Event::PointerMoved(pos)]);
+        b.frame(vec![button(true)]);
+        b.frame(vec![button(false)]);
+    };
+    click(&mut b, at(5.0));
+    assert_eq!(b.timeline.selected.len(), 1);
+    // Beyond the end of the clip, on the same row.
+    click(&mut b, at(20.0));
+    assert!(b.timeline.selected.is_empty());
+}
+
+#[test]
+fn dragging_a_clip_moves_picture_and_sound_as_one_undo_step() {
+    let mut b = Bench::new();
+    b.drag(at(5.0), at(8.0));
+    assert_eq!(b.video(), (3.0, 13.0));
+    assert_eq!(b.editor.project.tracks[1].clips[0].start, 3 * SECOND);
+    b.editor.undo();
+    assert_eq!(b.video(), (0.0, 10.0));
+}
+
+#[test]
+fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        p.add_cue(SECOND, 2 * SECOND, "a");
+    });
+    // The subtitle row is below the video and the audio track.
+    let on = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
+    b.drag(on(2.0), on(2.0));
+    assert_eq!(b.timeline.cue, Some(SECOND));
+    b.drag(on(2.0), on(5.0));
+    let cue = |b: &Bench| {
+        let c = &b.editor.project.subtitles[0];
+        (c.start / SECOND, c.end() / SECOND)
+    };
+    assert_eq!((cue(&b), b.timeline.cue), ((4, 6), Some(4 * SECOND)));
+    b.drag(on(6.0) - vec2(2.0, 0.0), on(9.0));
+    assert_eq!(cue(&b), (4, 9));
+    b.editor.undo();
+    assert_eq!(cue(&b), (4, 6), "one step per drag");
+    assert_eq!(b.video(), (0.0, 10.0), "clips did not move");
+    b.drag(at(2.0), at(2.0));
+    assert_eq!(b.timeline.cue, None);
+}
+
+#[test]
+fn a_trim_released_on_the_subtitle_row_ends_there() {
+    let mut b = Bench::new();
+    b.drag(at(10.0) - vec2(2.0, 0.0), at(8.0) + vec2(0.0, 2.0 * ROW));
+    assert!(!b.editor.dragging());
+    b.drag(at(3.0), at(3.0));
+    assert_eq!(b.video(), (0.0, 8.0));
+}
+
+#[test]
+fn dragging_an_edge_trims() {
+    let mut b = Bench::new();
+    b.drag(at(10.0) - vec2(2.0, 0.0), at(7.0));
+    assert_eq!(b.video(), (0.0, 7.0));
+    b.drag(at(0.0) + vec2(2.0, 0.0), at(2.0));
+    assert_eq!(b.video(), (2.0, 7.0));
+}
+
+#[test]
+fn clicking_the_ruler_moves_the_playhead_and_a_clip_selects_it() {
+    let mut b = Bench::new();
+    b.drag(pos2(at(4.0).x, RULER / 2.0), pos2(at(6.0).x, RULER / 2.0));
+    assert_eq!(b.playhead, 6 * SECOND);
+    b.drag(at(2.0), at(2.0));
+    assert_eq!(b.timeline.selected.len(), 1);
+    assert_eq!(b.video(), (0.0, 10.0));
+}
+
+#[test]
+fn dragging_a_box_over_empty_space_selects_the_clips_it_touches_and_leaves_the_playhead() {
+    let mut b = Bench::new();
+    // From empty space right of the clip, across both rows, back over the clip.
+    b.drag(
+        pos2(HEADER + 12.0 * 40.0, RULER + ROW * 1.5),
+        pos2(HEADER + 5.0 * 40.0, RULER + 10.0),
+    );
+    assert_eq!(b.timeline.selected.len(), 2);
+    assert_eq!(b.playhead, 0);
+    // A box that touches nothing selects nothing.
+    b.drag(
+        pos2(HEADER + 20.0 * 40.0, RULER + 10.0),
+        pos2(HEADER + 15.0 * 40.0, RULER + 20.0),
+    );
+    assert!(b.timeline.selected.is_empty());
+}
+
+#[test]
+fn fitting_an_empty_project_goes_back_to_the_normal_zoom() {
+    let mut t = Timeline {
+        zoom: 7.0,
+        ..Timeline::default()
+    };
+    t.fit(0);
+    assert_eq!(t.zoom, Timeline::default().zoom);
+}
+
+#[test]
+fn fitting_shows_the_whole_project_with_a_margin_at_the_right() {
+    let mut b = Bench::new();
+    b.timeline.scroll = 3 * SECOND;
+    b.timeline.fit(b.editor.project.duration());
+    assert_eq!(b.timeline.scroll, 0);
+    let shown = 880.0 / b.timeline.zoom;
+    assert!((10.0..11.0).contains(&shown), "{shown}");
+}
+
+#[test]
+fn the_playhead_sticks_to_a_clip_end_unless_snapping_is_off() {
+    let mut b = Bench::new();
+    let ruler = |s: f32| pos2(at(s).x, RULER / 2.0);
+    b.drag(ruler(4.0), ruler(9.9));
+    assert_eq!(b.playhead, 10 * SECOND);
+    b.timeline.snapping = false;
+    b.drag(ruler(4.0), ruler(9.9));
+    assert_eq!(b.playhead, SECOND * 99 / 10);
+}
+
+#[test]
+fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step() {
+    let mut b = Bench::new();
+    let id = {
+        let mut id = 0;
+        b.editor.edit(|p| id = p.add_media("b.mp4".into(), 2 * SECOND, None, 1));
+        id
+    };
+    let steps = b.editor.revision;
+    let to = at(5.0);
+    let button = |pressed| Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    b.frame(vec![Event::PointerMoved(to)]);
+    egui::DragAndDrop::set_payload(&b.ctx, id);
+    b.frame(vec![button(true)]);
+    b.frame(vec![button(false)]);
+    b.frame(vec![]);
+    let sound = b.editor.project.clips().filter(|c| c.media == id).collect::<Vec<_>>();
+    assert_eq!(sound.len(), 1);
+    assert_eq!(sound[0].start, 5 * SECOND);
+    assert!(b.editor.revision > steps);
+}
+
+#[test]
+fn a_drag_keeps_an_unfinished_volume_change() {
+    let mut b = Bench::new();
+    let sound = b.editor.project.tracks[1].clips[0].id;
+    b.editor.gesture(|p| p.set_sound(sound, 0.5, 0, 0));
+    b.drag(at(5.0), at(8.0));
+    assert_eq!(b.video(), (3.0, 13.0));
+    assert_eq!(b.editor.project.clip(sound).unwrap().volume, 0.5);
+}
+
+/// The 10 s clip cut at 2 s and 6 s.
+fn three() -> Bench {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        p.split(2 * SECOND, None);
+        p.split(6 * SECOND, None);
+    });
+    b
+}
+
+fn picture(b: &Bench, i: usize) -> (i64, i64, i64) {
+    let c = &b.editor.project.tracks[0].clips[i];
+    (c.start / SECOND, c.end() / SECOND, c.source_in / SECOND)
+}
+
+#[test]
+fn alt_drag_slips() {
+    let mut b = three();
+    b.drag_with(Modifiers::ALT, at(4.0), at(3.0));
+    assert_eq!(picture(&b, 1), (2, 6, 3));
+}
+
+#[test]
+fn ctrl_drag_slides_the_middle_and_rolls_an_edge() {
+    let mut b = three();
+    b.drag_with(Modifiers::COMMAND, at(4.0), at(5.0));
+    assert_eq!(
+        (picture(&b, 0), picture(&b, 1), picture(&b, 2)),
+        ((0, 3, 0), (3, 7, 2), (7, 10, 7))
+    );
+    b.drag_with(Modifiers::COMMAND, at(3.0) + vec2(2.0, 0.0), at(4.0));
+    assert_eq!((picture(&b, 0), picture(&b, 1)), ((0, 4, 0), (4, 7, 3)));
+}
+
+#[test]
+fn only_the_switch_in_a_track_header_turns_the_track_off() {
+    let mut b = Bench::new();
+    let muted = |b: &Bench| b.editor.project.tracks[0].muted;
+    let name = pos2(10.0, RULER + ROW / 2.0);
+    b.drag(name, name);
+    assert!(!muted(&b), "the name is not a button");
+    let switch = Timeline::default().switch(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0)), 0);
+    b.drag(switch.center(), switch.center());
+    assert!(muted(&b));
+    b.drag(switch.center(), switch.center());
+    assert!(!muted(&b));
+}
+
+#[test]
+fn the_lock_in_a_track_header_locks_the_track_as_one_undo_step() {
+    let mut b = Bench::new();
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0));
+    for row in [0, 1] {
+        let lock = Timeline::default().lock(area, row).center();
+        b.drag(lock, lock);
+        assert!(b.editor.project.tracks[row].locked);
+        b.drag(lock, lock);
+        assert!(!b.editor.project.tracks[row].locked);
+    }
+    b.editor.undo();
+    assert!(b.editor.project.tracks[1].locked);
+}
+
+#[test]
+fn a_clip_on_a_locked_track_is_selected_but_not_dragged() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| p.tracks[0].locked = true);
+    let before = b.editor.project.clone();
+    // Its middle, its end, and with the slip and slide keys: the linked sound stays too.
+    for (from, modifiers) in [
+        (at(5.0), Modifiers::NONE),
+        (at(10.0) - vec2(2.0, 0.0), Modifiers::NONE),
+        (at(5.0), Modifiers::ALT),
+        (at(5.0), Modifiers::COMMAND),
+    ] {
+        b.drag_with(modifiers, from, from + vec2(120.0, 0.0));
+        assert_eq!(b.editor.project, before);
+    }
+    assert_eq!(b.timeline.selected, [before.tracks[0].clips[0].id]);
+}
+
+#[test]
+fn solo_and_volume_in_a_sound_track_header() {
+    let mut b = Bench::new();
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0));
+    let sound = |b: &Bench| b.editor.project.tracks[1].clone();
+    let solo = Timeline::default().solo(area, 1);
+    b.drag(solo.center(), solo.center());
+    assert!(sound(&b).solo);
+    b.drag(solo.center(), solo.center());
+    assert!(!sound(&b).solo);
+    // The picture track has no solo: the same place does nothing.
+    let none = Timeline::default().solo(area, 0);
+    b.drag(none.center(), none.center());
+    assert!(!b.editor.project.tracks[0].solo);
+    let bar = Timeline::default().volume_bar(area, 1);
+    let y = bar.center().y;
+    b.drag(pos2(bar.left() + 2.0, y), pos2(bar.left() + bar.width() * 0.25, y));
+    assert!((sound(&b).mix.volume - 0.5).abs() < 0.05, "{}", sound(&b).mix.volume);
+    b.drag(pos2(bar.center().x + 1.0, y), pos2(bar.center().x + 1.0, y));
+    assert_eq!(sound(&b).mix.volume, 1.0, "a click near the middle snaps to 100 %");
+    b.editor.undo();
+    assert!((sound(&b).mix.volume - 0.5).abs() < 0.05, "one undo step per press");
+}
+
+#[test]
+fn the_volume_bar_reaches_400_percent_and_shows_it() {
+    let bar = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 6.0));
+    assert_eq!(Timeline::volume_at(bar, -5.0), 0.0);
+    assert_eq!(Timeline::volume_at(bar, 50.0), 1.0);
+    assert_eq!(Timeline::volume_at(bar, 100.0), 4.0);
+    for v in [0.0, 0.3, 1.0, 2.0, 3.5, 4.0] {
+        let x = Timeline::volume_fill(v) * 100.0;
+        assert!((Timeline::volume_at(bar, x) - v).abs() < 0.06, "{v}");
+    }
+}
+
+#[test]
+fn a_meter_rises_at_once_and_falls_back_to_nothing() {
+    let mut t = Timeline::default();
+    t.hear(&[(1, 0.5)]);
+    assert_eq!(t.meters[&1], 0.5);
+    t.hear(&[(1, 0.1)]);
+    assert!(t.meters[&1] > 0.4, "a quieter block does not drop it at once");
+    for _ in 0..100 {
+        t.hear(&[]);
+    }
+    assert!(t.meters.is_empty(), "silence clears it");
+    let (quiet, _) = Timeline::meter(0.001);
+    let (loud, color) = Timeline::meter(1.0);
+    assert!(quiet < 0.4 && loud == 1.0 && color.r() > 200 && color.g() < 100);
+}
+
+#[test]
+fn shift_click_selects_several() {
+    let mut b = three();
+    b.drag(at(1.0), at(1.0));
+    b.drag_with(Modifiers::SHIFT, at(8.0), at(8.0));
+    assert_eq!(b.timeline.selected.len(), 2);
+    b.drag_with(Modifiers::SHIFT, at(8.0), at(8.0));
+    assert_eq!(b.timeline.selected.len(), 1);
+}
+
+#[test]
+fn the_volume_tooltip_says_the_level() {
+    let mut b = Bench::new();
+    let over = Timeline::default()
+        .volume_bar(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0)), 1)
+        .center();
+    b.frame(vec![Event::PointerMoved(over)]);
+    let mut texts = Vec::new();
+    for _ in 0..20 {
+        texts = b.frame(vec![]);
+    }
+    let tips: Vec<_> = texts.iter().filter(|t| t.starts_with("볼륨")).collect();
+    assert_eq!(tips, ["볼륨 100% (끌어서 조절, 100%에 붙습니다)"]);
+}
+
+#[test]
+fn a_box_over_a_recording_ends_on_its_picture() {
+    let mut b = Bench::new();
+    // From empty space after the clip, over the sound and the picture.
+    b.drag(at(12.0) + vec2(0.0, ROW), at(5.0));
+    let video = b.editor.project.tracks[0].clips[0].id;
+    assert_eq!(b.timeline.selected.len(), 2);
+    assert_eq!(b.timeline.selected.last(), Some(&video));
+}
