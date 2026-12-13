@@ -172,7 +172,7 @@ fn save_load_and_reject_damage() {
     let path = dir.join("p.one.json");
     save(&p, &path).unwrap();
     assert_eq!(load(&path).unwrap(), p);
-    let mut broken = p.clone();
+    let mut broken = p;
     broken.tracks[0].clips[1].start = S; // overlaps the first clip
     save(&broken, &path).unwrap();
     assert!(load(&path).is_err());

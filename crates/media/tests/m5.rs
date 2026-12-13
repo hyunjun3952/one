@@ -220,7 +220,7 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
         },
     );
     run("adjustment", &p);
-    let mut p = base.clone();
+    let mut p = base;
     p.set_look(
         id,
         Look {

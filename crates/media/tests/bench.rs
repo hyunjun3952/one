@@ -90,7 +90,7 @@ fn targets() {
 
     let info = probe(&src).unwrap();
     let mut p = Project::default();
-    let id = p.add_media(src.clone(), info.duration, info.video, info.audio_streams);
+    let id = p.add_media(src, info.duration, info.video, info.audio_streams);
     p.append(id);
     let start = Instant::now();
     export(&p, &Export::youtube(&p, dir.join("out.mp4")), |_, _| true).unwrap();

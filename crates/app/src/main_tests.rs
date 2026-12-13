@@ -1003,7 +1003,7 @@ fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
     app.peaks.insert((id, 0), vec![0; 200]);
     let settings = sound::Silence::default();
     assert!(app.found_silences(&settings).is_some());
-    app.import(vec![file.clone()]);
+    app.import(vec![file]);
     assert!(app.peaks.is_empty());
     assert_eq!(app.found_silences(&settings), None, "waits for the new waveform");
     std::fs::remove_dir_all(data).unwrap();

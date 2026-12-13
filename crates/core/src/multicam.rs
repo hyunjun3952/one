@@ -335,7 +335,7 @@ mod tests {
             assert!(p.make_multicam(&clips, peaks).is_err(), "{name}");
             assert_eq!(p, before, "{name}");
         }
-        let mut p = p.clone();
+        let mut p = p;
         assert_eq!(p.make_multicam(&picked, |_, _| None), Err(super::WAVEFORM));
     }
 
@@ -356,7 +356,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("one-multicam-{}.json", std::process::id()));
         crate::save(&p, &path).unwrap();
         assert_eq!(crate::load(&path).unwrap().multicams, p.multicams);
-        let mut wild = p.clone();
+        let mut wild = p;
         wild.multicams[0][1].lead = Time::MAX;
         crate::save(&wild, &path).unwrap();
         assert!(crate::load(&path).is_err());

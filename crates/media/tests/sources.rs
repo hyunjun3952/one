@@ -272,7 +272,7 @@ fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
     ]);
     let info = probe(&src).unwrap();
     let mut p = Project::default();
-    let id = p.add_media(src.clone(), info.duration, info.video, info.audio_streams);
+    let id = p.add_media(src, info.duration, info.video, info.audio_streams);
     p.append(id);
     for denoise in [false, true] {
         let audio = p

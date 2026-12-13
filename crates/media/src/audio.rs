@@ -475,7 +475,7 @@ impl Mixer {
             (start, count) = (from, frames + ahead);
         }
         self.next = from + frames as i64;
-        let mixed = self.sum(project, start, count)?;
+        let mixed = self.sum(project, start, count);
         let out = self.limiter.run(&mixed);
         self.levels
             .push((MASTER, out.iter().fold(0.0, |m, s| f32::max(m, s.abs()))));
@@ -483,7 +483,7 @@ impl Mixer {
     }
 
     /// The mix before the limiter.
-    fn sum(&mut self, project: &Project, from: i64, frames: usize) -> Result<Vec<f32>> {
+    fn sum(&mut self, project: &Project, from: i64, frames: usize) -> Vec<f32> {
         let to = from + frames as i64;
         let mut voice = vec![0.0f32; frames * CHANNELS];
         let mut background = voice.clone();
@@ -525,11 +525,11 @@ impl Mixer {
         self.sources.retain(|id, _| used.contains(id));
         self.warps.retain(|id, _| used.contains(id));
         self.ducker.run(&voice, &mut background);
-        Ok(voice
+        voice
             .iter()
             .zip(&background)
             .map(|(v, b)| (v + b) * self.master)
-            .collect())
+            .collect()
     }
 }
 
