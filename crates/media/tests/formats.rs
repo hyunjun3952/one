@@ -50,7 +50,7 @@ fn each_format_holds_the_streams_it_promises() {
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_name:format=format_name,duration",
+                "stream=codec_name,profile:format=format_name,duration",
             ])
             .args(["-of", "default=nw=1"])
             .arg(&out)
@@ -59,6 +59,9 @@ fn each_format_holds_the_streams_it_promises() {
         let read = String::from_utf8(read.stdout).unwrap();
         let found: Vec<&str> = read.lines().filter_map(|l| l.strip_prefix("codec_name=")).collect();
         assert_eq!(found, streams, "{name}");
+        if codec == Codec::ProRes {
+            assert!(read.contains("profile=HQ"), "{read}");
+        }
         assert!(read.contains(&format!("format_name={container}")), "{name}: {read}");
         let seconds: f64 = read
             .lines()

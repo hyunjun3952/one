@@ -11,6 +11,8 @@ use one_core::{Generated, Project, SECOND, Time};
 use std::path::{Path, PathBuf};
 
 const AUDIO_RATE: u32 = 48_000;
+/// One tick a sample.
+const AUDIO_TIME: Rational = Rational(1, AUDIO_RATE as i32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Codec {
@@ -354,7 +356,8 @@ fn video_stream(
     let name = match codec {
         Codec::H264 => "h264_nvenc",
         Codec::Hevc => "hevc_nvenc",
-        Codec::ProRes => "prores_ks",
+        // Several times as quick as prores_ks, for a file about a third bigger.
+        Codec::ProRes => "prores_aw",
         Codec::Vp9 => "libvpx-vp9",
         Codec::Gif => "gif",
         Codec::Mp3 | Codec::Wav => bail!("no picture in this format"),
@@ -422,7 +425,7 @@ fn video_stream(
             options.set("preset", "p5");
             options.set("rc", "vbr");
         }
-        Codec::ProRes => options.set("profile", "hq"),
+        Codec::ProRes => options.set("profile", "3"), // HQ
         Codec::Vp9 => {
             options.set("deadline", "good");
             options.set("cpu-used", "4");
@@ -490,7 +493,7 @@ fn audio_stream(codec: Codec, octx: &mut format::context::Output) -> Result<Audi
     a.set_format(format);
     a.set_channel_layout(ChannelLayout::STEREO);
     a.set_bit_rate(if codec == Codec::Vp9 { 192_000 } else { 320_000 });
-    a.set_time_base(Rational(1, AUDIO_RATE as i32));
+    a.set_time_base(AUDIO_TIME);
     if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         a.set_flags(codec::Flags::GLOBAL_HEADER);
     }
@@ -605,12 +608,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
                 let mut f = sound(audio.format, &mixed);
                 f.set_pts(Some(sample));
                 audio.encoder.send_frame(&f)?;
-                drain(
-                    &mut audio.encoder,
-                    &mut octx,
-                    audio.stream,
-                    Rational(1, AUDIO_RATE as i32),
-                )?;
+                drain(&mut audio.encoder, &mut octx, audio.stream, AUDIO_TIME)?;
                 sample += count as i64;
             }
         }
@@ -622,12 +620,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     }
     if let Some(audio) = &mut audio {
         audio.encoder.send_eof()?;
-        drain(
-            &mut audio.encoder,
-            &mut octx,
-            audio.stream,
-            Rational(1, AUDIO_RATE as i32),
-        )?;
+        drain(&mut audio.encoder, &mut octx, audio.stream, AUDIO_TIME)?;
     }
     octx.write_trailer()?;
     progress(lead + total, lead + total);
