@@ -808,6 +808,7 @@ mod tests {
         }
         println!("second pass: worst {again} frames off");
         assert!(again <= 3, "the picture stalled the second time");
+        drop(preview);
         std::fs::remove_file(path).unwrap();
         assert!(worst <= 3, "the picture stalled");
     }
@@ -863,6 +864,7 @@ mod tests {
             late += (behind.abs() > 1) as u32;
         }
         println!("blend: worst {worst} frames off, {late} of 360 ticks more than one frame off");
+        drop(preview);
         std::fs::remove_file(path).unwrap();
         assert!(late < 18, "the blended picture dropped frames");
     }
