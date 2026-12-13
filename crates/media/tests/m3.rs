@@ -115,26 +115,38 @@ fn an_export_reaches_the_youtube_level_and_carries_the_subtitle() {
     };
     assert!(brightest(SECOND / 2) < 30, "no subtitle yet");
     assert!(brightest(SECOND * 3 / 2) > 200, "white letters near the bottom");
+    drop(cursor);
     std::fs::remove_dir_all(d).unwrap();
 }
 
 /// A stand-in for whisper-cli that checks the sound it is given and writes fixed subtitles.
-#[cfg(unix)]
 #[test]
 fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
-    use std::os::unix::fs::PermissionsExt;
     let d = dir("whisper");
     let p = source(&d, "talk.wav", "sine=f=440:r=48000:d=2", false);
     let tools = d.join("tools/whisper");
     std::fs::create_dir_all(&tools).unwrap();
     std::fs::write(tools.join("ggml-test.bin"), b"model").unwrap();
-    let script = "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -f) wav=$2;; -of) out=$2;; -l) lang=$2;; esac; shift; done\n\
-        [ $(wc -c < \"$wav\") -eq 64044 ] || exit 1\n\
-        printf '1\\n00:00:00,500 --> 00:00:01,500\\n%s\\n' \"$lang\" > \"$out.srt\"\n";
-    let program = tools.join("whisper-cli");
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-
+    // Compiled rather than a script: Windows only runs a real executable as whisper-cli.exe.
+    let program = tools.join(format!("whisper-cli{}", std::env::consts::EXE_SUFFIX));
+    let code = r#"
+        fn main() {
+            let args: Vec<String> = std::env::args().collect();
+            let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+            assert_eq!(std::fs::metadata(value("-f")).unwrap().len(), 64044);
+            let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{}\n", value("-l"));
+            std::fs::write(format!("{}.srt", value("-of")), srt).unwrap();
+        }
+    "#;
+    let source = d.join("whisper-stand-in.rs");
+    std::fs::write(&source, code).unwrap();
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "-o"])
+        .arg(&program)
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(built.success(), "rustc built the stand-in");
     let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
     let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
     assert_eq!(cues.len(), 1);

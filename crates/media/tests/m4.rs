@@ -201,6 +201,7 @@ fn a_dissolve_holds_the_last_frame_and_the_export_matches_the_saved_frame() {
     let failed = dir.join("failed.mp4");
     assert!(export(&p, &Export::youtube(&p, failed.clone()), |_, _| true).is_err());
     assert!(!failed.exists());
+    drop(cursor);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -299,6 +300,7 @@ fn reading_backwards_does_not_seek_for_every_frame() {
     for n in [3, 30, 59] {
         assert!((luma(&mut cursor, &p, n) - (28 + n * 3)).abs() <= 2, "frame {n}");
     }
+    drop(cursor);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

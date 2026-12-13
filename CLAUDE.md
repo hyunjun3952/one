@@ -2,28 +2,28 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU; development happens on Linux. `PLAN.md` (Korean) holds the goals, performance targets, milestones (M0 to M6) and open problems. UI strings, `CHANGELOG.md` and the plan are in Korean.
+`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU, and development happens on Windows 11 too (on Linux up to 0.12.0; the Linux code paths stay). `PLAN.md` (Korean) holds the goals, performance targets, milestones (M0 to M6) and open problems. UI strings, `CHANGELOG.md` and the plan are in Korean.
 
 ## Commands
 
 ```sh
-scripts/check.sh                       # fmt check, clippy -D warnings, all tests
-git config core.hooksPath .husky # once per clone (plain git hooks, no Node)
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1   # once per clone: hooks (plain git, no Node), FFmpeg, fonts, PATH
+sh scripts/check.sh                    # fmt check, clippy -D warnings, all tests
 cargo fmt --all
 cargo test -p one-core           # one crate (packages: one-core, one-media, one)
 cargo test -p one-core ripple    # tests whose name matches
 cargo test -p one-media --test export
 cargo test --release -p one -- --ignored --nocapture   # timing checks: cut playback, audio clock
-scripts/bench.sh                       # every timing measurement in release; compare with an earlier run
+sh scripts/bench.sh                    # every timing measurement in release; compare with an earlier run
 cargo run --release -- clip.mkv                        # opens the app and imports the files
-ONE_DATA_DIR=/tmp/x cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
-scripts/fetch-fonts.sh                 # fonts into fonts/ (not in git), checked against fonts.sha256
-scripts/package-windows.sh             # dist/one-<version>-windows.zip (runs scripts/check.sh first)
+$env:ONE_DATA_DIR="$env:TEMP\x"; cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
+sh scripts/fetch-fonts.sh              # fonts into fonts/ (not in git), checked against fonts.sha256
+sh scripts/package-windows.sh          # dist/one-<version>-windows.zip (runs scripts/check.sh first)
 ```
 
-- The build needs FFmpeg 9 development libraries. The `one-media` tests also need the `ffmpeg` command and an NVIDIA GPU (they use NVENC).
+- The build needs the MSVC toolchain, LLVM (bindgen) and FFmpeg 9. `scripts/fetch-ffmpeg.sh` puts a pinned LGPL build in `ffmpeg-win/`, and `.cargo/config.toml` points `FFMPEG_DIR` there. Its `bin` must be on `PATH` to run the app or tests, and `cli` (a GPL `ffmpeg` command with x264 and x265, for test footage only) ahead of it for tests (the setup script and `check.sh` see to it). The `one-media` tests also need an NVIDIA GPU (they use NVENC).
 - Always set `ONE_DATA_DIR` when running the app for a check. Without it the app opens and autosaves the real project.
-- Cross-building for Windows needs `mingw-w64-gcc`, the `x86_64-pc-windows-gnu` target and a shared win64 FFmpeg build in `ffmpeg-win/`. The required `BINDGEN_EXTRA_CLANG_ARGS` are in `scripts/package-windows.sh`; use the same environment to run clippy for the Windows target.
+- Shell scripts and hooks run with Git's `sh` and must stay LF (`.gitattributes`).
 
 Hooks in `.husky/`: `pre-commit` runs `scripts/check.sh`; `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/check.sh` plus the timing checks.
 

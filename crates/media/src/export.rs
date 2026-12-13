@@ -669,6 +669,7 @@ mod tests {
         }
         // One for each file, and a second one for the file below while its two clips mix.
         assert_eq!(picture.opened, 3);
+        drop(picture);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

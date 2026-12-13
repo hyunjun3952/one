@@ -10,6 +10,7 @@ if [ -n "$(git status --porcelain)" ]; then
     exit 1
 fi
 scripts/check.sh
+PATH="$PWD/ffmpeg-win/cli:$PWD/ffmpeg-win/bin:$PATH"
 # One at a time, so they do not take each other's decoder time. A single late run is noise from the
 # machine, so only a second failure in a row stops the push.
 timing() { cargo test --release -p one -- --ignored --test-threads=1; }

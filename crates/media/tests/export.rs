@@ -147,6 +147,7 @@ fn cut_and_export_keeps_the_right_frames_and_sound() {
     let cancelled = dir.join("cancelled.mp4");
     assert!(export(&p, &Export::youtube(&p, cancelled.clone()), |n, _| n < 10).is_err());
     assert!(!cancelled.exists() && !dir.join("cancelled.mp4.part").exists());
+    drop(cursor);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -182,6 +183,7 @@ fn variable_frame_rate_shows_the_frame_that_is_due() {
             "at frame {asked} expected {shown}"
         );
     }
+    drop(cursor);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

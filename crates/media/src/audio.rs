@@ -591,6 +591,7 @@ mod tests {
             level(MASTER).unwrap() >= level(1).unwrap(),
             "the whole mix is at least as loud"
         );
+        drop(mixer);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -668,6 +669,7 @@ mod tests {
         let loudest = (0..frames).max_by(|&a, &b| mix[a * 2].total_cmp(&mix[b * 2])).unwrap();
         let want = (300 * 48_000 + 24) / 7;
         assert!(loudest.abs_diff(want) <= 6, "{loudest} not {want}");
+        drop(mixer);
         std::fs::remove_file(path).unwrap();
     }
 }

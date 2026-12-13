@@ -1,0 +1,2 @@
+# sh runs the scripts and hooks, and sha256sum reads fonts.sha256: both need LF, whatever core.autocrlf says.
+* text=auto eol=lf

@@ -141,6 +141,7 @@ fn a_nested_sequence_sounds_and_looks_like_what_is_in_it() {
     assert!(title.0 > plain.0 + 60, "title {title:?} {plain:?}");
     assert!(dark.1 + 40 < plain.1, "adjusted {dark:?} {plain:?}");
     assert!(added.1 > plain.1 + 60, "added {added:?} {plain:?}");
+    drop(cursor);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

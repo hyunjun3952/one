@@ -4,7 +4,7 @@
 
 ![one의 편집 화면: 왼쪽 미디어, 가운데 미리보기, 오른쪽 속성, 아래 타임라인](docs/screenshot.png)
 
-개발과 화면 확인은 Linux에서 했다. Windows용은 크로스 빌드까지만 확인했고 실행은 확인하지 않았다.
+개발은 Windows 11에서 한다. 0.12.0까지는 Linux에서 개발하고 화면을 확인했다.
 
 ## 기능
 
@@ -30,30 +30,31 @@ Windows 배포본(`one-<버전>-windows.zip`)을 전부 풀고 `one.exe`를 실�
 
 ## 빌드
 
-FFmpeg 9 개발 라이브러리가 필요하다.
+Windows 11에서 빌드한다. 먼저 다음을 설치한다.
 
-```sh
-scripts/fetch-fonts.sh                  # 글꼴을 fonts/에 받는다
+- [Git](https://git-scm.com/) (스크립트를 돌릴 `sh`가 함께 온다)
+- [Rust](https://rustup.rs/) (MSVC 도구 모음)
+- Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발"
+- [LLVM](https://releases.llvm.org/) (FFmpeg 바인딩을 만드는 데 쓴다)
+
+저장소를 받은 뒤 한 번 설정한다. Git hook을 켜고, FFmpeg 9.1(`ffmpeg-win/`)과 글꼴(`fonts/`)을 받고, `ffmpeg-win`의 `cli`와 `bin`을 사용자 `PATH`에 넣는다. 끝나면 터미널을 새로 연다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
 cargo run --release -- clip.mkv         # 앱을 열고 파일을 가져온다
 ```
 
 앱을 시험 삼아 실행할 때는 `ONE_DATA_DIR`를 지정한다. 지정하지 않으면 실제 작업 파일을 열고 자동 저장한다.
 
-```sh
-ONE_DATA_DIR=/tmp/one-test cargo run --release -- clip.mkv
+```powershell
+$env:ONE_DATA_DIR = "$env:TEMP\one-test"; cargo run --release -- clip.mkv
 ```
 
-변경을 올리기 전에 검사를 돌린다. `one-media` 테스트에는 `ffmpeg` 명령과 NVIDIA 그래픽카드가 필요하다.
+변경을 올리기 전에 검사를 돌린다. `one-media` 테스트에는 NVIDIA 그래픽카드가 필요하다.
 
-```sh
-git config core.hooksPath .husky        # 저장소를 받은 뒤 한 번
-scripts/check.sh                        # format, clippy, 테스트
-```
-
-Linux에서 Windows 배포본을 만들려면 `mingw-w64-gcc`, `x86_64-pc-windows-gnu` 타깃, `ffmpeg-win/`에 푼 FFmpeg 9 win64 `lgpl-shared` 빌드가 필요하다.
-
-```sh
-scripts/package-windows.sh              # dist/one-<버전>-windows.zip
+```powershell
+sh scripts/check.sh                     # format, clippy, 테스트
+sh scripts/package-windows.sh           # dist/one-<버전>-windows.zip
 ```
 
 ## 문서

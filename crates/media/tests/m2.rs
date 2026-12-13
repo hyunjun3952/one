@@ -71,6 +71,7 @@ fn a_missing_file_silences_only_its_own_clips() {
     assert!(failure.contains("gone.wav"), "{failure}");
     mixer.mix(&p, 4800, 4800).unwrap();
     assert_eq!(mixer.take_failure(), None, "reported once");
+    drop(mixer);
 
     // An export must not silently leave it out.
     let out = dir.join("out.mp4");
@@ -182,5 +183,6 @@ fn a_proxy_shows_the_same_picture_at_the_same_time() {
     let cancelled = dir.join("cancelled.mp4");
     assert!(make_proxy(&big, &cancelled, |_| false).is_err());
     assert!(!cancelled.exists());
+    drop((a, b));
     std::fs::remove_dir_all(dir).unwrap();
 }

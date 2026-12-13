@@ -902,6 +902,7 @@ mod tests {
             let got = heard[(half * 24_000 + 12_000) * 2];
             assert!((got - level * 0.707).abs() < 0.02, "{half}: {got}");
         }
+        drop(mixer);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -959,7 +960,8 @@ mod tests {
                 .status()
                 .expect("ffmpeg command");
             assert!(status.success());
-            std::fs::rename(next, &file).unwrap();
+            // Written over in place: Windows does not let an open file be replaced by renaming.
+            std::fs::copy(next, &file).unwrap();
         };
         write("black");
         let mut project = Project::default();
@@ -984,6 +986,7 @@ mod tests {
         write("white");
         preview.reopen();
         luma(|y| y > 200);
+        drop(preview);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

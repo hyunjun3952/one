@@ -4,6 +4,7 @@
 #   scripts/bench.sh | tee bench-$(date +%F).txt
 set -e
 cd "$(dirname "$0")/.."
+PATH="$PWD/ffmpeg-win/cli:$PWD/ffmpeg-win/bin:$PATH"
 echo "$(git rev-parse --short HEAD) $(date +%F)"
 grep -m1 'model name' /proc/cpuinfo | cut -d: -f2
 nvidia-smi --query-gpu=name --format=csv,noheader

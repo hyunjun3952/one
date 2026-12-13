@@ -115,7 +115,8 @@ mod tests {
         let (moved, copies) = p.bundle(Path::new("/out"));
         let from: Vec<&Path> = copies.iter().map(|c| c.0.as_path()).collect();
         assert_eq!(from, ["/fonts/b.otf", "/fonts/a.ttf"].map(Path::new));
-        assert_eq!(moved.style.font, "/out/a.ttf");
+        // As paths: Windows joins with its own separator.
+        assert_eq!(Path::new(&moved.style.font), Path::new("/out/a.ttf"));
     }
 
     #[test]

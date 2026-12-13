@@ -162,7 +162,7 @@ struct Clip { media: MediaId, start: Time, source_in: Time, duration: Time, effe
 
 ### M0. 기술 검증
 버릴 코드로 위험부터 확인했다. 그 코드는 지웠고 결과만 남긴다.
-- [ ] Windows와 Linux에서 FFmpeg를 링크하고 빌드한다. (Linux 빌드와 실행 확인, Windows는 크로스 빌드만 확인)
+- [x] Windows와 Linux에서 FFmpeg를 링크하고 빌드한다. (0.12.0까지 Linux에서 개발, 0.13.0부터 Windows 11에서 빌드)
 - [ ] NVDEC로 디코딩한 프레임을 wgpu 화면에 띄운다. (CPU 복사 방식 확인, zero-copy는 시도하지 않음)
 - [x] 영상과 소리를 10분 재생해 어긋남을 측정한다.
 - [x] 원하는 프레임으로 정확히 탐색한다.
@@ -202,7 +202,7 @@ struct Clip { media: MediaId, start: Time, source_in: Time, duration: Time, effe
 확인 기준: 동생이 OBS 녹화 파일을 가져와 자르고 유튜브용 파일을 내보낸다. 강제 종료해도 작업이 남는다.
 - [x] 구현 (`crates/core`, `crates/media`, `crates/app`)
 - [x] 개발 PC에서 테스트와 화면 확인
-- [ ] Windows에서 실행 확인
+- [x] Windows에서 실행 확인 (0.13.0, 개발 PC에서 화면 확인. 동생 PC에서는 아직)
 - [ ] 동생이 실제 녹화로 한 편 잘라 내보내기
 
 폴더(bin)는 M2로, 팬은 M3로 옮겼다. 렌더와 오디오는 별도 크레이트로 나누지 않았다. 믹서는 내보내기가 함께 쓰므로 `media`에, 화면 셰이더는 `app`에 있다.
@@ -255,7 +255,7 @@ struct Clip { media: MediaId, start: Time, source_in: Time, duration: Time, effe
 |---|---|
 | GPU 직접 공유가 플랫폼마다 다르고 어렵다 | M0에서 확인한다. CPU 복사를 대안으로 둔다. |
 | 영상과 소리가 어긋난다 | 오디오 시계를 기준으로 하고 M0에서 측정한다. |
-| 개발은 Linux, 사용은 Windows일 수 있다 | M0부터 두 OS에서 빌드를 검사한다. |
+| 개발 PC와 사용 PC의 환경이 다르다 | 0.13.0부터 개발도 Windows 11에서 한다. Linux 코드는 남기지만 검사하지 않는다. |
 | 기능이 늘며 느려진다 | 3장의 수치를 단계마다 다시 측정한다. |
 | 동생이 기존 편집기를 더 편하게 느낀다 | M1부터 써 보게 하고 불편한 점을 우선 처리한다. |
 | 배포할 때 FFmpeg, 글꼴 라이선스 | 개인 사용은 문제가 적다. 배포하기 전에 다시 확인한다. |
