@@ -15,7 +15,10 @@ BINDGEN_EXTRA_CLANG_ARGS="--target=x86_64-w64-mingw32 -I/usr/x86_64-w64-mingw32/
 out=dist/one-$version
 rm -rf "$out" "$out-windows.zip"
 mkdir -p "$out"
-cp target/x86_64-pc-windows-gnu/release/one.exe "$ffmpeg"/bin/*.dll CHANGELOG.md packaging/READ-ME.txt "$out"
+cp target/x86_64-pc-windows-gnu/release/one.exe CHANGELOG.md packaging/READ-ME.txt "$out"
+x86_64-w64-mingw32-strip "$out"/one.exe
+# Only the libraries one.exe links, not the whole FFmpeg build.
+for lib in avcodec avfilter avformat avutil swresample swscale; do cp "$ffmpeg"/bin/$lib-*.dll "$out"; done
 scripts/fetch-fonts.sh
 cp -r fonts "$out"/fonts
 cp "$ffmpeg"/LICENSE.txt "$out"/FFMPEG-LICENSE.txt
