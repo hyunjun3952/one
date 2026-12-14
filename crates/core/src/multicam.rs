@@ -219,6 +219,9 @@ impl Project {
             .or_else(|| to.style.as_deref().cloned());
         let Some(c) = self.clip_mut(clip) else { return false };
         (c.media, c.source_in) = (new, source_in);
+        if std::mem::take(&mut c.stabilized) {
+            c.keys.clear();
+        }
         if let Some(style) = taken {
             (c.look, c.transform) = (style.look, style.transform);
         }
@@ -529,6 +532,32 @@ mod tests {
         assert_eq!(grade(&p, 6 * SECOND), (0.0, 1.0));
         // Nothing left to change.
         assert_eq!(p.grade_camera(part), 0);
+    }
+
+    #[test]
+    fn stabilization_stays_with_the_footage_it_was_worked_out_for() {
+        use crate::{Ease, Keyframe};
+        let key = Keyframe {
+            at: 0,
+            transform: Transform {
+                x: 0.02,
+                scale: 1.1,
+                ..Transform::default()
+            },
+            ease: Ease::Linear,
+        };
+        let mut p = made();
+        let part = p.multicam_at(SECOND).unwrap().id;
+        p.set_stabilized(part, vec![key]);
+        // Cut at 3 s: the part before keeps them, the other camera after it has none.
+        assert!(p.switch_angle(3 * SECOND, 1));
+        assert_eq!(p.multicam_at(SECOND).unwrap().keys.len(), 1);
+        assert!(p.multicam_at(4 * SECOND).unwrap().keys.is_empty());
+        // Keyframes set by hand are the framing, and stay.
+        let part = p.multicam_at(4 * SECOND).unwrap().id;
+        p.set_keys(part, vec![key]);
+        assert!(p.set_angle(part, 0));
+        assert_eq!(p.clip(part).unwrap().keys.len(), 1);
     }
 
     #[test]

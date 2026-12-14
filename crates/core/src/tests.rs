@@ -90,6 +90,7 @@ fn ripple_never_desyncs_or_overlaps() {
         speed: 100,
         transition: None,
         keys: Vec::new(),
+        stabilized: false,
         look: Default::default(),
     };
     let late = Clip {

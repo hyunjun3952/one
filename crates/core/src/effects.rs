@@ -253,6 +253,7 @@ impl Clip {
             blend: Blend::Normal,
             transition: None,
             keys: Vec::new(),
+            stabilized: false,
             look: Look::default(),
         }
     }
@@ -573,6 +574,7 @@ impl Project {
     pub fn reset_transform(&mut self, clip: u32) {
         if let Some(c) = self.clip_mut(clip) {
             (c.transform, c.keys) = (Transform::default(), Vec::new());
+            c.stabilized = false;
         }
     }
 
@@ -587,7 +589,16 @@ impl Project {
         for k in &mut keys {
             k.transform = k.transform.clamped();
         }
-        c.keys = keys;
+        (c.keys, c.stabilized) = (keys, false);
+    }
+
+    /// `set_keys` with keys that steady the footage of the clip.
+    pub fn set_stabilized(&mut self, clip: u32, keys: Vec<Keyframe>) {
+        let empty = keys.is_empty();
+        self.set_keys(clip, keys);
+        if let Some(c) = self.clip_mut(clip).filter(|_| !empty) {
+            c.stabilized = true;
+        }
     }
 
     /// The keyframe at timeline time `t`, within half a frame.

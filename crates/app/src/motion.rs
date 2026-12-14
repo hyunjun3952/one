@@ -150,7 +150,11 @@ impl App {
         {
             return self.fail(format!("분석하는 동안 클립이 바뀌어서 {name}을 적용하지 않았습니다"));
         }
-        self.editor.edit(|p| p.set_keys(id, keys));
+        let kind = job.kind;
+        self.editor.edit(|p| match kind {
+            Kind::Stabilize => p.set_stabilized(id, keys),
+            Kind::Track => p.set_keys(id, keys),
+        });
         self.message = format!("{name}을 적용했습니다");
     }
 }

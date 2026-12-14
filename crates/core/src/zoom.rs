@@ -71,6 +71,7 @@ impl Project {
         };
         if kind != Zoom::Punch {
             c.keys.clear();
+            c.stabilized = false;
         }
         for (at, transform, ease) in points {
             // A clip too short for the whole zoom ends it early.

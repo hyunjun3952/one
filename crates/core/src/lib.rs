@@ -163,6 +163,9 @@ pub struct Clip {
     /// Sorted by `at`. Empty means `transform`.
     #[serde(default)]
     pub keys: Vec<Keyframe>,
+    /// The keys undo the shake of the footage shown, so they do not go with the clip to another camera.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stabilized: bool,
     #[serde(default)]
     pub look: Look,
 }
