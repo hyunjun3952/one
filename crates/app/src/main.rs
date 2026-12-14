@@ -1266,6 +1266,8 @@ impl App {
         if still {
             self.sizes[0] = timeline.response.rect.height().round() as u16;
         }
+        // A subtitle asked to be typed: the box for it is in the properties.
+        self.show_inspector |= self.timeline.type_cue;
         // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
         // window.
         let (media_width, inspector_width) = side_panels(

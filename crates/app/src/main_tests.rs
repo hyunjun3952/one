@@ -1450,3 +1450,12 @@ fn asking_to_type_in_a_subtitle_unfolds_its_section() {
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     assert!(drawn.iter().any(|t| t.0 == "자막 지우기"), "{drawn:?}");
 }
+
+#[test]
+fn asking_to_type_in_a_subtitle_brings_back_the_properties_panel() {
+    let mut app = app("hidden-properties");
+    app.show_inspector = false;
+    app.run(Action::AddSubtitle);
+    texts(&egui::Context::default(), |ui| app.workspace(ui));
+    assert!(app.show_inspector);
+}
