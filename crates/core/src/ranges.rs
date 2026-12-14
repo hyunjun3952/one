@@ -264,16 +264,21 @@ impl Project {
         ))
     }
 
-    /// Puts a marker where speech resumes after the longest `pauses` (start, end), none closer than `gap` to
-    /// another marker, the start or the end. Returns how many were added.
-    /// The words said as the chapter begins become its name, if there are subtitles.
-    // shortcut: a long pause is the only sign of a new topic; judge topics from the transcript if the places are poor.
+    /// Puts a marker where speech resumes after the `pauses` (start, end) most likely to change the subject,
+    /// none closer than `gap` to another marker, the start or the end. Returns how many were added.
+    /// Long pauses count, and with subtitles so does how little the words after one share with those before.
+    /// The words said as the chapter begins become its name.
     pub fn suggest_chapters(&mut self, pauses: &[(Time, Time)], gap: Time) -> usize {
-        let mut longest = pauses.to_vec();
-        longest.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
+        // A pause twice as long is not twice the sign: its length counts by the fourth root.
+        let score = |&(a, b): &(Time, Time)| {
+            let change = self.change_of_subject(a, b);
+            ((b - a) as f64 / SECOND as f64).powf(0.25) * (0.1 + change * change)
+        };
+        let mut likely: Vec<(f64, (Time, Time))> = pauses.iter().map(|p| (score(p), *p)).collect();
+        likely.sort_by(|a, b| b.0.total_cmp(&a.0));
         let end = self.duration();
         let mut added = 0;
-        for (a, b) in longest {
+        for (_, (a, b)) in likely {
             // Just before the voice returns, but never before the pause began.
             let at = self.rate.snap((b - SECOND / 2).max(a));
             let near = |t: Time| (t - at).abs() < gap;
@@ -290,6 +295,28 @@ impl Project {
         added
     }
 
+    /// How different the words of the minute before the pause `a .. b` are from those of the minute after it,
+    /// 0 to 1. Half without words on both sides, which leaves the choice to the length of the pause.
+    fn change_of_subject(&self, a: Time, b: Time) -> f64 {
+        const AROUND: Time = 60 * SECOND;
+        let near = |from: Time, to: Time| {
+            let mut count = std::collections::HashMap::<String, f64>::new();
+            let said = self.subtitles.iter().filter(|c| c.start >= from && c.start < to);
+            for word in said.flat_map(|c| c.text.split_whitespace()).filter_map(stem) {
+                *count.entry(word).or_default() += 1.0;
+            }
+            count
+        };
+        // A cue may run a little into the pause that the silence detection found.
+        let (before, after) = (near(a - AROUND, a), near(b - SECOND, b + AROUND));
+        let length = |m: &std::collections::HashMap<String, f64>| m.values().map(|v| v * v).sum::<f64>().sqrt();
+        let both = length(&before) * length(&after);
+        if both == 0.0 {
+            return 0.5;
+        }
+        let shared: f64 = before.iter().filter_map(|(k, v)| Some(v * after.get(k)?)).sum();
+        1.0 - shared / both
+    }
     /// YouTube chapter lines: the start, then every marker.
     pub fn chapters(&self) -> String {
         self.chapter_list()
@@ -307,6 +334,16 @@ impl Project {
     }
 }
 
+/// The front of a word, which stays when particles and endings change: two letters of Korean, five of others.
+fn stem(word: &str) -> Option<String> {
+    let letters = word
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase);
+    let take = if word.is_ascii() { 5 } else { 2 };
+    let stem: String = letters.take(take).collect();
+    (stem.chars().count() > 1).then_some(stem)
+}
 /// Every 10 ms of `clip`'s sound in the order it is heard: where on the timeline, and its loudest sample if the
 /// waveform reaches that far. A frozen clip is a picture put there on purpose and gives nothing.
 fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Time, Time, Option<u8>)> + 'a {

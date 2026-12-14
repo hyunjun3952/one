@@ -256,6 +256,21 @@ impl Default for TrackMix {
 }
 
 impl TrackMix {
+    /// One setting for a track heard with this one and then with `after`.
+    pub(crate) fn through(self, after: Self) -> Self {
+        Self {
+            volume: self.volume * after.volume,
+            pan: self.pan + after.pan,
+            low: self.low + after.low,
+            mid: self.mid + after.mid,
+            high: self.high + after.high,
+            compress: self.compress || after.compress,
+            denoise: self.denoise || after.denoise,
+            duck: self.duck || after.duck,
+        }
+        .clamped()
+    }
+
     pub fn clamped(self) -> Self {
         let or = |v: f32, default: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { default };
         Self {

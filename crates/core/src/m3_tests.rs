@@ -321,6 +321,33 @@ fn a_suggested_chapter_is_named_by_what_is_said_as_it_begins() {
 }
 
 #[test]
+fn a_chapter_is_suggested_where_the_talk_changes_subject_rather_than_at_the_longest_pause() {
+    let mut p = project();
+    for _ in 0..5 {
+        p.append(p.media[0].id); // 120 s
+    }
+    // Cooking with a long silence in it, and after a short one the talk is about a game.
+    for (at, text) in [
+        (5, "오늘은 김치찌개를 끓여 보겠습니다"),
+        (20, "냄비에 김치를 넣고 볶아 주세요"),
+        (40, "김치가 익으면 물을 붓고 찌개를 끓입니다"),
+        (55, "찌개가 끓으면 김치 간을 봅니다"),
+        (65, "이제 게임 이야기를 해 볼게요"),
+        (80, "이번 게임은 보스가 정말 어렵습니다"),
+        (100, "보스를 잡으려면 게임 장비가 필요해요"),
+    ] {
+        p.add_cue(at * S, 4 * S, text);
+    }
+    let pauses = [(30 * S, 37 * S), (61 * S, 64 * S)];
+    assert_eq!(p.suggest_chapters(&pauses, 30 * S), 1);
+    let at: Vec<Time> = p.markers.iter().map(|m| m.at / S).collect();
+    assert!(
+        at.iter().any(|t| (61..=64).contains(t)) && !at.iter().any(|t| (30..=37).contains(t)),
+        "{at:?}"
+    );
+}
+
+#[test]
 fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
     let mut p = project();
     p.set_cues(vec![Cue {

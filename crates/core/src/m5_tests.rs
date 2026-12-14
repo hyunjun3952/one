@@ -428,6 +428,54 @@ fn unnesting_gives_back_the_solo_and_mix_of_the_sound() {
 }
 
 #[test]
+fn unnesting_combines_the_mix_inside_with_that_of_the_nested_clips_track() {
+    let mut p = Project::default();
+    let a = p.add_media("a.wav".into(), 10 * S, None, 1);
+    p.append(a).unwrap();
+    let sound = p.tracks_of(TrackKind::Audio)[0];
+    let id = p.tracks[sound].clips[0].id;
+    let g = p.nest(&[id]).unwrap();
+    // Set inside the sequence, and then on the track the nested clip lies on.
+    let nested = p.media.iter_mut().find_map(|m| match &mut m.generated {
+        Some(crate::Generated::Sequence(inner)) => Some(inner),
+        _ => None,
+    });
+    let inner = nested.unwrap();
+    let inside = inner.tracks_of(TrackKind::Audio)[0];
+    inner.tracks[inside].mix = TrackMix {
+        volume: 0.5,
+        pan: -0.5,
+        low: 6.0,
+        denoise: true,
+        ..Default::default()
+    };
+    let outside = p.tracks_of(TrackKind::Audio)[0];
+    p.tracks[outside].mix = TrackMix {
+        volume: 0.5,
+        pan: -0.75,
+        low: 8.0,
+        high: -3.0,
+        compress: true,
+        ..Default::default()
+    };
+    assert!(p.unnest(g));
+    let mix = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio && !t.clips.is_empty());
+    let both = TrackMix {
+        volume: 0.25,
+        pan: -1.0,
+        low: 12.0,
+        high: -3.0,
+        compress: true,
+        denoise: true,
+        ..Default::default()
+    };
+    assert_eq!(mix.unwrap().mix, both.clamped());
+}
+
+#[test]
 fn slipping_a_clip_moves_past_a_linked_title_and_still() {
     let (mut p, _, v) = project();
     assert!(p.trim(v, Edge::Start, 2 * S));

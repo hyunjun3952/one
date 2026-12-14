@@ -345,12 +345,8 @@ impl Project {
                 }
                 let shift = clip.start - from;
                 // Solo was moved to the track of the nested clip; the mix stayed inside.
-                // shortcut: a mix set both inside and on the nested clip's track keeps the inside one; combine them if asked.
-                let mix = if track.mix == Default::default() {
-                    around.mix
-                } else {
-                    track.mix
-                };
+                // What was heard went through both: the inside first, then the nested clip's track.
+                let mix = track.mix.through(around.mix);
                 let want = (track.muted || around.muted, around.solo, mix);
                 let fits = |i: &usize, p: &Project| {
                     let t = &p.tracks[*i];

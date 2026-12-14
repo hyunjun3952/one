@@ -88,6 +88,25 @@ fn targets() {
         took[took.len() - 1]
     );
 
+    // What a proxy is for: the same jumps in a copy with a keyframe every quarter of a second.
+    let proxy = dir.join("proxy.mp4");
+    one_media::make_proxy(&src, &proxy, |_| true).unwrap();
+    let mut small = Cursor::open_proxy(&proxy).unwrap();
+    let mut took: Vec<f64> = (1..=50)
+        .map(|i| {
+            let start = Instant::now();
+            small.frame_at(time(i * 487 % frames)).unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    println!(
+        "seek in the proxy: median {:.0} ms, worst {:.0} ms (target 100)",
+        took[took.len() / 2],
+        took[took.len() - 1]
+    );
+    drop(small);
+
     let info = probe(&src).unwrap();
     let mut p = Project::default();
     let id = p.add_media(src, info.duration, info.video, info.audio_streams);

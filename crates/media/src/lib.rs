@@ -59,7 +59,7 @@ pub fn probe(path: &Path) -> Result<Info> {
     let duration = if is_picture(&input) {
         0
     } else if duration == ff::ffi::AV_NOPTS_VALUE || duration <= 0 {
-        measure(open(path)?)
+        measure(path)?
     } else {
         duration
     };
@@ -100,22 +100,58 @@ pub fn probe(path: &Path) -> Result<Info> {
     })
 }
 
+/// How much of the end of a file is read for its length: several seconds even at a camera's bit rate.
+const TAIL: u64 = 32 << 20;
+
 /// The length of a file whose header does not give it (a Matroska file written as a stream, by a live or
-/// crashed recorder), in AV_TIME_BASE units: where its last packet ends.
-/// shortcut: reads every packet, a few seconds for hours of recording; seek near the end if that is slow.
-fn measure(mut input: format::context::Input) -> i64 {
+/// crashed recorder), in AV_TIME_BASE units: where its last packet ends. Reading every packet of hours of
+/// recording took seconds, so of a Matroska file only the header and the end are read.
+fn measure(path: &Path) -> Result<i64> {
+    let mut input = open(path)?;
     let start = unsafe { (*input.as_ptr()).start_time };
     let start = if start == ff::ffi::AV_NOPTS_VALUE { 0 } else { start };
-    let mut end = i64::MIN;
+    let matroska = input.format().name().starts_with("matroska");
+    let tail = if matroska { header_and_tail(path) } else { None };
+    let end = tail.and_then(|url| last_packet_end(&mut format::input(&url).ok()?));
+    let end = end.or_else(|| last_packet_end(&mut input));
+    Ok(end.map_or(0, |end| end.saturating_sub(start)))
+}
+
+/// A Matroska file without its middle, as a URL: what comes before the first cluster, then the clusters of
+/// the last `TAIL` bytes. The demuxer cannot be sent into the middle itself: lost there, it goes back and
+/// reads everything.
+fn header_and_tail(path: &Path) -> Option<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    const CLUSTER: [u8; 4] = [0x1F, 0x43, 0xB6, 0x75];
+    let name = path.to_str().filter(|p| !p.contains('|'))?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let from = size.checked_sub(TAIL).filter(|&from| from > TAIL)?;
+    let mut find = |at: u64, within: u64| -> Option<u64> {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(at)).ok()?;
+        (&mut file).take(within).read_to_end(&mut bytes).ok()?;
+        let found = bytes.windows(4).position(|w| w == CLUSTER)?;
+        Some(at + found as u64)
+    };
+    let header = find(0, TAIL)?;
+    let last = find(from, TAIL)?;
+    Some(format!(
+        "concat:subfile,,start,0,end,{header},,:{name}|subfile,,start,{last},end,{size},,:{name}"
+    ))
+}
+
+fn last_packet_end(input: &mut format::context::Input) -> Option<i64> {
+    let mut end = None;
     for (stream, packet) in input.packets() {
         if let Some(pts) = packet.pts() {
             let last = pts + packet.duration().max(0);
-            end = end.max(unsafe { ff::ffi::av_rescale_q(last, stream.time_base().into(), ff::ffi::AV_TIME_BASE_Q) });
+            let at = unsafe { ff::ffi::av_rescale_q(last, stream.time_base().into(), ff::ffi::AV_TIME_BASE_Q) };
+            end = end.max(Some(at));
         }
     }
-    end.saturating_sub(start)
+    end
 }
-
 /// Variable frame rate recordings report odd averages: take the nearest usual rate.
 fn standard_rate(fps: f64) -> Rate {
     // Some files do not say, and one frame a second would be the worst guess.
@@ -456,5 +492,32 @@ mod rate_tests {
     fn a_file_that_gives_no_frame_rate_is_taken_as_thirty() {
         assert_eq!(standard_rate(0.0), Rate { num: 30, den: 1 });
         assert_eq!(standard_rate(29.97), Rate { num: 30000, den: 1001 });
+    }
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_streamed_file_gives_its_length_from_its_end() {
+        init().unwrap();
+        let path = std::env::temp_dir().join(format!("one-length-{}.mkv", std::process::id()));
+        // Raw pictures, so that a short recording is larger than what is read of its end.
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30"])
+            .args([
+                "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f", "matroska", "-live", "1",
+            ])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg command");
+        assert!(status.success());
+        let url = header_and_tail(&path).expect("header and tail");
+        let mut shortened = format::input(&url).unwrap();
+        assert!(shortened.packets().count() < 600, "the middle was read too");
+        drop(shortened);
+        assert_eq!(probe(&path).unwrap().duration, 30 * one_core::SECOND);
+        std::fs::remove_file(path).unwrap();
     }
 }
