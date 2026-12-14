@@ -1633,6 +1633,13 @@ fn main() -> anyhow::Result<()> {
         eframe::wgpu::Backends::PRIMARY
     };
     setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(backends);
+    // Textures as large as the GPU takes, up to 16384, so that a panorama keeps its pixels.
+    let usual = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut wanted = usual(adapter);
+        wanted.required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d.min(16384);
+        wanted
+    });
     let options = eframe::NativeOptions {
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
@@ -1651,6 +1658,7 @@ fn main() -> anyhow::Result<()> {
             korean_font(&cc.egui_ctx);
             chrome::theme(&cc.egui_ctx);
             let rs = cc.wgpu_render_state.as_ref().ok_or("wgpu renderer required")?;
+            one_media::set_picture_max(rs.device.limits().max_texture_dimension_2d);
             rs.renderer
                 .write()
                 .callback_resources

@@ -7,6 +7,7 @@ use one_core::{SECOND, Time};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// A decoded picture in NV12.
 pub struct Frame {
@@ -76,16 +77,21 @@ impl Picture {
     }
 }
 
-/// The longest side a picture file is read at: the largest texture every GPU takes (wgpu's default limit).
-/// A zoom on a 4K timeline shows more than 4096 pixels of a camera photo, so less would blur it.
-/// shortcut: a bigger one is scaled down; split it into tiles if a zoom past 8192 pixels across must stay sharp.
-const PICTURE_MAX: u32 = 8192;
+/// The longest side a picture file is read at, the largest texture the preview can take. A zoom on a 4K
+/// timeline shows more than 4096 pixels of a camera photo, so less would blur it.
+/// shortcut: a bigger one is scaled down; split it into tiles if a zoom past 16384 pixels across must stay sharp.
+static PICTURE_MAX: AtomicU32 = AtomicU32::new(8192);
+
+/// The app says what its GPU takes; every GPU takes the 8192 that holds until then.
+pub fn set_picture_max(side: u32) {
+    PICTURE_MAX.store(side.clamp(8192, 16384), Relaxed);
+}
 
 /// A picture file as a frame: converted to NV12 (BT.601, limited range, as swscale writes it) at an even
 /// size, turned and mirrored as its EXIF says, with its transparency if it has any.
 fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Frame> {
     let (w, h) = (raw.width(), raw.height());
-    let shrink = (w.max(h) as f64 / PICTURE_MAX as f64).max(1.0);
+    let shrink = (w.max(h) as f64 / PICTURE_MAX.load(Relaxed) as f64).max(1.0);
     let side = |v: u32| ((v as f64 / shrink) as u32 & !1).max(2);
     let size = (side(w), side(h));
     let convert = |from: &frame::Video, format, (width, height): (u32, u32)| -> Result<frame::Video> {
