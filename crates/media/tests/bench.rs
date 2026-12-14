@@ -109,6 +109,8 @@ fn targets() {
         SECONDS as f64 / start.elapsed().as_secs_f64()
     );
     assert_eq!(mixer.take_failure(), None);
+    // Windows does not delete a file that is still open.
+    drop((mixer, cursor));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
