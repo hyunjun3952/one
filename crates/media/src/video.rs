@@ -1,4 +1,4 @@
-use crate::{Canvas, rgb};
+use crate::{Canvas, hdr, rgb};
 use crate::{Demux, is_picture, open, orientation, picture_stream, quarter_turns, square_width};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
@@ -36,7 +36,6 @@ pub struct Cursor {
     pub hardware: bool,
     turn: u8,
     scaler: Option<software::scaling::Context>,
-    tone: Option<Tone>,
     downloads: Option<Pool>,
     picture: bool,
     /// The width with square pixels, from the width the file stores.
@@ -287,46 +286,6 @@ fn download(pool: &mut Option<Pool>, gpu: &frame::Video) -> Result<frame::Video>
     Ok(out)
 }
 
-/// A scaler that converts between colour spaces, HDR to SDR among them.
-struct Tone(*mut ff::ffi::SwsContext);
-
-impl Drop for Tone {
-    fn drop(&mut self) {
-        unsafe { ff::ffi::sws_free_context(&mut self.0) }
-    }
-}
-
-/// An HDR picture (PQ or HLG, BT.2020) as BT.709 SDR NV12 in limited range, `width` wide. Reference white
-/// (203 nits) becomes white.
-/// shortcut: brighter highlights clip (relative colorimetric); swscale's perceptual intent darkens the
-/// whole picture when the file gives no mastering peak, as phones do not. Write a roll-off curve if
-/// clipped skies matter. Cost on 6 cores: 13 ms a 1080p picture and 41 ms a 4K one, against 1.7 and
-/// 6.9 ms for SDR 10-bit, so 4K HDR plays smoothly only from a proxy.
-fn to_sdr(tone: &mut Option<Tone>, raw: &frame::Video, width: u32) -> Result<frame::Video> {
-    use ff::ffi::*;
-    if tone.is_none() {
-        let context = unsafe { sws_alloc_context() };
-        ensure!(!context.is_null(), "out of memory");
-        unsafe {
-            (*context).intent = SwsIntent::SWS_INTENT_RELATIVE_COLORIMETRIC as i32;
-            (*context).flags = SwsFlags::SWS_BILINEAR as u32;
-            (*context).threads = 0;
-        }
-        *tone = Some(Tone(context));
-    }
-    let mut out = frame::Video::new(Pixel::NV12, width, raw.height());
-    unsafe {
-        let f = out.as_mut_ptr();
-        (*f).colorspace = AVColorSpace::AVCOL_SPC_BT709;
-        (*f).color_primaries = AVColorPrimaries::AVCOL_PRI_BT709;
-        (*f).color_trc = AVColorTransferCharacteristic::AVCOL_TRC_BT709;
-        (*f).color_range = AVColorRange::AVCOL_RANGE_MPEG;
-        let done = sws_scale_frame(tone.as_ref().unwrap().0, f, raw.as_ptr());
-        ensure!(done >= 0, "HDR picture could not be converted");
-    }
-    Ok(out)
-}
-
 /// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
 const BEHIND: usize = 256 << 20;
 
@@ -395,7 +354,6 @@ impl Cursor {
             hardware,
             turn,
             scaler: None,
-            tone: None,
             downloads: None,
             picture,
             wide,
@@ -462,7 +420,7 @@ impl Cursor {
         );
         let mut nv12 = if hdr {
             (bt709, full_range) = (true, false);
-            to_sdr(&mut self.tone, &raw, width)?
+            hdr::to_sdr(&raw, width)?
         } else if raw.format() == Pixel::NV12 && raw.width() == width {
             raw
         } else {

@@ -164,6 +164,32 @@ fn an_hdr_recording_is_shown_in_sdr_colours() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A sky brighter than paper white keeps its gradation instead of turning flat white.
+#[test]
+fn hdr_highlights_brighter_than_white_stay_apart() {
+    one_media::init().unwrap();
+    let d = dir("hdr-highlights");
+    let nvdec = [
+        "-vf",
+        "format=p010le",
+        "-c:v",
+        "hevc_nvenc",
+        "-profile:v",
+        "main10",
+        "-qp",
+        "2",
+    ];
+    for (name, codec) in [("gpu.mp4", &nvdec[..]), ("cpu.mkv", &["-c:v", "ffv1"][..])] {
+        let [paper, sky] = [203.0, 500.0].map(|nits| {
+            let path = d.join(format!("{nits}-{name}"));
+            hdr(&path, "smpte2084", bt2020_10bit([pq(nits); 3]), codec);
+            center(&mut Cursor::open(&path).unwrap(), 0).0
+        });
+        assert!(sky >= paper + 6, "{name}: paper {paper}, sky {sky}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// A JPEG with this EXIF orientation (1 to 8) in an APP1 segment.
 fn oriented_jpeg(plain: &[u8], orientation: u8) -> Vec<u8> {
     let tiff: &[u8] = &[

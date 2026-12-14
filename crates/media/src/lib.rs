@@ -4,6 +4,7 @@ mod audio;
 mod compose;
 mod dsp;
 mod export;
+mod hdr;
 mod look;
 mod matte;
 mod motion;
