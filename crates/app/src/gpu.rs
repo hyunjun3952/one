@@ -193,6 +193,14 @@ impl Nv12 {
             queue.write_buffer(&p.uniform, 0, &values.map(f32::to_ne_bytes).concat());
         }
     }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        for p in self.layers.iter().take(self.shown) {
+            pass.set_bind_group(0, &p.bind, &[]);
+            pass.draw(0..4, 0..1);
+        }
+    }
 }
 
 type Layer = (Arc<Frame>, Placement, f32);
@@ -223,12 +231,7 @@ impl egui_wgpu::CallbackTrait for Paint {
         pass: &mut wgpu::RenderPass<'static>,
         res: &egui_wgpu::CallbackResources,
     ) {
-        let nv12 = res.get::<Nv12>().unwrap();
-        pass.set_pipeline(&nv12.pipeline);
-        for p in nv12.layers.iter().take(nv12.shown) {
-            pass.set_bind_group(0, &p.bind, &[]);
-            pass.draw(0..4, 0..1);
-        }
+        res.get::<Nv12>().unwrap().draw(pass);
     }
 }
 
@@ -246,4 +249,202 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers
         canvas: [size.0 as f32, size.1 as f32],
     };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, paint));
+}
+
+/// The preview is drawn by the shader and the export on the CPU: they must show the same picture.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use one_core::Transform;
+    use one_media::{Canvas, rgb};
+
+    const SIZE: (u32, u32) = (64, 36);
+
+    /// The futures of a native device are ready at once.
+    fn wait<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    struct Gpu {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        nv12: Nv12,
+    }
+
+    impl Gpu {
+        fn new() -> Self {
+            let instance = wgpu::Instance::default();
+            let adapter = wait(instance.request_adapter(&Default::default())).expect("a GPU");
+            let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
+            let nv12 = Nv12::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+            Self { device, queue, nv12 }
+        }
+
+        /// What the preview shows of these layers on a black canvas, as RGBA.
+        fn show(&mut self, layers: &[Layer]) -> Vec<u8> {
+            let canvas = [SIZE.0 as f32, SIZE.1 as f32];
+            self.nv12.upload(&self.device, &self.queue, layers, canvas);
+            let size = wgpu::Extent3d {
+                width: SIZE.0,
+                height: SIZE.1,
+                depth_or_array_layers: 1,
+            };
+            let target = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            // A row of 64 pixels is the 256 bytes a copy asks for.
+            let bytes = u64::from(SIZE.0 * SIZE.1 * 4);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let view = target.create_view(&Default::default());
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                self.nv12.draw(&mut pass);
+            }
+            let layout = wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE.0 * 4),
+                rows_per_image: None,
+            };
+            let to = wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout,
+            };
+            encoder.copy_texture_to_buffer(target.as_image_copy(), to, size);
+            self.queue.submit([encoder.finish()]);
+            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+            self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            buffer.get_mapped_range(..).unwrap().to_vec()
+        }
+    }
+
+    /// Four patches of different colour, one in each quarter, so that a picture turned or flipped shows.
+    fn frame(bt709: bool, full_range: bool, turn: u8) -> Arc<Frame> {
+        let mut nv12 = Canvas::new(SIZE, bt709, full_range).compose(&[]).unwrap();
+        // Colours RGB can hold. The shader clips a layer before it is mixed, the export after, so out of range
+        // values (super-white) differ a little where a layer is seen through.
+        let patches = [[60, 110, 150], [180, 150, 110], [120, 110, 110], [150, 140, 160]];
+        let patch = |x: usize, y: usize| patches[usize::from(x >= 32) + 2 * usize::from(y >= 18)];
+        let (luma, chroma) = (nv12.stride(0), nv12.stride(1));
+        for y in 0..SIZE.1 as usize {
+            for x in 0..SIZE.0 as usize {
+                nv12.data_mut(0)[y * luma + x] = patch(x, y)[0];
+            }
+        }
+        for y in 0..SIZE.1 as usize / 2 {
+            for x in 0..SIZE.0 as usize / 2 {
+                let [_, u, v] = patch(x * 2, y * 2);
+                nv12.data_mut(1)[y * chroma + x * 2..][..2].copy_from_slice(&[u, v]);
+            }
+        }
+        Arc::new(Frame {
+            pts: 0,
+            nv12,
+            bt709,
+            full_range,
+            turn,
+            alpha: None,
+        })
+    }
+
+    /// Compares the two at points away from the edges of the patches, where filtering differs.
+    fn same(gpu: &mut Gpu, layers: &[(Arc<Frame>, Transform, f32)], points: &[(usize, usize)], what: &str) {
+        let (bt709, full) = (layers[0].0.bt709, layers[0].0.full_range);
+        let placed: Vec<Layer> = layers
+            .iter()
+            .map(|(f, t, o)| {
+                let placement = place((f.nv12.width(), f.nv12.height()), f.turn, SIZE, t);
+                (f.clone(), placement, *o)
+            })
+            .collect();
+        let shown = gpu.show(&placed);
+        let drawn: Vec<(&Frame, Transform, f32)> = layers.iter().map(|(f, t, o)| (&**f, *t, *o)).collect();
+        let exported = Canvas::new(SIZE, bt709, full).compose(&drawn).unwrap();
+        let exported = rgb(&exported, bt709, full);
+        for &(x, y) in points {
+            let i = y * SIZE.0 as usize + x;
+            let (a, b) = (&shown[i * 4..][..3], &exported[i * 3..][..3]);
+            let off = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off <= 4, "{what} at {x},{y}: preview {a:?}, export {b:?}");
+        }
+    }
+
+    /// The middle of each quarter of the canvas, and near its corners.
+    const POINTS: [(usize, usize); 8] = [(16, 9), (48, 9), (16, 27), (48, 27), (2, 2), (61, 2), (2, 33), (61, 33)];
+
+    #[test]
+    fn the_preview_shows_the_colours_and_places_of_the_export() {
+        let mut gpu = Gpu::new();
+        let still = Transform::default();
+        for bt709 in [false, true] {
+            for full in [false, true] {
+                let what = format!("bt709 {bt709}, full range {full}");
+                same(&mut gpu, &[(frame(bt709, full, 0), still, 1.0)], &POINTS, &what);
+            }
+        }
+        same(&mut gpu, &[(frame(true, false, 2), still, 1.0)], &POINTS, "turned 2");
+        // On its side the picture is a narrow strip in the middle; the last two points are beside it.
+        let strip = [(27, 9), (37, 9), (27, 27), (37, 27), (8, 18), (56, 18)];
+        for turn in [1, 3] {
+            let what = format!("turned {turn}");
+            same(&mut gpu, &[(frame(true, false, turn), still, 1.0)], &strip, &what);
+        }
+        // Half size, up and to the right; the last two points are where it was.
+        let moved = Transform {
+            scale: 0.5,
+            x: 0.25,
+            y: -0.25,
+            ..still
+        };
+        let inside = [(40, 4), (56, 4), (40, 13), (56, 13), (16, 9), (16, 27)];
+        same(&mut gpu, &[(frame(true, false, 0), moved, 1.0)], &inside, "moved");
+        // A quarter cut from the left and the top; the last two points are in what was cut.
+        let cropped = Transform {
+            crop: [0.25, 0.25, 0.0, 0.0],
+            ..still
+        };
+        let left = [(24, 13), (48, 13), (24, 27), (48, 27), (4, 4), (8, 27)];
+        same(&mut gpu, &[(frame(true, false, 0), cropped, 1.0)], &left, "cropped");
+        let turned = Transform { rotate: 180.0, ..still };
+        same(&mut gpu, &[(frame(true, false, 0), turned, 1.0)], &POINTS, "rotated");
+        // A second layer, half seen through, over the first.
+        let small = Transform { scale: 0.5, ..still };
+        let layers = [(frame(true, false, 0), still, 1.0), (frame(true, false, 2), small, 0.5)];
+        same(
+            &mut gpu,
+            &layers,
+            &[(24, 14), (40, 14), (24, 22), (40, 22), (2, 2)],
+            "blended",
+        );
+    }
 }
