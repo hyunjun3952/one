@@ -73,3 +73,18 @@ fn detail_that_stood_still_between_the_fields_keeps_every_line() {
         .all(|(y, &l)| if y / 2 % 2 == 1 { l < 50 } else { l > 200 });
     assert!(sharp, "{rows:?}");
 }
+
+#[test]
+fn a_still_hairline_in_the_second_field_stays() {
+    one_media::init().unwrap();
+    // One white line on an odd row, as the edge of a caption may be: nothing combs around it.
+    let filter = "nullsrc=s=64x64:r=30,geq=lum='if(eq(Y,31),235,16)':cb=128:cr=128,setfield=tff";
+    let path = video(
+        "hairline.mpg",
+        filter,
+        &["-c:v", "mpeg2video", "-q:v", "1", "-flags", "+ildct+ilme"],
+    );
+    let frame = Cursor::open(&path).unwrap().frame_at(0).unwrap();
+    let line = frame.nv12.data(0)[31 * frame.nv12.stride(0) + 32];
+    assert!(line > 200, "{line}");
+}

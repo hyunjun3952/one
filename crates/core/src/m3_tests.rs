@@ -439,3 +439,34 @@ fn word_times_come_from_the_tokens_whisper_writes_with_its_subtitles() {
     whisper::add_word_times(&mut cues, &untimed);
     assert_eq!(cues, before);
 }
+
+#[test]
+fn the_size_and_angle_of_an_area_hold_for_the_whole_clip_and_leave_its_path() {
+    let mut p = Project::default();
+    let adjust = p.add_adjustment(0, 4 * S).unwrap();
+    let at = |x| Transform {
+        x,
+        ..Transform::default()
+    };
+    p.set_keys(
+        adjust,
+        vec![
+            Keyframe {
+                at: 0,
+                transform: at(0.1),
+                ease: Ease::Linear,
+            },
+            Keyframe {
+                at: 2 * S,
+                transform: at(0.3),
+                ease: Ease::Linear,
+            },
+        ],
+    );
+    p.set_area_shape(adjust, 2.0, 30.0);
+    let c = p.clip(adjust).unwrap();
+    for (t, x) in [(0, 0.1), (2 * S, 0.3)] {
+        let now = c.transform_at(t);
+        assert_eq!((now.x, now.scale, now.rotate), (x, 2.0, 30.0), "at {t}");
+    }
+}

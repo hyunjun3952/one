@@ -197,6 +197,7 @@ impl App {
             self.title_controls(ui);
             // An adjustment layer has no picture of its own to move, only a look.
             if self.selected_adjustment() {
+                self.area_controls(ui);
                 self.look_controls(ui);
                 self.motion_controls(ui);
                 return;
@@ -350,6 +351,26 @@ impl App {
             .copied()
             .find(|c| Some(c.0) == self.selected_clip())
             .or_else(|| clips.first().copied())
+    }
+
+    /// How large the blur and mosaic area of an adjustment layer is and how it is turned.
+    fn area_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.selected_clip() else { return };
+        let Some(clip) = self.editor.project.clip(id) else {
+            return;
+        };
+        let now = clip.transform_at(self.playhead - clip.start);
+        let (mut scale, mut rotate) = (now.scale, now.rotate);
+        self.section(ui, "영역", "블러·모자이크 영역", |app, ui| {
+            let mut responses = Vec::new();
+            let r = &mut responses;
+            slider(ui, r, &mut scale, 0.05..=4.0, "크기 %", 100.0);
+            slider(ui, r, &mut rotate, -180.0..=180.0, "회전 °", 1.0);
+            if responses.iter().any(|r| r.changed()) {
+                app.adjust(|p| p.set_area_shape(id, scale, rotate));
+            }
+            app.settle(&responses);
+        });
     }
 
     fn picture_controls(&mut self, ui: &mut egui::Ui) {

@@ -188,12 +188,53 @@ fn an_adjustment_changes_everything_below_it_but_not_above() {
     let adjust = Item::Adjust {
         look: Box::new(look),
         opacity: 1.0,
+        angle: 0.0,
         slot: 1,
     };
     let below = picture(flat((64, 32), 80, true), 1.0, Blend::Normal);
     let (out, _) = composed(&[below, adjust], false);
     assert!(luma_at(&out, 10, 10) > 95, "{}", luma_at(&out, 10, 10));
     assert_eq!(luma_at(&out, 50, 10), 80, "outside the mask");
+}
+
+#[test]
+fn a_turned_area_hides_what_it_lies_on_and_no_more() {
+    // A wide strip in the middle, turned a quarter: it stands upright.
+    let adjust = |angle: f32| Item::Adjust {
+        look: Box::new(Look {
+            mosaic: 1.0,
+            area: [8.0 / 64.0, 14.0 / 32.0, 8.0 / 64.0, 14.0 / 32.0],
+            ..Look::default()
+        }),
+        opacity: 1.0,
+        angle,
+        slot: 1,
+    };
+    let seen = noise((64, 32), 7, false);
+    let original = seen.nv12.clone();
+    let draw = |angle| {
+        let below = Item::Picture {
+            frame: Arc::new(Frame {
+                nv12: original.clone(),
+                bt709: true,
+                ..noise((64, 32), 7, false)
+            }),
+            transform: Transform::default(),
+            opacity: 1.0,
+            blend: Blend::Normal,
+        };
+        composed(&[below, adjust(angle)], false).0
+    };
+    let changed = |out: &frame::Video, x: usize, y: usize| luma_at(out, x, y) != luma_at(&original, x, y);
+    let hidden = |out: &frame::Video, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+        let all = ys.flat_map(|y| xs.clone().map(move |x| (x, y)));
+        all.filter(|&(x, y)| changed(out, x, y)).count()
+    };
+    let flat_out = draw(0.0);
+    assert!(hidden(&flat_out, 10..24, 14..18) > 40);
+    let upright = draw(std::f32::consts::FRAC_PI_2);
+    assert!(hidden(&upright, 30..34, 4..12) > 20, "above the middle");
+    assert_eq!(hidden(&upright, 10..24, 14..18), 0, "where the strip lay");
 }
 
 /// Lying exactly on the canvas takes a shortcut: it must draw what the sampling does.

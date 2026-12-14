@@ -386,8 +386,9 @@ pub fn track(
                     let d = turned(u, picture.turn);
                     at = [d[0] * dims[0], d[1] * dims[1]];
                     // The area along the sides of the picture: the box around it when the clip is rotated.
-                    let area = [0, 1].map(|a| (1.0 - adjust.look.area[a] - adjust.look.area[a + 2]) * canvas[a]);
-                    let (sin, cos) = under.rotate.to_radians().sin_cos();
+                    let area =
+                        [0, 1].map(|a| (1.0 - adjust.look.area[a] - adjust.look.area[a + 2]) * canvas[a] * base.scale);
+                    let (sin, cos) = (base.rotate - under.rotate).to_radians().sin_cos();
                     let along = [
                         cos.abs() * area[0] + sin.abs() * area[1],
                         sin.abs() * area[0] + cos.abs() * area[1],

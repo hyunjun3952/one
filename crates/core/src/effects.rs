@@ -612,6 +612,15 @@ impl Project {
         }
     }
 
+    /// The size and rotation of the blur and mosaic area of an adjustment layer. They hold at every
+    /// keyframe, so that a tracked area keeps its path.
+    pub fn set_area_shape(&mut self, clip: u32, scale: f32, rotate: f32) {
+        let Some(c) = self.clip_mut(clip) else { return };
+        for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.transform)) {
+            *t = Transform { scale, rotate, ..*t }.clamped();
+        }
+    }
+
     /// The keyframe the picture is leaving at `t`: the last one at or before it, else the first.
     fn leaving(&self, clip: u32, t: Time) -> Option<usize> {
         let c = self.clip(clip)?;

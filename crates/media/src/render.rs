@@ -75,15 +75,19 @@ impl Renderer {
             let frame = match &media.generated {
                 None => fetch(mine, media, layer.source)?,
                 Some(Generated::Adjustment) => {
-                    // Its position moves where the blur and mosaic go, which is what tracking animates.
-                    // shortcut: scale and rotation are ignored, use them once an area can turn.
+                    // Its position, size and rotation say where the blur and mosaic go, which is what
+                    // tracking animates.
                     let mut look = layer.look.clone();
                     let [l, t, r, b] = look.area;
-                    let (x, y) = (layer.transform.x, layer.transform.y);
-                    look.area = [l + x, t + y, r - x, b - y];
+                    let (x, y, scale) = (layer.transform.x, layer.transform.y, layer.transform.scale);
+                    // How much each side of the area moves out as it grows around its middle.
+                    let wider = (scale - 1.0) * (1.0 - l - r) / 2.0;
+                    let taller = (scale - 1.0) * (1.0 - t - b) / 2.0;
+                    look.area = [l + x - wider, t + y - taller, r - x - wider, b - y - taller];
                     items.push(Item::Adjust {
                         look: Box::new(look),
                         opacity: layer.opacity,
+                        angle: layer.transform.rotate.to_radians(),
                         slot: mine,
                     });
                     continue;

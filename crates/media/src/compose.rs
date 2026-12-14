@@ -263,7 +263,13 @@ pub enum Item {
         blend: Blend,
     },
     /// Changes everything below it. `slot` names it to the grader.
-    Adjust { look: Box<Look>, opacity: f32, slot: usize },
+    Adjust {
+        look: Box<Look>,
+        opacity: f32,
+        /// Radians the blur and mosaic area is turned by.
+        angle: f32,
+        slot: usize,
+    },
 }
 
 /// Pixels of a row mixed in one go: arrays this long are what the compiler turns into vector instructions.
@@ -639,8 +645,13 @@ impl Canvas {
                     opacity,
                     blend,
                 } => self.draw(&mut out, cover.as_mut(), frame, *transform, *opacity, *blend)?,
-                Item::Adjust { look, opacity, slot } => {
-                    out = self.adjust(out, grader, *slot, look, *opacity)?;
+                Item::Adjust {
+                    look,
+                    opacity,
+                    angle,
+                    slot,
+                } => {
+                    out = self.adjust(out, grader, *slot, look, *angle, *opacity)?;
                 }
             }
         }
@@ -791,6 +802,7 @@ impl Canvas {
         grader: &mut Grader,
         slot: usize,
         look: &Look,
+        angle: f32,
         opacity: f32,
     ) -> Result<frame::Video> {
         let below = Arc::new(Frame {
@@ -801,13 +813,86 @@ impl Canvas {
             turn: 0,
             alpha: None,
         });
-        let graded = grader.apply(slot, &below, look)?;
+        let graded = if angle != 0.0 && (look.blur > 0.0 || look.mosaic > 0.0) {
+            self.turned_area(&below, grader, slot, look, angle)?
+        } else {
+            grader.apply(slot, &below, look)?
+        };
         let mut result = blank(self.size.0, self.size.1, self.full_range);
         self.letterbox(&mut result, &below.nv12, self.size)?;
         if !Arc::ptr_eq(&graded, &below) {
             self.draw(&mut result, None, &graded, Transform::default(), opacity, Blend::Normal)?;
         }
         Ok(result)
+    }
+
+    /// `look` with its blur and mosaic area turned by `angle` radians around its middle: the colour is
+    /// everywhere, the two filters are worked out in the box around the turned area and shown inside it.
+    fn turned_area(
+        &mut self,
+        below: &Arc<Frame>,
+        grader: &mut Grader,
+        slot: usize,
+        look: &Look,
+        angle: f32,
+    ) -> Result<Arc<Frame>> {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let [l, t, r, b] = look.area;
+        let middle = [(l + 1.0 - r) / 2.0 * w, (t + 1.0 - b) / 2.0 * h];
+        let half = [(1.0 - l - r) / 2.0 * w, (1.0 - t - b) / 2.0 * h];
+        let (sin, cos) = angle.sin_cos();
+        let around = [
+            cos.abs() * half[0] + sin.abs() * half[1],
+            sin.abs() * half[0] + cos.abs() * half[1],
+        ];
+        let boxed = Look {
+            area: [
+                ((middle[0] - around[0]) / w).max(0.0),
+                ((middle[1] - around[1]) / h).max(0.0),
+                (1.0 - (middle[0] + around[0]) / w).max(0.0),
+                (1.0 - (middle[1] + around[1]) / h).max(0.0),
+            ],
+            ..look.clone()
+        };
+        let unfiltered = Look {
+            blur: 0.0,
+            mosaic: 0.0,
+            ..look.clone()
+        };
+        let colour = grader.apply(slot, below, &unfiltered)?;
+        // A slot of its own: the two must not push each other out of the grader's memory.
+        let filtered = grader.apply(slot + usize::MAX / 2, below, &boxed)?;
+        let inside = (0..self.size.0 as usize * self.size.1 as usize)
+            .map(|i| {
+                let x = (i % self.size.0 as usize) as f32 + 0.5 - middle[0];
+                let y = (i / self.size.0 as usize) as f32 + 0.5 - middle[1];
+                let (u, v) = (x * cos + y * sin, y * cos - x * sin);
+                if u.abs() <= half[0] && v.abs() <= half[1] {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let over = Frame {
+            pts: filtered.pts,
+            nv12: filtered.nv12.clone(),
+            bt709: self.bt709,
+            full_range: self.full_range,
+            turn: 0,
+            alpha: Some(inside),
+        };
+        let mut result = blank(self.size.0, self.size.1, self.full_range);
+        self.letterbox(&mut result, &colour.nv12, self.size)?;
+        self.draw(&mut result, None, &over, Transform::default(), 1.0, Blend::Normal)?;
+        Ok(Arc::new(Frame {
+            pts: 0,
+            nv12: result,
+            bt709: self.bt709,
+            full_range: self.full_range,
+            turn: 0,
+            alpha: None,
+        }))
     }
 
     /// Takes the black behind out of the colours, which the coverage now stands for.

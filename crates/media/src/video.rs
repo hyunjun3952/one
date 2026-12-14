@@ -142,12 +142,12 @@ fn reorient(rgba: &frame::Video, [a, b, c, d]: [i32; 4]) -> frame::Video {
     out
 }
 
-/// An interlaced frame holds two moments, which comb where something moved between them. There a line of the
-/// second field is lighter or darker than both lines of the first around it, and is filled from them; where
-/// the picture stood still both fields stay, with all their detail. Only this frame is read, so a picture
-/// looks the same however it was reached, by playing or by a jump, in the preview and in the export.
-/// shortcut: still detail one line thin in the second field (a hairline in a caption) passes for combing and
-/// softens; compare the frames around (as bwdif does, keeping the frames before a jump) if such footage shows it.
+/// An interlaced frame holds two moments, which comb where something moved between them. There lines of the
+/// second field are lighter or darker than both lines of the first around them, and are filled from them;
+/// where the picture stood still both fields stay, with all their detail. Combing shows on one line of the
+/// second field after another, so a line that stands out alone, like a hairline in a caption, is detail.
+/// Only this frame is read, so a picture looks the same however it was reached, by playing or by a jump, in
+/// the preview and in the export.
 fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
     // The decoder may still be predicting other pictures from this one.
     ensure!(
@@ -158,37 +158,57 @@ fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
         let stride = nv12.stride(plane);
         let height = nv12.plane_height(plane) as usize;
         let data = nv12.data_mut(plane);
-        for y in (usize::from(top_first)..height).step_by(2) {
+        // Which bytes of a second field line comb. Every one is read before its line is filled.
+        let combing = |data: &[u8], y: usize, out: &mut [u8]| {
+            let line = |y: usize| &data[y * stride..][..stride];
+            let above = y.checked_sub(1);
+            let below = Some(y + 1).filter(|&b| b < height);
+            // An edge line has one neighbour, used for both.
+            match (above.or(below), below.or(above)) {
+                (Some(a), Some(b)) if y < height => comb(line(y), line(a), line(b), out),
+                _ => out.fill(0),
+            }
+        };
+        let first = usize::from(top_first);
+        let (mut last, mut mine, mut next) = (vec![0; stride], vec![0; stride], vec![0; stride]);
+        combing(data, first, &mut mine);
+        for y in (first..height).step_by(2) {
+            combing(data, y + 2, &mut next);
             let (before, from) = data.split_at_mut(y * stride);
             let (line, after) = from.split_at_mut(stride);
             let above = (y > 0).then(|| &before[(y - 1) * stride..]);
             let below = (y + 1 < height).then(|| &after[..stride]);
-            // An edge line has one neighbour, used for both.
-            let (Some(above), Some(below)) = (above.or(below), below.or(above)) else {
-                continue;
-            };
-            unweave(line, &above[..stride], &below[..stride]);
+            if let (Some(above), Some(below)) = (above.or(below), below.or(above)) {
+                for ((((v, &a), &b), &m), (&l, &n)) in line
+                    .iter_mut()
+                    .zip(above)
+                    .zip(below)
+                    .zip(&mine)
+                    .zip(last.iter().zip(&next))
+                {
+                    let middle = ((a as u16 + b as u16 + 1) >> 1) as u8;
+                    let mask = m & (l | n);
+                    *v = (middle & mask) | (*v & !mask);
+                }
+            }
+            (last, mine, next) = (mine, next, last);
         }
     }
     Ok(())
 }
 
-/// Fills the bytes of `line` that comb from the lines `above` and `below` it. A function of its own: inlined
-/// into the loop over lines it was not vectorised, and took 2.5 ms of a 1080p picture instead of 0.1 ms.
-fn unweave(line: &mut [u8], above: &[u8], below: &[u8]) {
-    // Lighter or darker than both neighbours by more than this is combing, not noise.
+/// 255 where the byte of `line` is lighter or darker than both `above` and `below`, else 0. A function of its
+/// own: inlined into the loop over lines it was not vectorised, and took 2.5 ms of a 1080p picture.
+fn comb(line: &[u8], above: &[u8], below: &[u8], out: &mut [u8]) {
+    // By more than this it is combing, not noise.
     const COMB: u8 = 12;
-    for ((c, &a), &b) in line.iter_mut().zip(above).zip(below) {
-        let v = *c;
+    for (((&v, &a), &b), out) in line.iter().zip(above).zip(below).zip(out) {
         // How far it stands out beyond both neighbours, either way.
-        let out = a.min(b).saturating_sub(v) | v.saturating_sub(a.max(b));
-        let middle = ((a as u16 + b as u16 + 1) >> 1) as u8;
+        let beyond = a.min(b).saturating_sub(v) | v.saturating_sub(a.max(b));
         // A mask, not a branch, so that it runs on whole vectors.
-        let mask = 0u8.wrapping_sub(u8::from(out > COMB));
-        *c = (middle & mask) | (v & !mask);
+        *out = 0u8.wrapping_sub(u8::from(beyond > COMB));
     }
 }
-
 /// One CUDA device for every decoder: each of its own would cost a context and its memory.
 fn cuda() -> Option<Device> {
     static DEVICE: std::sync::OnceLock<Option<Device>> = std::sync::OnceLock::new();
