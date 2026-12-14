@@ -357,8 +357,8 @@ impl App {
         }
     }
 
-    /// The shortcut and availability of what the timeline's right-click menus offer.
-    pub(crate) fn menu_state(&self) -> Vec<(Action, String, bool)> {
+    /// The shortcut, availability and reason against of what the timeline's right-click menus offer.
+    pub(crate) fn menu_state(&self) -> Vec<(Action, String, bool, Option<&'static str>)> {
         [
             Split,
             RippleDelete,
@@ -381,7 +381,7 @@ impl App {
             RemoveEmptyTracks,
             AddSubtitle,
         ]
-        .map(|a| (a, self.keys_text(a), self.can(a)))
+        .map(|a| (a, self.keys_text(a), self.can(a), self.why(a)))
         .to_vec()
     }
 
@@ -411,14 +411,17 @@ impl App {
         }
     }
 
-    /// `explain`, or that the open source is in the way.
-    // shortcut: the timeline's right-click menu still gives the plain reason; pass the flag if that misleads.
-    fn explain_here(&self, response: egui::Response, action: Action) -> egui::Response {
+    /// What to do before a greyed out action works, the open source first.
+    fn why(&self, action: Action) -> Option<&'static str> {
         if self.source.is_some() && !in_source(action) {
-            response.on_disabled_hover_text("원본 보기를 닫으면 쓸 수 있습니다 (Esc)")
+            Some("원본 보기를 닫으면 쓸 수 있습니다 (Esc)")
         } else {
-            explain(response, action)
+            why_not(action)
         }
+    }
+
+    fn explain_here(&self, response: egui::Response, action: Action) -> egui::Response {
+        explain(response, self.why(action))
     }
 
     fn actions(&mut self, ui: &mut egui::Ui, groups: Groups) {
@@ -767,8 +770,8 @@ impl App {
 }
 
 /// Says on a greyed out control of an action what to do first.
-pub(crate) fn explain(response: egui::Response, action: Action) -> egui::Response {
-    match why_not(action) {
+pub(crate) fn explain(response: egui::Response, why: Option<&'static str>) -> egui::Response {
+    match why {
         Some(why) => response.on_disabled_hover_text(why),
         None => response,
     }

@@ -265,6 +265,15 @@ mod tests {
     }
 
     #[test]
+    fn the_right_click_menu_says_that_the_source_is_in_the_way() {
+        let (mut app, media) = app("menu-reason");
+        app.open_source(media);
+        let split = app.menu_state().into_iter().find(|a| a.0 == Action::Split).unwrap();
+        assert!(!split.2);
+        assert!(split.3.is_some_and(|why| why.contains("원본 보기")), "{:?}", split.3);
+    }
+
+    #[test]
     fn a_source_cannot_be_edited_by_timeline_keys_and_escape_goes_back() {
         let (mut app, media) = app("escape");
         app.playhead = 4 * SECOND;

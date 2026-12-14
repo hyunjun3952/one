@@ -1,10 +1,13 @@
 //! Background removal: the model is fetched and the person found on a thread of its own; the result is one undo step.
 use crate::App;
+use anyhow::Context as _;
 use eframe::egui;
 use one_core::{Look, Matte};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The mattes, None when cancelled, or why it failed.
 type Outcome = Result<Option<Matte>, String>;
@@ -84,21 +87,25 @@ impl App {
         let (stage, cancel, result) = (job.stage.clone(), job.cancel.clone(), job.result.clone());
         let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
-        // shortcut: a stalled download holds the exit up to its 60 s timeout, fetch apart once that bothers anyone.
         self.decoding.push(std::thread::spawn(move || {
             let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
             let outcome = (|| {
-                let mut fetching = |label: &str, done: u64, total: Option<u64>| {
-                    let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
-                    *stage.lock().unwrap() = (format!("{label}을 받고 있습니다"), part);
-                    ctx.request_repaint();
+                let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());
+                let (stop, quit) = (cancel.clone(), quitting.clone());
+                let fetch = move || {
+                    let mut fetching = |label: &str, done: u64, total: Option<u64>| {
+                        let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
+                        *at.lock().unwrap() = (format!("{label}을 받고 있습니다"), part);
+                        repaint.request_repaint();
+                    };
+                    one_media::install_matting(
+                        &from,
+                        (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
+                        &mut fetching,
+                        &|| stop.load(Relaxed) || quit.load(Relaxed),
+                    )
                 };
-                let model = one_media::install_matting(
-                    &data,
-                    (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
-                    &mut fetching,
-                    &cancelled,
-                )?;
+                let model = apart(fetch, &cancelled).context("취소했습니다")??;
                 *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 0);
                 let net = one_media::Modnet::load(&model)?;
                 let mut progress = |part: f32| {
@@ -165,10 +172,33 @@ impl App {
     }
 }
 
+/// The result of `work`, done on a thread of its own, or None as soon as `cancelled`: a server that has
+/// gone silent then holds nobody, and what was downloaded so far is gone on from next time.
+fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, cancelled: &impl Fn() -> bool) -> Option<T> {
+    let (send, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(work()));
+    loop {
+        match done.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => return Some(result),
+            Err(RecvTimeoutError::Timeout) if !cancelled() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use one_core::SECOND;
+
+    #[test]
+    fn cancelling_does_not_wait_for_work_that_hangs() {
+        assert_eq!(apart(|| 7, &|| false), Some(7));
+        let began = std::time::Instant::now();
+        let hung = || std::thread::sleep(Duration::from_secs(30));
+        assert!(apart(hung, &|| true).is_none());
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {

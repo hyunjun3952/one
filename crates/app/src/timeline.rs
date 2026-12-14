@@ -129,8 +129,8 @@ pub struct Timeline {
     /// The clip a drag took and where what it changes stood then, to say how far it has gone.
     grabbed: Option<(u32, Time)>,
     menu: Menu,
-    /// Shortcut and availability of the menus' actions, as the app last gave them.
-    pub actions: Vec<(Action, String, bool)>,
+    /// Shortcut, availability and reason against of the menus' actions, as the app last gave them.
+    pub actions: Vec<(Action, String, bool, Option<&'static str>)>,
     /// Height of a track.
     pub row: f32,
     /// The box being dragged over the tracks, as drawn.
@@ -398,10 +398,7 @@ impl Timeline {
         let (keys, enabled) = known.map_or((String::new(), true), |a| (a.1.clone(), a.2));
         let button = egui::Button::new(label).shortcut_text(keys);
         let response = ui.add_enabled(enabled, button);
-        let response = match what {
-            Pick::Do(action) => crate::chrome::explain(response, action),
-            _ => response,
-        };
+        let response = crate::chrome::explain(response, known.and_then(|a| a.3));
         if response.clicked() {
             self.picked = Some(what);
             ui.close();
