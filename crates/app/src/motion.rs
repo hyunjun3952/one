@@ -60,7 +60,7 @@ impl App {
         if kind == Kind::Stabilize && (media.generated.is_some() || media.is_still()) {
             return;
         }
-        let (id, playable, busy) = (clip.id, clip.speed > 0, self.motion.is_some());
+        let (id, playable, busy) = (clip.id, clip.speed != 0, self.motion.is_some());
         self.section(ui, "움직임", "움직임", |app, ui| {
             ui.weak(match kind {
                 Kind::Track => "클립 시작에서 블러·모자이크 영역을 대상에 맞추면, 아래 영상 속 대상을 따라 움직입니다.",
@@ -69,7 +69,7 @@ impl App {
             let why = if busy {
                 "분석이 끝나면 할 수 있습니다"
             } else {
-                "역재생이나 정지 화면이 아닌 클립만 됩니다"
+                "정지 화면이 아닌 클립만 됩니다"
             };
             let button = ui
                 .add_enabled(

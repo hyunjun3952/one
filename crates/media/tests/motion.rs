@@ -1,5 +1,5 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
-use one_core::{Look, Project, TrackKind};
+use one_core::{Look, Project, TrackKind, Transform};
 use one_media::{place, probe, stabilize, track};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +15,8 @@ fn ffmpeg(args: &[&str]) {
 }
 
 const FRAMES: usize = 150;
+/// Enough for the cases that only differ in how the clip is shown: debug builds analyse slowly.
+const SHORT: usize = 60;
 
 /// Where the 1080p window is cut from the larger texture in frame `n`: a slow pan with a shake on it.
 fn window(n: usize) -> [f64; 2] {
@@ -22,8 +24,8 @@ fn window(n: usize) -> [f64; 2] {
     [160.0 + 2.0 * n + 24.0 * (1.7 * n).sin(), 160.0 + 18.0 * (2.3 * n).cos()]
 }
 
-/// 5 s at 30 fps of a 1080p window moving over a still noise texture as `window` says.
-fn shaking(dir: &Path) -> PathBuf {
+/// `frames` at 30 fps of a 1080p window moving over a still noise texture as `window` says.
+fn shaking(dir: &Path, frames: usize) -> PathBuf {
     let texture = dir.join("texture.png");
     ffmpeg(&[
         "-f",
@@ -44,7 +46,7 @@ fn shaking(dir: &Path) -> PathBuf {
         "-i",
         texture.to_str().unwrap(),
         "-frames:v",
-        &FRAMES.to_string(),
+        &frames.to_string(),
         "-vf",
         crop,
         "-c:v",
@@ -58,10 +60,10 @@ fn shaking(dir: &Path) -> PathBuf {
     out
 }
 
-fn project(dir: &str) -> (Project, u32, PathBuf) {
+fn project(dir: &str, frames: usize) -> (Project, u32, PathBuf) {
     let d = std::env::temp_dir().join(format!("one-motion-{dir}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
-    let src = shaking(&d);
+    let src = shaking(&d, frames);
     let info = probe(&src).unwrap();
     let mut p = Project::default();
     p.size = (1920, 1080);
@@ -79,7 +81,7 @@ fn frame_count(p: &Project, clip: u32) -> usize {
 
 #[test]
 fn stabilizing_keeps_the_pan_and_removes_the_shake() {
-    let (mut p, clip, dir) = project("steady");
+    let (mut p, clip, dir) = project("steady", FRAMES);
     let started = Instant::now();
     let keys = stabilize(&p, clip, &mut |_| true).unwrap().unwrap();
     let seconds = started.elapsed().as_secs_f64();
@@ -125,7 +127,7 @@ fn stabilizing_keeps_the_pan_and_removes_the_shake() {
 
 #[test]
 fn a_tracked_blur_follows_the_picture() {
-    let (mut p, clip, dir) = project("track");
+    let (mut p, clip, dir) = project("track", FRAMES);
     let length = p.clip(clip).unwrap().duration;
     let adjust = p.add_adjustment(0, length).unwrap();
     assert!(p.tracks.iter().filter(|t| t.kind == TrackKind::Video).count() >= 2);
@@ -169,7 +171,100 @@ fn a_tracked_blur_follows_the_picture() {
 
 #[test]
 fn a_cancelled_analysis_gives_nothing() {
-    let (p, clip, dir) = project("cancel");
+    let (p, clip, dir) = project("cancel", FRAMES);
     assert!(stabilize(&p, clip, &mut |_| false).unwrap().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The frame of the source that timeline frame `i` of `SHORT` shows.
+fn source_frame(speed: i32, i: usize) -> usize {
+    if speed < 0 { SHORT - 1 - i } else { i }
+}
+
+/// `v` turned clockwise by `degrees`.
+fn rotated(v: [f64; 2], degrees: f32) -> [f64; 2] {
+    let (sin, cos) = (degrees as f64).to_radians().sin_cos();
+    [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos]
+}
+
+/// The shake left in the stabilized picture, in canvas pixels a frame.
+fn left_over(p: &Project, clip: u32, speed: i32, degrees: f32) -> f64 {
+    let c = p.clip(clip).unwrap();
+    let n = frame_count(p, clip);
+    let seen: Vec<[f64; 2]> = (0..n)
+        .map(|i| {
+            let t = c.transform_at(p.rate.frame_time(i as i64));
+            let at = place((1920, 1080), 0, (1920, 1080), &t);
+            let scale = at.size[0] as f64 / 1920.0;
+            let (w, first) = (window(source_frame(speed, i)), window(source_frame(speed, 0)));
+            let moved = rotated([(first[0] - w[0]) * scale, (first[1] - w[1]) * scale], degrees);
+            [at.centre[0] as f64 + moved[0], at.centre[1] as f64 + moved[1]]
+        })
+        .collect();
+    let sum: f64 = seen
+        .windows(3)
+        .map(|w| (0..2).map(|a| (w[0][a] - 2.0 * w[1][a] + w[2][a]).abs()).sum::<f64>())
+        .sum();
+    sum / (n - 2) as f64
+}
+
+fn set_up(p: &mut Project, clip: u32, speed: i32, degrees: f32) {
+    let group = p.clip(clip).unwrap().group;
+    if speed != 100 {
+        assert!(p.set_speed(group, speed));
+    }
+    let transform = Transform {
+        rotate: degrees,
+        ..Transform::default()
+    };
+    p.set_transform(clip, transform);
+}
+
+#[test]
+fn a_reversed_or_turned_clip_is_stabilized() {
+    let (p, clip, dir) = project("steady-turned", SHORT);
+    for (speed, degrees) in [(-100, 0.0), (100, 30.0)] {
+        let mut p = p.clone();
+        set_up(&mut p, clip, speed, degrees);
+        let before = left_over(&p, clip, speed, degrees);
+        let keys = stabilize(&p, clip, &mut |_| true).unwrap().unwrap();
+        p.set_keys(clip, keys);
+        let after = left_over(&p, clip, speed, degrees);
+        eprintln!("stabilize at {speed} %, {degrees} degrees: {before:.2} px a frame before, {after:.2} after");
+        assert!(after < before * 0.05, "{speed} {degrees}: {before} {after}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_blur_follows_a_reversed_or_turned_picture() {
+    let (p, clip, dir) = project("track-turned", SHORT);
+    for (speed, degrees) in [(-100, 0.0), (100, -30.0)] {
+        let mut p = p.clone();
+        set_up(&mut p, clip, speed, degrees);
+        let length = p.clip(clip).unwrap().duration;
+        let adjust = p.add_adjustment(0, length).unwrap();
+        let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
+        p.set_look(
+            adjust,
+            Look {
+                mosaic: 0.5,
+                area: [side_x, side_y, side_x, side_y],
+                ..Look::default()
+            },
+        );
+        let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
+        p.set_keys(adjust, keys);
+        let c = p.clip(adjust).unwrap();
+        let mut worst: f64 = 0.0;
+        for i in 0..frame_count(&p, clip) {
+            let t = c.transform_at(p.rate.frame_time(i as i64));
+            let (w, first) = (window(source_frame(speed, i)), window(source_frame(speed, 0)));
+            let want = rotated([first[0] - w[0], first[1] - w[1]], degrees);
+            worst = worst.max((t.x as f64 * 1920.0 - want[0]).hypot(t.y as f64 * 1080.0 - want[1]));
+        }
+        eprintln!("track at {speed} %, {degrees} degrees: {worst:.3} px at worst");
+        assert!(worst < 2.0, "{speed} {degrees}: {worst}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

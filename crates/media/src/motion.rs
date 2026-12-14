@@ -210,9 +210,8 @@ fn read(
     if media.generated.is_some() || media.is_still() {
         bail!("영상 파일의 클립만 분석할 수 있습니다");
     }
-    // shortcut: reversed and frozen clips are refused, read them backwards once anyone needs it.
-    if clip.speed <= 0 {
-        bail!("역재생이나 정지 화면인 클립은 분석할 수 없습니다");
+    if clip.speed == 0 {
+        bail!("정지 화면인 클립은 움직임이 없어 분석하지 않습니다");
     }
     if frames < 2 {
         bail!("클립이 너무 짧습니다");
@@ -224,11 +223,23 @@ fn read(
             return Ok(false);
         }
         let offset = project.rate.frame_time(i as i64);
-        // Half a frame in, as `Project::layers` asks.
-        let picture = cursor.frame_at(clip.source_at(from + offset) + frame / 2)?;
+        // Half a frame in, as `Project::layers` asks. A reversed clip is read backwards.
+        let source = clip.source_at(from + offset);
+        let source = if clip.speed > 0 {
+            source + frame / 2
+        } else {
+            (source - frame / 2).max(clip.source_in)
+        };
+        let picture = cursor.frame_at(source)?;
         each(offset, &picture);
     }
     Ok(true)
+}
+
+/// `v` in canvas pixels turned clockwise by `degrees`, as a rotated clip turns its picture.
+fn spun([x, y]: [f32; 2], degrees: f32) -> [f32; 2] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [x * cos - y * sin, x * sin + y * cos]
 }
 
 /// The largest move stabilization makes, as a fraction of the picture: it zooms in at most 1 / (1 - 2 x).
@@ -264,7 +275,6 @@ pub fn stabilize(project: &Project, clip: u32, progress: &mut dyn FnMut(f32) -> 
     let farthest = corrections.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
     let zoom = (1.0 / (1.0 - 2.0 * farthest)) as f32;
     let (cw, ch) = (project.size.0 as f32, project.size.1 as f32);
-    // shortcut: the move is not turned with a rotated clip, turn it once stabilizing rotated clips matters.
     let keys: Vec<Keyframe> = corrections
         .iter()
         .enumerate()
@@ -273,9 +283,14 @@ pub fn stabilize(project: &Project, clip: u32, progress: &mut dyn FnMut(f32) -> 
             let base = c.transform_at(at);
             let scale = base.scale * zoom;
             let placed = place((size.0, size.1), size.2, project.size, &Transform { scale, ..base });
+            // The picture moved along its own sides, which a rotated clip has turned on the canvas.
+            let by = spun(
+                [m[0] as f32 * placed.size[0], m[1] as f32 * placed.size[1]],
+                base.rotate,
+            );
             let transform = Transform {
-                x: base.x + m[0] as f32 * placed.size[0] / cw,
-                y: base.y + m[1] as f32 * placed.size[1] / ch,
+                x: base.x + by[0] / cw,
+                y: base.y + by[1] / ch,
                 scale,
                 ..base
             };
@@ -323,7 +338,7 @@ pub fn track(
     let canvas = [project.size.0 as f32, project.size.1 as f32];
     let mut previous: Option<Levels> = None;
     let (mut at, mut rect_size, mut keys) = ([0.0f32; 2], [0i32; 2], Vec::new());
-    // shortcut: a turned or rotated picture below is followed as if upright, handle it once anyone needs it.
+
     let finished = read(project, target, from, frames, progress, |offset, picture| {
         let now = levels(Grey::luma(picture));
         let (w, h) = (now[0].width, now[0].height);
@@ -334,12 +349,18 @@ pub fn track(
             None => {
                 // The middle of the area, from canvas to picture pixels.
                 let centre = [middle[0] + base.x, middle[1] + base.y];
-                let u = [0, 1].map(|a| (centre[a] * canvas[a] - placed.centre[a]) / placed.size[a] + 0.5);
+                let off = spun([0, 1].map(|a| centre[a] * canvas[a] - placed.centre[a]), -below.rotate);
+                let u = [0, 1].map(|a| off[a] / placed.size[a] + 0.5);
                 let d = turned(u, picture.turn);
                 at = [d[0] * dims[0], d[1] * dims[1]];
-                let side = |a: usize, along: usize| {
-                    (1.0 - adjust.look.area[a] - adjust.look.area[a + 2]) * canvas[a] / placed.size[a] * dims[along]
-                };
+                // The area along the sides of the picture: the box around it when the clip is rotated.
+                let area = [0, 1].map(|a| (1.0 - adjust.look.area[a] - adjust.look.area[a + 2]) * canvas[a]);
+                let (sin, cos) = below.rotate.to_radians().sin_cos();
+                let along = [
+                    cos.abs() * area[0] + sin.abs() * area[1],
+                    sin.abs() * area[0] + cos.abs() * area[1],
+                ];
+                let side = |a: usize, decoded: usize| along[a] / placed.size[a] * dims[decoded];
                 let (sw, sh) = if picture.turn % 2 == 1 {
                     (side(1, 0), side(0, 1))
                 } else {
@@ -358,7 +379,8 @@ pub fn track(
         previous = Some(now);
         // Back from picture pixels to the canvas.
         let u = turned([at[0] / dims[0], at[1] / dims[1]], (4 - picture.turn % 4) % 4);
-        let here = [0, 1].map(|a| (placed.centre[a] + (u[a] - 0.5) * placed.size[a]) / canvas[a] - middle[a]);
+        let off = spun([0, 1].map(|a| (u[a] - 0.5) * placed.size[a]), below.rotate);
+        let here = [0, 1].map(|a| (placed.centre[a] + off[a]) / canvas[a] - middle[a]);
         keys.push(Keyframe {
             at: offset,
             transform: Transform {
