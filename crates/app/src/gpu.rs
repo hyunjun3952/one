@@ -1,4 +1,4 @@
-//! Draws a decoded NV12 frame: upload two planes, convert to RGB in the shader.
+//! Draws decoded NV12 frames: upload two planes each, convert to RGB in the shader, mix, then show.
 use crate::playback::Layers;
 use eframe::{egui, egui_wgpu, wgpu};
 use one_media::{Frame, Placement, place};
@@ -27,7 +27,63 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 }
 "#;
 
+/// Puts the mixed layers on the screen.
+const SHOW: &str = r#"
+@group(0) @binding(0) var mixed: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+    let uv = vec2f(f32(i & 1u), f32(i >> 1u));
+    return V(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+}
+@fragment fn fs(v: V) -> @location(0) vec4f { return textureSample(mixed, samp, v.uv); }
+"#;
+
+/// Layers are mixed in this first: it holds what is past black and white, which the screen would clip
+/// layer by layer and the export clips only once.
+const MIXING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 const UNIFORM: usize = 4 + 4 * 4; // floats: color, then four corners
+
+fn pipeline(
+    device: &wgpu::Device,
+    shader: &str,
+    target: wgpu::TextureFormat,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
 
 /// The textures and values of one layer.
 struct Planes {
@@ -39,57 +95,39 @@ struct Planes {
     uploaded: Option<Arc<Frame>>,
 }
 
+/// Where the layers are mixed, as large as the preview on the screen.
+struct Mixed {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+}
+
 pub struct Nv12 {
     pipeline: wgpu::RenderPipeline,
+    show: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     layers: Vec<Planes>,
     shown: usize,
+    mixed: Option<Mixed>,
 }
 
 impl Nv12 {
     pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        // The screen gets what was mixed over black, its colour already multiplied by its opacity.
+        let pipeline_mix = pipeline(device, SHADER, MIXING, wgpu::BlendState::ALPHA_BLENDING);
+        let show = pipeline(device, SHOW, target, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
         Self {
-            pipeline,
+            pipeline: pipeline_mix,
+            show,
             sampler,
             layers: Vec::new(),
             shown: 0,
+            mixed: None,
         }
     }
 
@@ -194,10 +232,76 @@ impl Nv12 {
         }
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn mixed(&self, device: &wgpu::Device, size: (u32, u32)) -> Mixed {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: MIXING,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.show.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        Mixed { size, view, bind }
+    }
+
+    /// Uploads the layers and mixes them, `pixels` large. `draw` then shows the result.
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        layers: &[Layer],
+        canvas: [f32; 2],
+        pixels: (u32, u32),
+    ) {
+        self.upload(device, queue, layers, canvas);
+        if self.mixed.as_ref().is_none_or(|m| m.size != pixels) {
+            self.mixed = Some(self.mixed(device, pixels));
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.mixed.as_ref().unwrap().view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
         pass.set_pipeline(&self.pipeline);
         for p in self.layers.iter().take(self.shown) {
             pass.set_bind_group(0, &p.bind, &[]);
+            pass.draw(0..4, 0..1);
+        }
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(mixed) = &self.mixed {
+            pass.set_pipeline(&self.show);
+            pass.set_bind_group(0, &mixed.bind, &[]);
             pass.draw(0..4, 0..1);
         }
     }
@@ -206,6 +310,7 @@ impl Nv12 {
 type Layer = (Arc<Frame>, Placement, f32);
 
 struct Paint {
+    rect: egui::Rect,
     layers: Vec<Layer>,
     canvas: [f32; 2],
 }
@@ -215,13 +320,22 @@ impl egui_wgpu::CallbackTrait for Paint {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _: &egui_wgpu::ScreenDescriptor,
-        _: &mut wgpu::CommandEncoder,
+        screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
         res: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        // The pixels egui-wgpu will give `paint`.
+        let viewport = egui::PaintCallbackInfo {
+            viewport: self.rect,
+            clip_rect: self.rect,
+            pixels_per_point: screen.pixels_per_point,
+            screen_size_px: screen.size_in_pixels,
+        }
+        .viewport_in_pixels();
+        let pixels = (viewport.width_px.max(1) as u32, viewport.height_px.max(1) as u32);
         res.get_mut::<Nv12>()
             .unwrap()
-            .upload(device, queue, &self.layers, self.canvas);
+            .prepare(device, queue, encoder, &self.layers, self.canvas, pixels);
         Vec::new()
     }
 
@@ -245,6 +359,7 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers
         })
         .collect();
     let paint = Paint {
+        rect,
         layers,
         canvas: [size.0 as f32, size.1 as f32],
     };
@@ -290,7 +405,7 @@ mod tests {
         /// What the preview shows of these layers on a black canvas, as RGBA.
         fn show(&mut self, layers: &[Layer]) -> Vec<u8> {
             let canvas = [SIZE.0 as f32, SIZE.1 as f32];
-            self.nv12.upload(&self.device, &self.queue, layers, canvas);
+
             let size = wgpu::Extent3d {
                 width: SIZE.0,
                 height: SIZE.1,
@@ -316,6 +431,8 @@ mod tests {
             });
             let view = target.create_view(&Default::default());
             let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.nv12
+                .prepare(&self.device, &self.queue, &mut encoder, layers, canvas, SIZE);
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -350,10 +467,14 @@ mod tests {
 
     /// Four patches of different colour, one in each quarter, so that a picture turned or flipped shows.
     fn frame(bt709: bool, full_range: bool, turn: u8) -> Arc<Frame> {
-        let mut nv12 = Canvas::new(SIZE, bt709, full_range).compose(&[]).unwrap();
-        // Colours RGB can hold. The shader clips a layer before it is mixed, the export after, so out of range
-        // values (super-white) differ a little where a layer is seen through.
+        // Colours RGB can hold.
         let patches = [[60, 110, 150], [180, 150, 110], [120, 110, 110], [150, 140, 160]];
+        picture(patches, bt709, full_range, turn)
+    }
+
+    /// `frame` with the Y, U and V of each quarter given.
+    fn picture(patches: [[u8; 3]; 4], bt709: bool, full_range: bool, turn: u8) -> Arc<Frame> {
+        let mut nv12 = Canvas::new(SIZE, bt709, full_range).compose(&[]).unwrap();
         let patch = |x: usize, y: usize| patches[usize::from(x >= 32) + 2 * usize::from(y >= 18)];
         let (luma, chroma) = (nv12.stride(0), nv12.stride(1));
         for y in 0..SIZE.1 as usize {
@@ -446,5 +567,19 @@ mod tests {
             &[(24, 14), (40, 14), (24, 22), (40, 22), (2, 2)],
             "blended",
         );
+    }
+
+    /// Super-white and colours outside RGB are clipped once, after the layers are mixed, as in the export.
+    #[test]
+    fn a_layer_seen_through_keeps_what_is_brighter_than_white() {
+        let mut gpu = Gpu::new();
+        let still = Transform::default();
+        let patches = [[250, 128, 128], [235, 60, 200], [5, 150, 110], [200, 200, 60]];
+        let bright = picture(patches, true, false, 0);
+        same(&mut gpu, &[(bright.clone(), still, 0.5)], &POINTS, "faded");
+        let small = Transform { scale: 0.5, ..still };
+        let layers = [(bright, still, 1.0), (frame(true, false, 0), small, 0.5)];
+        let points = [(24, 14), (40, 14), (24, 22), (40, 22), (2, 2), (61, 33)];
+        same(&mut gpu, &layers, &points, "blended");
     }
 }
