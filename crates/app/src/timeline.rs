@@ -5,7 +5,7 @@ use crate::keys::Action;
 use crate::media_panel::{strip_index, strip_len};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const HEADER: f32 = 120.0;
 pub const RULER: f32 = 24.0;
@@ -1158,6 +1158,14 @@ impl Timeline {
             .filter(|&p| self.drag.is_none() && ui.rect_contains_pointer(area) && body.clip_rect().contains(p))
             .and_then(|p| self.hit(area, rows, editor, p));
 
+        // Looked up once: all of a long video may be selected, thousands of clips.
+        let picked: HashSet<u32> = self.selected.iter().copied().collect();
+        let groups: HashSet<u32> = editor
+            .project
+            .clips()
+            .filter(|c| picked.contains(&c.id))
+            .map(|c| c.group)
+            .collect();
         for (row, (track, name)) in rows.iter().enumerate() {
             let track = &editor.project.tracks[*track];
             let top = area.top() + RULER + row as f32 * self.row;
@@ -1292,10 +1300,7 @@ impl Timeline {
                         Color32::WHITE,
                     );
                 }
-                let selected = self
-                    .selected
-                    .iter()
-                    .any(|&id| editor.project.clip(id).is_some_and(|s| s.group == c.group));
+                let selected = groups.contains(&c.group);
                 let edge = hovered.filter(|h| h.0 == c.id).map(|h| h.1);
                 let border = if selected {
                     Stroke::new(2.0, Color32::WHITE)

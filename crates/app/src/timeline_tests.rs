@@ -607,3 +607,24 @@ fn double_clicking_a_subtitle_asks_to_type_in_it() {
     assert!(b.timeline.type_cue);
     assert_eq!(b.editor.project.subtitles.len(), 1);
 }
+
+#[test]
+#[ignore = "timing; run in release"]
+fn thousands_of_selected_cuts_are_drawn_quickly() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        let long = p.add_media("long.mp4".into(), 3000 * SECOND, None, 1);
+        p.append(long);
+        for n in 0..3000 {
+            p.split(10 * SECOND + n * SECOND, None);
+        }
+    });
+    b.timeline.selected = b.editor.project.clips().map(|c| c.id).collect();
+    b.timeline.fit(b.editor.project.duration());
+    b.frame(vec![]);
+    let start = std::time::Instant::now();
+    b.frame(vec![]);
+    let took = start.elapsed();
+    println!("{} clips selected, one frame in {took:?}", b.timeline.selected.len());
+    assert!(took.as_millis() < 100, "{took:?}");
+}

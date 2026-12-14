@@ -490,7 +490,7 @@ impl App {
         groups.sort_unstable();
         groups.dedup();
         // Latest first, so that closing one gap does not move the ones still to go.
-        groups.sort_by_key(|&g| std::cmp::Reverse(p.open_group(g).map(|c| c.start).min()));
+        groups.sort_by_cached_key(|&g| std::cmp::Reverse(p.open_group(g).map(|c| c.start).min()));
         let Some(start) = groups.last().and_then(|&g| p.open_group(g).map(|c| c.start).min()) else {
             return;
         };
