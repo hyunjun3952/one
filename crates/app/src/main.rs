@@ -8,6 +8,7 @@ mod gpu;
 mod inspector;
 mod keys;
 mod layout;
+mod line;
 mod matte;
 mod media_panel;
 mod motion;
@@ -84,6 +85,10 @@ struct App {
     making: std::collections::HashSet<u32>,
     /// Threads that hold video decoders, waited for on exit.
     decoding: Vec<std::thread::JoinHandle<()>>,
+    /// Thumbnails, waveforms and proxies, each made one file at a time.
+    pictures: line::Line,
+    waves: line::Line,
+    proxying: line::Line,
     quitting: Arc<AtomicBool>,
     errors: Errors,
     /// For background threads to ask for a redraw.
@@ -203,6 +208,9 @@ impl App {
             use_proxies: true,
             making: Default::default(),
             decoding: Vec::new(),
+            pictures: Default::default(),
+            waves: Default::default(),
+            proxying: Default::default(),
             quitting: Default::default(),
             data,
             editor,
@@ -811,6 +819,8 @@ impl App {
         self.jobs = channel();
         self.proxies = Default::default();
         self.making.clear();
+        // What still waits was for the last project.
+        self.end_lines();
         self.listening = None;
         // Their results would be put on whatever has the same ids in the next project.
         self.motion = None;
@@ -1449,6 +1459,7 @@ impl eframe::App for App {
             self.toggle_recording();
         }
         self.quitting.store(true, Relaxed);
+        self.end_lines();
         self.queue.clear();
         for thread in self.decoding.drain(..) {
             let _ = thread.join();

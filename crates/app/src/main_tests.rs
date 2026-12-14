@@ -1459,3 +1459,31 @@ fn asking_to_type_in_a_subtitle_brings_back_the_properties_panel() {
     texts(&egui::Context::default(), |ui| app.workspace(ui));
     assert!(app.show_inspector);
 }
+
+/// A decoder for every file, or an encoder session for every proxy, would run out.
+#[test]
+fn many_files_are_read_and_proxied_one_at_a_time() {
+    let mut app = app("in-line");
+    let dir = app.data.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..3 {
+        let path = dir.join(format!("{n}.mp4"));
+        std::fs::write(&path, b"x").unwrap();
+        app.editor.edit(|p| {
+            let info = one_core::VideoInfo {
+                width: 640,
+                height: 360,
+                rate: one_core::Rate { num: 30, den: 1 },
+            };
+            p.add_media(path, SECOND, Some(info), 1);
+        });
+    }
+    let ctx = app.ctx.clone();
+    app.analyze(&ctx);
+    for m in app.editor.project.media.clone() {
+        app.make_proxy(&ctx, m.id);
+    }
+    assert!(app.decoding.is_empty(), "a thread for each file");
+    assert_eq!(app.making.len(), 3);
+    eframe::App::on_exit(&mut app);
+}

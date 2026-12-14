@@ -199,7 +199,7 @@ impl App {
         self.requested = None;
     }
 
-    fn make_proxy(&mut self, ctx: &egui::Context, media: u32) {
+    pub(crate) fn make_proxy(&mut self, ctx: &egui::Context, media: u32) {
         let Some(source) = self.editor.project.media(media).map(|m| m.path.clone()) else {
             return;
         };
@@ -209,7 +209,7 @@ impl App {
         self.making.insert(media);
         let quitting = self.quitting.clone();
         let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
-        self.decoding.push(std::thread::spawn(move || {
+        self.proxying.push(move || {
             let result = std::fs::create_dir_all(target.parent().unwrap())
                 .map_err(anyhow::Error::from)
                 .and_then(|()| one_media::make_proxy(&source, &target, |_| !quitting.load(Relaxed)));
@@ -220,7 +220,16 @@ impl App {
             }
             let _ = jobs.send(Job::Proxy(media));
             ctx.request_repaint();
-        }));
+        });
+    }
+
+    /// Drops the background work that has not started. A decoder or encoder at work is waited for at exit.
+    pub(crate) fn end_lines(&mut self) {
+        for line in [&mut self.pictures, &mut self.proxying] {
+            self.decoding.push(std::mem::take(line).end());
+        }
+        // Sound only, no video decoder: may outlive the window.
+        std::mem::take(&mut self.waves).end();
     }
 
     /// Thumbnails and waveforms are made in the background, once per file.
@@ -257,7 +266,7 @@ impl App {
             if m.video.is_some() {
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
                 let (times, quitting) = (strip_times(m.duration), self.quitting.clone());
-                self.decoding.push(std::thread::spawn(move || {
+                self.pictures.push(move || {
                     // A file whose pictures cannot be read still edits: it just has none.
                     let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
@@ -265,10 +274,9 @@ impl App {
                         ctx.request_repaint();
                         !quitting.load(Relaxed)
                     });
-                }));
+                });
             }
-            // Sound only, no video decoder: may outlive the window.
-            std::thread::spawn(move || {
+            self.waves.push(move || {
                 for stream in 0..m.audio_streams {
                     if let Ok(peaks) = one_media::peaks(&m.path, stream) {
                         let _ = jobs.send(Job::Peaks(m.id, run, stream, peaks));
