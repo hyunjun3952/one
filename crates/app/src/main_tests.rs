@@ -91,6 +91,8 @@ fn buttons_that_are_pictures_have_names() {
 
 fn app(name: &str) -> App {
     let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
+    // A process id comes round again, with what that run left: its preferences among it.
+    let _ = std::fs::remove_dir_all(&data);
     let mut app = App::new(&egui::Context::default(), data);
     app.editor.edit(|p| {
         let id = p.add_media("a.mp4".into(), 10 * SECOND, None, 1);
