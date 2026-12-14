@@ -628,3 +628,25 @@ fn thousands_of_selected_cuts_are_drawn_quickly() {
     println!("{} clips selected, one frame in {took:?}", b.timeline.selected.len());
     assert!(took.as_millis() < 100, "{took:?}");
 }
+
+#[test]
+fn a_right_click_on_a_gap_offers_to_close_that_gap() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        let first = p.clips().next().unwrap().group;
+        p.split(2 * SECOND, Some(first));
+        p.split(4 * SECOND, None);
+        let middle = p.clips().find(|c| c.start == 2 * SECOND).unwrap().group;
+        p.delete(middle, false);
+    });
+    let offered = |texts: &[String]| texts.iter().any(|t| t == "이 빈자리 당기기");
+    assert!(!offered(&right_click(&mut b, at(20.0))), "nothing follows");
+    b.frame(vec![Event::PointerButton {
+        pos: at(12.0),
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]);
+    button(&mut b, PointerButton::Primary, at(12.0), false);
+    assert!(offered(&right_click(&mut b, at(3.0))));
+}

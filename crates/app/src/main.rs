@@ -484,6 +484,37 @@ impl App {
         self.timeline.selected = under.get(next % under.len().max(1)).map(|c| c.0).into_iter().collect();
     }
 
+    /// Selects every clip that reaches past `t`, but those on locked tracks.
+    fn select_from(&mut self, t: Time) {
+        let open = self.editor.project.tracks.iter().filter(|x| !x.locked);
+        let clips = open.flat_map(|x| &x.clips).filter(|c| c.end() > t);
+        self.timeline.selected = clips.map(|c| c.id).collect();
+        self.timeline.cue = None;
+    }
+
+    /// Takes the marked part out of the timeline and pulls the rest together.
+    fn ripple_marks(&mut self) {
+        if self.timeline.marks == (None, None) {
+            return;
+        }
+        let (from, to) = export_panel::ranged(&self.editor.project, self.timeline.marks);
+        if to > from {
+            self.cut_ranges(&[(from, to)]);
+            self.seek(from);
+        }
+    }
+
+    pub(crate) fn close_gap(&mut self, t: Time) {
+        if let Some(gap) = self.editor.project.gap_at(t) {
+            self.editor.edit(|p| {
+                p.remove_ranges(&[gap]);
+            });
+            self.timeline.selected.clear();
+            self.timeline.cue = None;
+            self.seek(gap.0);
+        }
+    }
+
     fn delete(&mut self, ripple: bool) {
         if self.timeline.cue.is_some() && self.timeline.selected.is_empty() {
             return self.delete_cue();
@@ -599,6 +630,10 @@ impl App {
             Action::SelectAtPlayhead => self.select_at_playhead(),
             Action::RippleDelete => self.delete(true),
             Action::Delete => self.delete(false),
+            Action::RippleMarks => self.ripple_marks(),
+            Action::CloseGap => self.close_gap(t),
+            Action::SelectAll => self.select_from(0),
+            Action::SelectAfter => self.select_from(t),
             Action::Copy => self.copy(),
             Action::Paste => self.paste_at(t),
             Action::Duplicate => self.duplicate(),

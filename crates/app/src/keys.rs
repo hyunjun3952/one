@@ -51,6 +51,10 @@ actions! {
     SelectAtPlayhead, "재생 위치의 클립 선택 (다시 누르면 다음 것)", [(NONE, Key::D)];
     RippleDelete, "삭제하고 당기기", [(NONE, Key::Delete), (NONE, Key::Backspace)];
     Delete, "빈자리 남기고 삭제", [(SHIFT, Key::Delete), (SHIFT, Key::Backspace)];
+    RippleMarks, "표시 구간 삭제하고 당기기", [(SHIFT, Key::X)];
+    CloseGap, "재생 위치의 빈자리 당기기", [(SHIFT, Key::G)];
+    SelectAll, "모두 선택", [(CTRL, Key::A)];
+    SelectAfter, "재생 위치부터 뒤 모두 선택", [(CTRL_SHIFT, Key::A)];
     Copy, "클립 복사", [(CTRL, Key::C)];
     Paste, "재생 위치에 붙여넣기", [(CTRL, Key::V)];
     Duplicate, "클립 복제", [(CTRL, Key::D)];

@@ -100,6 +100,8 @@ pub enum Pick {
     Do(Action),
     Zoom(Zoom),
     SyncSound,
+    /// The empty stretch that was right-clicked, not the one at the playhead.
+    CloseGap(Time),
 }
 
 /// In and out points.
@@ -108,6 +110,8 @@ pub type Marks = (Option<Time>, Option<Time>);
 pub struct Timeline {
     /// Chosen from the right-click menu, until the app takes it.
     pub picked: Option<Pick>,
+    /// The time under the last right click on empty space.
+    clicked: Time,
     /// Pixels per second.
     pub zoom: f32,
     pub scroll: Time,
@@ -143,6 +147,7 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             picked: None,
+            clicked: -1,
             zoom: 40.0,
             scroll: 0,
             snapping: true,
@@ -359,6 +364,7 @@ impl Timeline {
     /// Selects what is under the pointer, so that the menu acts on it, and notes what kind of thing it is.
     fn right_click(&mut self, area: Rect, rows: &[(usize, String)], editor: &Editor, playhead: &mut Time, p: Pos2) {
         let row = ((p.y - area.top() - RULER) / self.row) as usize;
+        self.clicked = -1;
         self.menu = if p.y < area.top() + RULER {
             if p.x >= area.left() + HEADER {
                 let t = editor.project.snap(self.time(area, p.x), self.near(), None, &[]);
@@ -381,6 +387,7 @@ impl Timeline {
             Menu::Cue
         } else {
             self.selected.clear();
+            self.clicked = self.time(area, p.x);
             Menu::Empty
         };
     }
@@ -413,7 +420,7 @@ impl Timeline {
         match self.menu {
             Menu::Clip => self.clip_menu(ui),
             Menu::Cue => self.item(ui, "자막 지우기", Pick::Do(Delete)),
-            Menu::Ruler => self.actions_items(ui, &[Marker, MarkIn, MarkOut, ClearMarks, ZoomFit]),
+            Menu::Ruler => self.actions_items(ui, &[Marker, MarkIn, MarkOut, ClearMarks, RippleMarks, ZoomFit]),
             Menu::Header(track) => {
                 let Some(t) = editor.project.tracks.get(track) else {
                     return ui.close();
@@ -445,6 +452,10 @@ impl Timeline {
                 self.actions_items(ui, &TRACKS);
             }
             Menu::Empty => {
+                if editor.project.gap_at(self.clicked).is_some() {
+                    self.item(ui, "이 빈자리 당기기", Pick::CloseGap(self.clicked));
+                    ui.separator();
+                }
                 self.actions_items(ui, &TRACKS);
                 ui.separator();
                 self.actions_items(ui, &[Split, Paste, AddSubtitle, Marker, ZoomFit]);

@@ -11,6 +11,7 @@ impl App {
             Some(Pick::Do(action)) => self.run(action),
             Some(Pick::Zoom(kind)) => self.zoom_clip(kind),
             Some(Pick::SyncSound) => self.sync_sound(),
+            Some(Pick::CloseGap(t)) => self.close_gap(t),
             None => {}
         }
     }

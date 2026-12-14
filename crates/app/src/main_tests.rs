@@ -202,7 +202,7 @@ fn silent_stretches_are_cut_from_the_whole_timeline() {
     app.peaks.insert((app.editor.project.media[0].id, 0), wave);
     let found = app.found_silences(&sound::Silence::default()).unwrap();
     assert_eq!(found.len(), 1);
-    app.remove_silences(&found);
+    app.cut_ranges(&found);
     assert!((app.editor.project.duration() - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30);
     app.editor.undo();
     assert_eq!(app.editor.project.duration(), 10 * SECOND);
@@ -1486,4 +1486,72 @@ fn many_files_are_read_and_proxied_one_at_a_time() {
     assert!(app.decoding.is_empty(), "a thread for each file");
     assert_eq!(app.making.len(), 3);
     eframe::App::on_exit(&mut app);
+}
+
+#[test]
+fn every_clip_or_those_from_the_playhead_on_are_selected_with_one_key() {
+    let mut app = app("select-all");
+    app.run(Action::AddVideoTrack);
+    for t in [2, 4, 6] {
+        app.playhead = t * SECOND;
+        app.run(Action::Split);
+    }
+    let all = app.editor.project.clips().count();
+    app.run(Action::SelectAll);
+    assert_eq!(app.timeline.selected.len(), all);
+    app.playhead = 5 * SECOND;
+    app.run(Action::SelectAfter);
+    let p = &app.editor.project;
+    assert!(
+        app.timeline
+            .selected
+            .iter()
+            .all(|&id| p.clip(id).unwrap().end() > 5 * SECOND)
+    );
+    // 4 to 6 s and 6 to 10 s.
+    assert_eq!(app.timeline.selected.len(), 2);
+    // A locked track is left alone.
+    let sound = app.editor.project.clips().next().unwrap().id;
+    let locked = app
+        .editor
+        .project
+        .tracks
+        .iter()
+        .position(|x| x.clips.iter().any(|c| c.id == sound))
+        .unwrap();
+    app.editor.edit(|p| p.tracks[locked].locked = true);
+    app.run(Action::SelectAll);
+    assert!(app.timeline.selected.is_empty());
+}
+
+#[test]
+fn the_marked_part_is_deleted_and_the_rest_pulled_together() {
+    let mut app = app("ripple-marks");
+    app.run(Action::RippleMarks);
+    assert_eq!(app.editor.project.duration(), 10 * SECOND, "nothing is marked");
+    app.timeline.marks = (Some(2 * SECOND), Some(5 * SECOND));
+    app.run(Action::RippleMarks);
+    assert_eq!(app.editor.project.duration(), 7 * SECOND);
+    assert_eq!((app.playhead, app.timeline.marks), (2 * SECOND, (None, None)));
+    app.run(Action::Undo);
+    assert_eq!(app.editor.project.duration(), 10 * SECOND);
+}
+
+#[test]
+fn the_gap_at_the_playhead_is_closed() {
+    let mut app = app("close-gap");
+    for t in [2, 4] {
+        app.playhead = t * SECOND;
+        app.run(Action::Split);
+    }
+    app.playhead = 3 * SECOND;
+    app.run(Action::SelectAtPlayhead);
+    app.run(Action::Delete);
+    app.playhead = SECOND;
+    app.run(Action::CloseGap);
+    assert_eq!(app.editor.project.duration(), 10 * SECOND, "a clip is there");
+    app.playhead = 3 * SECOND;
+    app.run(Action::CloseGap);
+    assert_eq!(app.editor.project.duration(), 8 * SECOND);
+    assert_eq!(app.playhead, 2 * SECOND);
 }

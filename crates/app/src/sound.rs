@@ -187,7 +187,7 @@ impl App {
         };
     }
 
-    pub(crate) fn remove_silences(&mut self, ranges: &[(Time, Time)]) {
+    pub(crate) fn cut_ranges(&mut self, ranges: &[(Time, Time)]) {
         self.pause();
         self.editor.edit(|p| {
             p.remove_ranges(ranges);
@@ -247,7 +247,7 @@ impl App {
             }
         });
         if let Some(found) = cut {
-            self.remove_silences(&found);
+            self.cut_ranges(&found);
         }
         self.silence_window = open.then_some(s);
     }

@@ -95,10 +95,11 @@ use Action::*;
 const FILE: Groups = &[&[Save, SaveFrame]];
 const EDIT: Groups = &[
     &[Undo, Redo],
-    &[Split, TrimStart, TrimEnd, RippleDelete, Delete],
+    &[Split, TrimStart, TrimEnd, RippleDelete, Delete, RippleMarks, CloseGap],
     &[Copy, Paste, Duplicate],
     &[Roll, SlipBack, SlipForward, SlideBack, SlideForward],
-    &[SelectAtPlayhead, MarkIn, MarkOut, ClearMarks],
+    &[SelectAtPlayhead, SelectAll, SelectAfter],
+    &[MarkIn, MarkOut, ClearMarks],
 ];
 const CLIP: Groups = &[
     &[Link, Unlink, LayerUp, LayerDown],
@@ -310,6 +311,9 @@ impl App {
             Unlink | LayerUp | LayerDown | Nest => selected,
             Unnest | OpenSequence => self.selected_sequence(),
             MakeMulticam => self.timeline.selected.len() > 1,
+            SelectAll | SelectAfter => self.editor.project.clips().next().is_some(),
+            RippleMarks => self.timeline.marks != (None, None),
+            CloseGap => self.editor.project.gap_at(self.playhead).is_some(),
             angle if angle.angle().is_some() => self.editor.project.multicam_at(self.playhead).is_some(),
             CloseSequence => self.editor.nested(),
             // A sequence is shown without subtitles, so none can be made in one.
@@ -370,6 +374,7 @@ impl App {
             MarkIn,
             MarkOut,
             ClearMarks,
+            RippleMarks,
             ZoomFit,
             AddVideoTrack,
             AddAudioTrack,
@@ -775,6 +780,9 @@ fn why_not(action: Action) -> Option<&'static str> {
         Paste => Some("먼저 클립을 복사하세요"),
         Unlink | LayerUp | LayerDown | Nest => Some("클립을 먼저 고르세요"),
         Unnest | OpenSequence => Some("중첩 시퀀스 클립을 고르세요"),
+        SelectAll | SelectAfter => Some("타임라인에 클립이 없습니다"),
+        RippleMarks => Some("I와 O로 구간을 먼저 표시하세요"),
+        CloseGap => Some("재생 위치를 뒤에 클립이 있는 빈자리로 옮기세요"),
         MakeMulticam => Some("같은 장면을 찍은 녹화 클립을 둘 이상 고르세요"),
         angle if angle.angle().is_some() => Some("재생 위치에 멀티캠 클립이 없습니다. 먼저 멀티캠을 만드세요"),
         CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),

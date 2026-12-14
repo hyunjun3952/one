@@ -593,7 +593,7 @@ impl App {
             return;
         }
         let total: Time = ranges.iter().map(|r| r.1 - r.0).sum();
-        self.remove_silences(&ranges);
+        self.cut_ranges(&ranges);
         let words = one_core::after_cut(&script.words, &ranges);
         self.message = format!(
             "{:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
@@ -663,7 +663,7 @@ impl App {
             return;
         }
         let total: Time = found.iter().map(|r| r.1 - r.0).sum();
-        self.remove_silences(&found);
+        self.cut_ranges(&found);
         self.message = format!(
             "군말 {}곳, {:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
             found.len(),

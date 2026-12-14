@@ -28,6 +28,26 @@ impl Project {
         self.subtitles.retain(|c| c.duration > 0);
     }
 
+    /// The empty stretch around `t` that can be closed: no clip on an unlocked track and no subtitle is in it,
+    /// and something comes after it.
+    pub fn gap_at(&self, t: Time) -> Option<(Time, Time)> {
+        let clips = self.tracks.iter().filter(|x| !x.locked).flat_map(|x| &x.clips);
+        let taken = clips
+            .map(|c| (c.start, c.end()))
+            .chain(self.subtitles.iter().map(|c| (c.start, c.end())));
+        let (mut from, mut to) = (0, None);
+        for (start, end) in taken {
+            if end <= t {
+                from = from.max(end);
+            } else if start > t {
+                to = Some(to.map_or(start, |x: Time| x.min(start)));
+            } else {
+                return None;
+            }
+        }
+        to.filter(|_| t >= 0).map(|to| (from, to))
+    }
+
     /// Removes the stretches from every track and closes the gaps. They must not overlap.
     pub fn remove_ranges(&mut self, ranges: &[(Time, Time)]) -> bool {
         let mut ranges: Vec<(Time, Time)> = ranges.iter().copied().filter(|r| r.0 >= 0 && r.1 > r.0).collect();
@@ -329,4 +349,33 @@ pub fn after_cut(words: &[crate::Cue], ranges: &[(Time, Time)]) -> Vec<crate::Cu
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gap_is_empty_on_every_unlocked_track_and_holds_no_subtitle() {
+        let mut p = Project::default();
+        let media = p.add_media("a.mp4".into(), 10 * SECOND, None, 1);
+        p.append(media);
+        p.remove_ranges(&[(0, SECOND)]);
+        // Clips at 3..5 s and 7..9 s of what is left.
+        for t in [3, 5, 7] {
+            p.split(t * SECOND, None);
+        }
+        for start in [0, 5 * SECOND] {
+            let group = p.clips().find(|c| c.start == start).unwrap().group;
+            p.delete(group, false);
+        }
+        assert_eq!(p.gap_at(SECOND), Some((0, 3 * SECOND)));
+        assert_eq!(p.gap_at(6 * SECOND), Some((5 * SECOND, 7 * SECOND)));
+        assert_eq!(p.gap_at(4 * SECOND), None, "a clip is there");
+        assert_eq!(p.gap_at(20 * SECOND), None, "nothing follows");
+        p.add_cue(SECOND, SECOND, "안녕");
+        let cue = p.subtitles[0].clone();
+        assert_eq!(p.gap_at(cue.start), None);
+        assert_eq!(p.gap_at(0), Some((0, cue.start)));
+    }
 }
