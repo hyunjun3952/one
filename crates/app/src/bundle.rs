@@ -188,4 +188,57 @@ mod tests {
         assert!(!dir.join("out/a.bin.part").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn a_bundle_holds_the_project_and_its_files_and_says_when_one_is_gone() {
+        let data = std::env::temp_dir().join(format!("one-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(data.join("out")).unwrap();
+        std::fs::write(data.join("a.mp4"), b"picture").unwrap();
+        let mut app = App::new(&egui::Context::default(), data.clone());
+        app.editor.edit(|p| {
+            p.add_media(data.join("a.mp4"), one_core::SECOND, None, 1);
+            p.add_media(data.join("gone.mp4"), one_core::SECOND, None, 1);
+        });
+        app.bundle_into(&data.join("out"));
+        for thread in app.decoding.drain(..) {
+            thread.join().unwrap();
+        }
+        let ctx = egui::Context::default();
+        app.bundle_ui(&ctx);
+        assert!(app.bundling.is_none());
+        assert!(app.message.contains("파일 1개"), "{}", app.message);
+        let folder = data.join("out").join(format!("{} 묶음", stem(&app.editor.path)));
+        assert_eq!(std::fs::read(folder.join("a.mp4")).unwrap(), b"picture");
+        assert!(folder.join(format!("{}.one.json", stem(&app.editor.path))).is_file());
+        // The folder is there now: nothing is written over.
+        app.bundle_into(&data.join("out"));
+        assert!(app.bundling.is_none());
+        assert!(crate::probe::failure(&app).contains("이미 있습니다"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_bundle_window_shows_progress_cancels_and_reports_a_failure() {
+        let data = std::env::temp_dir().join(format!("one-bundle-window-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        let running = || Bundling {
+            total: 3,
+            done: Arc::new(AtomicUsize::new(1)),
+            cancel: Default::default(),
+            result: Default::default(),
+        };
+        let job = running();
+        let cancel = job.cancel.clone();
+        app.bundling = Some(job);
+        let mut probe = crate::probe::Probe::default();
+        assert!(probe.shows("1/3", |ui| app.bundle_ui(ui.ctx())));
+        probe.click("취소", |ui| app.bundle_ui(ui.ctx()));
+        assert!(app.bundling.is_none() && cancel.load(Relaxed));
+        let job = running();
+        *job.result.lock().unwrap() = Some(Err("디스크가 가득 찼습니다".to_owned()));
+        app.bundling = Some(job);
+        probe.words(|ui| app.bundle_ui(ui.ctx()));
+        assert!(crate::probe::failure(&app).contains("가득"));
+    }
 }

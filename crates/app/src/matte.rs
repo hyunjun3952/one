@@ -200,6 +200,65 @@ mod tests {
     }
 
     #[test]
+    fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
+        let data = std::env::temp_dir().join(format!("one-matte-window-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        app.editor.edit(|p| {
+            p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
+        });
+        let media = app.editor.project.media[0].id;
+        let running = || Removing {
+            media,
+            path: "a.mp4".into(),
+            stage: Default::default(),
+            cancel: Default::default(),
+            result: Default::default(),
+        };
+        let mut probe = crate::probe::Probe::default();
+        let job = running();
+        let (cancel, stage) = (job.cancel.clone(), job.stage.clone());
+        app.matting = Some(job);
+        assert!(probe.shows("준비하고 있습니다", |ui| app.matting_ui(ui.ctx())));
+        *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 500);
+        assert!(probe.shows("50%", |ui| app.matting_ui(ui.ctx())));
+        probe.click("취소", |ui| app.matting_ui(ui.ctx()));
+        assert!(app.matting.is_none() && cancel.load(Relaxed));
+        let job = running();
+        *job.result.lock().unwrap() = Some(Ok(Some(Matte::default())));
+        app.matting = Some(job);
+        probe.words(|ui| app.matting_ui(ui.ctx()));
+        assert!(app.matting.is_none());
+        assert_eq!(app.editor.project.media[0].matte, Some(Matte::default()));
+        assert_eq!(app.message, "배경을 지웠습니다");
+    }
+
+    #[test]
+    fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet() {
+        let data = std::env::temp_dir().join(format!("one-matte-switch-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data);
+        app.editor.edit(|p| {
+            let video = one_core::VideoInfo {
+                width: 640,
+                height: 360,
+                rate: one_core::Rate { num: 30, den: 1 },
+            };
+            let m = p.add_media("a.mp4".into(), 4 * SECOND, Some(video), 0);
+            p.append(m);
+        });
+        let clip = app.editor.project.clips().next().unwrap().id;
+        let mut look = Look::default();
+        let mut probe = crate::probe::Probe::default();
+        assert!(probe.shows("26 MB", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
+        look.matte = true;
+        assert!(probe.shows("사람 찾기", |ui| {
+            app.matte_controls(ui, &mut Vec::new(), &mut look, clip)
+        }));
+        assert!(!probe.shows("배경", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, 999)));
+        // Only drawing the switch starts no search.
+        assert!(app.matting.is_none());
+    }
+
+    #[test]
     fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
         let data = std::env::temp_dir().join(format!("one-matte-app-{}", std::process::id()));
         let mut app = App::new(&egui::Context::default(), data.clone());

@@ -1555,3 +1555,135 @@ fn the_gap_at_the_playhead_is_closed() {
     assert_eq!(app.editor.project.duration(), 8 * SECOND);
     assert_eq!(app.playhead, 2 * SECOND);
 }
+
+/// A 10 s clip with picture and sound, cut at 2 and 6 s, the middle piece selected.
+fn three_pieces(name: &str) -> (App, u32) {
+    let mut app = with_a_clip(name);
+    app.timeline.selected.clear();
+    for t in [2, 6] {
+        app.playhead = t * SECOND;
+        app.run(Action::Split);
+    }
+    let middle = app.editor.project.tracks[0].clips[1].id;
+    app.timeline.selected = vec![middle];
+    (app, middle)
+}
+
+#[test]
+fn slip_slide_and_roll_move_the_cuts_of_the_selected_clip() {
+    let (mut app, middle) = three_pieces("trim-keys");
+    let at = |app: &App| {
+        let c = app.editor.project.clip(middle).unwrap();
+        (c.start, c.source_in, c.duration)
+    };
+    let frame = app.editor.project.rate.frame_time(1);
+    app.run(Action::SlipForward);
+    assert_eq!(at(&app), (2 * SECOND, 2 * SECOND + frame, 4 * SECOND));
+    app.run(Action::SlipBack);
+    app.run(Action::SlideForward);
+    assert_eq!(at(&app).0, 2 * SECOND + frame);
+    app.run(Action::SlideBack);
+    assert_eq!(at(&app), (2 * SECOND, 2 * SECOND, 4 * SECOND));
+    // The nearer edge goes to the playhead: the start, then the end.
+    app.playhead = 3 * SECOND;
+    app.run(Action::Roll);
+    assert_eq!((at(&app).0, at(&app).2), (3 * SECOND, 3 * SECOND));
+    app.playhead = 5 * SECOND;
+    app.run(Action::Roll);
+    assert_eq!((at(&app).0, at(&app).2), (3 * SECOND, 2 * SECOND));
+}
+
+#[test]
+fn clips_change_layers_and_are_tied_and_untied_from_the_keyboard() {
+    let (mut app, middle) = three_pieces("layer-keys");
+    app.run(Action::AddVideoTrack);
+    let tracks = app.editor.project.tracks.len();
+    let track_of = |app: &App| {
+        let p = &app.editor.project;
+        p.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == middle))
+    };
+    let below = track_of(&app);
+    app.run(Action::LayerUp);
+    assert_ne!(track_of(&app), below);
+    app.run(Action::LayerDown);
+    assert_eq!(track_of(&app), below);
+    let group = |app: &App| app.editor.project.clip(middle).unwrap().group;
+    let sound = app.editor.project.tracks[1].clips[1].id;
+    app.run(Action::Unlink);
+    assert_ne!(group(&app), app.editor.project.clip(sound).unwrap().group);
+    app.timeline.selected = vec![middle, sound];
+    app.run(Action::Link);
+    assert_eq!(group(&app), app.editor.project.clip(sound).unwrap().group);
+    app.run(Action::AddAudioTrack);
+    assert_eq!(app.editor.project.tracks.len(), tracks + 1);
+    app.run(Action::RemoveEmptyTracks);
+    assert_eq!(app.editor.project.tracks.len(), 2);
+    for _ in 0..20 {
+        app.run(Action::AddAudioTrack);
+    }
+    assert!(app.message.contains("16"), "{}", app.message);
+}
+
+#[test]
+fn the_playhead_goes_to_cuts_markers_and_both_ends() {
+    let (mut app, _) = three_pieces("jump-keys");
+    app.playhead = 3 * SECOND;
+    app.run(Action::Marker);
+    app.playhead = 8 * SECOND;
+    app.run(Action::Marker);
+    app.run(Action::Home);
+    assert_eq!(app.playhead, 0);
+    for (action, at) in [
+        (Action::NextCut, 2),
+        (Action::NextMarker, 3),
+        (Action::NextCut, 6),
+        (Action::NextMarker, 8),
+        (Action::PreviousMarker, 3),
+        (Action::PreviousCut, 2),
+        (Action::End, 10),
+        (Action::SecondBack, 9),
+        (Action::SecondForward, 10),
+    ] {
+        app.run(action);
+        assert_eq!(app.playhead, at * SECOND, "{action:?}");
+    }
+    let frame = app.editor.project.rate.frame_time(1);
+    app.run(Action::StepBack);
+    assert_eq!(app.playhead, 10 * SECOND - frame);
+    app.run(Action::StepForward);
+    assert_eq!(app.playhead, 10 * SECOND);
+}
+
+#[test]
+fn trimming_to_the_playhead_pulls_the_rest_in() {
+    let (mut app, _) = three_pieces("trim-to-playhead");
+    app.playhead = 3 * SECOND;
+    app.run(Action::TrimStart);
+    assert_eq!((app.editor.project.duration(), app.playhead), (9 * SECOND, 2 * SECOND));
+    app.playhead = 4 * SECOND;
+    app.run(Action::TrimEnd);
+    assert_eq!(app.editor.project.duration(), 8 * SECOND);
+}
+
+#[test]
+fn switches_of_the_view_flip_and_say_so() {
+    let mut app = app("switches");
+    let (guides, snapping, zoom) = (app.guides, app.timeline.snapping, app.timeline.zoom);
+    app.run(Action::Guides);
+    app.run(Action::Snap);
+    assert_eq!((app.guides, app.timeline.snapping), (!guides, !snapping));
+    assert_eq!(app.message, "자석 끔");
+    app.run(Action::Snap);
+    assert_eq!(app.message, "자석 켬");
+    app.run(Action::Loop);
+    assert_eq!((app.looping, app.message.as_str()), (true, "구간 반복 켬"));
+    app.run(Action::Loop);
+    assert_eq!(app.message, "구간 반복 끔");
+    app.run(Action::ZoomIn);
+    assert!(app.timeline.zoom > zoom);
+    app.run(Action::ZoomOut);
+    app.run(Action::ZoomOut);
+    assert!(app.timeline.zoom < zoom);
+    app.run(Action::Stop);
+    assert!(app.player.is_none());
+}
