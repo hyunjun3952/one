@@ -68,6 +68,29 @@ mod tests {
     }
 
     #[test]
+    fn mattes_stay_with_a_moved_file_and_go_with_a_changed_one() {
+        let mut p = Project::default();
+        let video = |width| {
+            Some(crate::VideoInfo {
+                width,
+                height: 1080,
+                rate: crate::Rate { num: 30, den: 1 },
+            })
+        };
+        let media = p.add_media("a.mp4".into(), 10 * SECOND, video(1920), 0);
+        p.set_matte(media, Matte::default().with((0, 10 * SECOND)));
+        p.relink(media, "moved/a.mp4".into(), 10 * SECOND, video(1920), 0)
+            .unwrap();
+        assert!(p.media(media).unwrap().matte.is_some());
+        for (duration, width) in [(12 * SECOND, 1920), (12 * SECOND, 1280)] {
+            p.set_matte(media, Matte::default().with((0, SECOND)));
+            p.relink(media, "moved/a.mp4".into(), duration, video(width), 0)
+                .unwrap();
+            assert!(p.media(media).unwrap().matte.is_none(), "{duration} {width}");
+        }
+    }
+
+    #[test]
     fn a_clip_needs_analysis_until_its_source_range_is_covered() {
         let mut p = Project::default();
         let video = crate::VideoInfo {

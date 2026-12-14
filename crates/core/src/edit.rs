@@ -457,6 +457,10 @@ impl Project {
             }
         }
         if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+            // Mattes are of the old pictures. A file that was only moved keeps them.
+            if (m.duration, &m.video) != (duration, &video) {
+                m.matte = None;
+            }
             (m.path, m.duration, m.video, m.audio_streams) = (path.clone(), duration, video.clone(), audio_streams);
         }
         for m in &mut self.media {
