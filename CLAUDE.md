@@ -57,7 +57,7 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 **`crates/app`** is the egui UI on wgpu.
 - Every project change goes through `Editor::edit` (one undo step) or `Editor::gesture` + `finish_gesture` (a drag: re-applied each frame to the state from before the drag, recorded as one step). This is what drives autosave, `revision` and the `snapshot` handed to other threads.
 - Every keyboard action is an `Action` in `keys.rs` and runs through `App::run`; the menu bar, tool strip and transport (`chrome.rs`) use the same path, and a test requires every action in exactly one menu.
-- Threads that hold a video decoder must be joined before the process exits (`Preview` on drop, `App.decoding` in `on_exit`), or CUDA teardown crashes it.
+- Threads that hold a video decoder must be joined before the process exits (`Preview` and the angle window's `angles::Grid` on drop, `App.decoding` in `on_exit`), or CUDA teardown crashes it.
 - Threads: `Preview` decodes only the newest requested time and prepares a second decoder ahead of each cut, because seeking at a cut stalls playback. `Player` mixes audio, and its device sample count is the playback clock. Thumbnails, waveforms and export run on their own threads.
 - `gpu.rs` converts NV12 to RGB in a shader inside an egui paint callback. Layers are mixed in a float buffer first, so values past black and white are clipped once, as in the export.
 - A project file that fails to load is left untouched and a new file is used instead.

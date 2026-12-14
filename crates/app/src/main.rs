@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod angles;
 mod bundle;
 mod chrome;
 mod editor;
@@ -153,6 +154,9 @@ struct App {
     versions_name: Option<String>,
     recording: Option<record::Recording>,
     scopes: bool,
+    /// The window of multicam angles, and its decoding thread while it is open.
+    angles: bool,
+    angle_grid: Option<angles::Grid>,
     /// The waveform and vectorscope textures.
     scope_images: Option<[egui::TextureHandle; 2]>,
     /// Which curve the inspector shows: all, red, green, blue.
@@ -249,6 +253,8 @@ impl App {
             versions_name: None,
             recording: None,
             scopes: false,
+            angles: false,
+            angle_grid: None,
             scope_images: None,
             curve: 0,
             fullscreen: false,
@@ -833,6 +839,7 @@ impl App {
         }
         self.close_source();
         self.pause();
+        self.angle_grid = None;
         // The old project is saved before it is let go.
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
@@ -1061,7 +1068,7 @@ impl App {
         let layers: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         // Each window by its title, which is its id, and how to close it.
         type Close = fn(&mut App);
-        let windows: [(&str, bool, Close); 11] = [
+        let windows: [(&str, bool, Close); 12] = [
             ("끝낼까요?", self.quit_question.is_some(), |a| {
                 a.quit_question = None
             }),
@@ -1081,6 +1088,7 @@ impl App {
             ("단축키", self.keys_window, |a| a.keys_window = false),
             ("믹서", self.mixer_window, |a| a.mixer_window = false),
             ("스코프", self.scopes, |a| a.scopes = false),
+            ("멀티캠 각도", self.angles, |a| a.angles = false),
         ];
         // Reversed, so that of those not drawn yet the first in the list wins.
         let front = windows.iter().rev().filter(|w| w.1).max_by_key(|w| {
@@ -1461,6 +1469,7 @@ impl eframe::App for App {
         self.quit_ui(&ctx);
         self.recording_tick(&ctx);
         self.scopes_ui(&ctx);
+        self.angles_ui(&ctx);
         self.keep_layout();
         self.keep_prefs();
         self.apply_zoom(&ctx);

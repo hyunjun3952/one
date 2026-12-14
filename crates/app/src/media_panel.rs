@@ -156,6 +156,7 @@ impl App {
         self.analyzed.remove(&media);
         self.drop_analysis(media);
         self.preview.reopen();
+        self.angle_grid = None;
         self.requested = None;
     }
 

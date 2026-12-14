@@ -91,9 +91,13 @@ impl App {
     }
 
     /// Shows another camera of the multicam at the playhead: from the playhead on, or over the whole part.
-    // shortcut: no grid shows every angle while playing, as that needs a decoder per camera; add a grid of stills while paused if picking an angle blind is slow.
     pub(crate) fn angle(&mut self, action: Action) {
-        let Some((angle, whole)) = action.angle() else { return };
+        if let Some((angle, whole)) = action.angle() {
+            self.show_angle(angle, whole);
+        }
+    }
+
+    pub(crate) fn show_angle(&mut self, angle: usize, whole: bool) {
         let t = self.playhead;
         if self.editor.project.multicam_at(t).is_none() {
             self.message = "재생 위치에 멀티캠 클립이 없습니다".to_owned();
@@ -115,7 +119,6 @@ impl App {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

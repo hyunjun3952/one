@@ -39,7 +39,7 @@ pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transitio
 pub use file::{History, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
-pub use multicam::Angle;
+pub use multicam::{Angle, AngleView, Style};
 pub use ranges::after_cut;
 pub use subtitle::{Cue, SubtitleStyle, srt, whisper};
 pub use zoom::Zoom;

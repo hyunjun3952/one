@@ -591,6 +591,9 @@ impl App {
                 if item(ui, "스코프", true) {
                     self.scopes ^= true;
                 }
+                if item(ui, "멀티캠 각도", true) {
+                    self.angles ^= true;
+                }
                 if ui
                     .checkbox(&mut self.use_proxies, "프록시 보기")
                     .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")

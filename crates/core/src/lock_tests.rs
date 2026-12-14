@@ -220,7 +220,10 @@ fn a_locked_track_is_not_cleaned_up_and_stays_locked_in_the_file() {
     assert_eq!(crate::load(&path).unwrap(), p);
     // A file from before tracks could be locked.
     let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json["version"], 7, "an older build would drop the lock");
+    assert!(
+        json["version"].as_u64() >= Some(7),
+        "an older build would drop the lock"
+    );
     json["version"] = 6.into();
     for track in json["project"]["tracks"].as_array_mut().unwrap() {
         track.as_object_mut().unwrap().remove("locked");

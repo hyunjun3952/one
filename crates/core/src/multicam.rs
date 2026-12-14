@@ -1,14 +1,34 @@
 //! Several cameras filming one moment: lined up by sound once, then cut between with number keys.
 //! The timeline holds ordinary clips of the files, so preview and export treat a multicam like any cut.
 use crate::sync::offset;
-use crate::{Clip, Project, Time, TrackKind};
+use crate::{Clip, Look, Project, Time, TrackKind, Transform};
 use serde::{Deserialize, Serialize};
 
 /// One camera of a multicam: the file, and its source time at the moment all the angles share.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Angle {
     pub media: u32,
     pub lead: Time,
+    /// How this camera looked when a part last left it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Box<Style>>,
+}
+
+/// What belongs to a camera and not to a moment: colour, effects and framing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Style {
+    pub look: Look,
+    pub transform: Transform,
+}
+
+/// One camera at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AngleView {
+    pub media: u32,
+    /// The time in its file, None when it was not filming then.
+    pub source: Option<Time>,
+    /// The timeline shows this one.
+    pub shown: bool,
 }
 
 pub const WAVEFORM: &str = "파형을 분석하는 중입니다. 잠시 뒤에 다시 해 보세요";
@@ -91,6 +111,7 @@ impl Project {
                 angles.push(Angle {
                     media: picture.media,
                     lead,
+                    style: None,
                 });
                 program.get_or_insert((picture.clone(), moved));
             }
@@ -167,13 +188,13 @@ impl Project {
     }
 
     /// Shows angle `angle` over the whole of a multicam clip. Not when that camera missed any of it.
-    // shortcut: the clip keeps its look and framing when the camera changes; keep one per angle if cameras need their own grade.
+    /// The clip takes the look and framing that camera has elsewhere, if it has any yet.
     pub fn set_angle(&mut self, clip: u32, angle: usize) -> bool {
         let Some(c) = self.clip(clip) else { return false };
         let Some(angles) = self.angles(c.media) else {
             return false;
         };
-        let (Some(from), Some(&to)) = (angles.iter().find(|a| a.media == c.media), angles.get(angle)) else {
+        let (Some(from), Some(to)) = (angles.iter().find(|a| a.media == c.media), angles.get(angle)) else {
             return false;
         };
         let source_in = c.source_in - from.lead + to.lead;
@@ -181,15 +202,87 @@ impl Project {
         if to.media == c.media || !filmed {
             return false;
         }
+        let (old, new, start) = (c.media, to.media, c.start);
+        let leaving = Style {
+            look: c.look.clone(),
+            transform: c.transform,
+        };
+        // The nearest part showing the camera has its latest grade.
+        let taken = self
+            .pictures()
+            .filter(|other| other.media == new && other.id != clip)
+            .min_by_key(|other| (other.start - start).abs())
+            .map(|other| Style {
+                look: other.look.clone(),
+                transform: other.transform,
+            })
+            .or_else(|| to.style.as_deref().cloned());
         let Some(c) = self.clip_mut(clip) else { return false };
-        (c.media, c.source_in) = (to.media, source_in);
+        (c.media, c.source_in) = (new, source_in);
+        if let Some(style) = taken {
+            (c.look, c.transform) = (style.look, style.transform);
+        }
+        let angles = self.multicams.iter_mut().flatten();
+        for a in angles.filter(|a| a.media == old) {
+            a.style = Some(Box::new(leaving.clone()));
+        }
         true
     }
-}
 
+    fn pictures(&self) -> impl Iterator<Item = &Clip> {
+        let video = self.tracks.iter().filter(|t| t.kind == TrackKind::Video);
+        video.flat_map(|t| &t.clips)
+    }
+
+    /// Gives the look and framing of a multicam clip to every other part showing the same camera, except
+    /// those on locked tracks. Returns how many changed.
+    pub fn grade_camera(&mut self, clip: u32) -> usize {
+        let Some(c) = self.clip(clip).filter(|c| self.angles(c.media).is_some()) else {
+            return 0;
+        };
+        let (media, look, transform) = (c.media, c.look.clone(), c.transform);
+        let mut changed = 0;
+        for track in self
+            .tracks
+            .iter_mut()
+            .filter(|t| t.kind == TrackKind::Video && !t.locked)
+        {
+            for other in track.clips.iter_mut().filter(|o| o.media == media) {
+                if (&other.look, other.transform) != (&look, transform) {
+                    (other.look, other.transform) = (look.clone(), transform);
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Every camera of the multicam at `t`, in the order of the number keys. Empty without one.
+    pub fn angle_views(&self, t: Time) -> Vec<AngleView> {
+        let Some(c) = self.multicam_at(t) else {
+            return Vec::new();
+        };
+        let angles = self.angles(c.media).unwrap_or_default();
+        let Some(from) = angles.iter().find(|a| a.media == c.media) else {
+            return Vec::new();
+        };
+        let at = c.source_at(t - c.start) - from.lead;
+        angles
+            .iter()
+            .map(|a| {
+                let source = at + a.lead;
+                AngleView {
+                    media: a.media,
+                    source: (0..self.source_length(a.media)).contains(&source).then_some(source),
+                    shown: a.media == c.media,
+                }
+            })
+            .collect()
+    }
+}
 #[cfg(test)]
 mod tests {
-    use crate::{Clip, Project, Rate, SECOND, Time, TrackKind, VideoInfo};
+    use crate::{Clip, Look, Project, Rate, SECOND, Time, TrackKind, Transform, VideoInfo};
 
     fn info() -> Option<VideoInfo> {
         Some(VideoInfo {
@@ -361,5 +454,99 @@ mod tests {
         crate::save(&wild, &path).unwrap();
         assert!(crate::load(&path).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn graded(p: &mut Project, t: Time, exposure: f32, scale: f32) {
+        let id = p.multicam_at(t).unwrap().id;
+        p.set_look(
+            id,
+            Look {
+                exposure,
+                ..Look::default()
+            },
+        );
+        p.set_transform(
+            id,
+            Transform {
+                scale,
+                ..Transform::default()
+            },
+        );
+    }
+
+    /// Exposure and scale of the multicam picture at `t`.
+    fn grade(p: &Project, t: Time) -> (f32, f32) {
+        let c = p.multicam_at(t).unwrap();
+        (c.look.exposure, c.transform.scale)
+    }
+
+    #[test]
+    fn each_camera_keeps_its_own_look_and_framing() {
+        let mut p = made();
+        graded(&mut p, 0, 0.5, 1.5);
+        // A camera that was never graded takes over what is there.
+        assert!(p.switch_angle(3 * SECOND, 1));
+        assert_eq!(grade(&p, 3 * SECOND), (0.5, 1.5));
+        graded(&mut p, 3 * SECOND, -1.0, 2.0);
+        // Back to the first camera: its own again, from the part that still shows it.
+        assert!(p.switch_angle(6 * SECOND, 0));
+        assert_eq!(grade(&p, 6 * SECOND), (0.5, 1.5));
+        assert!(p.switch_angle(9 * SECOND, 1));
+        assert_eq!(grade(&p, 9 * SECOND), (-1.0, 2.0));
+    }
+
+    #[test]
+    fn a_cameras_look_is_remembered_when_no_part_shows_it_any_more() {
+        let mut p = made();
+        p.switch_angle(3 * SECOND, 1);
+        graded(&mut p, 3 * SECOND, -1.0, 2.0);
+        let part = p.multicam_at(3 * SECOND).unwrap().id;
+        assert!(p.set_angle(part, 0));
+        assert_eq!(grade(&p, 3 * SECOND), (0.0, 1.0));
+        assert!(p.set_angle(part, 1));
+        assert_eq!(grade(&p, 3 * SECOND), (-1.0, 2.0));
+        let path = std::env::temp_dir().join(format!("one-style-{}.json", std::process::id()));
+        crate::save(&p, &path).unwrap();
+        assert_eq!(crate::load(&path).unwrap().multicams, p.multicams);
+        let mut wild = p;
+        wild.multicams[0][0].style.as_mut().unwrap().look.exposure = 1000.0;
+        crate::save(&wild, &path).unwrap();
+        assert!(crate::load(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_look_is_given_to_every_part_of_the_same_camera() {
+        let mut p = made();
+        p.switch_angle(3 * SECOND, 1);
+        p.switch_angle(6 * SECOND, 0);
+        p.switch_angle(9 * SECOND, 1);
+        graded(&mut p, 3 * SECOND, -1.0, 2.0);
+        let part = p.multicam_at(3 * SECOND).unwrap().id;
+        assert_eq!(p.grade_camera(part), 1);
+        assert_eq!(grade(&p, 9 * SECOND), (-1.0, 2.0));
+        assert_eq!(grade(&p, 0), (0.0, 1.0));
+        assert_eq!(grade(&p, 6 * SECOND), (0.0, 1.0));
+        // Nothing left to change.
+        assert_eq!(p.grade_camera(part), 0);
+    }
+
+    #[test]
+    fn every_angle_of_a_moment_is_listed_with_the_time_in_its_file() {
+        let mut p = made();
+        let at = |p: &Project, t| {
+            p.angle_views(t)
+                .iter()
+                .map(|v| (v.media, v.source, v.shown))
+                .collect::<Vec<_>>()
+        };
+        // `b` started 0.7 s after `a`.
+        assert_eq!(at(&p, SECOND / 2), [(1, Some(SECOND / 2), true), (2, None, false)]);
+        p.switch_angle(3 * SECOND, 1);
+        assert_eq!(
+            at(&p, 4 * SECOND),
+            [(1, Some(4 * SECOND), false), (2, Some(33 * SECOND / 10), true)]
+        );
+        assert!(at(&p, 100 * SECOND).is_empty());
     }
 }

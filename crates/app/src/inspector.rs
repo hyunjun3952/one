@@ -201,6 +201,7 @@ impl App {
                 self.motion_controls(ui);
                 return;
             }
+            self.camera_controls(ui);
             self.speed_controls(ui);
             self.picture_controls(ui);
             self.motion_controls(ui);
