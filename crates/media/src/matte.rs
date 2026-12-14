@@ -140,7 +140,13 @@ pub fn find_person(
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let out = dir.join(format!("{stem}-{nanos}.zip"));
+    let fresh = dir.join(format!("{stem}-{nanos}.zip"));
+    // The new file holds all of the earlier one, so it takes its place: undo and older versions of the
+    // project find what they had under the same name.
+    let out = old
+        .as_ref()
+        .map(|(m, _)| m.path.clone())
+        .filter(|path| path.parent() == Some(dir));
     let part = dir.join(format!("{stem}-{nanos}.zip.part"));
     let written = (|| {
         let mut zip = zip::ZipWriter::new(File::create(&part)?);
@@ -198,9 +204,14 @@ pub fn find_person(
     })();
     match written {
         Ok(true) => {
-            std::fs::rename(&part, &out)?;
-            // shortcut: the file of the earlier analysis stays, as undo may go back to it; delete files no
-            // project uses once the data folder grows too big.
+            // A program holding the earlier file may not let it be replaced: then both stay.
+            let out = match out {
+                Some(out) if std::fs::rename(&part, &out).is_ok() => out,
+                _ => {
+                    std::fs::rename(&part, &fresh)?;
+                    fresh
+                }
+            };
             let before = media.matte.clone().filter(|m| m.path.is_file()).unwrap_or_default();
             Ok(Some(Matte { path: out, ..before }.with(range)))
         }
@@ -216,6 +227,15 @@ struct Opened {
     archive: zip::ZipArchive<File>,
     size: (usize, usize),
     times: BTreeMap<Time, usize>,
+    /// Of the file as it was opened: a later analysis writes over it.
+    stamp: Stamp,
+}
+
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let data = std::fs::metadata(path).ok()?;
+    Some((data.len(), data.modified().ok()?))
 }
 
 impl Opened {
@@ -230,7 +250,12 @@ impl Opened {
         let times = (0..archive.len())
             .filter_map(|i| Some((archive.name_for_index(i)?.ok()?.parse().ok()?, i)))
             .collect();
-        Ok(Self { archive, size, times })
+        Ok(Self {
+            archive,
+            size,
+            times,
+            stamp: stamp(path),
+        })
     }
 
     /// The matte of the frame at `t`. None when that frame was not analysed.
@@ -287,6 +312,10 @@ pub(crate) struct Mattes {
 impl Mattes {
     /// The frame with the background removed. Unchanged when its frame was not analysed.
     pub fn apply(&mut self, slot: usize, frame: Arc<Frame>, matte: &Path) -> Result<Arc<Frame>> {
+        if self.open.get(matte).is_some_and(|o| o.stamp != stamp(matte)) {
+            self.open.remove(matte);
+            self.last.clear();
+        }
         if let Some((_, done)) = self.last.get(&slot).filter(|(source, _)| Arc::ptr_eq(source, &frame)) {
             return Ok(done.clone());
         }

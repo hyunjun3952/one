@@ -82,19 +82,29 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
         .unwrap()
         .unwrap();
     assert_eq!(calls.load(Relaxed), 15);
+    let first_file = matte.path.clone();
     p.set_matte(media, matte);
     assert_eq!(p.matte_missing(clip), None);
     assert!(p.matte_missing(second).is_some());
+    // A renderer that has read the file already, as the preview has.
+    let mut renderer = Renderer::default();
+    let mut fetch = |_: usize, m: &one_core::Media, at| one_media::Cursor::open(&m.path)?.frame_at(at).map(Some);
+    renderer.items(&p, SECOND / 4, &mut fetch).unwrap();
 
     // The rest: the frames done before are kept, not worked out again.
     let matte = find_person(&p, second, &d, &left_half(&calls), &mut |_| true)
         .unwrap()
         .unwrap();
     assert_eq!(calls.load(Relaxed), 30);
+    // One file for one recording: what was there is in the new one, so undo still finds it.
+    assert_eq!(matte.path, first_file);
     p.set_matte(media, matte);
     assert_eq!(p.matte_missing(second), None);
-
-    let mut renderer = Renderer::default();
+    let zips = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "zip"));
+    assert_eq!(zips.count(), 1);
     for t in [SECOND / 4, 3 * SECOND / 4] {
         let mut fetch = |_: usize, m: &one_core::Media, at| {
             let mut cursor = one_media::Cursor::open(&m.path)?;

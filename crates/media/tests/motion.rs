@@ -268,3 +268,38 @@ fn a_blur_follows_a_reversed_or_turned_picture() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_tracked_blur_follows_on_into_the_next_clip() {
+    let (mut p, _, dir) = project("track-cut", SHORT);
+    // Half a second is cut out after the first second: a jump cut in one recording.
+    let half = one_core::SECOND / 2;
+    p.split(2 * half, None);
+    p.split(3 * half, None);
+    let middle = p.tracks[0].clips[1].group;
+    p.delete(middle, true);
+    let length = p.duration();
+    let adjust = p.add_adjustment(0, length).unwrap();
+    let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
+    p.set_look(
+        adjust,
+        Look {
+            mosaic: 0.5,
+            area: [side_x, side_y, side_x, side_y],
+            ..Look::default()
+        },
+    );
+    let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
+    p.set_keys(adjust, keys);
+    let c = p.clip(adjust).unwrap();
+    let mut worst: f64 = 0.0;
+    for i in 0..(length / p.rate.frame_time(1)) as usize {
+        let t = c.transform_at(p.rate.frame_time(i as i64));
+        let source = if i < 30 { i } else { i + 15 };
+        let want = [window(0)[0] - window(source)[0], window(0)[1] - window(source)[1]];
+        worst = worst.max((t.x as f64 * 1920.0 - want[0]).hypot(t.y as f64 * 1080.0 - want[1]));
+    }
+    eprintln!("track across a cut: {worst:.3} px at worst");
+    assert!(worst < 2.0, "{worst}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
