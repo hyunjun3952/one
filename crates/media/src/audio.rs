@@ -62,11 +62,23 @@ impl Source {
     /// Fills the queue with one more decoded block. False at the end of the stream.
     fn decode(&mut self) -> Result<bool> {
         let mut raw = frame::Audio::empty();
+        let mut errors = 0;
         loop {
             if self.decoder.receive_frame(&mut raw).is_ok() {
                 break;
             }
-            if !self.demux.feed(&mut self.decoder)? {
+            let fed = match self.demux.feed(&mut self.decoder) {
+                Ok(fed) => fed,
+                // A damaged packet in a long recording is skipped. Nothing but errors is a failure.
+                Err(e) => {
+                    errors += 1;
+                    if errors > 50 {
+                        return Err(e);
+                    }
+                    continue;
+                }
+            };
+            if !fed {
                 // What the filter still holds.
                 if let Some(graph) = &mut self.denoise
                     && self.filtered.1.is_some()
@@ -612,6 +624,45 @@ mod tests {
         };
         let (flat, nested) = (loudest(&mut flat), loudest(&mut nested));
         assert!((flat - nested).abs() < 0.01, "{flat} {nested}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A recording with a damaged spot, as a crash or a bad sector leaves it.
+    #[test]
+    fn a_damaged_packet_does_not_silence_the_rest_of_the_file() {
+        crate::init().unwrap();
+        let path = std::env::temp_dir().join(format!("one-audio-damaged-{}.m4a", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:r=48000:d=4",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg command");
+        assert!(made.success());
+        // The packets come before the index in this file, so the middle is sound.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 600].fill(0xff);
+        std::fs::write(&path, bytes).unwrap();
+        let info = crate::probe(&path).unwrap();
+        let mut p = Project::default();
+        let id = p.add_media(path.clone(), info.duration, None, 1);
+        p.append(id);
+        let mut mixer = Mixer::new(48_000);
+        let mix = mixer.mix(&p, 0, 4 * 48_000).unwrap();
+        assert_eq!(mixer.take_failure(), None);
+        let last_second = &mix[3 * 48_000 * 2..];
+        assert!(last_second.iter().any(|s| s.abs() > 0.02), "silent after the damage");
+        drop(mixer);
         std::fs::remove_file(path).unwrap();
     }
 
