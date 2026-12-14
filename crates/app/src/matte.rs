@@ -2,6 +2,7 @@
 use crate::App;
 use eframe::egui;
 use one_core::{Look, Matte};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -10,6 +11,8 @@ type Outcome = Result<Option<Matte>, String>;
 
 pub struct Removing {
     media: u32,
+    /// The file that is analysed: the media may be given another meanwhile.
+    path: PathBuf,
     /// What it does now, and thousandths of it done.
     stage: Arc<Mutex<(String, u32)>>,
     cancel: Arc<AtomicBool>,
@@ -68,11 +71,12 @@ impl App {
 
     fn remove_background(&mut self, clip: u32) {
         let project = self.editor.project.clone();
-        let Some(media) = project.clip(clip).map(|c| c.media) else {
+        let Some(media) = project.clip(clip).and_then(|c| project.media(c.media)) else {
             return;
         };
         let job = Removing {
-            media,
+            media: media.id,
+            path: media.path.clone(),
             stage: Default::default(),
             cancel: Default::default(),
             result: Default::default(),
@@ -125,9 +129,9 @@ impl App {
         let Some(job) = &self.matting else { return };
         let finished = job.result.lock().unwrap().take();
         if let Some(outcome) = finished {
-            let media = job.media;
+            let (media, path) = (job.media, job.path.clone());
             self.matting = None;
-            return self.finish_matte(media, outcome);
+            return self.finish_matte(media, &path, outcome);
         }
         let (text, done) = job.stage.lock().unwrap().clone();
         let mut cancel = false;
@@ -146,8 +150,11 @@ impl App {
         }
     }
 
-    fn finish_matte(&mut self, media: u32, outcome: Outcome) {
+    fn finish_matte(&mut self, media: u32, path: &Path, outcome: Outcome) {
         match outcome {
+            Ok(Some(_)) if self.editor.project.media(media).is_none_or(|m| m.path != path) => {
+                self.fail("분석하는 동안 파일이 바뀌어서 배경 제거를 적용하지 않았습니다".to_owned());
+            }
             Ok(Some(matte)) => {
                 self.editor.edit(|p| p.set_matte(media, matte));
                 self.message = "배경을 지웠습니다".to_owned();
@@ -164,6 +171,35 @@ mod tests {
     use one_core::SECOND;
 
     #[test]
+    fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
+        let data = std::env::temp_dir().join(format!("one-matte-stale-{}", std::process::id()));
+        let mut app = App::new(&egui::Context::default(), data.clone());
+        app.editor.edit(|p| {
+            let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
+            p.append(m);
+        });
+        let media = app.editor.project.media[0].id;
+        let job = Removing {
+            media,
+            path: "a.mp4".into(),
+            stage: Default::default(),
+            cancel: Default::default(),
+            result: Default::default(),
+        };
+        let cancel = job.cancel.clone();
+        app.matting = Some(job);
+        app.replace(crate::editor::Editor::new(Default::default(), data.join("b.one.json")));
+        assert!(app.matting.is_none() && cancel.load(Relaxed));
+        // The same id is another file here.
+        app.editor.edit(|p| {
+            p.add_media("b.mp4".into(), 4 * SECOND, None, 1);
+        });
+        app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(Matte::default())));
+        assert!(app.editor.project.media[0].matte.is_none());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
         let data = std::env::temp_dir().join(format!("one-matte-app-{}", std::process::id()));
         let mut app = App::new(&egui::Context::default(), data.clone());
@@ -172,14 +208,14 @@ mod tests {
             p.append(m);
         });
         let media = app.editor.project.media[0].id;
-        app.finish_matte(media, Err("모델 없음".to_owned()));
+        app.finish_matte(media, "a.mp4".as_ref(), Err("모델 없음".to_owned()));
         assert!(app.editor.project.media[0].matte.is_none());
         let matte = Matte {
             path: "m.zip".into(),
             ..Matte::default()
         }
         .with((0, 4 * SECOND));
-        app.finish_matte(media, Ok(Some(matte.clone())));
+        app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(matte.clone())));
         assert_eq!(app.editor.project.media[0].matte, Some(matte));
         app.editor.undo();
         assert!(app.editor.project.media[0].matte.is_none());

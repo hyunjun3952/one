@@ -812,6 +812,9 @@ impl App {
         self.proxies = Default::default();
         self.making.clear();
         self.listening = None;
+        // Their results would be put on whatever has the same ids in the next project.
+        self.motion = None;
+        self.matting = None;
         self.script = None;
         self.ask_fetch = None;
         self.ask_replace = None;
