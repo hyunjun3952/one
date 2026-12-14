@@ -291,9 +291,9 @@ fn colour(picture: &mut frame::Video, table: &Baked) {
     let mut chroma = picture.data(1)[..uvs * h.div_ceil(2)].to_vec();
     let luma = &mut picture.data_mut(0)[..ys * h];
     let band = h.div_ceil(2).div_ceil(cores()).max(1);
-    std::thread::scope(|scope| {
+    rayon::scope(|scope| {
         for (ys_band, uv_band) in luma.chunks_mut(ys * 2 * band).zip(chroma.chunks_mut(uvs * band)) {
-            scope.spawn(move || {
+            scope.spawn(move |_| {
                 // The two luma points last looked up, as a value and a slope: neighbours mostly share them.
                 let (mut key, mut low, mut slope) = (usize::MAX, [0.0f32; 4], [0.0f32; 4]);
                 // One chroma row and the (up to) two luma rows it colours.

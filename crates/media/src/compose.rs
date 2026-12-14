@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 use ff::{ffi, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{Blend, Look, Transform};
+use rayon::prelude::*;
 use std::sync::Arc;
 
 /// Where a picture goes: a rectangle of `size` canvas pixels around `centre`, turned by `angle` radians.
@@ -86,12 +87,10 @@ pub(crate) fn cores() -> usize {
 /// Splits the rows of a plane over all cores. `draw` gets the index of its first row.
 pub(crate) fn parallel_rows(out: &mut [u8], stride: usize, draw: impl Fn(usize, &mut [u8]) + Sync) {
     let band = (out.len() / stride).div_ceil(cores()).max(1);
-    std::thread::scope(|scope| {
-        for (i, rows) in out.chunks_mut(stride * band).enumerate() {
-            let draw = &draw;
-            scope.spawn(move || draw(i * band, rows));
-        }
-    });
+    // A pool of waiting threads: starting one for every pass cost milliseconds a frame on Windows.
+    out.par_chunks_mut(stride * band)
+        .enumerate()
+        .for_each(|(i, rows)| draw(i * band, rows));
 }
 
 pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
@@ -504,8 +503,9 @@ fn lay_plane(out: &mut [u8], stride: usize, size: (usize, usize), from: &Plane, 
     });
 }
 
-/// An NV12 scaler on all cores, which `software::scaling::Context` cannot be told to do.
-struct Scaler {
+/// A scaler of NV12 on all cores, which `software::scaling::Context` cannot be told to do.
+pub(crate) struct Scaler {
+    format: Pixel,
     from: (u32, u32),
     to: (u32, u32),
     context: *mut ffi::SwsContext,
@@ -516,19 +516,35 @@ unsafe impl Send for Scaler {}
 
 impl Scaler {
     fn new(from: (u32, u32), to: (u32, u32), filter: software::scaling::Flags) -> Result<Self> {
+        Self::to_format(from, to, Pixel::NV12, filter)
+    }
+
+    /// Like `new`, writing `format`.
+    pub(crate) fn to_format(
+        from: (u32, u32),
+        to: (u32, u32),
+        format: Pixel,
+        filter: software::scaling::Flags,
+    ) -> Result<Self> {
         // SAFETY: a fresh context, set up and initialised before use; dropping frees it on any path.
         unsafe {
             let context = ffi::sws_alloc_context();
             ensure!(!context.is_null(), "no memory for a scaler");
-            let scaler = Self { from, to, context };
-            let format = ffi::AVPixelFormat::from(Pixel::NV12) as i64;
+            let scaler = Self {
+                format,
+                from,
+                to,
+                context,
+            };
+            let source = ffi::AVPixelFormat::from(Pixel::NV12) as i64;
+            let target = ffi::AVPixelFormat::from(format) as i64;
             for (name, value) in [
                 (c"srcw", from.0 as i64),
                 (c"srch", from.1 as i64),
-                (c"src_format", format),
+                (c"src_format", source),
                 (c"dstw", to.0 as i64),
                 (c"dsth", to.1 as i64),
-                (c"dst_format", format),
+                (c"dst_format", target),
                 (c"sws_flags", filter.bits() as i64),
                 (c"threads", 0),
             ] {
@@ -545,9 +561,9 @@ impl Scaler {
         }
     }
 
-    fn run(&mut self, from: &frame::Video) -> Result<frame::Video> {
-        let mut out = frame::Video::new(Pixel::NV12, self.to.0, self.to.1);
-        // SAFETY: both frames are allocated NV12 of the sizes the context was made for.
+    pub(crate) fn run(&mut self, from: &frame::Video) -> Result<frame::Video> {
+        let mut out = frame::Video::new(self.format, self.to.0, self.to.1);
+        // SAFETY: both frames are allocated in the formats and sizes the context was made for.
         unsafe {
             // The same colour tags on both sides, so that only the size changes.
             ensure!(
@@ -742,7 +758,7 @@ impl Canvas {
         let y_out = &mut out.data_mut(0)[..ys * h];
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let band = (h / 2).div_ceil(threads).max(1);
-        std::thread::scope(|scope| {
+        rayon::scope(|scope| {
             for (i, (y_rows, uv_rows)) in y_out
                 .chunks_mut(ys * 2 * band)
                 .zip(uv_out.chunks_mut(uvs * band))
@@ -750,7 +766,7 @@ impl Canvas {
             {
                 let layer = &layer;
                 let planes = ((y_rows, ys), (uv_rows, uvs));
-                scope.spawn(move || match blend {
+                scope.spawn(move |_| match blend {
                     Blend::Normal => layer.band(i * band, planes, |_, s| s),
                     Blend::Multiply => layer.band(i * band, planes, |d, s| d * s),
                     Blend::Screen => layer.band(i * band, planes, |d, s| 1.0 - (1.0 - d) * (1.0 - s)),

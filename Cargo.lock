@@ -2980,6 +2980,7 @@ dependencies = [
  "anyhow",
  "ffmpeg-next",
  "one-core",
+ "rayon",
  "sha2",
  "tract-onnx",
  "ureq",

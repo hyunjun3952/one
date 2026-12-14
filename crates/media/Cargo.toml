@@ -7,6 +7,7 @@ edition.workspace = true
 one-core = { path = "../core" }
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"] }
 anyhow = "1"
+rayon = "1"
 ab_glyph = "0.2"
 ureq = "3.6.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

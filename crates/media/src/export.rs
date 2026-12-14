@@ -1,5 +1,6 @@
 //! Writes the timeline to a file: MP4 for YouTube by default, and the other formats of [`Codec`].
 //! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
+use crate::compose::Scaler;
 use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles, pooled};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
@@ -9,7 +10,10 @@ use ff::{
 use ffmpeg_next as ff;
 use one_core::{Generated, Project, SECOND, Time};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::sync_channel;
 
+/// Composed pictures waiting for the encoder.
+const AHEAD: usize = 3;
 const AUDIO_RATE: u32 = 48_000;
 /// One tick a sample.
 const AUDIO_TIME: Rational = Rational(1, AUDIO_RATE as i32);
@@ -301,7 +305,7 @@ struct Video {
 /// How a composed NV12 picture becomes what the encoder takes.
 enum Change {
     None,
-    Scale(software::scaling::Context),
+    Scale(Scaler),
     /// Scales and picks a palette for each picture.
     Palette(Box<filter::Graph>),
 }
@@ -311,7 +315,7 @@ impl Change {
         let mut out = frame::Video::empty();
         match self {
             Self::None => out = picture,
-            Self::Scale(scaler) => scaler.run(&picture, &mut out)?,
+            Self::Scale(scaler) => out = scaler.run(&picture)?,
             Self::Palette(graph) => {
                 let mut picture = picture;
                 picture.set_pts(Some(pts));
@@ -427,8 +431,9 @@ fn video_stream(
         }
         Codec::ProRes => options.set("profile", "3"), // HQ
         Codec::Vp9 => {
-            options.set("deadline", "good");
-            options.set("cpu-used", "4");
+            // Five times as quick as "good" at 4, for 0.15 dB at the same size.
+            options.set("deadline", "realtime");
+            options.set("cpu-used", "7");
             options.set("row-mt", "1");
             options.set("tile-columns", "2");
         }
@@ -448,13 +453,10 @@ fn video_stream(
     let change = match codec {
         Codec::H264 | Codec::Hevc => Change::None,
         Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time)?)),
-        _ => Change::Scale(software::scaling::Context::get(
-            Pixel::NV12,
-            size.0,
-            size.1,
+        _ => Change::Scale(Scaler::to_format(
+            size,
+            out_size,
             pixel,
-            out_size.0,
-            out_size.1,
             software::scaling::Flags::BILINEAR,
         )?),
     };
@@ -580,39 +582,60 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
         )
     })?;
     let mut sample = 0i64;
+    let step = video.as_ref().map(|v| v.step);
 
-    for n in 0..total {
-        if !progress(lead + n, lead + total) {
-            bail!("cancelled");
-        }
-        if let (Some(video), Some(canvas)) = (&mut video, &mut canvas)
-            && n % video.step == 0
-        {
-            let composed = picture.at(project, first_frame + n, canvas)?;
-            let out = video.change.apply(composed, n / video.step)?;
-            video.encoder.send_frame(&out)?;
-            let time = video.encoder.time_base();
-            drain(&mut video.encoder, &mut octx, video.stream, time)?;
-        }
-
-        // Keep audio level with the picture so the muxer does not have to buffer.
-        let reached = ((n + 1) as f64 / fps * AUDIO_RATE as f64) as i64;
-        let reached = if n + 1 == total { total_samples } else { reached };
-        if let Some(audio) = &mut audio {
-            while sample < reached.min(total_samples) {
-                let count = audio.block.min((total_samples - sample) as usize);
-                let mixed = mixer.mix(project, first_sample + sample, count)?;
-                if let Some(failure) = mixer.take_failure() {
-                    bail!("{failure}");
+    // Putting the pictures together and encoding them overlap: the first runs a few ahead on its own thread.
+    let encoded = std::thread::scope(|scope| -> Result<()> {
+        let (composed_to, composed) = sync_channel::<Result<frame::Video>>(AHEAD);
+        if let (Some(step), Some(mut canvas)) = (step, canvas.take()) {
+            scope.spawn(move || {
+                for n in (0..total).step_by(step as usize) {
+                    let picture = picture.at(project, first_frame + n, &mut canvas);
+                    let failed = picture.is_err();
+                    // Nobody listens any more once the export was cancelled or failed.
+                    if composed_to.send(picture).is_err() || failed {
+                        break;
+                    }
                 }
-                let mut f = sound(audio.format, &mixed);
-                f.set_pts(Some(sample));
-                audio.encoder.send_frame(&f)?;
-                drain(&mut audio.encoder, &mut octx, audio.stream, AUDIO_TIME)?;
-                sample += count as i64;
+            });
+        }
+        // Owned here, so that leaving early lets the thread go.
+        let composed = composed;
+        for n in 0..total {
+            if !progress(lead + n, lead + total) {
+                bail!("cancelled");
+            }
+            if let Some(video) = &mut video
+                && n % video.step == 0
+            {
+                let picture = composed.recv().context("the pictures stopped coming")??;
+                let out = video.change.apply(picture, n / video.step)?;
+                video.encoder.send_frame(&out)?;
+                let time = video.encoder.time_base();
+                drain(&mut video.encoder, &mut octx, video.stream, time)?;
+            }
+
+            // Keep audio level with the picture so the muxer does not have to buffer.
+            let reached = ((n + 1) as f64 / fps * AUDIO_RATE as f64) as i64;
+            let reached = if n + 1 == total { total_samples } else { reached };
+            if let Some(audio) = &mut audio {
+                while sample < reached.min(total_samples) {
+                    let count = audio.block.min((total_samples - sample) as usize);
+                    let mixed = mixer.mix(project, first_sample + sample, count)?;
+                    if let Some(failure) = mixer.take_failure() {
+                        bail!("{failure}");
+                    }
+                    let mut f = sound(audio.format, &mixed);
+                    f.set_pts(Some(sample));
+                    audio.encoder.send_frame(&f)?;
+                    drain(&mut audio.encoder, &mut octx, audio.stream, AUDIO_TIME)?;
+                    sample += count as i64;
+                }
             }
         }
-    }
+        Ok(())
+    });
+    encoded?;
     if let Some(video) = &mut video {
         video.encoder.send_eof()?;
         let time = video.encoder.time_base();
