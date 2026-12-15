@@ -1,4 +1,5 @@
 //! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
+use crate::within;
 use crate::{Project, Time};
 use serde::{Deserialize, Serialize};
 
@@ -114,13 +115,12 @@ impl SubtitleStyle {
     }
 
     pub fn clamped(&self) -> Self {
-        let or = |v: f32, default: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { default };
         Self {
-            size: or(self.size, 0.065, 0.02, 0.3),
-            outline: or(self.outline, 0.0, 0.0, 0.2),
-            shadow: or(self.shadow, 0.0, 0.0, 0.2),
-            background: or(self.background, 0.0, 0.0, 1.0),
-            bottom: or(self.bottom, 0.93, 0.0, 1.0),
+            size: within(self.size, 0.065, 0.02, 0.3),
+            outline: within(self.outline, 0.0, 0.0, 0.2),
+            shadow: within(self.shadow, 0.0, 0.0, 0.2),
+            background: within(self.background, 0.0, 0.0, 1.0),
+            bottom: within(self.bottom, 0.93, 0.0, 1.0),
             ..self.clone()
         }
     }

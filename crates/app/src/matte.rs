@@ -44,11 +44,7 @@ impl App {
         } else {
             "배경 제거 (사람만 남기기, 처음에 모델 26 MB를 받습니다)"
         };
-        let range = p
-            .clip(clip)
-            .map(|c| (c.source_in, c.source_in + c.source_len()))
-            .unwrap_or_default();
-        let analysed = media.matte.as_ref().is_some_and(|m| m.covers(range));
+        let analysed = p.matte_analysed(clip);
         let toggled = ui.checkbox(&mut look.matte, label);
         // The box ticked now is not in the project yet.
         let missing = look.matte && !analysed;
@@ -98,7 +94,7 @@ impl App {
                         &|| stop.cancelled() || quit.load(Relaxed),
                     )
                 };
-                let model = apart(fetch, &cancelled).context("취소했습니다")??;
+                let model = unless_cancelled(fetch, &cancelled).context("취소했습니다")??;
                 *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 0);
                 let net = one_media::Modnet::load(&model)?;
                 let mut progress = |part: f32| {
@@ -164,7 +160,10 @@ impl App {
 
 /// The result of `work`, done on a thread of its own, or None as soon as `cancelled`: a server that has
 /// gone silent then holds nobody, and what was downloaded so far is gone on from next time.
-fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, cancelled: &impl Fn() -> bool) -> Option<T> {
+fn unless_cancelled<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    cancelled: &impl Fn() -> bool,
+) -> Option<T> {
     let (send, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || send.send(work()));
     loop {
@@ -183,10 +182,10 @@ mod tests {
 
     #[test]
     fn cancelling_does_not_wait_for_work_that_hangs() {
-        assert_eq!(apart(|| 7, &|| false), Some(7));
+        assert_eq!(unless_cancelled(|| 7, &|| false), Some(7));
         let began = std::time::Instant::now();
         let hung = || std::thread::sleep(Duration::from_secs(30));
-        assert!(apart(hung, &|| true).is_none());
+        assert!(unless_cancelled(hung, &|| true).is_none());
         assert!(began.elapsed() < Duration::from_secs(5));
     }
 

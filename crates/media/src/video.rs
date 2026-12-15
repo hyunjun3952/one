@@ -602,7 +602,7 @@ impl Cursor {
 }
 
 /// One picture of a file from the decoders of the last picture, the most recently used last. The last
-/// `taken` already serve other layers of this one. Kept by file, not by layer, so that a layer coming or
+/// `taken` already serve other layers of this one. SettingsFile by file, not by layer, so that a layer coming or
 /// going does not reopen the others.
 pub fn pooled(
     pool: &mut Vec<(PathBuf, Cursor)>,

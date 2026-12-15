@@ -9,12 +9,19 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
-pub enum Job {
+pub enum Finished {
     Thumbnail(u32, u64, egui::ColorImage),
     Peaks(u32, u64, u32, Vec<u8>),
     Proxy(u32),
     /// A picture of the timeline was written, or why not.
     Saved(PathBuf, Result<(), String>),
+}
+
+/// What was asked for of a file: from which path, by which analysis, and whether the file was missing then.
+pub(crate) struct Analyzed {
+    pub path: PathBuf,
+    pub run: u64,
+    pub missing: bool,
 }
 
 /// FNV-1a. The names must stay the same from one build to the next, which `DefaultHasher` does not promise.
@@ -219,7 +226,7 @@ impl App {
             {
                 *errors.lock().unwrap() = Some(format!("프록시를 만들지 못했습니다: {e:#}"));
             }
-            let _ = jobs.send(Job::Proxy(media));
+            let _ = jobs.send(Finished::Proxy(media));
             ctx.request_repaint();
         });
     }
@@ -247,7 +254,7 @@ impl App {
                     && self
                         .analyzed
                         .get(&m.id)
-                        .is_none_or(|a| a.0 != m.path || a.2 && m.path.exists())
+                        .is_none_or(|a| a.path != m.path || a.missing && m.path.exists())
             })
             .cloned()
             .collect();
@@ -257,7 +264,14 @@ impl App {
             self.analyses += 1;
             let run = self.analyses;
             let missing = !m.path.exists();
-            self.analyzed.insert(m.id, (m.path.clone(), run, missing));
+            self.analyzed.insert(
+                m.id,
+                Analyzed {
+                    path: m.path.clone(),
+                    run,
+                    missing,
+                },
+            );
             new = true;
             let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
             if missing {
@@ -271,7 +285,7 @@ impl App {
                     // A file whose pictures cannot be read still edits: it just has none.
                     let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
-                        let _ = jobs.send(Job::Thumbnail(id, run, image));
+                        let _ = jobs.send(Finished::Thumbnail(id, run, image));
                         ctx.request_repaint();
                         !quitting.load(Relaxed)
                     });
@@ -280,7 +294,7 @@ impl App {
             self.waves.push(move || {
                 for stream in 0..m.audio_streams {
                     if let Ok(peaks) = one_media::peaks(&m.path, stream) {
-                        let _ = jobs.send(Job::Peaks(m.id, run, stream, peaks));
+                        let _ = jobs.send(Finished::Peaks(m.id, run, stream, peaks));
                         ctx.request_repaint();
                     }
                 }
@@ -288,21 +302,21 @@ impl App {
         }
         while let Ok(job) = self.jobs.1.try_recv() {
             // A thread started before the file changed still sends what it read then.
-            let current = |id: u32, run: u64| self.analyzed.get(&id).is_some_and(|a| a.1 == run);
+            let current = |id: u32, run: u64| self.analyzed.get(&id).is_some_and(|a| a.run == run);
             match job {
-                Job::Thumbnail(id, run, _) | Job::Peaks(id, run, ..) if !current(id, run) => {}
-                Job::Thumbnail(id, _, image) => {
+                Finished::Thumbnail(id, run, _) | Finished::Peaks(id, run, ..) if !current(id, run) => {}
+                Finished::Thumbnail(id, _, image) => {
                     let strip = self.thumbnails.entry(id).or_default();
                     let name = format!("thumb{id}-{}", strip.len());
                     strip.push(ctx.load_texture(name, image, Default::default()));
                 }
-                Job::Peaks(media, _, stream, peaks) => {
+                Finished::Peaks(media, _, stream, peaks) => {
                     self.peaks.insert((media, stream), peaks);
                     self.silences = None;
                 }
-                Job::Saved(path, Ok(())) => self.message = format!("저장했습니다: {}", path.display()),
-                Job::Saved(_, Err(e)) => self.fail(format!("저장하지 못했습니다: {e}")),
-                Job::Proxy(media) => {
+                Finished::Saved(path, Ok(())) => self.message = format!("저장했습니다: {}", path.display()),
+                Finished::Saved(_, Err(e)) => self.fail(format!("저장하지 못했습니다: {e}")),
+                Finished::Proxy(media) => {
                     self.making.remove(&media);
                     new = true;
                 }

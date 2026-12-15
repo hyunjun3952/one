@@ -34,15 +34,13 @@ impl Matte {
 }
 
 impl Project {
-    /// The source times a clip with background removal still needs analysed. None when there is nothing to do.
-    pub fn matte_missing(&self, clip: u32) -> Option<(Time, Time)> {
-        let c = self.clip(clip)?;
-        let media = self.media(c.media)?;
-        if !c.look.matte || media.generated.is_some() || media.is_still() {
-            return None;
-        }
+    /// Whether the person has been found in every part of the source that `clip` shows.
+    pub fn matte_analysed(&self, clip: u32) -> bool {
+        let Some(c) = self.clip(clip) else { return false };
         let range = (c.source_in, c.source_in + c.source_len());
-        (!media.matte.as_ref().is_some_and(|m| m.covers(range))).then_some(range)
+        self.media(c.media)
+            .and_then(|m| m.matte.as_ref())
+            .is_some_and(|m| m.covers(range))
     }
 
     pub fn set_matte(&mut self, media: u32, matte: Matte) {
@@ -91,7 +89,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_needs_analysis_until_its_source_range_is_covered() {
+    fn a_clip_is_analysed_once_its_source_range_is_covered() {
         let mut p = Project::default();
         let video = crate::VideoInfo {
             width: 1920,
@@ -101,7 +99,6 @@ mod tests {
         let media = p.add_media("a.mp4".into(), 10 * SECOND, Some(video), 0);
         p.append(media);
         let clip = p.clips().next().unwrap().id;
-        assert_eq!(p.matte_missing(clip), None);
         p.set_look(
             clip,
             Look {
@@ -109,9 +106,9 @@ mod tests {
                 ..Look::default()
             },
         );
-        assert_eq!(p.matte_missing(clip), Some((0, 10 * SECOND)));
+        assert!(!p.matte_analysed(clip));
         p.set_matte(media, Matte::default().with((0, 4 * SECOND)));
-        assert_eq!(p.matte_missing(clip), Some((0, 10 * SECOND)));
+        assert!(!p.matte_analysed(clip));
         p.set_matte(
             media,
             p.media(media)
@@ -121,7 +118,7 @@ mod tests {
                 .unwrap()
                 .with((4 * SECOND, 10 * SECOND)),
         );
-        assert_eq!(p.matte_missing(clip), None);
+        assert!(p.matte_analysed(clip));
         // Saved and read back.
         let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back.media(media).unwrap().matte, p.media(media).unwrap().matte);

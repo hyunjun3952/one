@@ -59,7 +59,7 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
     let d = dir("cut");
     let (mut p, clip) = project(&video(&d));
     let media = p.clip(clip).unwrap().media;
-    assert!(p.matte_missing(clip).is_some());
+    assert!(!p.matte_analysed(clip));
     // Only the first half of the file at first.
     p.split(SECOND / 2, None);
     let second = p.clips().find(|c| c.id != clip).unwrap().id;
@@ -70,8 +70,8 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
     assert_eq!(calls.load(Relaxed), 15);
     let first_file = matte.path.clone();
     p.set_matte(media, matte);
-    assert_eq!(p.matte_missing(clip), None);
-    assert!(p.matte_missing(second).is_some());
+    assert!(p.matte_analysed(clip));
+    assert!(!p.matte_analysed(second));
     // A renderer that has read the file already, as the preview has.
     let mut renderer = Renderer::default();
     let mut fetch = |_: usize, m: &one_core::Media, at| one_media::Cursor::open(&m.path)?.frame_at(at).map(Some);
@@ -85,7 +85,7 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
     // One file for one recording: what was there is in the new one, so undo still finds it.
     assert_eq!(matte.path, first_file);
     p.set_matte(media, matte);
-    assert_eq!(p.matte_missing(second), None);
+    assert!(p.matte_analysed(second));
     let zips = std::fs::read_dir(&d)
         .unwrap()
         .flatten()

@@ -31,9 +31,9 @@ use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
 use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
-use layout::Kept as _;
 use layout::Layout;
-use media_panel::Job;
+use layout::SettingsFile as _;
+use media_panel::Finished;
 use one_core::{Copied, Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies, Quality};
 use std::collections::HashMap;
@@ -105,14 +105,13 @@ struct App {
     message: String,
     /// When the current message first showed in the status line.
     message_since: Option<std::time::Instant>,
-    jobs: (Sender<Job>, Receiver<Job>),
+    jobs: (Sender<Finished>, Receiver<Finished>),
     thumbnails: timeline::Thumbnails,
     peaks: Peaks,
     search: String,
     media_order: media_panel::Order,
-    /// Media whose thumbnail and waveform were already asked for: the path, the analysis, and whether the
-    /// file was missing then.
-    analyzed: HashMap<u32, (PathBuf, u64, bool)>,
+    /// Media whose thumbnail and waveform were already asked for.
+    analyzed: HashMap<u32, media_panel::Analyzed>,
     /// Analyses started so far, to tell the results of an old one from a new one.
     analyses: u64,
     export_window: Option<Form>,
@@ -826,7 +825,7 @@ impl App {
         // It holds video decoders, so it is waited for on exit.
         self.decoding.push(std::thread::spawn(move || {
             let result = write(&project, &path).map_err(|e| format!("{e:#}"));
-            let _ = jobs.send(media_panel::Job::Saved(path, result));
+            let _ = jobs.send(media_panel::Finished::Saved(path, result));
             ctx.request_repaint();
         }));
     }

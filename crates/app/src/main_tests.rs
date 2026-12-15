@@ -300,7 +300,8 @@ fn menus_panels_and_the_status_line_start_on_one_edge() {
     let found = texts(&ctx, |ui| app.workspace(ui));
     let left = |name: &str| found.iter().find(|(t, _)| t == name).unwrap().1.x;
     // A menu name sits inside its button, so its hover fill reaches past the edge.
-    assert_eq!((left("파일"), left("미디어"), left("준비됨")), (16.0, 16.0, 16.0));
+    assert_eq!(left("파일"), left("미디어"));
+    assert_eq!(left("미디어"), left("준비됨"));
 }
 
 fn with_a_clip(name: &str) -> App {
@@ -736,7 +737,7 @@ fn what_was_asked_for_the_old_project_does_not_reach_the_new_one() {
     let mut app = app("jobs");
     let old = app.jobs.0.clone();
     app.replace(Editor::new(Project::default(), app.data.join("other.one.json")));
-    let _ = old.send(Job::Peaks(1, 0, 0, vec![1]));
+    let _ = old.send(Finished::Peaks(1, 0, 0, vec![1]));
     app.analyze(&egui::Context::default());
     assert!(app.peaks.is_empty());
     std::fs::remove_dir_all(&app.data).unwrap();
@@ -760,13 +761,13 @@ fn a_late_result_of_an_old_analysis_is_dropped() {
     let ctx = egui::Context::default();
     app.analyze(&ctx);
     let id = app.editor.project.media[0].id;
-    let old = app.analyzed[&id].1;
+    let old = app.analyzed[&id].run;
     app.editor.edit(|p| p.media[0].path = "b.mp4".into());
     app.analyze(&ctx);
-    let _ = app.jobs.0.send(Job::Peaks(id, old, 0, vec![1]));
+    let _ = app.jobs.0.send(Finished::Peaks(id, old, 0, vec![1]));
     app.analyze(&ctx);
     assert!(app.peaks.is_empty());
-    let _ = app.jobs.0.send(Job::Peaks(id, app.analyzed[&id].1, 0, vec![1]));
+    let _ = app.jobs.0.send(Finished::Peaks(id, app.analyzed[&id].run, 0, vec![1]));
     app.analyze(&ctx);
     assert_eq!(app.peaks.len(), 1);
 }

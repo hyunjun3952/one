@@ -1,5 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
+use crate::within;
 use crate::{Clip, Generated, Marker, Project, Time, TrackKind, Transform};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -173,36 +174,35 @@ impl Look {
     }
 
     pub fn clamped(self) -> Self {
-        let or = |v: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { 0.0 };
         Self {
-            exposure: or(self.exposure, -3.0, 3.0),
-            contrast: or(self.contrast, -1.0, 1.0),
-            saturation: or(self.saturation, -1.0, 1.0),
-            temperature: or(self.temperature, -1.0, 1.0),
-            tint: or(self.tint, -1.0, 1.0),
-            shadows: or(self.shadows, -1.0, 1.0),
-            highlights: or(self.highlights, -1.0, 1.0),
-            vibrance: or(self.vibrance, -1.0, 1.0),
-            hue: or(self.hue, -1.0, 1.0),
-            vignette: or(self.vignette, 0.0, 1.0),
+            exposure: within(self.exposure, 0.0, -3.0, 3.0),
+            contrast: within(self.contrast, 0.0, -1.0, 1.0),
+            saturation: within(self.saturation, 0.0, -1.0, 1.0),
+            temperature: within(self.temperature, 0.0, -1.0, 1.0),
+            tint: within(self.tint, 0.0, -1.0, 1.0),
+            shadows: within(self.shadows, 0.0, -1.0, 1.0),
+            highlights: within(self.highlights, 0.0, -1.0, 1.0),
+            vibrance: within(self.vibrance, 0.0, -1.0, 1.0),
+            hue: within(self.hue, 0.0, -1.0, 1.0),
+            vignette: within(self.vignette, 0.0, 0.0, 1.0),
             lut: self.lut,
-            lift: self.lift.map(|v| or(v, -1.0, 1.0)),
-            gamma: self.gamma.map(|v| or(v, -1.0, 1.0)),
-            gain: self.gain.map(|v| or(v, -1.0, 1.0)),
-            curves: self.curves.map(|c| c.map(|v| or(v, -1.0, 1.0))),
+            lift: self.lift.map(|v| within(v, 0.0, -1.0, 1.0)),
+            gamma: self.gamma.map(|v| within(v, 0.0, -1.0, 1.0)),
+            gain: self.gain.map(|v| within(v, 0.0, -1.0, 1.0)),
+            curves: self.curves.map(|c| c.map(|v| within(v, 0.0, -1.0, 1.0))),
             key: self.key.map(|k| Key {
-                tolerance: or(k.tolerance, 0.0, 1.0),
-                softness: or(k.softness, 0.0, 1.0),
+                tolerance: within(k.tolerance, 0.0, 0.0, 1.0),
+                softness: within(k.softness, 0.0, 0.0, 1.0),
                 ..k
             }),
             mask: self.mask.map(|m| Mask {
                 area: clamp_sides(m.area),
-                feather: or(m.feather, 0.0, 0.5),
+                feather: within(m.feather, 0.0, 0.0, 0.5),
                 ..m
             }),
-            blur: or(self.blur, 0.0, 1.0),
-            mosaic: or(self.mosaic, 0.0, 1.0),
-            sharpen: or(self.sharpen, 0.0, 1.0),
+            blur: within(self.blur, 0.0, 0.0, 1.0),
+            mosaic: within(self.mosaic, 0.0, 0.0, 1.0),
+            sharpen: within(self.sharpen, 0.0, 0.0, 1.0),
             area: clamp_sides(self.area),
             matte: self.matte,
         }

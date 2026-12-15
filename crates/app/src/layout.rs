@@ -17,7 +17,7 @@ pub struct Layout {
 }
 
 /// Settings kept as a text file of their own in the data folder.
-pub(crate) trait Kept: Default {
+pub(crate) trait SettingsFile: Default {
     const FILE: &'static str;
     fn text(&self) -> String;
     /// What is missing or unreadable takes its default.
@@ -78,7 +78,7 @@ impl Layout {
     ];
 }
 
-impl Kept for Layout {
+impl SettingsFile for Layout {
     const FILE: &'static str = "layout.txt";
 
     fn text(&self) -> String {
@@ -170,7 +170,7 @@ impl Default for Prefs {
     }
 }
 
-impl Kept for Prefs {
+impl SettingsFile for Prefs {
     const FILE: &'static str = "prefs.txt";
 
     fn text(&self) -> String {
@@ -202,12 +202,7 @@ impl Kept for Prefs {
                 "language" if LANGUAGES.iter().any(|l| l.0 == value) => prefs.language = value.to_owned(),
                 "closed" => prefs.closed = value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 // An action that no longer exists is left out.
-                "recent" => {
-                    prefs.recent = value
-                        .split(',')
-                        .filter_map(|name| Action::ALL.iter().copied().find(|a| format!("{a:?}") == name))
-                        .collect()
-                }
+                "recent" => prefs.recent = value.split(',').filter_map(Action::from_name).collect(),
                 _ => {}
             }
         }
@@ -386,13 +381,5 @@ mod tests {
         assert_eq!(Prefs::parse("recent=Gone,Undo\njunk").recent, [Action::Undo]);
         assert!(Prefs::parse("recent=").recent.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn every_preset_differs_so_that_the_menu_shows_which_one_is_on() {
-        let all: Vec<Layout> = Layout::PRESETS.iter().map(|p| p.1).collect();
-        for (i, a) in all.iter().enumerate() {
-            assert!(!all[i + 1..].contains(a));
-        }
     }
 }

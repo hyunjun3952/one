@@ -147,7 +147,7 @@ pub fn find_person(
         .as_ref()
         .map(|(m, _)| m.path.clone())
         .filter(|path| path.parent() == Some(dir));
-    let part = dir.join(format!("{stem}-{nanos}.zip.part"));
+    let part = one_core::part_path(&fresh);
     let written = (|| {
         let mut zip = zip::ZipWriter::new(File::create(&part)?);
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

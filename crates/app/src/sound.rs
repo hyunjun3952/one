@@ -6,8 +6,12 @@ use one_core::Clip;
 use one_core::{SECOND, Time, TrackKind};
 use one_core::{from_seconds, to_seconds};
 
-/// The revision, track and settings (as bits) a list of silences was made with, and the list.
-pub type Found = ((u64, usize, [u32; 3]), Vec<(Time, Time)>);
+/// The silences found last, and what they were found with.
+pub struct Found {
+    /// The revision of the project, the audio track and the settings as bits.
+    made_with: (u64, usize, [u32; 3]),
+    stretches: Vec<(Time, Time)>,
+}
 
 #[derive(Clone, Copy)]
 pub struct Silence {
@@ -114,8 +118,8 @@ impl App {
         // The window asks on every redraw, and an hour is 360,000 pieces of 10 ms.
         let settings = [s.threshold_db, s.shortest, s.keep].map(f32::to_bits);
         let key = (self.editor.revision, s.track, settings);
-        if let Some((_, found)) = self.silences.as_ref().filter(|f| f.0 == key) {
-            return Some(found.clone());
+        if let Some(found) = self.silences.as_ref().filter(|f| f.made_with == key) {
+            return Some(found.stretches.clone());
         }
         let &track = self.audio_tracks().get(s.track)?;
         let p = &self.editor.project;
@@ -131,7 +135,10 @@ impl App {
                 ticks(s.keep),
             )
         })?;
-        self.silences = Some((key, found.clone()));
+        self.silences = Some(Found {
+            made_with: key,
+            stretches: found.clone(),
+        });
         Some(found)
     }
 

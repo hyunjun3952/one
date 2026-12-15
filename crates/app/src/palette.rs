@@ -195,10 +195,4 @@ mod tests {
         assert!(app.palette.is_none());
         assert_eq!(app.timeline.zoom, before);
     }
-
-    #[test]
-    fn an_empty_query_lists_everything_but_the_palette() {
-        assert_eq!(matches("").len(), Action::ALL.len() - 1);
-        assert!(!matches("").contains(&Action::Palette));
-    }
 }

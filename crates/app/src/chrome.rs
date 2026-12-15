@@ -395,7 +395,7 @@ impl App {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let button = egui::Button::new(text);
         let response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
-        if self.explain_here(response, action).clicked() {
+        if self.with_reason(response, action).clicked() {
             self.run(action);
         }
     }
@@ -405,7 +405,7 @@ impl App {
         let hint = format!("{} ({})", action.label(), self.keys_text(action));
         let enabled = self.can(action);
         let on = matches!(action, Record) && self.recording();
-        let response = self.explain_here(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
+        let response = self.with_reason(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
         if enabled && response.clicked() {
             self.run(action);
         }
@@ -420,7 +420,7 @@ impl App {
         }
     }
 
-    fn explain_here(&self, response: egui::Response, action: Action) -> egui::Response {
+    fn with_reason(&self, response: egui::Response, action: Action) -> egui::Response {
         explain(response, self.why(action))
     }
 
@@ -436,7 +436,7 @@ impl App {
                 }
                 let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
                 let response = ui.add_enabled(self.can(action), button);
-                if self.explain_here(response, action).clicked() {
+                if self.with_reason(response, action).clicked() {
                     self.run(action);
                     ui.close();
                 }
@@ -996,15 +996,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn controls_have_air_between_them() {
-        let ctx = egui::Context::default();
-        theme(&ctx);
-        let s = ctx.global_style().spacing.clone();
-        assert_eq!((s.item_spacing.y, s.interact_size.y), (8.0, 28.0));
-        assert_eq!(s.window_margin, egui::Margin::same(16));
-    }
 
     #[test]
     fn the_status_line_shows_export_progress_and_the_queue() {

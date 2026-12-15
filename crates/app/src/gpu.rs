@@ -150,7 +150,7 @@ impl Nv12 {
         };
         let y = texture(size, wgpu::TextureFormat::R8Unorm);
         let uv = texture((size.0.div_ceil(2), size.1.div_ceil(2)), wgpu::TextureFormat::Rg8Unorm);
-        let (yv, uvv) = (y.create_view(&Default::default()), uv.create_view(&Default::default()));
+        let (y_view, uv_view) = (y.create_view(&Default::default()), uv.create_view(&Default::default()));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (UNIFORM * 4) as u64,
@@ -163,11 +163,11 @@ impl Nv12 {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&yv),
+                    resource: wgpu::BindingResource::TextureView(&y_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&uvv),
+                    resource: wgpu::BindingResource::TextureView(&uv_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,

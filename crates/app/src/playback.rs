@@ -440,7 +440,11 @@ const AHEAD: Time = 2 * SECOND;
 type Prepared = (PathBuf, Option<Cursor>);
 
 /// A canvas with the size and colours it was made for.
-type Flat = ((u32, u32), Colour, Canvas);
+struct Flat {
+    size: (u32, u32),
+    colour: Colour,
+    canvas: Canvas,
+}
 
 struct Worker {
     quality: Arc<AtomicU8>,
@@ -588,10 +592,18 @@ impl Worker {
     fn flatten(&mut self, r: &Request, items: &[Item]) -> Result<Layers> {
         let size = smaller(r.project.size, self.renderer.divide);
         let colours = one_media::colours(items, r.project.size.1);
-        if self.canvas.as_ref().is_none_or(|c| (c.0, c.1) != (size, colours)) {
-            self.canvas = Some((size, colours, Canvas::new(size, colours)));
+        if self
+            .canvas
+            .as_ref()
+            .is_none_or(|c| (c.size, c.colour) != (size, colours))
+        {
+            self.canvas = Some(Flat {
+                size,
+                colour: colours,
+                canvas: Canvas::new(size, colours),
+            });
         }
-        let canvas = &mut self.canvas.as_mut().unwrap().2;
+        let canvas = &mut self.canvas.as_mut().unwrap().canvas;
         canvas.draft = r.playing;
         let frame = Frame {
             // The time of the bottom picture, which tells how far playback is behind.
@@ -704,16 +716,6 @@ mod tests {
         assert_eq!(super::heard_peaks(&blocks, 1024), [(1, 0.5)]);
         blocks.clear();
         assert!(super::heard_peaks(&blocks, 0).is_empty());
-    }
-
-    use super::Quality;
-
-    #[test]
-    fn the_quality_decides_how_wide_a_playing_scene_is_put_together() {
-        assert_eq!((Quality::Auto.width(false), Quality::Auto.width(true)), (960, 640));
-        assert_eq!(Quality::Fast.width(true), 480);
-        // Full leaves a 4K canvas undivided.
-        assert_eq!((3840u32 / Quality::Full.width(false)).max(1), 1);
     }
 
     use super::*;

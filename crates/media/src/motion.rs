@@ -50,7 +50,7 @@ fn levels(full: Grey) -> Levels {
 type Rect = [i32; 4];
 
 /// Difference between `rect` of `a` and the same rectangle moved by `by` in `b`. None when that leaves `b`.
-fn sad(a: &Grey, b: &Grey, [x, y, w, h]: Rect, [dx, dy]: [i32; 2]) -> Option<u32> {
+fn difference(a: &Grey, b: &Grey, [x, y, w, h]: Rect, [dx, dy]: [i32; 2]) -> Option<u32> {
     let (bx, by) = (x + dx, y + dy);
     if bx < 0 || by < 0 || bx + w > b.width as i32 || by + h > b.height as i32 {
         return None;
@@ -70,7 +70,7 @@ fn best(a: &Grey, b: &Grey, rect: Rect, around: [i32; 2], reach: i32) -> Option<
     for dy in -reach..=reach {
         for dx in -reach..=reach {
             let by = [around[0] + dx, around[1] + dy];
-            if let Some(s) = sad(a, b, rect, by)
+            if let Some(s) = difference(a, b, rect, by)
                 && found.is_none_or(|f| s < f.0)
             {
                 found = Some((s, by));
@@ -94,7 +94,7 @@ fn shift(a: &Levels, b: &Levels, rect: Rect, radius: i32) -> Option<[f32; 2]> {
             d = d.map(|v| v * 2);
         }
     }
-    let at = |dx: i32, dy: i32| sad(&a[0], &b[0], rect, [d[0] + dx, d[1] + dy]).map(|s| s as f32);
+    let at = |dx: i32, dy: i32| difference(&a[0], &b[0], rect, [d[0] + dx, d[1] + dy]).map(|s| s as f32);
     let centre = at(0, 0)?;
     // The difference grows about linearly away from the match: fit a V through the neighbours.
     let part = |before: Option<f32>, after: Option<f32>| match (before, after) {
@@ -132,7 +132,7 @@ fn shake(a: &Levels, b: &Levels) -> [f32; 2] {
 
 /// How far each picture must move for the camera path to become its own weighted average over `radius`
 /// frames either side. The window narrows at the ends, so the first and last pictures stay where they are.
-fn steadied(moves: &[[f32; 2]], radius: usize) -> Vec<[f64; 2]> {
+fn smoothing_moves(moves: &[[f32; 2]], radius: usize) -> Vec<[f64; 2]> {
     let mut path = vec![[0.0f64; 2]];
     for m in moves {
         let last = *path.last().unwrap();
@@ -268,7 +268,7 @@ pub fn stabilize(project: &Project, clip: u32, progress: &mut dyn FnMut(f32) -> 
         bail!("클립이 너무 짧습니다");
     }
     let second = (one_core::SECOND / frame) as usize;
-    let corrections: Vec<[f64; 2]> = steadied(&moves, second / 2)
+    let corrections: Vec<[f64; 2]> = smoothing_moves(&moves, second / 2)
         .into_iter()
         .map(|m| m.map(|v| v.clamp(-FARTHEST, FARTHEST)))
         .collect();

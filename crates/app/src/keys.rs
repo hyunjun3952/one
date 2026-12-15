@@ -21,6 +21,11 @@ macro_rules! actions {
         impl Action {
             pub const ALL: &[Action] = &[$(Action::$action),+];
 
+            /// The action a settings file means. The names written are those of `{:?}`, kept by a test.
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name { $(stringify!($action) => Some(Action::$action),)+ _ => None }
+            }
+
             pub fn label(self) -> &'static str {
                 match self { $(Action::$action => $label),+ }
             }
@@ -171,10 +176,10 @@ const FILE: &str = "keys.txt";
 
 /// "Ctrl+Shift+Z" and back.
 pub fn name(shortcut: Shortcut) -> String {
-    spelled(shortcut, shortcut.1.name())
+    shortcut_text(shortcut, shortcut.1.name())
 }
 
-fn spelled((m, _): Shortcut, key: &str) -> String {
+fn shortcut_text((m, _): Shortcut, key: &str) -> String {
     let mut s = String::new();
     for (on, part) in [(m.command || m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
         if on {
@@ -198,7 +203,7 @@ pub fn shown(shortcut: Shortcut) -> String {
         Key::ArrowDown => "↓",
         _ => return name(shortcut),
     };
-    spelled(shortcut, sign)
+    shortcut_text(shortcut, sign)
 }
 
 fn parse(s: &str) -> Option<Shortcut> {
@@ -257,7 +262,7 @@ impl Keymap {
             let Some((action, list)) = line.split_once('=') else {
                 continue;
             };
-            let Some(&action) = Action::ALL.iter().find(|a| format!("{a:?}") == action) else {
+            let Some(action) = Action::from_name(action) else {
                 continue;
             };
             keys.bindings.retain(|b| b.0 != action);
@@ -286,6 +291,24 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_name_a_settings_file_may_hold_still_finds_its_action() {
+        // Settings files keep these. Renaming an action must keep its old name working: do not edit them away.
+        const RELEASED: &str = "PlayPause Backward Stop Forward StepBack StepForward SecondBack SecondForward PreviousCut \
+         NextCut Home End Split TrimStart TrimEnd SelectAtPlayhead RippleDelete Delete RippleMarks \
+         CloseGap SelectAll SelectAfter Copy Paste Duplicate Roll SlipBack SlipForward SlideBack \
+         SlideForward LayerUp LayerDown AddVideoTrack AddAudioTrack RemoveEmptyTracks Link Unlink \
+         Marker PreviousMarker NextMarker ZoomIn ZoomOut Loop Guides Snap ZoomFit UiLarger UiSmaller \
+         UiReset Undo Redo Save SaveFrame AddSubtitle MarkIn MarkOut ClearMarks AddTitle \
+         AddAdjustment Nest Unnest OpenSequence CloseSequence Record Fullscreen Shortcuts Palette \
+         OpenSource InsertSource AppendSource CloseSource MakeMulticam Angle1 Angle2 Angle3 Angle4 \
+         Angle5 Angle6 Angle7 Angle8 Angle9 WholeAngle1 WholeAngle2 WholeAngle3 WholeAngle4 \
+         WholeAngle5 WholeAngle6 WholeAngle7 WholeAngle8 WholeAngle9";
+        for name in RELEASED.split_whitespace() {
+            assert!(Action::from_name(name).is_some(), "{name}");
+        }
+    }
 
     #[test]
     fn signs_show_as_signs_but_are_saved_by_name() {

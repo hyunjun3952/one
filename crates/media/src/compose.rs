@@ -685,7 +685,7 @@ impl Canvas {
             }
         }
         if let Some(cover) = &cover {
-            self.uncover(&mut out, cover);
+            self.remove_black_behind(&mut out, cover);
         }
         Ok((out, cover))
     }
@@ -917,7 +917,7 @@ impl Canvas {
     }
 
     /// Takes the black behind out of the colours, which the coverage now stands for.
-    fn uncover(&self, out: &mut frame::Video, cover: &[u8]) {
+    fn remove_black_behind(&self, out: &mut frame::Video, cover: &[u8]) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let black = if self.colour.full_range { 0.0 } else { 16.0 };
         let stride = out.stride(0);

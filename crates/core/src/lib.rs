@@ -81,6 +81,11 @@ impl Rate {
     }
 }
 
+/// `v` inside `low..=high`, or `default` when it is not a number.
+pub(crate) fn within(v: f32, default: f32, low: f32, high: f32) -> f32 {
+    if v.is_finite() { v.clamp(low, high) } else { default }
+}
+
 /// `t` in seconds, for what shows or measures it: positions stay in `Time`.
 pub fn to_seconds(t: Time) -> f64 {
     t as f64 / SECOND as f64
@@ -101,7 +106,7 @@ pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
 }
 
 /// The name a file is written under until it is whole.
-pub fn part_of(target: &Path) -> PathBuf {
+pub fn part_path(target: &Path) -> PathBuf {
     let mut part = target.as_os_str().to_owned();
     part.push(".part");
     part.into()
@@ -113,7 +118,7 @@ pub fn write_aside<E: From<std::io::Error>>(
     target: &Path,
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-    let part = part_of(target);
+    let part = part_path(target);
     let result = write(&part).and_then(|()| {
         std::fs::rename(&part, target)
             .map_err(|e| std::io::Error::new(e.kind(), format!("move the finished file into place: {e}")).into())
@@ -320,13 +325,12 @@ impl TrackMix {
     }
 
     pub fn clamped(self) -> Self {
-        let or = |v: f32, default: f32, low: f32, high: f32| if v.is_finite() { v.clamp(low, high) } else { default };
         Self {
-            volume: or(self.volume, 1.0, 0.0, 4.0),
-            pan: or(self.pan, 0.0, -1.0, 1.0),
-            low: or(self.low, 0.0, -12.0, 12.0),
-            mid: or(self.mid, 0.0, -12.0, 12.0),
-            high: or(self.high, 0.0, -12.0, 12.0),
+            volume: within(self.volume, 1.0, 0.0, 4.0),
+            pan: within(self.pan, 0.0, -1.0, 1.0),
+            low: within(self.low, 0.0, -12.0, 12.0),
+            mid: within(self.mid, 0.0, -12.0, 12.0),
+            high: within(self.high, 0.0, -12.0, 12.0),
             ..self
         }
     }
