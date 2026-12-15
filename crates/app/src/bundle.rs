@@ -1,24 +1,18 @@
 //! "Project bundle": the project and every file it reads, copied into one new folder.
 use crate::App;
+use crate::job::Job;
 use eframe::egui;
 use one_core::save;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub struct Bundling {
     total: usize,
     done: Arc<AtomicUsize>,
-    cancel: Arc<AtomicBool>,
-    /// The message to show when it ends, or the reason it failed.
-    result: Arc<Mutex<Option<Result<String, String>>>>,
-}
-
-impl Drop for Bundling {
-    fn drop(&mut self) {
-        self.cancel.store(true, Relaxed);
-    }
+    /// Ends with the message to show, or the reason it failed.
+    work: Job<Result<String, String>>,
 }
 
 /// Copies a file beside its place and renames it when whole, so that no half file is left under the name.
@@ -108,15 +102,14 @@ impl App {
         let job = Bundling {
             total: copies.len(),
             done: Default::default(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
-        let (done, cancel, result) = (job.done.clone(), job.cancel.clone(), job.result.clone());
+        let (done, worker) = (job.done.clone(), job.work.worker());
         let quitting = self.quitting.clone();
         let project_file = folder.join(format!("{stem}.one.json"));
         let thread = std::thread::spawn(move || {
             let folder = folder;
-            let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let outcome = copy_all(&copies, &done, &cancelled)
                 .map_err(|e| e.to_string())
                 .and_then(|missing| {
@@ -133,7 +126,7 @@ impl App {
                 // The folder is new, made for this: what was half done is of no use.
                 let _ = std::fs::remove_dir_all(&folder);
             }
-            *result.lock().unwrap() = Some(outcome);
+            worker.finish(outcome);
         });
         // Waited for on exit, which the cancel flag makes quick.
         self.decoding.push(thread);
@@ -142,7 +135,7 @@ impl App {
 
     pub fn bundle_ui(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.bundling else { return };
-        let finished = job.result.lock().unwrap().take();
+        let finished = job.work.take();
         if let Some(outcome) = finished {
             self.bundling = None;
             match outcome {
@@ -152,12 +145,9 @@ impl App {
             return;
         }
         let (done, total) = (job.done.load(Relaxed), job.total);
-        let mut cancel = false;
-        crate::chrome::dialog(ctx, "프로젝트 묶기").show(ctx, |ui| {
+        let cancel = crate::chrome::progress(ctx, "프로젝트 묶기", |ui| {
             ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).text(format!("{done}/{total}")));
-            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
         });
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
         if cancel {
             self.bundling = None;
         }
@@ -225,18 +215,17 @@ mod tests {
         let running = || Bundling {
             total: 3,
             done: Arc::new(AtomicUsize::new(1)),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
         let job = running();
-        let cancel = job.cancel.clone();
+        let worker = job.work.worker();
         app.bundling = Some(job);
         let mut probe = crate::probe::Probe::default();
         assert!(probe.shows("1/3", |ui| app.bundle_ui(ui.ctx())));
         probe.click("취소", |ui| app.bundle_ui(ui.ctx()));
-        assert!(app.bundling.is_none() && cancel.load(Relaxed));
+        assert!(app.bundling.is_none() && worker.cancelled());
         let job = running();
-        *job.result.lock().unwrap() = Some(Err("디스크가 가득 찼습니다".to_owned()));
+        job.work.worker().finish(Err("디스크가 가득 찼습니다".to_owned()));
         app.bundling = Some(job);
         probe.words(|ui| app.bundle_ui(ui.ctx()));
         assert!(crate::probe::failure(&app).contains("가득"));

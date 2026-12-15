@@ -7,6 +7,7 @@ mod editor;
 mod export_panel;
 mod gpu;
 mod inspector;
+mod job;
 mod keys;
 mod layout;
 mod line;

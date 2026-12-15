@@ -1,10 +1,11 @@
 //! Background removal: the model is fetched and the person found on a thread of its own; the result is one undo step.
 use crate::App;
+use crate::job::Job;
 use anyhow::Context as _;
 use eframe::egui;
 use one_core::{Look, Matte};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,14 +19,7 @@ pub struct Removing {
     path: PathBuf,
     /// What it does now, and thousandths of it done.
     stage: Arc<Mutex<(String, u32)>>,
-    cancel: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Outcome>>>,
-}
-
-impl Drop for Removing {
-    fn drop(&mut self) {
-        self.cancel.store(true, Relaxed);
-    }
+    work: Job<Outcome>,
 }
 
 impl App {
@@ -81,17 +75,16 @@ impl App {
             media: media.id,
             path: media.path.clone(),
             stage: Default::default(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
-        let (stage, cancel, result) = (job.stage.clone(), job.cancel.clone(), job.result.clone());
+        let (stage, worker) = (job.stage.clone(), job.work.worker());
         let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
         self.decoding.push(std::thread::spawn(move || {
-            let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let outcome = (|| {
                 let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());
-                let (stop, quit) = (cancel.clone(), quitting.clone());
+                let (stop, quit) = (worker.clone(), quitting.clone());
                 let fetch = move || {
                     let mut fetching = |label: &str, done: u64, total: Option<u64>| {
                         let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
@@ -102,7 +95,7 @@ impl App {
                         &from,
                         (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
                         &mut fetching,
-                        &|| stop.load(Relaxed) || quit.load(Relaxed),
+                        &|| stop.cancelled() || quit.load(Relaxed),
                     )
                 };
                 let model = apart(fetch, &cancelled).context("취소했습니다")??;
@@ -121,7 +114,7 @@ impl App {
                 )
             })();
             let cancelled = outcome.as_ref().is_err_and(|_| cancelled());
-            *result.lock().unwrap() = Some(if cancelled {
+            worker.finish(if cancelled {
                 Ok(None)
             } else {
                 outcome.map_err(|e| format!("{e:#}"))
@@ -134,24 +127,21 @@ impl App {
     /// The progress window while it runs, and the result once it is done.
     pub fn matting_ui(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.matting else { return };
-        let finished = job.result.lock().unwrap().take();
+        let finished = job.work.take();
         if let Some(outcome) = finished {
             let (media, path) = (job.media, job.path.clone());
             self.matting = None;
             return self.finish_matte(media, &path, outcome);
         }
         let (text, done) = job.stage.lock().unwrap().clone();
-        let mut cancel = false;
-        crate::chrome::dialog(ctx, "배경 제거").show(ctx, |ui| {
+        let cancel = crate::chrome::progress(ctx, "배경 제거", |ui| {
             ui.label(if text.is_empty() {
                 "준비하고 있습니다"
             } else {
                 &text
             });
             ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
-            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
         });
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
         if cancel {
             self.matting = None;
         }
@@ -213,13 +203,12 @@ mod tests {
             media,
             path: "a.mp4".into(),
             stage: Default::default(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
-        let cancel = job.cancel.clone();
+        let worker = job.work.worker();
         app.matting = Some(job);
         app.replace(crate::editor::Editor::new(Default::default(), data.join("b.one.json")));
-        assert!(app.matting.is_none() && cancel.load(Relaxed));
+        assert!(app.matting.is_none() && worker.cancelled());
         // The same id is another file here.
         app.editor.edit(|p| {
             p.add_media("b.mp4".into(), 4 * SECOND, None, 1);
@@ -241,20 +230,19 @@ mod tests {
             media,
             path: "a.mp4".into(),
             stage: Default::default(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
         let mut probe = crate::probe::Probe::default();
         let job = running();
-        let (cancel, stage) = (job.cancel.clone(), job.stage.clone());
+        let (worker, stage) = (job.work.worker(), job.stage.clone());
         app.matting = Some(job);
         assert!(probe.shows("준비하고 있습니다", |ui| app.matting_ui(ui.ctx())));
         *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 500);
         assert!(probe.shows("50%", |ui| app.matting_ui(ui.ctx())));
         probe.click("취소", |ui| app.matting_ui(ui.ctx()));
-        assert!(app.matting.is_none() && cancel.load(Relaxed));
+        assert!(app.matting.is_none() && worker.cancelled());
         let job = running();
-        *job.result.lock().unwrap() = Some(Ok(Some(Matte::default())));
+        job.work.worker().finish(Ok(Some(Matte::default())));
         app.matting = Some(job);
         probe.words(|ui| app.matting_ui(ui.ctx()));
         assert!(app.matting.is_none());

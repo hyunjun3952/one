@@ -777,6 +777,18 @@ pub(crate) fn explain(response: egui::Response, why: Option<&'static str>) -> eg
     }
 }
 
+/// The window of work in the background: what `body` shows of it, and a button to give it up. True when
+/// that was pressed.
+pub(crate) fn progress(ctx: &egui::Context, title: &'static str, body: impl FnOnce(&mut egui::Ui)) -> bool {
+    let mut cancel = false;
+    dialog(ctx, title).show(ctx, |ui| {
+        body(ui);
+        cancel = footer(ui, |ui| ui.button("취소").clicked());
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    cancel
+}
+
 /// What to do before a greyed out action works.
 fn why_not(action: Action) -> Option<&'static str> {
     match action {

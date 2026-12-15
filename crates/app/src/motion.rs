@@ -1,9 +1,10 @@
 //! Stabilization and tracking: the analysis runs on its own thread, its result is one undo step.
 use crate::App;
+use crate::job::Job;
 use eframe::egui;
 use one_core::{Clip, Keyframe};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -29,14 +30,7 @@ pub struct Analysis {
     before: Clip,
     /// Thousandths done.
     done: Arc<AtomicU32>,
-    cancel: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Outcome>>>,
-}
-
-impl Drop for Analysis {
-    fn drop(&mut self) {
-        self.cancel.store(true, Relaxed);
-    }
+    work: Job<Outcome>,
 }
 
 /// What decides which picture a clip shows; its place on the timeline may change.
@@ -92,22 +86,21 @@ impl App {
             kind,
             before,
             done: Default::default(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
-        let (done, cancel, result) = (job.done.clone(), job.cancel.clone(), job.result.clone());
+        let (done, worker) = (job.done.clone(), job.work.worker());
         let (quitting, ctx) = (self.quitting.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
         self.decoding.push(std::thread::spawn(move || {
             let mut progress = |part: f32| {
                 done.store((part * 1000.0) as u32, Relaxed);
-                !cancel.load(Relaxed) && !quitting.load(Relaxed)
+                !worker.cancelled() && !quitting.load(Relaxed)
             };
             let outcome = match kind {
                 Kind::Stabilize => one_media::stabilize(&project, clip, &mut progress),
                 Kind::Track => one_media::track(&project, clip, &mut progress),
             };
-            *result.lock().unwrap() = Some(outcome.map_err(|e| format!("{e:#}")));
+            worker.finish(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         }));
         self.motion = Some(job);
@@ -116,19 +109,16 @@ impl App {
     /// The progress window while it runs, and the result once it is done.
     pub fn motion_ui(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.motion else { return };
-        let finished = job.result.lock().unwrap().take();
+        let finished = job.work.take();
         if let Some(outcome) = finished {
             let job = self.motion.take().unwrap();
             return self.finish_motion(&job, outcome);
         }
         let (done, name) = (job.done.load(Relaxed), job.kind.name());
-        let mut cancel = false;
-        crate::chrome::dialog(ctx, name).show(ctx, |ui| {
+        let cancel = crate::chrome::progress(ctx, name, |ui| {
             ui.label("영상을 분석하고 있습니다");
             ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
-            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
         });
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
         if cancel {
             self.motion = None;
         }
@@ -178,8 +168,7 @@ mod tests {
             kind,
             before: clip,
             done: Default::default(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
         };
         (job, keys)
     }

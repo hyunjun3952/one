@@ -1,11 +1,12 @@
 //! Subtitles: the text and look of the selected cue, files, speech recognition, and the preview.
 use crate::App;
 use crate::inspector::finished;
+use crate::job::Job;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, vec2};
 use one_core::{Cue, Project, SubtitleStyle, Time, load, srt};
 use one_media::{Bitmap, Whisper};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// What a recognition result depends on: where every clip sits and what part of its file it plays.
@@ -25,8 +26,7 @@ type Recognised = Result<Vec<Cue>, String>;
 pub struct Listening {
     /// The timeline that is being listened to.
     heard: Arc<Project>,
-    cancel: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Recognised>>>,
+    work: Job<Recognised>,
     /// Looking for hesitations to cut, not making subtitles.
     words: bool,
     /// The words are for the script window, not for cutting at once.
@@ -35,19 +35,12 @@ pub struct Listening {
 
 /// The speech recognition program and model being downloaded.
 pub struct Fetching {
-    cancel: Arc<AtomicBool>,
     /// What is being fetched, bytes so far, bytes in all.
     progress: Arc<Mutex<(String, u64, Option<u64>)>>,
-    result: Arc<Mutex<Option<Result<(), String>>>>,
+    work: Job<Result<(), String>>,
     /// What to do once it is there.
     /// None once the project it was asked for is gone.
     pub(crate) then: Option<Request>,
-}
-
-impl Drop for Fetching {
-    fn drop(&mut self) {
-        self.cancel.store(true, Relaxed);
-    }
 }
 
 /// The words of the speech, to read and cut out: the timeline they were heard on, and which are marked.
@@ -55,12 +48,6 @@ pub struct Script {
     heard: Arc<Project>,
     words: Vec<Cue>,
     marked: Vec<bool>,
-}
-
-impl Drop for Listening {
-    fn drop(&mut self) {
-        self.cancel.store(true, Relaxed);
-    }
 }
 
 /// The preview's copy of the subtitle bitmap on the GPU.
@@ -610,23 +597,22 @@ impl App {
         whisper.language = self.language.clone();
         let job = Listening {
             heard: self.editor.snapshot.clone(),
-            cancel: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
             words,
             script,
         };
-        let (cancel, result) = (job.cancel.clone(), job.result.clone());
+        let worker = job.work.worker();
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
         let (quitting, ctx) = (self.quitting.clone(), ctx.clone());
         // Joined on exit, so that the program is not left running.
         self.decoding.push(std::thread::spawn(move || {
-            let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let outcome = if words {
                 whisper.words(&project, &work, cancelled)
             } else {
                 whisper.transcribe(&project, &work, cancelled)
             };
-            *result.lock().unwrap() = Some(outcome.map_err(|e| format!("{e:#}")));
+            worker.finish(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         }));
         self.listening = Some(job);
@@ -687,23 +673,22 @@ impl App {
         model: (&'static str, &'static str),
     ) {
         let job = Fetching {
-            cancel: Default::default(),
             progress: Default::default(),
-            result: Default::default(),
+            work: Default::default(),
             then: Some(then),
         };
-        let (cancel, progress, result) = (job.cancel.clone(), job.progress.clone(), job.result.clone());
+        let (progress, worker) = (job.progress.clone(), job.work.worker());
         let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), ctx.clone());
         // Not joined on exit: it holds no decoder, and a stalled network must not keep the app open. What it
         // leaves half done is a `.part` file or an `unpack` folder, both written over next time.
         std::thread::spawn(move || {
-            let cancelled = || cancel.load(Relaxed) || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let mut report = |label: &str, done, total| {
                 *progress.lock().unwrap() = (label.to_owned(), done, total);
                 ctx.request_repaint();
             };
             let outcome = one_media::install_whisper(&data, program, model, &mut report, &cancelled);
-            *result.lock().unwrap() = Some(outcome.map_err(|e| format!("{e:#}")));
+            worker.finish(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
         self.fetching = Some(job);
@@ -735,7 +720,7 @@ impl App {
 
     pub fn fetching_ui(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.fetching else { return };
-        let result = job.result.lock().unwrap().take();
+        let result = job.work.take();
         if let Some(result) = result {
             let then = job.then;
             self.fetching = None;
@@ -749,8 +734,7 @@ impl App {
             return;
         }
         let (label, done, total) = job.progress.lock().unwrap().clone();
-        let mut cancel = false;
-        crate::chrome::dialog(ctx, "음성 인식 구성 요소").show(ctx, |ui| {
+        let cancel = crate::chrome::progress(ctx, "음성 인식 구성 요소", |ui| {
             let mb = |n: u64| n as f64 / 1e6;
             let (fraction, text) = match total {
                 Some(t) if t > 0 => (
@@ -760,7 +744,6 @@ impl App {
                 _ => (0.0, format!("{label} {:.0} MB", mb(done))),
             };
             ui.add(egui::ProgressBar::new(fraction).text(text).desired_width(280.0));
-            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
         });
         if cancel {
             self.fetching = None;
@@ -769,7 +752,7 @@ impl App {
 
     pub fn listening_ui(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.listening else { return };
-        let result = job.result.lock().unwrap().take();
+        let result = job.work.take();
         if let Some(result) = result {
             let (heard, words, script) = (job.heard.clone(), job.words, job.script);
             self.listening = None;
@@ -788,7 +771,6 @@ impl App {
             }
             return;
         }
-        let mut cancel = false;
         let (title, text) = if job.script {
             (
                 "대본으로 편집",
@@ -802,12 +784,11 @@ impl App {
         } else {
             ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다.")
         };
-        crate::chrome::dialog(ctx, title).show(ctx, |ui| {
+        let cancel = crate::chrome::progress(ctx, title, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(text);
             });
-            cancel = crate::chrome::footer(ui, |ui| ui.button("취소").clicked());
         });
         if cancel {
             self.listening = None;
@@ -974,10 +955,13 @@ mod tests {
     }
 
     fn heard(app: &crate::App, words: bool, script: bool, result: Option<super::Recognised>) -> super::Listening {
+        let work = crate::job::Job::default();
+        if let Some(result) = result {
+            work.worker().finish(result);
+        }
         super::Listening {
             heard: app.editor.snapshot.clone(),
-            cancel: Default::default(),
-            result: std::sync::Arc::new(std::sync::Mutex::new(result)),
+            work,
             words,
             script,
         }
@@ -1017,12 +1001,12 @@ mod tests {
             (true, true, "대본으로 편집"),
         ] {
             let job = heard(&app, words, script, None);
-            let cancel = job.cancel.clone();
+            let worker = job.work.worker();
             app.listening = Some(job);
             let mut probe = crate::probe::Probe::default();
             assert!(probe.shows(title, |ui| app.listening_ui(ui.ctx())));
             probe.click("취소", |ui| app.listening_ui(ui.ctx()));
-            assert!(app.listening.is_none() && cancel.load(std::sync::atomic::Ordering::Relaxed));
+            assert!(app.listening.is_none() && worker.cancelled());
         }
     }
 
@@ -1062,19 +1046,24 @@ mod tests {
     #[test]
     fn a_download_shows_how_far_it_is_and_ends_in_a_message() {
         let mut app = app("download-window");
-        let running = |result| super::Fetching {
-            cancel: Default::default(),
-            progress: std::sync::Arc::new(std::sync::Mutex::new(("모델".to_owned(), 5_000_000, Some(10_000_000)))),
-            result: std::sync::Arc::new(std::sync::Mutex::new(result)),
-            then: None,
+        let running = |result| {
+            let work = crate::job::Job::default();
+            if let Some(result) = result {
+                work.worker().finish(result);
+            }
+            super::Fetching {
+                progress: std::sync::Arc::new(std::sync::Mutex::new(("모델".to_owned(), 5_000_000, Some(10_000_000)))),
+                work,
+                then: None,
+            }
         };
         let mut probe = crate::probe::Probe::default();
         let job = running(None);
-        let cancel = job.cancel.clone();
+        let worker = job.work.worker();
         app.fetching = Some(job);
         assert!(probe.shows("모델 5 / 10 MB", |ui| app.fetching_ui(ui.ctx())));
         probe.click("취소", |ui| app.fetching_ui(ui.ctx()));
-        assert!(app.fetching.is_none() && cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(app.fetching.is_none() && worker.cancelled());
         for (result, said) in [(Ok(()), "받았습니다"), (Err("끊김".to_owned()), "끊김")] {
             app.fetching = Some(running(Some(result)));
             probe.words(|ui| app.fetching_ui(ui.ctx()));
