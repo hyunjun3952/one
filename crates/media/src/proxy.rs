@@ -1,7 +1,7 @@
 //! Smaller copies with a keyframe twice a second, for footage that is slow to seek or decode.
 use crate::{Canvas, Cursor};
 use anyhow::{Context as _, Result, bail};
-use ff::{Dictionary, Packet, Rational, codec, color, encoder, format, util::format::Pixel};
+use ff::{Dictionary, Packet, Rational, codec, encoder, format, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, Transform};
 use std::path::{Path, PathBuf};
@@ -49,16 +49,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) ->
     v.set_bit_rate(8_000_000);
     v.set_gop(15);
     v.set_max_b_frames(0);
-    v.set_colorspace(if bt709 {
-        color::Space::BT709
-    } else {
-        color::Space::SMPTE170M
-    });
-    v.set_color_range(if full_range {
-        color::Range::JPEG
-    } else {
-        color::Range::MPEG
-    });
+    crate::export::tag_colour(&mut v, bt709, full_range);
     if global_header {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
     }

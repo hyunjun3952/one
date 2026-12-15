@@ -222,28 +222,28 @@ struct Plane<'a> {
 }
 
 impl Plane<'_> {
-    fn sample(&self, [u, v]: [f32; 2], channel: usize) -> u8 {
+    /// The four pixels around a place, as columns and rows, and how far it is from the first towards the other.
+    #[inline]
+    fn around(&self, [u, v]: [f32; 2]) -> ([usize; 2], [usize; 2], f32, f32) {
         let x = (u * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
         let y = (v * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
-        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        ([x0, x1], [y0, y1], x - x0 as f32, y - y0 as f32)
+    }
+
+    fn sample(&self, at_uv: [f32; 2], channel: usize) -> u8 {
+        let ([x0, x1], [y0, y1], fx, fy) = self.around(at_uv);
         let at = |x: usize, y: usize| self.data[y * self.stride + x * self.step + channel] as f32;
         let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
         let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
         byte(top + (bottom - top) * fy)
     }
-}
 
-impl Plane<'_> {
     /// Both channels of an interleaved pair (chroma), sharing the work of finding the four neighbours.
     /// Not rounded to bytes, so it is a little more exact than `sample`.
-    fn sample_pair(&self, [u, v]: [f32; 2]) -> [f32; 2] {
-        let x = (u * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
-        let y = (v * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
-        let (x0, y0) = (x as usize, y as usize);
-        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
-        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    fn sample_pair(&self, at_uv: [f32; 2]) -> [f32; 2] {
+        let ([x0, x1], [y0, y1], fx, fy) = self.around(at_uv);
         let row = |y: usize, x: usize| &self.data[y * self.stride + x * self.step..][..2];
         let (a, b, c, d) = (row(y0, x0), row(y0, x1), row(y1, x0), row(y1, x1));
         std::array::from_fn(|k| {

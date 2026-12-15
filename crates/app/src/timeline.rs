@@ -592,16 +592,7 @@ impl Timeline {
             } else {
                 GRAB.min((right - left) / 3.0)
             };
-            (p.x >= left && p.x < right).then(|| {
-                let edge = if p.x < left + grab {
-                    Some(Edge::Start)
-                } else if p.x > right - grab {
-                    Some(Edge::End)
-                } else {
-                    None
-                };
-                (c.id, edge)
-            })
+            edge_at(p.x, left, right, grab).map(|edge| (c.id, edge))
         })
     }
 
@@ -615,16 +606,7 @@ impl Timeline {
         editor.project.subtitles.iter().find_map(|c| {
             let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
             let grab = GRAB.min((right - left) / 3.0);
-            (p.x >= left && p.x < right).then(|| {
-                let edge = if p.x < left + grab {
-                    Some(Edge::Start)
-                } else if p.x > right - grab {
-                    Some(Edge::End)
-                } else {
-                    None
-                };
-                (c.start, edge)
-            })
+            edge_at(p.x, left, right, grab).map(|edge| (c.start, edge))
         })
     }
 
@@ -784,11 +766,7 @@ impl Timeline {
             let track = rows[row].0;
             editor.finish_gesture();
             let volume = Self::volume_at(self.volume_bar(area, row), p.x);
-            editor.gesture(|project| {
-                let mut mix = project.tracks[track].mix;
-                mix.volume = volume;
-                project.set_mix(track, mix);
-            });
+            set_volume(editor, track, volume);
             self.drag = Some(Drag::Volume { track });
             if response.clicked() {
                 self.drag = None;
@@ -930,11 +908,7 @@ impl Timeline {
                         return;
                     };
                     let volume = Self::volume_at(self.volume_bar(area, row), p.x);
-                    editor.gesture(|project| {
-                        let mut mix = project.tracks[track].mix;
-                        mix.volume = volume;
-                        project.set_mix(track, mix);
-                    });
+                    set_volume(editor, track, volume);
                 }
                 Drag::Roll { clip, edge } => editor.gesture(|project| {
                     project.roll(clip, edge, t);
@@ -1485,6 +1459,28 @@ fn switch_icon(painter: &egui::Painter, c: Pos2, kind: TrackKind, off: bool, ink
     if off {
         painter.line_segment([c + vec2(-8.0, 8.0), c + vec2(8.0, -8.0)], Stroke::new(2.0, ink));
     }
+}
+
+/// Where `x` is on something drawn from `left` to `right`: not on it, on it, or on one of its edges, which
+/// are `grab` wide.
+fn edge_at(x: f32, left: f32, right: f32, grab: f32) -> Option<Option<Edge>> {
+    let edge = if x < left + grab {
+        Some(Edge::Start)
+    } else if x > right - grab {
+        Some(Edge::End)
+    } else {
+        None
+    };
+    (x >= left && x < right).then_some(edge)
+}
+
+/// One step of dragging a track's volume bar.
+fn set_volume(editor: &mut Editor, track: usize, volume: f32) {
+    editor.gesture(|project| {
+        let mut mix = project.tracks[track].mix;
+        mix.volume = volume;
+        project.set_mix(track, mix);
+    });
 }
 
 #[cfg(test)]

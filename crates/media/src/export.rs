@@ -398,26 +398,7 @@ fn video_stream(
     }
     // A GIF is RGB: nothing to tag.
     if codec != Codec::Gif {
-        v.set_colorspace(if bt709 {
-            color::Space::BT709
-        } else {
-            color::Space::SMPTE170M
-        });
-        v.set_color_range(if full_range {
-            color::Range::JPEG
-        } else {
-            color::Range::MPEG
-        });
-        v.set_color_primaries(if bt709 {
-            color::Primaries::BT709
-        } else {
-            color::Primaries::SMPTE170M
-        });
-        v.set_color_transfer_characteristic(if bt709 {
-            color::TransferCharacteristic::BT709
-        } else {
-            color::TransferCharacteristic::SMPTE170M
-        });
+        tag_colour(&mut v, bt709, full_range);
     }
     if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
@@ -648,6 +629,30 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     octx.write_trailer()?;
     progress(lead + total, lead + total);
     Ok(())
+}
+
+/// Says in the stream which colour matrix and range its frames are in.
+pub(crate) fn tag_colour(v: &mut ffmpeg_next::encoder::video::Video, bt709: bool, full_range: bool) {
+    v.set_colorspace(if bt709 {
+        color::Space::BT709
+    } else {
+        color::Space::SMPTE170M
+    });
+    v.set_color_range(if full_range {
+        color::Range::JPEG
+    } else {
+        color::Range::MPEG
+    });
+    v.set_color_primaries(if bt709 {
+        color::Primaries::BT709
+    } else {
+        color::Primaries::SMPTE170M
+    });
+    v.set_color_transfer_characteristic(if bt709 {
+        color::TransferCharacteristic::BT709
+    } else {
+        color::TransferCharacteristic::SMPTE170M
+    });
 }
 
 #[cfg(test)]

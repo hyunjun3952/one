@@ -290,6 +290,18 @@ impl TrackMix {
 }
 
 impl Track {
+    /// An empty track, heard and seen, with no mix of its own.
+    pub fn new(kind: TrackKind) -> Self {
+        Self {
+            kind,
+            muted: false,
+            solo: false,
+            locked: false,
+            clips: Vec::new(),
+            mix: TrackMix::default(),
+        }
+    }
+
     pub fn clip_at(&self, t: Time) -> Option<&Clip> {
         self.clips.iter().find(|c| c.contains(t))
     }
@@ -322,14 +334,7 @@ impl Default for Project {
     fn default() -> Self {
         Self {
             media: Vec::new(),
-            tracks: vec![Track {
-                kind: TrackKind::Video,
-                muted: false,
-                solo: false,
-                locked: false,
-                clips: Vec::new(),
-                mix: TrackMix::default(),
-            }],
+            tracks: vec![Track::new(TrackKind::Video)],
             rate: Rate { num: 60, den: 1 },
             size: (1920, 1080),
             format_chosen: false,

@@ -226,14 +226,7 @@ impl Project {
     }
 
     pub fn add_track(&mut self, kind: TrackKind) -> usize {
-        self.tracks.push(Track {
-            kind,
-            muted: false,
-            solo: false,
-            locked: false,
-            clips: Vec::new(),
-            mix: Default::default(),
-        });
+        self.tracks.push(Track::new(kind));
         self.tracks.len() - 1
     }
 

@@ -152,14 +152,7 @@ impl Project {
             if let Some((i, _)) = { open }.nth(n) {
                 return i;
             }
-            self.tracks.push(Track {
-                kind,
-                muted: false,
-                solo: false,
-                locked: false,
-                clips: Vec::new(),
-                mix: Default::default(),
-            });
+            self.tracks.push(Track::new(kind));
         }
     }
 
