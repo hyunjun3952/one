@@ -1,21 +1,8 @@
 //! Speed, transitions, keyframes and looks.
+use crate::test_support::one_recording;
 use crate::*;
 
 const S: Time = SECOND;
-
-/// One 10 s recording with picture and one audio stream, 60 fps.
-fn project() -> (Project, u32, u32) {
-    let mut p = Project::default();
-    let info = Some(VideoInfo {
-        width: 1920,
-        height: 1080,
-        rate: Rate { num: 60, den: 1 },
-    });
-    let m = p.add_media("a.mkv".into(), 10 * S, info, 1);
-    let g = p.append(m).unwrap();
-    let video = p.tracks[0].clips[0].id;
-    (p, g, video)
-}
 
 fn clip(p: &Project, i: usize) -> &Clip {
     &p.tracks[0].clips[i]
@@ -35,7 +22,7 @@ fn source(p: &Project, t: Time) -> Time {
 
 #[test]
 fn speed_keeps_the_source_range_and_moves_what_follows() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     p.append(p.media[0].id);
     p.toggle_marker(12 * S);
     p.set_cues(vec![Cue {
@@ -59,7 +46,7 @@ fn speed_keeps_the_source_range_and_moves_what_follows() {
 
 #[test]
 fn speed_is_clamped() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     p.set_speed(g, 5000);
     assert_eq!(clip(&p, 0).speed, 800);
     p.set_speed(g, -3);
@@ -68,7 +55,7 @@ fn speed_is_clamped() {
 
 #[test]
 fn reverse_plays_the_range_backwards_and_cuts_the_right_end() {
-    let (mut p, g, id) = project();
+    let (mut p, g, id) = one_recording();
     p.set_speed(g, -100);
     assert_eq!(span(clip(&p, 0)), (0, 10 * S, 0));
     let f = p.rate.frame_time(1);
@@ -87,7 +74,7 @@ fn reverse_plays_the_range_backwards_and_cuts_the_right_end() {
 
 #[test]
 fn freeze_holds_one_frame_and_stretches_freely() {
-    let (mut p, ..) = project();
+    let (mut p, ..) = one_recording();
     p.split(2 * S, None);
     let right = clip(&p, 1).group;
     p.set_speed(right, 0);
@@ -100,7 +87,7 @@ fn freeze_holds_one_frame_and_stretches_freely() {
 
 #[test]
 fn trimming_a_fast_clip_moves_the_source_twice_as_far() {
-    let (mut p, g, id) = project();
+    let (mut p, g, id) = one_recording();
     p.set_speed(g, 200);
     p.trim(id, Edge::Start, S);
     assert_eq!(span(clip(&p, 0)), (S, 4 * S, 2 * S));
@@ -113,7 +100,7 @@ fn trimming_a_fast_clip_moves_the_source_twice_as_far() {
 
 #[test]
 fn roll_and_slide_use_the_speed_of_each_side() {
-    let (mut p, _, _) = project();
+    let (mut p, _, _) = one_recording();
     p.split(2 * S, None);
     p.split(6 * S, None);
     let left = clip(&p, 0).group;
@@ -130,7 +117,7 @@ fn roll_and_slide_use_the_speed_of_each_side() {
 
 #[test]
 fn relink_needs_the_source_a_fast_clip_uses() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     p.set_speed(g, 200);
     let m = p.media[0].clone();
     assert!(p.relink(m.id, "b.mkv".into(), 9 * S, m.video.clone(), 1).is_err());
@@ -139,7 +126,7 @@ fn relink_needs_the_source_a_fast_clip_uses() {
 
 #[test]
 fn silences_of_a_fast_clip_land_where_they_are_heard() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     p.set_speed(g, 200);
     let mut wave = vec![200u8; 1000];
     wave[400..800].fill(0);
@@ -155,7 +142,7 @@ fn silences_of_a_fast_clip_land_where_they_are_heard() {
 
 #[test]
 fn a_dissolve_plays_the_previous_clip_past_its_end() {
-    let (mut p, _, _) = project();
+    let (mut p, _, _) = one_recording();
     p.split(4 * S, None);
     let second = clip(&p, 1).id;
     p.set_transition(
@@ -181,7 +168,7 @@ fn a_dissolve_plays_the_previous_clip_past_its_end() {
 
 #[test]
 fn a_wipe_is_a_crop_of_the_incoming_picture() {
-    let (mut p, _, _) = project();
+    let (mut p, _, _) = one_recording();
     p.split(4 * S, None);
     let second = clip(&p, 1).id;
     p.set_transition(
@@ -197,7 +184,7 @@ fn a_wipe_is_a_crop_of_the_incoming_picture() {
 
 #[test]
 fn video_fades_are_opacity() {
-    let (mut p, _, id) = project();
+    let (mut p, _, id) = one_recording();
     p.set_sound(id, 1.0, 2 * S, 4 * S);
     assert_eq!(p.layers(S)[0].opacity, 0.5);
     assert_eq!(p.layers(8 * S)[0].opacity, 0.5);
@@ -206,7 +193,7 @@ fn video_fades_are_opacity() {
 
 #[test]
 fn keyframes_ease_between_values_and_survive_cuts() {
-    let (mut p, _, id) = project();
+    let (mut p, _, id) = one_recording();
     let at = |x: f32| Transform {
         x,
         ..Default::default()
@@ -238,7 +225,7 @@ fn keyframes_ease_between_values_and_survive_cuts() {
 
 #[test]
 fn version_4_round_trips_and_bad_values_are_rejected() {
-    let (mut p, g, id) = project();
+    let (mut p, g, id) = one_recording();
     p.set_speed(g, 150);
     p.set_key(id, S, Transform::default());
     p.set_look(
@@ -281,7 +268,7 @@ fn version_4_round_trips_and_bad_values_are_rejected() {
 
 #[test]
 fn moving_an_animated_picture_keys_it_at_that_moment() {
-    let (mut p, _, id) = project();
+    let (mut p, _, id) = one_recording();
     let at = |x: f32| Transform {
         x,
         ..Default::default()
@@ -300,7 +287,7 @@ fn moving_an_animated_picture_keys_it_at_that_moment() {
 
 #[test]
 fn a_fast_clip_samples_half_a_frame_into_the_source() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     let (frame, half) = (p.rate.frame_time(1), half_frame(&p));
     p.set_speed(g, 200);
     assert_eq!(p.layers(3 * frame)[0].source, 6 * frame + half);
@@ -311,7 +298,7 @@ fn a_fast_clip_samples_half_a_frame_into_the_source() {
 
 #[test]
 fn speeding_up_keeps_the_subtitles_and_markers_inside_the_clip() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     p.append(p.media[0].id);
     p.toggle_marker(8 * S);
     let cue = |start| Cue {
@@ -329,7 +316,7 @@ fn speeding_up_keeps_the_subtitles_and_markers_inside_the_clip() {
 
 #[test]
 fn the_ease_shown_is_the_ease_that_changes() {
-    let (mut p, _, video) = project();
+    let (mut p, _, video) = one_recording();
     let near = S + p.rate.frame_time(1) / 4;
     p.set_key(video, 0, Transform::default());
     p.set_key(video, near, Transform::default());

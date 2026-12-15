@@ -110,15 +110,11 @@ fn drop_punches(c: &mut Clip, from: Time, until: Time) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::VideoInfo;
+    use crate::test_support::video_info;
 
     fn project() -> (Project, u32) {
         let mut p = Project::default();
-        let info = Some(VideoInfo {
-            width: 1920,
-            height: 1080,
-            rate: crate::Rate { num: 60, den: 1 },
-        });
+        let info = video_info(1920, 1080);
         let m = p.add_media("a.mkv".into(), 10 * SECOND, info, 1);
         p.append(m).unwrap();
         let id = p.tracks[0].clips[0].id;

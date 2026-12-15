@@ -1,3 +1,4 @@
+use crate::test_support::video_info;
 use crate::*;
 
 const S: Time = SECOND;
@@ -5,11 +6,7 @@ const S: Time = SECOND;
 /// One 20 s recording with picture and one sound stream.
 fn project() -> Project {
     let mut p = Project::default();
-    let info = Some(VideoInfo {
-        width: 1920,
-        height: 1080,
-        rate: Rate { num: 60, den: 1 },
-    });
+    let info = video_info(1920, 1080);
     let a = p.add_media("a.mkv".into(), 20 * S, info, 1);
     p.append(a);
     p

@@ -28,6 +28,8 @@ mod still_tests;
 mod subtitle;
 mod sync;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 mod timing;
 mod zoom;

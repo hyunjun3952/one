@@ -108,6 +108,7 @@ pub(crate) fn offset<'a>(still: &Clip, mover: &Clip, peaks: &impl Fn(u32, u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noise;
 
     /// 40 s of quiet with a clap-like burst every 1.7 s, the first at bin `first`.
     fn claps(first: usize, length: usize) -> Vec<u8> {
@@ -134,18 +135,6 @@ mod tests {
         assert!(score > 0.9, "{score}");
     }
 
-    /// Loudness with no rhythm to it, so that only one shift fits.
-    fn noise(mut x: u32, length: usize) -> Vec<u8> {
-        (0..length)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                (x >> 24) as u8
-            })
-            .collect()
-    }
-
     #[test]
     fn recordings_started_minutes_apart_are_still_matched() {
         let long = noise(12345, 40_000);
@@ -158,18 +147,8 @@ mod tests {
 
     #[test]
     fn unrelated_sounds_are_not_matched() {
-        let random = |mut x: u32| -> Vec<u8> {
-            (0..4000)
-                .map(|_| {
-                    x ^= x << 13;
-                    x ^= x >> 17;
-                    x ^= x << 5;
-                    (x >> 24) as u8
-                })
-                .collect()
-        };
-        let (noise, other) = (random(12345), random(987_654_321));
-        assert_eq!(best_lag(&noise, &other), None);
+        let (first, other) = (noise(12345, 4000), noise(987_654_321, 4000));
+        assert_eq!(best_lag(&first, &other), None);
         assert_eq!(best_lag(&[1, 2, 3], &[1, 2, 3]), None);
     }
 

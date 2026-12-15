@@ -1,21 +1,8 @@
 //! Speed ramps, titles, adjustment layers, blend modes and nested sequences.
+use crate::test_support::one_recording;
 use crate::*;
 
 const S: Time = SECOND;
-
-/// One 10 s recording with picture and one audio stream, 60 fps.
-fn project() -> (Project, u32, u32) {
-    let mut p = Project::default();
-    let info = Some(VideoInfo {
-        width: 1920,
-        height: 1080,
-        rate: Rate { num: 60, den: 1 },
-    });
-    let m = p.add_media("a.mkv".into(), 10 * S, info, 1);
-    let g = p.append(m).unwrap();
-    let video = p.tracks[0].clips[0].id;
-    (p, g, video)
-}
 
 fn near(a: Time, b: Time) -> bool {
     (a - b).abs() <= S / 50
@@ -27,7 +14,7 @@ fn videos(p: &Project) -> Vec<&Track> {
 
 #[test]
 fn a_speed_ramp_uses_the_same_source_over_the_average_speed() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     assert!(p.set_ramp(g, 100, 300));
     let c = p.clip(v).unwrap();
     assert_eq!((c.duration, c.speed, c.ramp), (5 * S, 100, Some(300)));
@@ -48,7 +35,7 @@ fn a_speed_ramp_uses_the_same_source_over_the_average_speed() {
 
 #[test]
 fn silences_of_a_ramped_clip_follow_its_changing_speed() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     assert!(p.set_ramp(g, 100, 300));
     // Quiet from 3.75 s of the source, which this ramp reaches after 2.5 s.
     let mut wave = vec![200u8; 1000];
@@ -63,7 +50,7 @@ fn silences_of_a_ramped_clip_follow_its_changing_speed() {
 
 #[test]
 fn a_title_goes_above_the_picture_and_stretches_without_limit() {
-    let (mut p, _, _) = project();
+    let (mut p, _, _) = one_recording();
     let id = p.add_title(2 * S, 3 * S, Title::default()).unwrap();
     assert_eq!(videos(&p).len(), 2);
     assert_eq!(videos(&p)[1].clips[0].id, id);
@@ -101,7 +88,7 @@ fn a_title_does_not_decide_the_format_of_the_video_imported_later() {
 
 #[test]
 fn an_entrance_moves_only_the_start_of_a_clip() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     p.set_enter(v, Anim::Fade);
     assert_eq!(p.layers(0)[0].opacity, 0.0);
     assert!(p.layers(S / 4)[0].opacity > 0.4);
@@ -119,7 +106,7 @@ fn an_entrance_moves_only_the_start_of_a_clip() {
 
 #[test]
 fn nesting_folds_clips_into_one_and_unnesting_brings_them_back() {
-    let (mut p, _, _) = project();
+    let (mut p, _, _) = one_recording();
     let title = p.add_title(S, 2 * S, Title::default()).unwrap();
     p.split(4 * S, None);
     let picked = [p.tracks[0].clips[0].id, title];
@@ -148,7 +135,7 @@ fn nesting_folds_clips_into_one_and_unnesting_brings_them_back() {
 
 #[test]
 fn relinking_reaches_into_nested_sequences() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     p.nest(&[v]).unwrap();
     let info = Some(VideoInfo {
         width: 1920,
@@ -161,7 +148,7 @@ fn relinking_reaches_into_nested_sequences() {
 
 #[test]
 fn new_work_survives_a_save_and_a_damaged_file_is_refused() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     p.set_ramp(g, 50, 200);
     p.set_blend(v, Blend::Screen);
     p.set_look(
@@ -189,7 +176,7 @@ fn new_work_survives_a_save_and_a_damaged_file_is_refused() {
 
 #[test]
 fn narration_does_not_land_on_the_music_that_ducks() {
-    let (mut p, _, _) = project();
+    let (mut p, _, _) = one_recording();
     let m = p.add_media("n.wav".into(), 2 * S, None, 1);
     let music = TrackMix {
         duck: true,
@@ -213,7 +200,7 @@ fn a_curve_passes_through_its_points() {
 
 #[test]
 fn a_refused_relink_changes_nothing() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     p.nest(&[v]).unwrap();
     // Long enough for the outer project, which only has the nest, but not for the clip inside.
     let before = p.clone();
@@ -228,7 +215,7 @@ fn a_refused_relink_changes_nothing() {
 
 #[test]
 fn a_ramped_clip_stretches_along_its_speed_line() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     p.split(8 * S, None);
     let rest = p.tracks[0].clips[1].group;
     p.delete(rest, false);
@@ -248,7 +235,7 @@ fn a_ramped_clip_stretches_along_its_speed_line() {
 
 #[test]
 fn a_ramped_clip_gets_its_start_back_after_a_trim() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     assert!(p.set_ramp(g, 100, 300));
     p.trim(v, Edge::Start, 2 * S);
     p.trim(v, Edge::Start, 0);
@@ -264,7 +251,7 @@ fn a_ramped_clip_gets_its_start_back_after_a_trim() {
 
 #[test]
 fn the_cuts_and_files_inside_a_nested_sequence_are_seen_from_outside() {
-    let (mut p, g, _) = project();
+    let (mut p, g, _) = one_recording();
     p.split(4 * S, None);
     let later = p.tracks[0].clips[1].group;
     let nested = p.nest(&[p.tracks[0].clips[0].id, p.tracks[0].clips[1].id]);
@@ -283,7 +270,7 @@ fn the_cuts_and_files_inside_a_nested_sequence_are_seen_from_outside() {
 
 #[test]
 fn a_sequence_edited_inside_goes_back_and_its_clips_fit_the_new_length() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     let g = p.nest(&[v]).unwrap();
     let media = p.group(g).next().unwrap().media;
     let mut inner = p.open_sequence(media).unwrap();
@@ -303,7 +290,7 @@ fn a_sequence_edited_inside_goes_back_and_its_clips_fit_the_new_length() {
 
 #[test]
 fn an_emptied_sequence_leaves_with_its_clips() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     let g = p.nest(&[v]).unwrap();
     let media = p.group(g).next().unwrap().media;
     let mut inner = p.open_sequence(media).unwrap();
@@ -314,7 +301,7 @@ fn an_emptied_sequence_leaves_with_its_clips() {
 
 #[test]
 fn sound_added_to_a_silent_sequence_gets_a_clip_outside() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     let audio = p.tracks_of(TrackKind::Audio)[0];
     p.tracks[audio].clips.clear();
     let g = p.nest(&[v]).unwrap();
@@ -336,7 +323,7 @@ fn sound_added_to_a_silent_sequence_gets_a_clip_outside() {
 
 #[test]
 fn a_ramped_clip_of_a_shortened_sequence_stays_clear_of_its_neighbour() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     let tracks = p.tracks.len();
     let g = p.nest(&[v]).unwrap();
     let after = p.add_media("b.mkv".into(), 10 * S, p.media[0].video.clone(), 0);
@@ -361,7 +348,7 @@ fn a_ramped_clip_of_a_shortened_sequence_stays_clear_of_its_neighbour() {
 
 #[test]
 fn a_ramp_with_an_odd_sum_of_speeds_stays_inside_its_source() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     assert!(p.set_ramp(g, 100, 301));
     let c = p.clip(v).unwrap();
     assert!(c.source_in + c.source_len() <= 10 * S, "{}", c.source_len());
@@ -369,7 +356,7 @@ fn a_ramp_with_an_odd_sum_of_speeds_stays_inside_its_source() {
 
 #[test]
 fn unnesting_a_muted_inner_track_mutes_nothing_else() {
-    let (mut p, g, v) = project();
+    let (mut p, g, v) = one_recording();
     let b = p.add_media("b.mkv".into(), 5 * S, p.media[0].video.clone(), 0);
     p.append(b).unwrap();
     let after = p.tracks[0].clips[1].id;
@@ -477,7 +464,7 @@ fn unnesting_combines_the_mix_inside_with_that_of_the_nested_clips_track() {
 
 #[test]
 fn slipping_a_clip_moves_past_a_linked_title_and_still() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     assert!(p.trim(v, Edge::Start, 2 * S));
     assert!(p.trim(v, Edge::End, 6 * S));
     let title = p.add_title(2 * S, 2 * S, Title::default()).unwrap();
@@ -494,7 +481,7 @@ fn slipping_a_clip_moves_past_a_linked_title_and_still() {
 
 #[test]
 fn a_clip_copied_outside_pastes_into_a_nested_sequence_and_back() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     let b = p.add_media("b.mkv".into(), 5 * S, p.media[0].video.clone(), 0);
     p.append(b).unwrap();
     let other = p.tracks[0].clips[1].id;
@@ -519,7 +506,7 @@ fn a_clip_copied_outside_pastes_into_a_nested_sequence_and_back() {
 
 #[test]
 fn a_nested_clip_pasted_after_its_sequence_got_shorter_fits_it() {
-    let (mut p, _, v) = project();
+    let (mut p, _, v) = one_recording();
     let g = p.nest(&[v]).unwrap();
     let nested = p.group(g).next().unwrap().id;
     let media = p.clip(nested).unwrap().media;

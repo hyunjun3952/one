@@ -285,33 +285,14 @@ impl Project {
 }
 #[cfg(test)]
 mod tests {
-    use crate::{Clip, Look, Project, Rate, SECOND, Time, TrackKind, Transform, VideoInfo};
-
-    fn info() -> Option<VideoInfo> {
-        Some(VideoInfo {
-            width: 640,
-            height: 360,
-            rate: Rate { num: 60, den: 1 },
-        })
-    }
-
-    /// Loudness with no rhythm to it, one value per 10 ms, so that only one shift fits.
-    fn noise(mut x: u32, length: usize) -> Vec<u8> {
-        (0..length)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                (x >> 24) as u8
-            })
-            .collect()
-    }
+    use crate::test_support::{noise, video_info};
+    use crate::{Clip, Look, Project, SECOND, Time, TrackKind, Transform};
 
     /// Camera `a` from 0 s and camera `b` laid at 5 s, whose first sound is 0.7 s into `a`'s.
     fn two_cameras() -> (Project, [u32; 2], Vec<u8>) {
         let mut p = Project::default();
-        let a = p.add_media("a.mkv".into(), 40 * SECOND, info(), 1);
-        let b = p.add_media("b.mkv".into(), 40 * SECOND, info(), 1);
+        let a = p.add_media("a.mkv".into(), 40 * SECOND, video_info(640, 360), 1);
+        let b = p.add_media("b.mkv".into(), 40 * SECOND, video_info(640, 360), 1);
         p.append(a);
         p.overlay(b, 5 * SECOND);
         let picked = [p.tracks[0].clips[0].id, p.tracks[2].clips[0].id];
