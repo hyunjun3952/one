@@ -1,0 +1,548 @@
+//! The mouse on the timeline: what it is over, and what a press or a drag does.
+use super::*;
+
+/// Where `x` is on something drawn from `left` to `right`: not on it, on it, or on one of its edges, which
+/// are `grab` wide.
+fn edge_at(x: f32, left: f32, right: f32, grab: f32) -> Option<Option<Edge>> {
+    let edge = if x < left + grab {
+        Some(Edge::Start)
+    } else if x > right - grab {
+        Some(Edge::End)
+    } else {
+        None
+    };
+    (x >= left && x < right).then_some(edge)
+}
+
+/// One step of dragging a track's volume bar.
+fn set_volume(editor: &mut Editor, track: usize, volume: f32) {
+    editor.gesture(|project| {
+        let mut mix = project.tracks[track].mix;
+        mix.volume = volume;
+        project.set_mix(track, mix);
+    });
+}
+
+impl Timeline {
+    /// Selects what is under the pointer, so that the menu acts on it, and notes what kind of thing it is.
+    pub(super) fn right_click(
+        &mut self,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &Editor,
+        playhead: &mut Time,
+        p: Pos2,
+    ) {
+        let row = ((p.y - area.top() - RULER) / self.row) as usize;
+        self.clicked = -1;
+        self.menu = if p.y < area.top() + RULER {
+            if p.x >= area.left() + HEADER {
+                let t = editor.project.snap(self.time(area, p.x), self.near(), None, &[]);
+                *playhead = editor.clamp(editor.project.rate.snap(t));
+            }
+            Menu::Ruler
+        } else if p.x < area.left() + HEADER {
+            rows.get(row).map_or(Menu::Empty, |r| Menu::Header(r.0))
+        } else if let Some((clip, _)) = self.hit(area, rows, editor, p) {
+            if !self.selected.contains(&clip) {
+                self.selected = vec![clip];
+            }
+            self.cue = None;
+            Menu::Clip
+        } else if row == rows.len()
+            && let Some((start, _)) = self.hit_cue(area, editor, p)
+        {
+            self.selected.clear();
+            self.cue = Some(start);
+            Menu::Cue
+        } else {
+            self.selected.clear();
+            self.clicked = self.time(area, p.x);
+            Menu::Empty
+        };
+    }
+
+    /// Drags of the scroll bar; a press beside the thumb brings the view there first. True when it was for it.
+    pub(super) fn interact_bar(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        bar: Option<Rect>,
+        duration: Time,
+    ) -> bool {
+        let Some(bar) = bar else { return false };
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        let Some(p) = response.interact_pointer_pos() else {
+            return false;
+        };
+        let per_pixel = (duration + self.span(self.width)) as f64 / bar.width() as f64;
+        if (response.drag_started() || response.clicked())
+            && let Some(from) = pressed.or(Some(p))
+            && bar.contains(from)
+        {
+            if !self.thumb(bar, duration).expand2(vec2(0.0, 2.0)).contains(from) {
+                let middle = ((from.x - bar.left()) as f64 * per_pixel) as Time - self.span(self.width) / 2;
+                self.scroll = middle.clamp(0, duration);
+            }
+            self.drag = Some(Drag::Pan {
+                scroll: self.scroll,
+                x: from.x,
+            });
+        }
+        let Some(Drag::Pan { scroll, x }) = self.drag else {
+            return pressed.is_some_and(|p| bar.contains(p));
+        };
+        self.scroll = (scroll + ((p.x - x) as f64 * per_pixel) as Time).clamp(0, duration);
+        if response.drag_stopped() || response.clicked() {
+            self.drag = None;
+        }
+        true
+    }
+
+    /// The clip under the pointer and the edge if the pointer is on one.
+    pub(super) fn hit(
+        &self,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &Editor,
+        p: Pos2,
+    ) -> Option<(u32, Option<Edge>)> {
+        if p.x < area.left() + HEADER || p.y < area.top() + RULER {
+            return None;
+        }
+        let (track, _) = rows.get(((p.y - area.top() - RULER) / self.row) as usize)?;
+        let track = &editor.project.tracks[*track];
+        track.clips.iter().find_map(|c| {
+            let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
+            // On a narrow clip the middle must stay grabbable.
+            // A locked clip has no edge to take hold of.
+            let grab = if track.locked {
+                0.0
+            } else {
+                GRAB.min((right - left) / 3.0)
+            };
+            edge_at(p.x, left, right, grab).map(|edge| (c.id, edge))
+        })
+    }
+
+    /// The subtitle under the pointer and the edge if the pointer is on one.
+    fn hit_cue(&self, area: Rect, editor: &Editor, p: Pos2) -> Option<(Time, Option<Edge>)> {
+        editor.project.subtitles.iter().find_map(|c| {
+            let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
+            let grab = GRAB.min((right - left) / 3.0);
+            edge_at(p.x, left, right, grab).map(|edge| (c.start, edge))
+        })
+    }
+
+    /// Presses and drags on the subtitle row. True when they were for it.
+    pub(super) fn interact_cues(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        top: f32,
+        editor: &mut Editor,
+    ) -> bool {
+        // A drag begun on the tracks is theirs to the end, wherever the button comes up.
+        if self.drag.is_some_and(|d| !matches!(d, Drag::Cue { .. })) {
+            return false;
+        }
+        let height = self.row;
+        let on_row = |p: Pos2| p.y >= top && p.y < top + height && p.x >= area.left() + HEADER;
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        let pointer = response.interact_pointer_pos();
+        if (response.drag_started() || response.clicked() || response.double_clicked())
+            && let Some(p) = pressed.or(pointer)
+        {
+            if !on_row(p) {
+                self.cue = None;
+                return false;
+            }
+            editor.finish_gesture();
+            self.selected.clear();
+            let from = self.time(area, p.x);
+            match self.hit_cue(area, editor, p) {
+                Some((start, edge)) => {
+                    self.cue = Some(start);
+                    self.type_cue |= response.double_clicked();
+                    self.drag = response.drag_started().then_some(Drag::Cue {
+                        start,
+                        edge,
+                        offset: from - start,
+                    });
+                }
+                None => {
+                    self.cue = None;
+                    self.drag = None;
+                    if response.double_clicked() {
+                        self.add_cue(editor, from);
+                    }
+                }
+            }
+        }
+        let Some(Drag::Cue { start, edge, offset }) = self.drag else {
+            return pressed.or(pointer).is_some_and(on_row);
+        };
+        if let Some(p) = pointer
+            && (response.dragged() || response.drag_stopped())
+        {
+            let (t, near) = (self.time(area, p.x), self.near());
+            let mut now = start;
+            editor.gesture(|project| {
+                let Some(i) = project.subtitles.iter().position(|c| c.start == start) else {
+                    return;
+                };
+                let cue = project.subtitles[i].clone();
+                match edge {
+                    None => {
+                        now = project
+                            .move_cue(i, project.snap(t - offset, near, None, &[]))
+                            .unwrap_or(start)
+                    }
+                    Some(edge) => {
+                        let to = project.snap(t, near, None, &[]);
+                        let (from, until) = match edge {
+                            Edge::Start => (to, cue.end()),
+                            Edge::End => (cue.start, to),
+                        };
+                        project.set_cue(i, from, until, &cue.text);
+                        now = project.subtitles[i].start;
+                    }
+                }
+            });
+            self.cue = Some(now);
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+            editor.finish_gesture();
+        }
+        true
+    }
+
+    /// The row whose lower line the pointer is on, in the headers.
+    fn divider(&self, area: Rect, rows: usize, p: Pos2) -> Option<usize> {
+        let below = |row: usize| area.top() + RULER + (row + 1) as f32 * self.row;
+        (p.x < area.left() + HEADER)
+            .then(|| (0..rows).find(|&row| (p.y - below(row)).abs() <= 3.0))
+            .flatten()
+    }
+
+    /// Presses and drags on the tracks and their headers.
+    pub(super) fn interact(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &mut Editor,
+        playhead: &mut Time,
+    ) {
+        if let Some(p) = response.hover_pos()
+            && (matches!(self.drag, Some(Drag::Trim { .. } | Drag::Roll { .. }))
+                || (self.drag.is_none() && self.hit(area, rows, editor, p).is_some_and(|h| h.1.is_some())))
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        let on_button =
+            |p: Pos2| (0..rows.len()).any(|row| self.switch(area, row).contains(p) || self.lock(area, row).contains(p));
+        if response.hover_pos().is_some_and(on_button) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if self.press_header(ui, response, area, rows, editor) || self.drag_height(ui, response, area, rows, editor) {
+            return;
+        }
+        // A drag starts where the button went down, not where egui noticed the movement.
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        let pointer = response.interact_pointer_pos();
+        if response.drag_started() || response.clicked() {
+            let Some(p) = pressed.or(pointer) else { return };
+            if !self.begin_drag(ui, response, area, rows, editor, p) {
+                return;
+            }
+        }
+        if let Some(p) = pointer {
+            self.apply_drag(response, area, rows, editor, playhead, p);
+        }
+        if response.drag_stopped() || response.clicked() {
+            self.drag = None;
+            self.marquee = None;
+            editor.finish_gesture();
+        }
+    }
+
+    /// The buttons and the volume bar of the track headers. True when the press was for one of them.
+    fn press_header(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &mut Editor,
+    ) -> bool {
+        let clicked = response.interact_pointer_pos().filter(|_| response.clicked());
+        let on = |p: Pos2, rect: fn(&Self, Rect, usize) -> Rect| {
+            (0..rows.len()).find(|&row| rect(self, area, row).contains(p))
+        };
+        let sound_row = |p: Pos2, rect: fn(&Self, Rect, usize) -> Rect, grow: f32| {
+            (0..rows.len()).find(|&row| {
+                editor.project.tracks[rows[row].0].kind == TrackKind::Audio
+                    && rect(self, area, row).expand(grow).contains(p)
+            })
+        };
+        if let Some(row) = clicked.and_then(|p| on(p, Self::lock)) {
+            let track = rows[row].0;
+            editor.edit(|project| project.tracks[track].locked ^= true);
+            return true;
+        }
+        if let Some(row) = clicked.and_then(|p| sound_row(p, Self::solo, 0.0)) {
+            let track = rows[row].0;
+            editor.edit(|project| project.tracks[track].solo ^= true);
+            return true;
+        }
+        // The volume bar: the press sets the level, a drag goes on from there.
+        if (response.drag_started() || response.clicked())
+            && let Some(p) = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos())
+            && let Some(row) = sound_row(p, Self::volume_bar, 3.0)
+        {
+            let track = rows[row].0;
+            editor.finish_gesture();
+            let volume = Self::volume_at(self.volume_bar(area, row), p.x);
+            set_volume(editor, track, volume);
+            self.drag = Some(Drag::Volume { track });
+            if response.clicked() {
+                self.drag = None;
+                editor.finish_gesture();
+            }
+            return true;
+        }
+        // The switch in a track header turns the track off and on.
+        if let Some(row) = clicked.and_then(|p| on(p, Self::switch)) {
+            let track = rows[row].0;
+            editor.edit(|project| project.tracks[track].muted ^= true);
+            return true;
+        }
+        false
+    }
+
+    /// The line under a header: drag it to make every track taller or shorter. True while it is dragged.
+    fn drag_height(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &mut Editor,
+    ) -> bool {
+        let pressed_at = ui.input(|i| i.pointer.press_origin());
+        if response.drag_started()
+            && let Some(row) = pressed_at.and_then(|p| self.divider(area, rows.len(), p))
+        {
+            editor.finish_gesture();
+            self.drag = Some(Drag::Height { row });
+        }
+        if let Some(Drag::Height { row }) = self.drag {
+            if let Some(p) = response.interact_pointer_pos() {
+                self.row = ((p.y - area.top() - RULER) / (row + 1) as f32).clamp(ROW, ROW_MAX);
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+            }
+            if response.drag_stopped() {
+                self.drag = None;
+            }
+            return true;
+        }
+        if response
+            .hover_pos()
+            .is_some_and(|p| self.divider(area, rows.len(), p).is_some())
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        }
+        false
+    }
+
+    /// Selects what was pressed at `p` and takes hold of it. False when there is nothing more to do.
+    fn begin_drag(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &mut Editor,
+        p: Pos2,
+    ) -> bool {
+        // Anything still open (a volume slider) is its own undo step.
+        editor.finish_gesture();
+        let hit = self.hit(area, rows, editor, p);
+        let modifiers = ui.input(|i| i.modifiers);
+        let in_header = p.x < area.left() + HEADER;
+        match hit {
+            // Shift adds a clip to the selection or takes it out.
+            Some((clip, _)) if modifiers.shift => {
+                if let Some(group) = editor.project.clip(clip).map(|c| c.group) {
+                    let before = self.selected.len();
+                    self.selected
+                        .retain(|&id| editor.project.clip(id).is_some_and(|c| c.group != group));
+                    if self.selected.len() == before {
+                        self.selected.push(clip);
+                    }
+                    self.drag = None;
+                }
+                return false;
+            }
+            Some((clip, _)) => self.selected = vec![clip],
+            None if p.y >= area.top() + RULER => self.selected.clear(),
+            None => {}
+        }
+        let from = self.time(area, p.x);
+        self.drag = match hit {
+            _ if in_header => None,
+            // Selected, but nothing to drag: not even what is linked to it.
+            Some((clip, _)) if editor.project.locked(clip) => None,
+            Some((clip, Some(edge))) if modifiers.command => Some(Drag::Roll { clip, edge }),
+            Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge }),
+            Some((clip, None)) if modifiers.alt => Some(Drag::Slip { clip, from }),
+            Some((clip, None)) if modifiers.command => Some(Drag::Slide { clip, from }),
+            Some((clip, None)) => {
+                let c = editor.project.clip(clip).unwrap();
+                Some(Drag::Move {
+                    group: c.group,
+                    start: c.start,
+                    offset: from - c.start,
+                })
+            }
+            None if response.drag_started() && p.y >= area.top() + RULER => Some(Drag::Marquee { from: p }),
+            None => Some(Drag::Scrub),
+        };
+        self.grabbed = self.drag.and_then(|drag| {
+            let id = hit?.0;
+            let c = editor.project.clip(id)?;
+            let from = match drag {
+                Drag::Trim { edge, .. } | Drag::Roll { edge, .. } if edge == Edge::End => c.end(),
+                Drag::Slip { .. } => c.source_in,
+                _ => c.start,
+            };
+            Some((id, from))
+        });
+        if response.clicked() && !matches!(self.drag, Some(Drag::Scrub)) {
+            self.drag = None; // a click on a clip only selects it
+        }
+        true
+    }
+
+    /// Moves what is held to where the pointer is.
+    fn apply_drag(
+        &mut self,
+        response: &egui::Response,
+        area: Rect,
+        rows: &[(usize, String)],
+        editor: &mut Editor,
+        playhead: &mut Time,
+        p: Pos2,
+    ) {
+        let Some(drag) = self.drag else { return };
+        let (t, near) = (self.time(area, p.x), self.near());
+        match drag {
+            Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[]))),
+            Drag::Move { group, start, offset } if response.dragged() || response.drag_stopped() => {
+                let head = *playhead;
+                editor.gesture(|project| {
+                    // Snap whichever edge of the grabbed clip is closer to something.
+                    let length = project
+                        .group(group)
+                        .find(|c| c.start == start)
+                        .map_or(0, |c| c.duration);
+                    let wanted = (t - offset).max(0);
+                    let by_start = project.snap(wanted, near, Some(group), &[head]) - wanted;
+                    let by_end = project.snap(wanted + length, near, Some(group), &[head]) - wanted - length;
+                    let nudge = if by_start != 0 && (by_end == 0 || by_start.abs() <= by_end.abs()) {
+                        by_start
+                    } else {
+                        by_end
+                    };
+                    let to = project.rate.snap(wanted + nudge);
+                    project.move_group(group, to - start);
+                });
+            }
+            Drag::Move { .. } => {}
+            Drag::Marquee { from } => {
+                let boxed = Rect::from_two_pos(from, p);
+                self.marquee = Some(boxed);
+                self.selected = self.clips_in(area, rows, editor, boxed);
+            }
+            // Handled by `interact_cues`, `interact_bar` and `drag_height`.
+            Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
+            Drag::Volume { track } => {
+                if let Some(row) = rows.iter().position(|r| r.0 == track) {
+                    let volume = Self::volume_at(self.volume_bar(area, row), p.x);
+                    set_volume(editor, track, volume);
+                }
+            }
+            Drag::Roll { clip, edge } => editor.gesture(|project| {
+                project.roll(clip, edge, t);
+            }),
+            Drag::Slip { clip, from } => editor.gesture(|project| {
+                // The picture follows the pointer, so dragging left shows later material.
+                project.slip(clip, from - t);
+            }),
+            Drag::Slide { clip, from } => editor.gesture(|project| {
+                project.slide(clip, t - from);
+            }),
+            Drag::Trim { clip, edge } => {
+                let head = *playhead;
+                editor.gesture(|project| {
+                    let group = project.clip(clip).map(|c| c.group);
+                    let to = project.snap(t, near, group, &[head]);
+                    project.trim(clip, edge, to);
+                });
+            }
+        }
+    }
+
+    /// A media entry dragged from the media list: where it would land while over the timeline, laid there when let go.
+    /// On an empty timeline it starts the film; otherwise it goes over it, like "위에 겹치기".
+    pub(super) fn take_drop(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        area: Rect,
+        editor: &mut Editor,
+        head: Time,
+    ) {
+        let at = |s: &Self, editor: &Editor| {
+            let x = ui
+                .input(|i| i.pointer.interact_pos())
+                .map_or(area.left() + HEADER, |p| p.x);
+            editor.project.snap(s.time(area, x).max(0), s.near(), None, &[head])
+        };
+        self.drop_at = response.dnd_hover_payload::<u32>().map(|_| at(self, editor));
+        if let Some(media) = response.dnd_release_payload::<u32>() {
+            let t = at(self, editor);
+            editor.edit(|p| {
+                if p.duration() == 0 {
+                    p.append(*media);
+                } else {
+                    p.overlay(*media, t);
+                }
+            });
+        }
+    }
+
+    /// The clips that the box touches.
+    fn clips_in(&self, area: Rect, rows: &[(usize, String)], editor: &Editor, boxed: Rect) -> Vec<u32> {
+        let mut found = Vec::new();
+        // Bottom row first: the last one selected is what the panels show, and that is the top picture.
+        for (row, &(track, _)) in rows.iter().enumerate().rev() {
+            let top = area.top() + RULER + row as f32 * self.row;
+            if top > boxed.bottom() || top + self.row < boxed.top() {
+                continue;
+            }
+            for c in &editor.project.tracks[track].clips {
+                if self.x(area, c.start) <= boxed.right() && self.x(area, c.end()) >= boxed.left() {
+                    found.push(c.id);
+                }
+            }
+        }
+        found
+    }
+}
