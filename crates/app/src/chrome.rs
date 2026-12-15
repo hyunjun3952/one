@@ -337,12 +337,12 @@ impl App {
             match name {
                 "select" => self.timeline.selected = self.editor.project.clips().map(|c| c.id).take(1).collect(),
                 "export" => self.open_export(),
-                "mixer" => self.mixer_window = true,
+                "mixer" => self.view.mixer = true,
                 "silence" => self.silence_window = Some(sound::Silence::default()),
                 "versions" => self.versions_name = Some(String::new()),
-                "keys" => self.keys_window = true,
+                "keys" => self.shortcuts.window = true,
                 "thumbnail" => self.thumbnail_title = Some(String::new()),
-                "scopes" => self.scopes = true,
+                "scopes" => self.view.scopes = true,
                 "source" => {
                     if let Some(m) = self.editor.project.media.first().map(|m| m.id) {
                         self.open_source(m);
@@ -386,7 +386,7 @@ impl App {
     }
 
     fn keys_text(&self, action: Action) -> String {
-        let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
+        let names: Vec<String> = self.shortcuts.map.of(action).into_iter().map(keys::shown).collect();
         names.first().cloned().unwrap_or_default()
     }
 
@@ -526,7 +526,7 @@ impl App {
                         None => Some(sound::Silence::default()),
                     };
                 }
-                if item(ui, "군말 삭제 (음, 어)", filled && self.listening.is_none()) {
+                if item(ui, "군말 삭제 (음, 어)", filled && self.speech.listening.is_none()) {
                     self.find_fillers(ui.ctx());
                 }
                 if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", filled) {
@@ -535,7 +535,7 @@ impl App {
                 if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", filled) {
                     self.suggest_highlights();
                 }
-                if item(ui, "대본으로 편집", filled && self.listening.is_none()) {
+                if item(ui, "대본으로 편집", filled && self.speech.listening.is_none()) {
                     self.open_script(ui.ctx());
                 }
                 if item(ui, "소리로 맞추기 (클립 두 개 선택)", self.timeline.selected.len() == 2) {
@@ -570,13 +570,13 @@ impl App {
                 if item(ui, "자막 내보내기", !self.editor.project.subtitles.is_empty()) {
                     self.export_subtitles();
                 }
-                if item(ui, "자동 자막", filled && self.listening.is_none()) {
+                if item(ui, "자동 자막", filled && self.speech.listening.is_none()) {
                     self.recognise_speech(ui.ctx());
                 }
                 ui.menu_button("인식 언어", |ui| {
                     for (code, name) in crate::layout::LANGUAGES {
-                        if ui.selectable_label(self.language == code, name).clicked() {
-                            self.language = code.to_owned();
+                        if ui.selectable_label(self.speech.language == code, name).clicked() {
+                            self.speech.language = code.to_owned();
                             ui.close();
                         }
                     }
@@ -585,20 +585,20 @@ impl App {
             menu(ui, "보기", |ui| {
                 self.actions(ui, VIEW);
                 ui.separator();
-                ui.checkbox(&mut self.show_media, "미디어 패널");
-                ui.checkbox(&mut self.show_inspector, "속성 패널");
+                ui.checkbox(&mut self.view.media, "미디어 패널");
+                ui.checkbox(&mut self.view.inspector, "속성 패널");
                 ui.separator();
                 if item(ui, "믹서", true) {
-                    self.mixer_window ^= true;
+                    self.view.mixer ^= true;
                 }
                 if item(ui, "스코프", true) {
-                    self.scopes ^= true;
+                    self.view.scopes ^= true;
                 }
                 if item(ui, "멀티캠 각도", true) {
                     self.angles ^= true;
                 }
                 if ui
-                    .checkbox(&mut self.use_proxies, "프록시 보기")
+                    .checkbox(&mut self.proxy.on, "프록시 보기")
                     .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
                     .changed()
                 {
@@ -652,9 +652,9 @@ impl App {
                             self.run(Action::CloseSequence);
                         }
                         let mut note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
-                        if let Some(running) = &self.export {
+                        if let Some(running) = &self.exporting.running {
                             let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
-                            note = export_note(done, total, self.queue.len());
+                            note = export_note(done, total, self.exporting.queue.len());
                         }
                         // The same words again are a new note: forget the old one once it has faded.
                         if note == "준비됨" && !self.message.is_empty() {
@@ -753,7 +753,7 @@ impl App {
             let button = ui.add(egui::Button::new("").min_size(vec2(width, 28.0)));
             let color = ui.style().interact(&button).fg_stroke.color;
             let on = match action {
-                Fullscreen => self.fullscreen,
+                Fullscreen => self.view.fullscreen,
                 _ => self.player.is_some(),
             };
             glyph(ui.painter(), button.rect.center(), action, on, color);

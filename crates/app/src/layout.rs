@@ -214,30 +214,30 @@ impl App {
     fn prefs(&self) -> Prefs {
         Prefs {
             snap: self.timeline.snapping,
-            guides: self.guides,
+            guides: self.view.guides,
             looping: self.looping,
             row: self.timeline.row.round() as u16,
-            zoom: self.zoom,
-            language: self.language.clone(),
-            closed: self.closed.clone(),
+            zoom: self.view.zoom,
+            language: self.speech.language.clone(),
+            closed: self.view.closed.clone(),
             recent: self.palette_recent.clone(),
         }
     }
 
     pub(crate) fn apply_prefs(&mut self, prefs: Prefs) {
-        self.zoom = prefs.zoom.clamp(*UI_ZOOM.start(), *UI_ZOOM.end());
+        self.view.zoom = prefs.zoom.clamp(*UI_ZOOM.start(), *UI_ZOOM.end());
         self.timeline.snapping = prefs.snap;
-        self.guides = prefs.guides;
-        self.language = prefs.language.clone();
+        self.view.guides = prefs.guides;
+        self.speech.language = prefs.language.clone();
         self.looping = prefs.looping;
         self.timeline.row = f32::from(prefs.row).clamp(crate::timeline::ROW, crate::timeline::ROW_MAX);
         self.palette_recent = prefs.recent.clone();
-        self.closed = prefs.closed.clone();
-        self.saved_prefs = prefs;
+        self.view.closed = prefs.closed.clone();
+        self.view.saved_prefs = prefs;
     }
 
     pub(crate) fn apply_zoom(&self, ctx: &egui::Context) {
-        let zoom = f32::from(self.zoom) / 100.0;
+        let zoom = f32::from(self.view.zoom) / 100.0;
         if ctx.zoom_factor() != zoom {
             ctx.set_zoom_factor(zoom);
         }
@@ -246,31 +246,31 @@ impl App {
     /// Writes the preferences when they changed.
     pub(crate) fn keep_prefs(&mut self) {
         let now = self.prefs();
-        if now != self.saved_prefs {
+        if now != self.view.saved_prefs {
             if let Err(e) = now.save(&self.data) {
                 self.fail(format!("설정을 저장하지 못했습니다: {e}"));
             }
-            self.saved_prefs = now;
+            self.view.saved_prefs = now;
         }
     }
 
     pub(crate) fn layout(&self) -> Layout {
         Layout {
-            media: self.show_media,
-            inspector: self.show_inspector,
-            scopes: self.scopes,
-            mixer: self.mixer_window,
+            media: self.view.media,
+            inspector: self.view.inspector,
+            scopes: self.view.scopes,
+            mixer: self.view.mixer,
             quality: self.quality,
-            sizes: self.sizes,
+            sizes: self.view.sizes,
         }
     }
 
     pub(crate) fn apply_layout(&mut self, layout: Layout) {
-        self.show_media = layout.media;
-        self.show_inspector = layout.inspector;
-        self.scopes = layout.scopes;
-        self.mixer_window = layout.mixer;
-        self.sizes = layout.sizes;
+        self.view.media = layout.media;
+        self.view.inspector = layout.inspector;
+        self.view.scopes = layout.scopes;
+        self.view.mixer = layout.mixer;
+        self.view.sizes = layout.sizes;
         self.set_quality(layout.quality);
     }
 
@@ -284,8 +284,8 @@ impl App {
     /// Writes the layout when it changed.
     pub(crate) fn keep_layout(&mut self) {
         let now = self.layout();
-        if now != self.saved_layout {
-            self.saved_layout = now;
+        if now != self.view.saved_layout {
+            self.view.saved_layout = now;
             if let Err(e) = now.save(&self.data) {
                 self.fail(format!("화면 배치를 저장하지 못했습니다: {e}"));
             }
@@ -297,7 +297,7 @@ impl App {
             for (name, layout) in Layout::PRESETS {
                 let layout = Layout {
                     quality: self.quality,
-                    sizes: self.sizes,
+                    sizes: self.view.sizes,
                     ..layout
                 };
                 if ui.selectable_label(self.layout() == layout, name).clicked() {

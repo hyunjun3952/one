@@ -89,9 +89,9 @@ impl App {
             work: Default::default(),
         };
         let (done, worker) = (job.done.clone(), job.work.worker());
-        let (quitting, ctx) = (self.quitting.clone(), self.ctx.clone());
+        let (quitting, ctx) = (self.workers.quitting.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
-        self.decoding.push(std::thread::spawn(move || {
+        self.workers.decoding.push(std::thread::spawn(move || {
             let mut progress = |part: f32| {
                 done.store((part * 1000.0) as u32, Relaxed);
                 !worker.cancelled() && !quitting.load(Relaxed)

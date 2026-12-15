@@ -28,7 +28,7 @@ impl App {
         self.message = "그림을 저장하는 중".to_owned();
         let (project, jobs, ctx) = (self.editor.snapshot.clone(), self.jobs.0.clone(), self.ctx.clone());
         // It holds video decoders, so it is waited for on exit.
-        self.decoding.push(std::thread::spawn(move || {
+        self.workers.decoding.push(std::thread::spawn(move || {
             let result = write(&project, &path).map_err(|e| format!("{e:#}"));
             let _ = jobs.send(media_panel::Finished::Saved(path, result));
             ctx.request_repaint();
@@ -60,24 +60,24 @@ impl App {
         self.requested = None;
         // Revisions start over with the new editor.
         self.silences = None;
-        self.thumbnails.clear();
-        self.peaks.clear();
-        self.analyzed.clear();
+        self.library.thumbnails.clear();
+        self.library.peaks.clear();
+        self.library.analyzed.clear();
         // Work still running for the old project answers to nobody: its media ids mean other files now.
         self.jobs = channel();
-        self.proxies = Default::default();
-        self.making.clear();
+        self.proxy.ready = Default::default();
+        self.proxy.making.clear();
         // What still waits was for the last project.
         self.end_lines();
-        self.listening = None;
+        self.speech.listening = None;
         // Their results would be put on whatever has the same ids in the next project.
         self.motion = None;
         self.matting = None;
-        self.script = None;
-        self.ask_fetch = None;
-        self.ask_replace = None;
+        self.speech.script = None;
+        self.speech.ask_fetch = None;
+        self.speech.ask_replace = None;
         // The download goes on, but what it was for was in the old project.
-        if let Some(job) = &mut self.fetching {
+        if let Some(job) = &mut self.speech.fetching {
             job.then = None;
         }
     }
@@ -153,7 +153,7 @@ impl App {
         }
         self.editor.finish_gesture();
         let mut why = Vec::new();
-        if self.export.is_some() || !self.queue.is_empty() {
+        if self.exporting.running.is_some() || !self.exporting.queue.is_empty() {
             why.push("내보내는 중입니다. 끝내면 내보내기가 취소됩니다.".to_owned());
         }
         if self.editor.pending_save()
@@ -204,7 +204,9 @@ impl App {
             ("끝낼까요?", self.quit_question.is_some(), |a| {
                 a.quit_question = None
             }),
-            ("내보내기", self.export_window.is_some(), |a| a.export_window = None),
+            ("내보내기", self.exporting.window.is_some(), |a| {
+                a.exporting.window = None
+            }),
             ("썸네일 만들기", self.thumbnail_title.is_some(), |a| {
                 a.thumbnail_title = None
             }),
@@ -212,14 +214,18 @@ impl App {
                 a.silence_window = None
             }),
             ("버전", self.versions_name.is_some(), |a| a.versions_name = None),
-            ("음성 인식 구성 요소", self.ask_fetch.is_some(), |a| {
-                a.ask_fetch = None
+            ("음성 인식 구성 요소", self.speech.ask_fetch.is_some(), |a| {
+                a.speech.ask_fetch = None
             }),
-            ("자막 바꾸기", self.ask_replace.is_some(), |a| a.ask_replace = None),
-            ("대본으로 편집", self.script.is_some(), |a| a.script = None),
-            ("단축키", self.keys_window, |a| a.keys_window = false),
-            ("믹서", self.mixer_window, |a| a.mixer_window = false),
-            ("스코프", self.scopes, |a| a.scopes = false),
+            ("자막 바꾸기", self.speech.ask_replace.is_some(), |a| {
+                a.speech.ask_replace = None
+            }),
+            ("대본으로 편집", self.speech.script.is_some(), |a| {
+                a.speech.script = None
+            }),
+            ("단축키", self.shortcuts.window, |a| a.shortcuts.window = false),
+            ("믹서", self.view.mixer, |a| a.view.mixer = false),
+            ("스코프", self.view.scopes, |a| a.view.scopes = false),
             ("멀티캠 각도", self.angles, |a| a.angles = false),
         ];
         // Reversed, so that of those not drawn yet the first in the list wins.

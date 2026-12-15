@@ -243,7 +243,7 @@ impl App {
         let text = cue.text.clone();
         // Folded away, there would be no box to type in.
         if self.timeline.type_cue {
-            self.closed.retain(|c| c != "자막");
+            self.view.closed.retain(|c| c != "자막");
         }
         self.section(ui, "자막", "자막", |app, ui| {
             let mut text = text;
@@ -339,11 +339,11 @@ impl App {
     /// The colour picker reports changes but no end of a drag: the step ends when the button is up.
     pub(crate) fn pick(&mut self, style: Option<SubtitleStyle>, held: bool) {
         if let Some(style) = style {
-            self.picking = true;
+            self.view.picking = true;
             self.adjust(|p| p.style = style);
         }
-        if self.picking && !held {
-            self.picking = false;
+        if self.view.picking && !held {
+            self.view.picking = false;
             self.editor.finish_gesture();
         }
     }
@@ -369,7 +369,7 @@ impl App {
         if self.editor.project.subtitles.is_empty() {
             self.bring_subtitles(what, ctx);
         } else {
-            self.ask_replace = Some(what);
+            self.speech.ask_replace = Some(what);
         }
     }
 
@@ -381,7 +381,7 @@ impl App {
     }
 
     pub fn ask_replace_ui(&mut self, ctx: &egui::Context) {
-        if self.ask_replace.is_none() {
+        if self.speech.ask_replace.is_none() {
             return;
         }
         let mut answer = None;
@@ -398,7 +398,7 @@ impl App {
             });
         });
         if let Some(yes) = answer
-            && let Some(what) = self.ask_replace.take()
+            && let Some(what) = self.speech.ask_replace.take()
             && yes
         {
             self.bring_subtitles(what, ctx);
@@ -485,10 +485,10 @@ impl App {
         let roots: Vec<_> = exe.into_iter().chain([self.data.clone()]).collect();
         let found = Whisper::find(&roots);
         if found.is_none() {
-            match &mut self.fetching {
+            match &mut self.speech.fetching {
                 // Already coming: only what follows changes.
                 Some(job) => job.then = Some(request),
-                None => self.ask_fetch = Some(request),
+                None => self.speech.ask_fetch = Some(request),
             }
         }
         found
@@ -515,7 +515,7 @@ impl App {
     }
 
     pub fn script_ui(&mut self, ctx: &egui::Context) {
-        let Some(script) = &mut self.script else { return };
+        let Some(script) = &mut self.speech.script else { return };
         let (mut open, mut seek, mut cut) = (true, None, false);
         crate::chrome::dialog(ctx, "대본으로 편집")
             .resizable(true)
@@ -562,13 +562,15 @@ impl App {
             self.cut_script();
         }
         if !open {
-            self.script = None;
+            self.speech.script = None;
         }
     }
 
     /// Cuts the marked words out of everything and keeps the rest of the script in step with the timeline.
     fn cut_script(&mut self) {
-        let Some(script) = self.script.take() else { return };
+        let Some(script) = self.speech.script.take() else {
+            return;
+        };
         if timing(&script.heard) != timing(&self.editor.project) {
             return self.fail("대본을 만든 뒤 타임라인이 바뀌어 자르지 않았습니다. 다시 열어 주세요".to_owned());
         }
@@ -581,7 +583,7 @@ impl App {
             .collect();
         let ranges = script.heard.word_ranges(&picked);
         if ranges.is_empty() {
-            self.script = Some(script);
+            self.speech.script = Some(script);
             self.message = "자를 구간이 없습니다. 표시한 단어가 너무 짧습니다".to_owned();
             return;
         }
@@ -592,7 +594,7 @@ impl App {
             "{:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
             total as f64 / one_core::SECOND as f64
         );
-        self.script = Some(Script {
+        self.speech.script = Some(Script {
             heard: self.editor.snapshot.clone(),
             marked: vec![false; words.len()],
             words,
@@ -600,7 +602,7 @@ impl App {
     }
 
     pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, purpose: Purpose) {
-        whisper.language = self.language.clone();
+        whisper.language = self.speech.language.clone();
         let job = Listening {
             heard: self.editor.snapshot.clone(),
             work: Default::default(),
@@ -608,9 +610,9 @@ impl App {
         };
         let worker = job.work.worker();
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
-        let (quitting, ctx) = (self.quitting.clone(), ctx.clone());
+        let (quitting, ctx) = (self.workers.quitting.clone(), ctx.clone());
         // Joined on exit, so that the program is not left running.
-        self.decoding.push(std::thread::spawn(move || {
+        self.workers.decoding.push(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let outcome = if purpose != Purpose::Subtitles {
                 whisper.words(&project, &work, cancelled)
@@ -620,7 +622,7 @@ impl App {
             worker.finish(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         }));
-        self.listening = Some(job);
+        self.speech.listening = Some(job);
     }
 
     /// Puts the recognised cues on the timeline, unless its cuts or places changed meanwhile:
@@ -683,7 +685,7 @@ impl App {
             then: Some(then),
         };
         let (progress, worker) = (job.progress.clone(), job.work.worker());
-        let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), ctx.clone());
+        let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), ctx.clone());
         // Not joined on exit: it holds no decoder, and a stalled network must not keep the app open. What it
         // leaves half done is a `.part` file or an `unpack` folder, both written over next time.
         std::thread::spawn(move || {
@@ -696,12 +698,12 @@ impl App {
             worker.finish(outcome.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
-        self.fetching = Some(job);
+        self.speech.fetching = Some(job);
     }
 
     /// Asks before downloading about 1 GB.
     pub fn ask_fetch_ui(&mut self, ctx: &egui::Context) {
-        let Some(request) = self.ask_fetch else { return };
+        let Some(request) = self.speech.ask_fetch else { return };
         let mut answer = None;
         crate::chrome::dialog(ctx, "음성 인식 구성 요소").show(ctx, |ui| {
             ui.label("자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.");
@@ -716,7 +718,7 @@ impl App {
             });
         });
         if let Some(yes) = answer {
-            self.ask_fetch = None;
+            self.speech.ask_fetch = None;
             if yes {
                 self.fetch_whisper(ctx, request);
             }
@@ -724,11 +726,11 @@ impl App {
     }
 
     pub fn fetching_ui(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.fetching else { return };
+        let Some(job) = &self.speech.fetching else { return };
         let result = job.work.take();
         if let Some(result) = result {
             let then = job.then;
-            self.fetching = None;
+            self.speech.fetching = None;
             match result {
                 Ok(()) => match then {
                     Some(request) => self.listen(ctx, request),
@@ -751,20 +753,20 @@ impl App {
             ui.add(egui::ProgressBar::new(fraction).text(text).desired_width(280.0));
         });
         if cancel {
-            self.fetching = None;
+            self.speech.fetching = None;
         }
     }
 
     pub fn listening_ui(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.listening else { return };
+        let Some(job) = &self.speech.listening else { return };
         let result = job.work.take();
         if let Some(result) = result {
             let (heard, purpose) = (job.heard.clone(), job.purpose);
-            self.listening = None;
+            self.speech.listening = None;
             match result {
                 Ok(cues) if cues.is_empty() => self.message = "알아들은 말이 없습니다".to_owned(),
                 Ok(words) if purpose == Purpose::Script => {
-                    self.script = Some(Script {
+                    self.speech.script = Some(Script {
                         heard,
                         marked: vec![false; words.len()],
                         words,
@@ -794,7 +796,7 @@ impl App {
             });
         });
         if cancel {
-            self.listening = None;
+            self.speech.listening = None;
         }
     }
 
@@ -876,23 +878,23 @@ mod tests {
         let dead = ("http://127.0.0.1:1/x", "");
         app.fetch_whisper_from(&egui::Context::default(), Purpose::Subtitles, dead, dead);
         // Its thread holds no decoder: a stalled download must not keep the app from closing.
-        assert!(app.decoding.is_empty());
+        assert!(app.workers.decoding.is_empty());
         app.recognise_speech(&egui::Context::default());
         app.find_fillers(&egui::Context::default());
-        assert_eq!(app.ask_fetch, None);
-        assert_eq!(app.fetching.as_ref().unwrap().then, Some(Purpose::Fillers));
+        assert_eq!(app.speech.ask_fetch, None);
+        assert_eq!(app.speech.fetching.as_ref().unwrap().then, Some(Purpose::Fillers));
         // Another project: the download goes on, nothing runs on it afterwards.
         app.replace(crate::editor::Editor::new(
             Default::default(),
             app.data.join("b.one.json"),
         ));
-        assert_eq!(app.fetching.as_ref().unwrap().then, None);
+        assert_eq!(app.speech.fetching.as_ref().unwrap().then, None);
     }
 
     fn scripted(name: &str) -> crate::App {
         let data = crate::test_support::data_dir(name);
         let mut app = crate::App::new(&egui::Context::default(), data);
-        app.script = Some(super::Script {
+        app.speech.script = Some(super::Script {
             heard: app.editor.snapshot.clone(),
             words: Vec::new(),
             marked: Vec::new(),
@@ -904,9 +906,9 @@ mod tests {
     fn escape_closes_the_script_and_the_download_question() {
         let mut app = scripted("esc-script");
         let ctx = app.ctx.clone();
-        assert!(app.close_window(&ctx) && app.script.is_none());
-        app.ask_fetch = Some(Purpose::Subtitles);
-        assert!(app.close_window(&ctx) && app.ask_fetch.is_none());
+        assert!(app.close_window(&ctx) && app.speech.script.is_none());
+        app.speech.ask_fetch = Some(Purpose::Subtitles);
+        assert!(app.close_window(&ctx) && app.speech.ask_fetch.is_none());
         assert!(!app.close_window(&ctx));
     }
 
@@ -949,7 +951,7 @@ mod tests {
         app.set_cue_text(0, "손본 것");
         app.request_subtitles(Replace::Import(file), &ctx);
         assert_eq!(app.editor.project.subtitles[0].text, "손본 것");
-        assert!(app.close_window(&ctx) && app.ask_replace.is_none());
+        assert!(app.close_window(&ctx) && app.speech.ask_replace.is_none());
     }
 
     fn cue(at: i64, text: &str) -> one_core::Cue {
@@ -995,16 +997,16 @@ mod tests {
             (Fillers, Ok(vec![cue(1, "안녕")]), "군말을 찾지 못했습니다"),
             (Fillers, Ok(vec![cue(2, "음")]), "군말 1곳"),
         ] {
-            app.listening = Some(heard(&app, purpose, Some(result)));
+            app.speech.listening = Some(heard(&app, purpose, Some(result)));
             probe.words(|ui| app.listening_ui(ui.ctx()));
-            assert!(app.listening.is_none());
+            assert!(app.speech.listening.is_none());
             assert!(app.message.contains(said), "{}", app.message);
         }
         assert_eq!(app.editor.project.duration(), ten - one_core::SECOND);
-        app.listening = Some(heard(&app, super::Purpose::Script, Some(Ok(vec![cue(1, "하나")]))));
+        app.speech.listening = Some(heard(&app, super::Purpose::Script, Some(Ok(vec![cue(1, "하나")]))));
         probe.words(|ui| app.listening_ui(ui.ctx()));
-        assert_eq!(app.script.as_ref().unwrap().words.len(), 1);
-        app.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Err("고장".to_owned()))));
+        assert_eq!(app.speech.script.as_ref().unwrap().words.len(), 1);
+        app.speech.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Err("고장".to_owned()))));
         probe.words(|ui| app.listening_ui(ui.ctx()));
         assert!(crate::probe::failure(&app).contains("고장"));
     }
@@ -1020,11 +1022,11 @@ mod tests {
         ] {
             let job = heard(&app, purpose, None);
             let worker = job.work.worker();
-            app.listening = Some(job);
+            app.speech.listening = Some(job);
             let mut probe = crate::probe::Probe::default();
             assert!(probe.shows(title, |ui| app.listening_ui(ui.ctx())));
             probe.click("취소", |ui| app.listening_ui(ui.ctx()));
-            assert!(app.listening.is_none() && worker.cancelled());
+            assert!(app.speech.listening.is_none() && worker.cancelled());
         }
     }
 
@@ -1043,7 +1045,7 @@ mod tests {
     #[test]
     fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
         let mut app = talking("script-cut");
-        app.script = Some(super::Script {
+        app.speech.script = Some(super::Script {
             heard: app.editor.snapshot.clone(),
             words: vec![cue(2, "하나"), cue(6, "두울")],
             marked: vec![false; 2],
@@ -1052,11 +1054,11 @@ mod tests {
         probe.click("두울", |ui| app.script_ui(ui.ctx()));
         assert_eq!(app.playhead, 6 * one_core::SECOND);
         probe.click_with(egui::Modifiers::COMMAND, "하나", |ui| app.script_ui(ui.ctx()));
-        assert_eq!(app.script.as_ref().unwrap().marked, [true, false]);
+        assert_eq!(app.speech.script.as_ref().unwrap().marked, [true, false]);
         probe.click("표시한 1개 자르기", |ui| app.script_ui(ui.ctx()));
         assert_eq!(app.editor.project.duration(), 9 * one_core::SECOND);
         // The script stays, in step with the shorter timeline.
-        let script = app.script.as_ref().unwrap();
+        let script = app.speech.script.as_ref().unwrap();
         assert_eq!(script.words.len(), 1);
         assert_eq!(script.words[0].start, 5 * one_core::SECOND);
     }
@@ -1078,20 +1080,20 @@ mod tests {
         let mut probe = crate::probe::Probe::default();
         let job = running(None);
         let worker = job.work.worker();
-        app.fetching = Some(job);
+        app.speech.fetching = Some(job);
         assert!(probe.shows("모델 5 / 10 MB", |ui| app.fetching_ui(ui.ctx())));
         probe.click("취소", |ui| app.fetching_ui(ui.ctx()));
-        assert!(app.fetching.is_none() && worker.cancelled());
+        assert!(app.speech.fetching.is_none() && worker.cancelled());
         for (result, said) in [(Ok(()), "받았습니다"), (Err("끊김".to_owned()), "끊김")] {
-            app.fetching = Some(running(Some(result)));
+            app.speech.fetching = Some(running(Some(result)));
             probe.words(|ui| app.fetching_ui(ui.ctx()));
-            assert!(app.fetching.is_none());
+            assert!(app.speech.fetching.is_none());
             let told = crate::probe::failure(&app) + &app.message;
             assert!(told.contains(said), "{told}");
         }
-        app.ask_fetch = Some(Purpose::Subtitles);
+        app.speech.ask_fetch = Some(Purpose::Subtitles);
         probe.click("취소", |ui| app.ask_fetch_ui(ui.ctx()));
-        assert_eq!(app.ask_fetch, None);
+        assert_eq!(app.speech.ask_fetch, None);
     }
 
     #[test]
@@ -1103,9 +1105,9 @@ mod tests {
         app.editor.edit(|p| p.set_cues(vec![cue(0, "지금 것")]));
         let mut probe = crate::probe::Probe::default();
         for (answer, text) in [("취소", "지금 것"), ("바꾸기", "새것")] {
-            app.ask_replace = Some(Replace::Import(file.clone()));
+            app.speech.ask_replace = Some(Replace::Import(file.clone()));
             probe.click(answer, |ui| app.ask_replace_ui(ui.ctx()));
-            assert!(app.ask_replace.is_none());
+            assert!(app.speech.ask_replace.is_none());
             assert_eq!(app.editor.project.subtitles[0].text, text);
         }
     }

@@ -82,12 +82,12 @@ fn named(path: PathBuf, codec: Codec) -> PathBuf {
 
 impl App {
     pub fn open_export(&mut self) {
-        if self.export_window.is_some() {
+        if self.exporting.window.is_some() {
             return;
         }
         self.leave_sequences();
         let usual = Export::youtube(&self.editor.project, PathBuf::new());
-        self.export_window = Some(Form {
+        self.exporting.window = Some(Form {
             codec: usual.codec,
             mbps: usual.bit_rate as f32 / 1e6,
             level: usual.loudness.is_some(),
@@ -116,14 +116,14 @@ impl App {
             bit_rate: (form.mbps * 1e6) as usize,
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
         };
-        self.queue.push_back(Queued { project, settings });
+        self.exporting.queue.push_back(Queued { project, settings });
     }
 
     fn start_next(&mut self, ctx: &egui::Context) {
-        if self.export.is_some() {
+        if self.exporting.running.is_some() {
             return;
         }
-        let Some(Queued { project, settings }) = self.queue.pop_front() else {
+        let Some(Queued { project, settings }) = self.exporting.queue.pop_front() else {
             return;
         };
         self.pause();
@@ -145,7 +145,7 @@ impl App {
             *r.lock().unwrap() = Some(outcome);
             ctx.request_repaint();
         });
-        self.export = Some(Running {
+        self.exporting.running = Some(Running {
             done,
             total,
             cancel,
@@ -156,7 +156,8 @@ impl App {
 
     fn collect_finished(&mut self) {
         let finished = self
-            .export
+            .exporting
+            .running
             .as_ref()
             .and_then(|r| Some((r.result.lock().unwrap().take()?, r.cancel.load(Relaxed))));
         if let Some((result, cancelled)) = finished {
@@ -165,9 +166,9 @@ impl App {
                 Err(e) if cancelled => self.message = format!("내보내기를 취소했습니다 ({e})"),
                 Err(e) => self.fail(format!("내보내지 못했습니다: {e}")),
             }
-            self.export = None;
-            if self.queue.is_empty() {
-                self.export_window = None;
+            self.exporting.running = None;
+            if self.exporting.queue.is_empty() {
+                self.exporting.window = None;
             }
         }
     }
@@ -189,7 +190,7 @@ impl App {
     }
 
     pub fn export_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut form) = self.export_window else {
+        let Some(mut form) = self.exporting.window else {
             return;
         };
         let mut open = true;
@@ -197,7 +198,7 @@ impl App {
         // The window stays open while a sequence is opened and closed.
         let (project, marks) = self.exported();
         crate::chrome::dialog(ctx, "내보내기").open(&mut open).show(ctx, |ui| {
-            if let Some(running) = &self.export {
+            if let Some(running) = &self.exporting.running {
                 let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
                 ui.add(
                     egui::ProgressBar::new(done as f32 / total.max(1) as f32)
@@ -207,9 +208,9 @@ impl App {
                 if ui.button("취소").clicked() {
                     running.cancel.store(true, Relaxed);
                 }
-                if !self.queue.is_empty() {
+                if !self.exporting.queue.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(format!("대기 {}개", self.queue.len()));
+                        ui.label(format!("대기 {}개", self.exporting.queue.len()));
                         clear = ui.button("대기열 비우기").clicked();
                     });
                 }
@@ -245,7 +246,7 @@ impl App {
             } else {
                 ui.checkbox(&mut form.marked_only, "표시한 구간만");
             }
-            let label = if self.export.is_some() {
+            let label = if self.exporting.running.is_some() {
                 "저장 위치 고르고 대기열에 추가"
             } else {
                 "저장 위치 고르고 시작"
@@ -266,9 +267,9 @@ impl App {
             });
         });
         // Closing the window does not stop a running export.
-        self.export_window = open.then_some(form);
+        self.exporting.window = open.then_some(form);
         if clear {
-            self.queue.clear();
+            self.exporting.queue.clear();
         }
         if chapters {
             self.save_chapters();

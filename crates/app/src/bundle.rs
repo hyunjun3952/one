@@ -95,7 +95,7 @@ impl App {
             work: Default::default(),
         };
         let (done, worker) = (job.done.clone(), job.work.worker());
-        let quitting = self.quitting.clone();
+        let quitting = self.workers.quitting.clone();
         let project_file = folder.join(format!("{stem}.one.json"));
         let thread = std::thread::spawn(move || {
             let folder = folder;
@@ -119,7 +119,7 @@ impl App {
             worker.finish(outcome);
         });
         // Waited for on exit, which the cancel flag makes quick.
-        self.decoding.push(thread);
+        self.workers.decoding.push(thread);
         self.bundling = Some(job);
     }
 
@@ -181,7 +181,7 @@ mod tests {
             p.add_media(data.join("gone.mp4"), one_core::SECOND, None, 1);
         });
         app.bundle_into(&data.join("out"));
-        for thread in app.decoding.drain(..) {
+        for thread in app.workers.decoding.drain(..) {
             thread.join().unwrap();
         }
         let ctx = egui::Context::default();

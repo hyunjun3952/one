@@ -110,7 +110,7 @@ impl App {
         views
             .iter()
             .map(|view| {
-                let proxy = self.proxies.get(&view.media);
+                let proxy = self.proxy.ready.get(&view.media);
                 let path = proxy
                     .cloned()
                     .or_else(|| Some(self.editor.project.media(view.media)?.path.clone()));
@@ -265,7 +265,7 @@ mod tests {
         let p = &app.editor.project;
         let media = [p.media[0].id, p.media[1].id];
         for m in media {
-            app.peaks.insert((m, 0), noise.clone());
+            app.library.peaks.insert((m, 0), noise.clone());
         }
         let p = &app.editor.project;
         app.timeline.selected = media.map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();

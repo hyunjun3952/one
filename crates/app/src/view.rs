@@ -99,13 +99,13 @@ impl App {
                 .zip(words)
                 .is_some_and(|(at, r)| r.contains(at));
             // In full screen there is no box to type in.
-            if on_words && !self.fullscreen {
+            if on_words && !self.view.fullscreen {
                 self.edit_cue_at_playhead(ui.ctx());
             } else {
                 self.run(Action::Fullscreen);
             }
         }
-        if self.guides {
+        if self.view.guides {
             let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
             for [a, b] in Self::guide_lines(canvas) {
                 ui.painter().line_segment([a, b], stroke);
@@ -119,7 +119,7 @@ impl App {
     /// The transport with the picture above it.
     pub(crate) fn stage(&mut self, ui: &mut egui::Ui) {
         // Black around the picture in full screen, like a player.
-        let (behind, margin) = if self.fullscreen {
+        let (behind, margin) = if self.view.fullscreen {
             (Color32::BLACK, 0)
         } else {
             (chrome::WELL, 12)
@@ -157,7 +157,7 @@ impl App {
         let (width, height) = (ui.available_width(), ui.available_height());
         // Not in the first frames, when the window has not got its size yet.
         let settled = ui.ctx().cumulative_frame_nr() > 10;
-        let (still, saved) = (settled && !ui.input(|i| i.pointer.any_down()), self.sizes);
+        let (still, saved) = (settled && !ui.input(|i| i.pointer.any_down()), self.view.sizes);
         let size = |n: usize, fallback: f32| if saved[n] > 0 { saved[n] as f32 } else { fallback };
         let timeline = egui::Panel::bottom("timeline")
             .resizable(true)
@@ -173,7 +173,7 @@ impl App {
                         self.timeline.show(
                             ui,
                             &mut self.editor,
-                            (&self.thumbnails, &self.peaks),
+                            (&self.library.thumbnails, &self.library.peaks),
                             &mut self.playhead,
                             self.player.is_some() && self.source.is_none(),
                         );
@@ -186,16 +186,16 @@ impl App {
             });
         // Measured when no button is down, so that a drag does not write the file at every step.
         if still {
-            self.sizes[0] = timeline.response.rect.height().round() as u16;
+            self.view.sizes[0] = timeline.response.rect.height().round() as u16;
         }
         // A subtitle asked to be typed: the box for it is in the properties.
-        self.show_inspector |= self.timeline.type_cue;
+        self.view.inspector |= self.timeline.type_cue;
         // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
         // window.
         let (media_width, inspector_width) = side_panels(
             width,
-            (self.show_media, size(1, (width * 0.2).clamp(240.0, 260.0))),
-            (self.show_inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
+            (self.view.media, size(1, (width * 0.2).clamp(240.0, 260.0))),
+            (self.view.inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
         );
         if let Some(shown) = media_width {
             // Dragging it wider stops before the middle gets too narrow.
@@ -206,7 +206,7 @@ impl App {
                 .frame(chrome::side())
                 .show(ui, |ui| self.media_list(ui));
             if still {
-                self.sizes[1] = media.response.rect.width().round() as u16;
+                self.view.sizes[1] = media.response.rect.width().round() as u16;
             }
         }
         // Not hidden by a selection, so that the picture does not jump when something is selected.
@@ -219,7 +219,7 @@ impl App {
                 .frame(chrome::side())
                 .show(ui, |ui| self.inspector(ui));
             if still {
-                self.sizes[2] = inspector.response.rect.width().round() as u16;
+                self.view.sizes[2] = inspector.response.rect.width().round() as u16;
             }
         }
     }

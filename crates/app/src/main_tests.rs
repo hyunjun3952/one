@@ -66,9 +66,9 @@ fn the_size_of_the_interface_is_changed_by_actions_and_kept() {
     for _ in 0..30 {
         app.run(Action::UiSmaller);
     }
-    assert_eq!(app.zoom, 80, "it stops before it is too small to read");
+    assert_eq!(app.view.zoom, 80, "it stops before it is too small to read");
     app.run(Action::UiReset);
-    assert_eq!(app.zoom, 100);
+    assert_eq!(app.view.zoom, 100);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn silent_stretches_are_cut_from_the_whole_timeline() {
     let mut app = app("silence");
     let mut wave = vec![200u8; 1000];
     wave[300..600].fill(0);
-    app.peaks.insert((app.editor.project.media[0].id, 0), wave);
+    app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
     let found = app.found_silences(&sound::Silence::default()).unwrap();
     assert_eq!(found.len(), 1);
     app.cut_ranges(&found);
@@ -371,7 +371,7 @@ fn a_section_is_put_back_and_a_folded_one_stays_folded() {
     let ctx = egui::Context::default();
     let shown = |app: &mut App| texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨");
     assert!(shown(&mut app));
-    app.closed = vec!["소리".to_owned()];
+    app.view.closed = vec!["소리".to_owned()];
     // A new window, so that the fold is not still on its way.
     let ctx = egui::Context::default();
     assert!(!texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨"));
@@ -619,7 +619,7 @@ fn the_inspector_draws_titles_adjustments_and_ramps_without_changing_them() {
     let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
     let before = app.editor.project.clone();
     let ctx = egui::Context::default();
-    app.scopes = true;
+    app.view.scopes = true;
     for id in clips {
         app.timeline.selected = vec![id];
         for _ in 0..2 {
@@ -653,11 +653,11 @@ fn escape_closes_one_window_at_a_time() {
     let mut app = with_a_clip("escape");
     let ctx = egui::Context::default();
     app.open_export();
-    app.mixer_window = true;
+    app.view.mixer = true;
     press(&mut app, &ctx, egui::Key::Escape);
-    assert!(app.export_window.is_none() && app.mixer_window);
+    assert!(app.exporting.window.is_none() && app.view.mixer);
     press(&mut app, &ctx, egui::Key::Escape);
-    assert!(!app.mixer_window);
+    assert!(!app.view.mixer);
 }
 
 #[test]
@@ -673,10 +673,10 @@ fn escape_closes_the_window_in_front() {
     };
     app.versions_name = Some(String::new());
     frame(&mut app);
-    app.mixer_window = true;
+    app.view.mixer = true;
     frame(&mut app);
     press(&mut app, &ctx, egui::Key::Escape);
-    assert!(!app.mixer_window && app.versions_name.is_some());
+    assert!(!app.view.mixer && app.versions_name.is_some());
 }
 
 #[test]
@@ -684,7 +684,7 @@ fn full_screen_is_for_watching_and_escape_leaves_it() {
     let mut app = app("fullscreen");
     let ctx = egui::Context::default();
     press(&mut app, &ctx, egui::Key::F);
-    assert!(app.fullscreen);
+    assert!(app.view.fullscreen);
     // The timeline is out of sight: nothing may change it.
     app.playhead = SECOND;
     press(&mut app, &ctx, egui::Key::S);
@@ -692,7 +692,7 @@ fn full_screen_is_for_watching_and_escape_leaves_it() {
     press(&mut app, &ctx, egui::Key::ArrowRight);
     assert!(app.playhead > SECOND, "playback keys still work");
     press(&mut app, &ctx, egui::Key::Escape);
-    assert!(!app.fullscreen);
+    assert!(!app.view.fullscreen);
 }
 
 #[test]
@@ -717,7 +717,7 @@ fn a_double_click_on_the_picture_fills_the_screen() {
         let mut output = ctx.run_ui(input, |ui| app.viewer(ui));
         output.textures_delta.clear();
     }
-    assert!(app.fullscreen);
+    assert!(app.view.fullscreen);
 }
 
 #[test]
@@ -739,7 +739,7 @@ fn what_was_asked_for_the_old_project_does_not_reach_the_new_one() {
     app.replace(Editor::new(Project::default(), app.data.join("other.one.json")));
     let _ = old.send(Finished::Peaks(1, 0, 0, vec![1]));
     app.analyze(&egui::Context::default());
-    assert!(app.peaks.is_empty());
+    assert!(app.library.peaks.is_empty());
     std::fs::remove_dir_all(&app.data).unwrap();
 }
 
@@ -749,10 +749,10 @@ fn a_file_that_changes_loses_its_old_pictures() {
     let ctx = egui::Context::default();
     app.analyze(&ctx);
     let id = app.editor.project.media[0].id;
-    app.peaks.insert((id, 0), vec![9]);
+    app.library.peaks.insert((id, 0), vec![9]);
     app.editor.edit(|p| p.media[0].path = "b.mp4".into());
     app.analyze(&ctx);
-    assert!(app.peaks.is_empty());
+    assert!(app.library.peaks.is_empty());
 }
 
 #[test]
@@ -761,15 +761,18 @@ fn a_late_result_of_an_old_analysis_is_dropped() {
     let ctx = egui::Context::default();
     app.analyze(&ctx);
     let id = app.editor.project.media[0].id;
-    let old = app.analyzed[&id].run;
+    let old = app.library.analyzed[&id].run;
     app.editor.edit(|p| p.media[0].path = "b.mp4".into());
     app.analyze(&ctx);
     let _ = app.jobs.0.send(Finished::Peaks(id, old, 0, vec![1]));
     app.analyze(&ctx);
-    assert!(app.peaks.is_empty());
-    let _ = app.jobs.0.send(Finished::Peaks(id, app.analyzed[&id].run, 0, vec![1]));
+    assert!(app.library.peaks.is_empty());
+    let _ = app
+        .jobs
+        .0
+        .send(Finished::Peaks(id, app.library.analyzed[&id].run, 0, vec![1]));
     app.analyze(&ctx);
-    assert_eq!(app.peaks.len(), 1);
+    assert_eq!(app.library.peaks.len(), 1);
 }
 
 #[test]
@@ -850,8 +853,8 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
 #[test]
 fn escape_leaves_full_screen_during_an_export() {
     let mut app = app("export-esc");
-    app.fullscreen = true;
-    app.export = Some(Running {
+    app.view.fullscreen = true;
+    app.exporting.running = Some(Running {
         done: Default::default(),
         total: Default::default(),
         cancel: Default::default(),
@@ -859,7 +862,7 @@ fn escape_leaves_full_screen_during_an_export() {
         thread: None,
     });
     press(&mut app, &egui::Context::default(), egui::Key::Escape);
-    assert!(!app.fullscreen);
+    assert!(!app.view.fullscreen);
 }
 
 fn running() -> Running {
@@ -900,7 +903,7 @@ fn closing_during_an_export_asks_first() {
     let ctx = egui::Context::default();
     app.editor.save_now(&app.data).unwrap();
     assert!(!close_refused(&mut app, &ctx), "nothing to lose");
-    app.export = Some(running());
+    app.exporting.running = Some(running());
     assert!(close_refused(&mut app, &ctx));
 }
 
@@ -918,18 +921,24 @@ fn closing_when_the_project_cannot_be_saved_asks_first() {
 fn the_next_export_starts_without_a_drawing() {
     let mut app = app("queue");
     app.open_export();
-    app.queue_export(app.export_window.unwrap(), app.data.join("out.mp4"));
+    app.queue_export(app.exporting.window.unwrap(), app.data.join("out.mp4"));
     let ctx = egui::Context::default();
     let mut frame = eframe::Frame::_new_kittest();
     eframe::App::logic(&mut app, &ctx, &mut frame);
-    assert!(app.export.is_some());
-    app.export.take().and_then(|r| r.thread).unwrap().join().unwrap();
+    assert!(app.exporting.running.is_some());
+    app.exporting
+        .running
+        .take()
+        .and_then(|r| r.thread)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
 fn shortcuts_work_during_an_export() {
     let mut app = app("export-keys");
-    app.export = Some(running());
+    app.exporting.running = Some(running());
     app.playhead = 4 * SECOND;
     press(&mut app, &egui::Context::default(), egui::Key::S);
     assert_eq!(app.editor.project.clips().count(), 2);
@@ -978,11 +987,11 @@ fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
     let mut app = App::new(&egui::Context::default(), data.clone());
     app.import(vec![file.clone()]);
     let id = app.editor.project.media[0].id;
-    app.peaks.insert((id, 0), vec![0; 200]);
+    app.library.peaks.insert((id, 0), vec![0; 200]);
     let settings = sound::Silence::default();
     assert!(app.found_silences(&settings).is_some());
     app.import(vec![file]);
-    assert!(app.peaks.is_empty());
+    assert!(app.library.peaks.is_empty());
     assert_eq!(app.found_silences(&settings), None, "waits for the new waveform");
     std::fs::remove_dir_all(data).unwrap();
 }
@@ -992,7 +1001,7 @@ fn closing_during_an_export_still_tells_of_a_project_that_cannot_be_saved() {
     let mut app = app("close-both");
     std::fs::create_dir_all(&app.data).unwrap();
     app.editor.path = app.data.clone();
-    app.export = Some(running());
+    app.exporting.running = Some(running());
     assert!(close_refused(&mut app, &egui::Context::default()));
     let why = app.quit_question.unwrap();
     assert!(why.contains("내보내기") && why.contains("저장하지 못했습니다"), "{why}");
@@ -1002,11 +1011,11 @@ fn closing_during_an_export_still_tells_of_a_project_that_cannot_be_saved() {
 fn found_silences_are_kept_until_the_project_changes() {
     let mut app = app("silence-kept");
     let media = app.editor.project.media[0].id;
-    app.peaks.insert((media, 0), vec![0; 1000]);
+    app.library.peaks.insert((media, 0), vec![0; 1000]);
     let settings = sound::Silence::default();
     let found = app.found_silences(&settings).unwrap();
     assert!(!found.is_empty());
-    app.peaks.insert((media, 0), vec![255; 1000]);
+    app.library.peaks.insert((media, 0), vec![255; 1000]);
     assert_eq!(app.found_silences(&settings), Some(found), "not worked out again");
     app.editor.edit(|p| p.toggle_marker(SECOND));
     assert_eq!(app.found_silences(&settings), Some(Vec::new()));
@@ -1036,10 +1045,10 @@ fn a_second_is_thirty_frames_at_ntsc_rate() {
 fn another_project_keeps_snapping_off_and_takes_no_pending_speech_request() {
     let mut app = app("switch");
     app.timeline.snapping = false;
-    app.ask_fetch = Some(subtitles::Purpose::Subtitles);
+    app.speech.ask_fetch = Some(subtitles::Purpose::Subtitles);
     app.replace(Editor::new(Project::default(), app.data.join("b.one.json")));
     assert!(!app.timeline.snapping);
-    assert_eq!(app.ask_fetch, None);
+    assert_eq!(app.speech.ask_fetch, None);
 }
 
 #[test]
@@ -1114,10 +1123,10 @@ fn the_export_is_of_the_whole_project_after_entering_a_sequence() {
     app.open_export();
     app.run(Action::OpenSequence);
     app.timeline.marks = (Some(3 * SECOND), None);
-    let mut form = app.export_window.unwrap();
+    let mut form = app.exporting.window.unwrap();
     form.marked_only = true;
     app.queue_export(form, "/nowhere/x.mp4".into());
-    let queued = &app.queue[0];
+    let queued = &app.exporting.queue[0];
     assert!(
         queued.project.media.iter().any(|m| m.generated.is_some()),
         "the sequence clip"
@@ -1170,12 +1179,12 @@ fn a_file_missing_at_the_start_is_analysed_when_it_comes_back() {
     w.finish().unwrap();
     for _ in 0..100 {
         app.analyze(&ctx);
-        if !app.peaks.is_empty() {
+        if !app.library.peaks.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(app.peaks.len(), 1);
+    assert_eq!(app.library.peaks.len(), 1);
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -1249,8 +1258,8 @@ fn the_font_is_chosen_before_the_sliders() {
 #[test]
 fn the_shortcut_window_can_be_searched() {
     let mut app = app("key-search");
-    app.keys_window = true;
-    app.keys_search = "자막".into();
+    app.shortcuts.window = true;
+    app.shortcuts.search = "자막".into();
     let ctx = egui::Context::default();
     let found = texts(&ctx, |ui| app.keys_ui(ui.ctx()));
     let shows = |a: Action| found.iter().any(|(t, _)| t == a.label());
@@ -1402,7 +1411,7 @@ fn double_clicking_the_subtitle_on_the_picture_edits_it() {
     };
     double(&mut app, words.center());
     assert_eq!(
-        (app.timeline.cue, app.timeline.type_cue, app.fullscreen),
+        (app.timeline.cue, app.timeline.type_cue, app.view.fullscreen),
         (Some(0), true, false)
     );
 }
@@ -1410,7 +1419,7 @@ fn double_clicking_the_subtitle_on_the_picture_edits_it() {
 #[test]
 fn asking_to_type_in_a_subtitle_unfolds_its_section() {
     let mut app = app("folded-cue");
-    app.closed.push("자막".into());
+    app.view.closed.push("자막".into());
     app.run(Action::AddSubtitle);
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     assert!(drawn.iter().any(|t| t.0 == "자막 지우기"), "{drawn:?}");
@@ -1419,10 +1428,10 @@ fn asking_to_type_in_a_subtitle_unfolds_its_section() {
 #[test]
 fn asking_to_type_in_a_subtitle_brings_back_the_properties_panel() {
     let mut app = app("hidden-properties");
-    app.show_inspector = false;
+    app.view.inspector = false;
     app.run(Action::AddSubtitle);
     texts(&egui::Context::default(), |ui| app.workspace(ui));
-    assert!(app.show_inspector);
+    assert!(app.view.inspector);
 }
 
 /// A decoder for every file, or an encoder session for every proxy, would run out.
@@ -1448,8 +1457,8 @@ fn many_files_are_read_and_proxied_one_at_a_time() {
     for m in app.editor.project.media.clone() {
         app.make_proxy(&ctx, m.id);
     }
-    assert!(app.decoding.is_empty(), "a thread for each file");
-    assert_eq!(app.making.len(), 3);
+    assert!(app.workers.decoding.is_empty(), "a thread for each file");
+    assert_eq!(app.proxy.making.len(), 3);
     eframe::App::on_exit(&mut app);
 }
 
@@ -1633,10 +1642,10 @@ fn trimming_to_the_playhead_pulls_the_rest_in() {
 #[test]
 fn switches_of_the_view_flip_and_say_so() {
     let mut app = app("switches");
-    let (guides, snapping, zoom) = (app.guides, app.timeline.snapping, app.timeline.zoom);
+    let (guides, snapping, zoom) = (app.view.guides, app.timeline.snapping, app.timeline.zoom);
     app.run(Action::Guides);
     app.run(Action::Snap);
-    assert_eq!((app.guides, app.timeline.snapping), (!guides, !snapping));
+    assert_eq!((app.view.guides, app.timeline.snapping), (!guides, !snapping));
     assert_eq!(app.message, "자석 끔");
     app.run(Action::Snap);
     assert_eq!(app.message, "자석 켬");

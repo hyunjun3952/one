@@ -48,12 +48,12 @@ impl App {
         }
         let ready = [still, mover].iter().all(|&id| {
             p.clip(id)
-                .is_some_and(|c| self.peaks.contains_key(&(c.media, c.stream)))
+                .is_some_and(|c| self.library.peaks.contains_key(&(c.media, c.stream)))
         });
         if !ready {
             return self.fail("파형을 분석하는 중입니다. 잠시 뒤에 다시 해 보세요".to_owned());
         }
-        let peaks = &self.peaks;
+        let peaks = &self.library.peaks;
         let mut result = None;
         self.editor
             .edit(|p| result = p.sync(still, mover, |m, s| peaks.get(&(m, s)).map(Vec::as_slice)));
@@ -75,7 +75,7 @@ impl App {
     /// Makes the selected recordings one multicam, lined up by the sound of the one picked first.
     pub(crate) fn make_multicam(&mut self) {
         let picked = self.timeline.selected.clone();
-        let peaks = &self.peaks;
+        let peaks = &self.library.peaks;
         let mut made = Err("");
         self.editor
             .edit(|p| made = p.make_multicam(&picked, |m, s| peaks.get(&(m, s)).map(Vec::as_slice)));
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(app.editor.project.tracks[0].clips[0].keys.len(), 2);
         app.timeline.picked = Some(Pick::Do(crate::keys::Action::Shortcuts));
         app.run_picked();
-        assert!(app.keys_window);
+        assert!(app.shortcuts.window);
     }
 
     #[test]
@@ -174,8 +174,8 @@ mod tests {
             p.overlay(b, 2 * SECOND);
         });
         // `b` was started 0.7 s after `a`.
-        app.peaks.insert((a, 0), noise.clone());
-        app.peaks.insert((b, 0), noise[70..].to_vec());
+        app.library.peaks.insert((a, 0), noise.clone());
+        app.library.peaks.insert((b, 0), noise[70..].to_vec());
         let p = &app.editor.project;
         app.timeline.selected = [a, b].map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();
         app.run(Action::MakeMulticam);

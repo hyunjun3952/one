@@ -214,10 +214,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("곡선");
             for (i, name) in ["전체", "R", "G", "B"].into_iter().enumerate() {
-                ui.selectable_value(&mut self.curve, i, name);
+                ui.selectable_value(&mut self.view.curve, i, name);
             }
         });
-        curve(ui, responses, &mut look.curves[self.curve]);
+        curve(ui, responses, &mut look.curves[self.view.curve]);
     }
 
     pub fn cut_out_controls(&mut self, ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
@@ -256,7 +256,7 @@ impl App {
 
     /// Whether the scopes have to be drawn again: another picture than last time.
     fn measure(&mut self, layers: &Layers, size: (u32, u32)) -> bool {
-        let same = self.measured.as_ref().is_some_and(|(before, at)| {
+        let same = self.view.measured.as_ref().is_some_and(|(before, at)| {
             *at == size
                 && before.len() == layers.len()
                 && before
@@ -265,7 +265,7 @@ impl App {
                     .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && (a.1, a.2) == (b.1, b.2))
         });
         if !same {
-            self.measured = Some((layers.clone(), size));
+            self.view.measured = Some((layers.clone(), size));
         }
         !same
     }
@@ -285,7 +285,7 @@ impl App {
                     grey(waveform(&picture), WAVE.0, WAVE.1),
                     grey(vectorscope(&picture), VECTOR, VECTOR),
                 ];
-                match &mut self.scope_images {
+                match &mut self.view.scope_images {
                     Some(textures) => {
                         for (texture, image) in textures.iter_mut().zip(images) {
                             texture.set(image, Default::default());
@@ -293,7 +293,7 @@ impl App {
                     }
                     None => {
                         let mut n = 0;
-                        self.scope_images = Some(images.map(|image| {
+                        self.view.scope_images = Some(images.map(|image| {
                             n += 1;
                             ctx.load_texture(format!("scope{n}"), image, Default::default())
                         }));
@@ -306,7 +306,7 @@ impl App {
 
     /// Waveform and vectorscope of the picture in the preview, without subtitles.
     pub fn scopes_ui(&mut self, ctx: &egui::Context) {
-        if !self.scopes {
+        if !self.view.scopes {
             return;
         }
         let mut open = true;
@@ -322,7 +322,7 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                let Some([wave, vector]) = &self.scope_images else {
+                let Some([wave, vector]) = &self.view.scope_images else {
                     return;
                 };
                 ui.label("파형 (아래 검정, 위 흰색)");
@@ -330,7 +330,7 @@ impl App {
                 ui.label("벡터스코프 (가운데가 무채색)");
                 ui.add(egui::Image::new(vector).fit_to_exact_size(vec2(192.0, 192.0)));
             });
-        self.scopes = open;
+        self.view.scopes = open;
     }
 }
 

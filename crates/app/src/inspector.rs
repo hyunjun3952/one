@@ -101,16 +101,16 @@ impl App {
         add: impl FnOnce(&mut Self, &mut egui::Ui),
     ) {
         ui.add_space(12.0);
-        let open = !self.closed.iter().any(|c| c == name);
+        let open = !self.view.closed.iter().any(|c| c == name);
         let header = egui::CollapsingHeader::new(egui::RichText::new(heading).size(15.0).strong())
             .id_salt(name)
             .open(Some(open))
             .show(ui, |ui| add(self, ui));
         if header.header_response.clicked() {
             if open {
-                self.closed.push(name.to_owned());
+                self.view.closed.push(name.to_owned());
             } else {
-                self.closed.retain(|c| c != name);
+                self.view.closed.retain(|c| c != name);
             }
         }
     }

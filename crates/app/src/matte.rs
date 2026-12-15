@@ -74,9 +74,9 @@ impl App {
             work: Default::default(),
         };
         let (stage, worker) = (job.stage.clone(), job.work.worker());
-        let (data, quitting, ctx) = (self.data.clone(), self.quitting.clone(), self.ctx.clone());
+        let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
-        self.decoding.push(std::thread::spawn(move || {
+        self.workers.decoding.push(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let outcome = (|| {
                 let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());

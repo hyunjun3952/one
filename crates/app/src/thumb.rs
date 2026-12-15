@@ -74,7 +74,7 @@ mod tests {
             assert_ne!(std::thread::current().id(), ui);
             Ok(())
         });
-        for thread in app.decoding.drain(..) {
+        for thread in app.workers.decoding.drain(..) {
             thread.join().unwrap();
         }
         app.analyze(&ctx);

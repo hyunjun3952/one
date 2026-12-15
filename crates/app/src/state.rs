@@ -1,0 +1,153 @@
+//! The parts of the app's state that belong together.
+use super::*;
+
+/// The keyboard shortcuts and the window that changes them.
+pub(crate) struct Shortcuts {
+    pub map: Keymap,
+    /// The action waiting for its new shortcut.
+    pub rebinding: Option<Action>,
+    pub window: bool,
+    /// What the window is narrowed to.
+    pub search: String,
+}
+
+impl Shortcuts {
+    pub fn new(map: Keymap) -> Self {
+        Self {
+            map,
+            rebinding: None,
+            window: false,
+            search: String::new(),
+        }
+    }
+}
+
+/// The media list and what has been made of its files.
+#[derive(Default)]
+pub(crate) struct Library {
+    pub search: String,
+    pub order: media_panel::Order,
+    /// Media whose thumbnail and waveform were already asked for.
+    pub analyzed: HashMap<u32, media_panel::Analyzed>,
+    /// Analyses started so far, to tell the results of an old one from a new one.
+    pub analyses: u64,
+    pub thumbnails: timeline::Thumbnails,
+    pub peaks: Peaks,
+}
+
+/// The threads working behind the window.
+#[derive(Default)]
+pub(crate) struct Workers {
+    /// Threads that hold video decoders, waited for on exit.
+    pub decoding: Vec<std::thread::JoinHandle<()>>,
+    /// Thumbnails, waveforms and proxies, each made one file at a time.
+    pub pictures: line::Line,
+    pub waves: line::Line,
+    pub proxying: line::Line,
+    pub quitting: Arc<AtomicBool>,
+}
+
+/// The proxies and whether they are played.
+pub(crate) struct ProxyUse {
+    pub ready: Proxies,
+    pub on: bool,
+    /// Media whose proxy is being made.
+    pub making: std::collections::HashSet<u32>,
+}
+
+impl Default for ProxyUse {
+    fn default() -> Self {
+        Self {
+            ready: Default::default(),
+            on: true,
+            making: Default::default(),
+        }
+    }
+}
+
+/// The export window, the export running and the ones waiting.
+#[derive(Default)]
+pub(crate) struct Exporting {
+    pub window: Option<Form>,
+    pub running: Option<Running>,
+    pub queue: Queue,
+}
+
+/// Speech recognition and what is made of the words.
+pub(crate) struct Speech {
+    pub language: String,
+    pub listening: Option<subtitles::Listening>,
+    pub fetching: Option<subtitles::Fetching>,
+    /// The request that waits for the download to be agreed to.
+    pub ask_fetch: Option<subtitles::Purpose>,
+    /// Subtitles are on the timeline and something is about to replace them.
+    pub ask_replace: Option<subtitles::Replace>,
+    pub script: Option<subtitles::Script>,
+}
+
+impl Default for Speech {
+    fn default() -> Self {
+        Self {
+            language: "ko".to_owned(),
+            listening: None,
+            fetching: None,
+            ask_fetch: None,
+            ask_replace: None,
+            script: None,
+        }
+    }
+}
+
+/// How the window looks: which panels and tools are on, and their sizes.
+pub(crate) struct View {
+    pub media: bool,
+    pub inspector: bool,
+    pub mixer: bool,
+    /// Size of the whole interface, in percent.
+    pub zoom: u16,
+    /// Panel sizes as last measured (timeline height, media width, properties width).
+    pub sizes: [u16; 3],
+    /// Only the picture and the transport, over the whole screen.
+    pub fullscreen: bool,
+    /// What the window was last told.
+    pub fullscreen_sent: bool,
+    /// Thirds and a safe box over the preview.
+    pub guides: bool,
+    pub scopes: bool,
+    /// The waveform and vectorscope textures.
+    pub scope_images: Option<[egui::TextureHandle; 2]>,
+    /// The picture and canvas the scopes show.
+    pub measured: Option<(playback::Layers, (u32, u32))>,
+    /// Inspector sections that were folded away.
+    pub closed: Vec<String>,
+    /// Which curve the inspector shows: all, red, green, blue.
+    pub curve: usize,
+    /// A colour of the subtitles is being dragged in the picker.
+    pub picking: bool,
+    /// The layout and the preferences as last written to disk.
+    pub saved_layout: Layout,
+    pub saved_prefs: layout::Prefs,
+}
+
+impl View {
+    pub fn new(layout: Layout) -> Self {
+        Self {
+            media: true,
+            inspector: true,
+            mixer: false,
+            zoom: 100,
+            sizes: layout.sizes,
+            fullscreen: false,
+            fullscreen_sent: false,
+            guides: false,
+            scopes: false,
+            scope_images: None,
+            measured: None,
+            closed: Vec::new(),
+            curve: 0,
+            picking: false,
+            saved_layout: layout,
+            saved_prefs: Default::default(),
+        }
+    }
+}

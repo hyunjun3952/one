@@ -142,7 +142,7 @@ impl App {
                 ("끝에 붙이기", Action::AppendSource),
                 ("타임라인으로", Action::CloseSource),
             ] {
-                let key = self.keys.of(action).first().copied().map(crate::keys::shown);
+                let key = self.shortcuts.map.of(action).first().copied().map(crate::keys::shown);
                 let hint = format!("{} ({})", action.label(), key.unwrap_or_default());
                 if ui.button(text).on_hover_text(hint).clicked() {
                     self.run(action);

@@ -74,11 +74,11 @@ impl App {
             Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
             Action::ZoomIn => self.timeline.zoom_by(1.25),
             Action::ZoomOut => self.timeline.zoom_by(0.8),
-            Action::UiLarger => self.zoom = (self.zoom + 10).min(*layout::UI_ZOOM.end()),
-            Action::UiSmaller => self.zoom = (self.zoom - 10).max(*layout::UI_ZOOM.start()),
-            Action::UiReset => self.zoom = 100,
+            Action::UiLarger => self.view.zoom = (self.view.zoom + 10).min(*layout::UI_ZOOM.end()),
+            Action::UiSmaller => self.view.zoom = (self.view.zoom - 10).max(*layout::UI_ZOOM.start()),
+            Action::UiReset => self.view.zoom = 100,
             Action::Loop => self.toggle_loop(),
-            Action::Guides => self.guides ^= true,
+            Action::Guides => self.view.guides ^= true,
             Action::Snap => self.toggle_snapping(),
             Action::ZoomFit => self.timeline.fit(self.editor.project.duration()),
             Action::Undo => {
@@ -105,8 +105,8 @@ impl App {
             Action::OpenSequence => self.open_sequence(),
             Action::CloseSequence => self.close_sequence(),
             Action::Record => self.toggle_recording(),
-            Action::Fullscreen => self.fullscreen ^= true,
-            Action::Shortcuts => self.keys_window ^= true,
+            Action::Fullscreen => self.view.fullscreen ^= true,
+            Action::Shortcuts => self.shortcuts.window ^= true,
             Action::Palette => self.palette = self.palette.is_none().then(String::new),
             Action::OpenSource => {
                 if let Some(media) = target.and_then(|id| self.editor.project.clip(id)).map(|c| c.media) {
@@ -237,7 +237,7 @@ impl App {
         self.restart_loop();
     }
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
-        if let Some(action) = self.rebinding {
+        if let Some(action) = self.shortcuts.rebinding {
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::Key {
@@ -251,17 +251,17 @@ impl App {
             });
             if let Some((modifiers, key)) = pressed {
                 ctx.input_mut(|i| i.consume_key(modifiers, key));
-                self.rebinding = None;
+                self.shortcuts.rebinding = None;
                 if key != egui::Key::Escape {
-                    self.keys.bind(action, (modifiers, key));
+                    self.shortcuts.map.bind(action, (modifiers, key));
                     self.save_keys();
                 }
             }
             return;
         }
         // Before anything that holds keys back: leaving full screen must always work.
-        if self.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.fullscreen = false;
+        if self.view.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.view.fullscreen = false;
         }
         // Escape in a text field or an open list is theirs first.
         if !ctx.egui_wants_keyboard_input()
@@ -286,9 +286,9 @@ impl App {
                 _ => None,
             })
         });
-        for (action, (modifiers, key)) in self.keys.by_specificity() {
+        for (action, (modifiers, key)) in self.shortcuts.map.by_specificity() {
             // The timeline is out of sight in full screen: only watching keys work there.
-            if self.fullscreen && !chrome::watches(action) {
+            if self.view.fullscreen && !chrome::watches(action) {
                 continue;
             }
             let held = |shift| {
@@ -311,21 +311,21 @@ impl App {
     }
 
     pub(crate) fn save_keys(&mut self) {
-        if let Err(e) = self.keys.save(&self.data) {
+        if let Err(e) = self.shortcuts.map.save(&self.data) {
             self.fail(format!("단축키를 저장하지 못했습니다: {e}"));
         }
     }
 
     pub(crate) fn keys_ui(&mut self, ctx: &egui::Context) {
-        if !self.keys_window {
-            self.rebinding = None;
+        if !self.shortcuts.window {
+            self.shortcuts.rebinding = None;
             return;
         }
         let mut open = true;
         crate::chrome::dialog(ctx, "단축키").open(&mut open).show(ctx, |ui| {
             ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
-            ui.add(egui::TextEdit::singleline(&mut self.keys_search).hint_text("기능 검색"));
-            let wanted = self.keys_search.trim().to_lowercase();
+            ui.add(egui::TextEdit::singleline(&mut self.shortcuts.search).hint_text("기능 검색"));
+            let wanted = self.shortcuts.search.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 egui::Grid::new("keys").striped(true).show(ui, |ui| {
                     for &action in Action::ALL {
@@ -333,10 +333,11 @@ impl App {
                             continue;
                         }
                         ui.label(action.label());
-                        let text = if self.rebinding == Some(action) {
+                        let text = if self.shortcuts.rebinding == Some(action) {
                             "키를 누르세요".to_owned()
                         } else {
-                            let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
+                            let names: Vec<String> =
+                                self.shortcuts.map.of(action).into_iter().map(keys::shown).collect();
                             if names.is_empty() {
                                 "없음".to_owned()
                             } else {
@@ -344,17 +345,17 @@ impl App {
                             }
                         };
                         if ui.button(text).clicked() {
-                            self.rebinding = Some(action);
+                            self.shortcuts.rebinding = Some(action);
                         }
                         ui.end_row();
                     }
                 });
             });
             if crate::chrome::footer(ui, |ui| ui.button("처음 값으로").clicked()) {
-                self.keys = Keymap::default();
+                self.shortcuts.map = Keymap::default();
                 self.save_keys();
             }
         });
-        self.keys_window = open;
+        self.shortcuts.window = open;
     }
 }

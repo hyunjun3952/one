@@ -57,7 +57,8 @@ impl App {
                 ui.add_space(4.0);
                 for &action in found.iter().take(10) {
                     let keys = self
-                        .keys
+                        .shortcuts
+                        .map
                         .of(action)
                         .into_iter()
                         .next()

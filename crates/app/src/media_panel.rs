@@ -160,7 +160,7 @@ impl App {
     /// A file may have changed under its name: everything read from it is read again.
     fn forget(&mut self, media: u32) {
         self.pause();
-        self.analyzed.remove(&media);
+        self.library.analyzed.remove(&media);
         self.drop_analysis(media);
         self.preview.reopen();
         self.angle_grid = None;
@@ -168,8 +168,8 @@ impl App {
     }
 
     fn drop_analysis(&mut self, media: u32) {
-        self.thumbnails.remove(&media);
-        self.peaks.retain(|key, _| key.0 != media);
+        self.library.thumbnails.remove(&media);
+        self.library.peaks.retain(|key, _| key.0 != media);
         self.silences = None;
     }
 
@@ -201,9 +201,9 @@ impl App {
             }
             // Used by the open project, watched through or not.
             used_now(&proxy);
-            self.use_proxies.then_some((m.id, proxy))
+            self.proxy.on.then_some((m.id, proxy))
         });
-        self.proxies = Arc::new(found.collect());
+        self.proxy.ready = Arc::new(found.collect());
         self.requested = None;
     }
 
@@ -214,10 +214,10 @@ impl App {
         let Some(target) = proxy_path(&self.data, &source) else {
             return;
         };
-        self.making.insert(media);
-        let quitting = self.quitting.clone();
+        self.proxy.making.insert(media);
+        let quitting = self.workers.quitting.clone();
         let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
-        self.proxying.push(move || {
+        self.workers.proxying.push(move || {
             let result = std::fs::create_dir_all(target.parent().unwrap())
                 .map_err(anyhow::Error::from)
                 .and_then(|()| one_media::make_proxy(&source, &target, |_| !quitting.load(Relaxed)));
@@ -233,11 +233,11 @@ impl App {
 
     /// Drops the background work that has not started. A decoder or encoder at work is waited for at exit.
     pub(crate) fn end_lines(&mut self) {
-        for line in [&mut self.pictures, &mut self.proxying] {
-            self.decoding.push(std::mem::take(line).end());
+        for line in [&mut self.workers.pictures, &mut self.workers.proxying] {
+            self.workers.decoding.push(std::mem::take(line).end());
         }
         // Sound only, no video decoder: may outlive the window.
-        std::mem::take(&mut self.waves).end();
+        std::mem::take(&mut self.workers.waves).end();
     }
 
     /// Thumbnails and waveforms are made in the background, once per file.
@@ -252,6 +252,7 @@ impl App {
             .filter(|m| {
                 m.generated.is_none()
                     && self
+                        .library
                         .analyzed
                         .get(&m.id)
                         .is_none_or(|a| a.path != m.path || a.missing && m.path.exists())
@@ -261,10 +262,10 @@ impl App {
         for m in changed {
             // The id had another file before: after a relink, or an undo and a new import.
             self.drop_analysis(m.id);
-            self.analyses += 1;
-            let run = self.analyses;
+            self.library.analyses += 1;
+            let run = self.library.analyses;
             let missing = !m.path.exists();
-            self.analyzed.insert(
+            self.library.analyzed.insert(
                 m.id,
                 Analyzed {
                     path: m.path.clone(),
@@ -280,8 +281,8 @@ impl App {
             }
             if m.video.is_some() {
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
-                let (times, quitting) = (strip_times(m.duration), self.quitting.clone());
-                self.pictures.push(move || {
+                let (times, quitting) = (strip_times(m.duration), self.workers.quitting.clone());
+                self.workers.pictures.push(move || {
                     // A file whose pictures cannot be read still edits: it just has none.
                     let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
@@ -291,7 +292,7 @@ impl App {
                     });
                 });
             }
-            self.waves.push(move || {
+            self.workers.waves.push(move || {
                 for stream in 0..m.audio_streams {
                     if let Ok(peaks) = one_media::peaks(&m.path, stream) {
                         let _ = jobs.send(Finished::Peaks(m.id, run, stream, peaks));
@@ -302,22 +303,22 @@ impl App {
         }
         while let Ok(job) = self.jobs.1.try_recv() {
             // A thread started before the file changed still sends what it read then.
-            let current = |id: u32, run: u64| self.analyzed.get(&id).is_some_and(|a| a.run == run);
+            let current = |id: u32, run: u64| self.library.analyzed.get(&id).is_some_and(|a| a.run == run);
             match job {
                 Finished::Thumbnail(id, run, _) | Finished::Peaks(id, run, ..) if !current(id, run) => {}
                 Finished::Thumbnail(id, _, image) => {
-                    let strip = self.thumbnails.entry(id).or_default();
+                    let strip = self.library.thumbnails.entry(id).or_default();
                     let name = format!("thumb{id}-{}", strip.len());
                     strip.push(ctx.load_texture(name, image, Default::default()));
                 }
                 Finished::Peaks(media, _, stream, peaks) => {
-                    self.peaks.insert((media, stream), peaks);
+                    self.library.peaks.insert((media, stream), peaks);
                     self.silences = None;
                 }
                 Finished::Saved(path, Ok(())) => self.message = format!("저장했습니다: {}", path.display()),
                 Finished::Saved(_, Err(e)) => self.fail(format!("저장하지 못했습니다: {e}")),
                 Finished::Proxy(media) => {
-                    self.making.remove(&media);
+                    self.proxy.making.remove(&media);
                     new = true;
                 }
             }
@@ -346,7 +347,7 @@ impl App {
     /// The picture, name and length of a file.
     fn media_face(&self, ui: &mut egui::Ui, m: &Media) {
         ui.vertical(|ui| {
-            if let Some(t) = self.thumbnails.get(&m.id).and_then(|s| s.first()) {
+            if let Some(t) = self.library.thumbnails.get(&m.id).and_then(|s| s.first()) {
                 let width = ui.available_width();
                 let size = egui::vec2(width, width / t.aspect_ratio());
                 ui.add(egui::Image::new(t).fit_to_exact_size(size).corner_radius(4));
@@ -397,7 +398,7 @@ impl App {
             if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked() {
                 *click = Some(Click::Source(m.id));
             }
-            if self.making.contains(&m.id) {
+            if self.proxy.making.contains(&m.id) {
                 ui.spinner();
             }
         });
@@ -408,7 +409,7 @@ impl App {
 
     /// The proxy and the folder of a file, which are not needed often.
     fn media_more(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        if m.video.is_none() || m.is_still() || self.making.contains(&m.id) {
+        if m.video.is_none() || m.is_still() || self.proxy.making.contains(&m.id) {
         } else if proxy_path(&self.data, &m.path).is_some_and(|p| p.exists()) {
             ui.weak("프록시 있음");
         } else if ui
@@ -448,23 +449,23 @@ impl App {
             ui.weak("가져온 파일이 여기에 모입니다.");
         }
         if !self.editor.project.media.is_empty() {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("이름 검색"));
+            ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("이름 검색"));
             egui::ComboBox::from_id_salt("media-order")
-                .selected_text(self.media_order.label())
+                .selected_text(self.library.order.label())
                 .show_ui(ui, |ui| {
                     for order in Order::ALL {
-                        ui.selectable_value(&mut self.media_order, order, order.label());
+                        ui.selectable_value(&mut self.library.order, order, order.label());
                     }
                 });
         }
         let mut click = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();
-            for m in self.editor.project.search_media(&self.search) {
+            for m in self.editor.project.search_media(&self.library.search) {
                 bins.entry(&m.bin).or_default().push(m);
             }
             for (bin, mut media) in bins {
-                self.media_order.sort(&mut media);
+                self.library.order.sort(&mut media);
                 let mut entries = |ui: &mut egui::Ui| {
                     for &m in &media {
                         self.media_entry(ui, m, &mut click);
@@ -565,10 +566,10 @@ mod tests {
         let file = std::fs::File::options().write(true).open(&proxy).unwrap();
         file.set_modified(SystemTime::now() - PROXY_KEPT - Duration::from_secs(60))
             .unwrap();
-        app.use_proxies = false;
+        app.proxy.on = false;
         app.refresh_proxies();
         prune_proxies(&data);
-        assert!(proxy.exists() && app.proxies.is_empty());
+        assert!(proxy.exists() && app.proxy.ready.is_empty());
         std::fs::remove_dir_all(data).unwrap();
     }
 

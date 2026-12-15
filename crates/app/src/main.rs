@@ -25,6 +25,7 @@ mod record;
 mod sound;
 mod source;
 mod startup;
+mod state;
 mod studio;
 mod subtitles;
 mod thumb;
@@ -43,6 +44,7 @@ use media_panel::Finished;
 use one_core::{Copied, Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies, Quality};
 use startup::{arguments, data_dir, korean_font, lock_data, save_window_and_close, use_font_folders, window_options};
+use state::{Exporting, Library, ProxyUse, Shortcuts, Speech, View, Workers};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -69,115 +71,58 @@ struct App {
     preview: Preview,
     /// What the preview was last asked for.
     requested: Option<(u64, i64)>,
-    keys: Keymap,
-    /// The action waiting for its new shortcut.
-    rebinding: Option<Action>,
-    keys_window: bool,
-    /// Whether there is a microphone, and when that was last asked.
-    microphone: bool,
-    microphone_asked: Option<std::time::Instant>,
-    /// What the shortcut window is narrowed to.
-    keys_search: String,
     /// Playing between the in and out points goes round.
     looping: bool,
-    /// Thirds and a safe box over the preview.
-    guides: bool,
-    /// What is typed in the command palette; None when it is closed.
-    palette: Option<String>,
-    /// What the palette ran lately, latest first.
-    palette_recent: Vec<Action>,
-    proxies: Proxies,
-    use_proxies: bool,
-    /// Media whose proxy is being made.
-    making: std::collections::HashSet<u32>,
-    /// Threads that hold video decoders, waited for on exit.
-    decoding: Vec<std::thread::JoinHandle<()>>,
-    /// Thumbnails, waveforms and proxies, each made one file at a time.
-    pictures: line::Line,
-    waves: line::Line,
-    proxying: line::Line,
-    quitting: Arc<AtomicBool>,
+    quality: Quality,
+    proxy: ProxyUse,
     errors: Errors,
     /// For background threads to ask for a redraw.
     ctx: egui::Context,
-    copied: Copied,
-    language: String,
-    /// Subtitles are on the timeline and something is about to replace them.
-    ask_replace: Option<subtitles::Replace>,
-    /// Playhead, selection and in and out marks to come back to, one for each sequence that was opened.
-    returns: Vec<(Time, Vec<u32>, timeline::Marks)>,
     message: String,
     /// When the current message first showed in the status line.
     message_since: Option<std::time::Instant>,
     jobs: (Sender<Finished>, Receiver<Finished>),
-    thumbnails: timeline::Thumbnails,
-    peaks: Peaks,
-    search: String,
-    media_order: media_panel::Order,
-    /// Media whose thumbnail and waveform were already asked for.
-    analyzed: HashMap<u32, media_panel::Analyzed>,
-    /// Analyses started so far, to tell the results of an old one from a new one.
-    analyses: u64,
-    export_window: Option<Form>,
-    /// Inspector sections that were folded away.
-    closed: Vec<String>,
-    export: Option<Running>,
-    queue: Queue,
+    workers: Workers,
+    library: Library,
+    exporting: Exporting,
+    speech: Speech,
+    shortcuts: Shortcuts,
+    view: View,
+    copied: Copied,
+    /// Playhead, selection and in and out marks to come back to, one for each sequence that was opened.
+    returns: Vec<(Time, Vec<u32>, timeline::Marks)>,
+    /// What is typed in the command palette; None when it is closed.
+    palette: Option<String>,
+    /// What the palette ran lately, latest first.
+    palette_recent: Vec<Action>,
+    /// Whether there is a microphone, and when that was last asked.
+    microphone: bool,
+    microphone_asked: Option<std::time::Instant>,
+    recording: Option<record::Recording>,
     overlay: subtitles::Overlay,
-    listening: Option<subtitles::Listening>,
-    fetching: Option<subtitles::Fetching>,
-    /// The speech request that waits for the download to be agreed to.
-    ask_fetch: Option<subtitles::Purpose>,
-    script: Option<subtitles::Script>,
-    mixer_window: bool,
-    show_media: bool,
+    presets: presets::Presets,
+    /// What is typed in the name fields of the preset rows.
+    preset_name: String,
+    style_name: String,
     bundling: Option<bundle::Bundling>,
     /// Stabilizing or tracking in the background.
     motion: Option<motion::Analysis>,
     /// Finding the person for background removal.
     matting: Option<matte::Removing>,
-    presets: presets::Presets,
-    /// What is typed in the name fields of the preset rows.
-    preset_name: String,
-    style_name: String,
-    quality: Quality,
-    /// The layout as last written to disk.
-    saved_layout: Layout,
-    /// The preferences as last written.
-    saved_prefs: layout::Prefs,
-    /// Size of the whole interface, in percent.
-    zoom: u16,
-    /// Panel sizes as last measured (timeline height, media width, properties width).
-    sizes: [u16; 3],
-    show_inspector: bool,
-    /// A colour of the subtitles is being dragged in the picker.
-    picking: bool,
     silence_window: Option<sound::Silence>,
+    /// The silences found last.
+    silences: Option<sound::Found>,
     /// The text of the thumbnail window, while it is open.
     thumbnail_title: Option<String>,
     /// The name field of the versions window, while it is open.
     versions_name: Option<String>,
-    recording: Option<record::Recording>,
-    scopes: bool,
     /// The window of multicam angles, and its decoding thread while it is open.
     angles: bool,
     angle_grid: Option<angles::Grid>,
-    /// The waveform and vectorscope textures.
-    scope_images: Option<[egui::TextureHandle; 2]>,
-    /// Which curve the inspector shows: all, red, green, blue.
-    curve: usize,
-    /// Only the picture and the transport, over the whole screen.
-    fullscreen: bool,
-    /// What the window was last told.
-    fullscreen_sent: bool,
     /// Why closing the window was held back, while the question is on screen.
     quit_question: Option<String>,
     /// The user chose to close all the same.
     quit_confirmed: bool,
-    /// The silences found last, with the revision and settings they are for.
-    silences: Option<sound::Found>,
-    /// The picture and canvas the scopes show.
-    measured: Option<(playback::Layers, (u32, u32))>,
 }
 
 impl App {
@@ -187,87 +132,50 @@ impl App {
         let layout = Layout::load(&data);
         let mut app = Self {
             ctx: ctx.clone(),
-            copied: Default::default(),
-            language: "ko".to_owned(),
-            ask_replace: None,
-            returns: Vec::new(),
-            bundling: None,
-            motion: None,
-            matting: None,
+            preview: Preview::new(ctx.clone(), errors.clone()),
+            shortcuts: Shortcuts::new(Keymap::load(&data)),
             presets: presets::Presets::load(&data),
-            preset_name: String::new(),
-            style_name: String::new(),
-            quality: Quality::Auto,
-            saved_layout: layout,
-            sizes: layout.sizes,
-            keys: Keymap::load(&data),
-            rebinding: None,
-            keys_window: false,
-            microphone: true,
-            microphone_asked: None,
-            keys_search: String::new(),
-            guides: false,
-            looping: false,
-            palette: None,
-            palette_recent: Vec::new(),
-
-            saved_prefs: Default::default(),
-            zoom: 100,
-            proxies: Default::default(),
-            use_proxies: true,
-            making: Default::default(),
-            decoding: Vec::new(),
-            pictures: Default::default(),
-            waves: Default::default(),
-            proxying: Default::default(),
-            quitting: Default::default(),
+            view: View::new(layout),
             data,
             editor,
+            errors,
             timeline: Timeline::default(),
             playhead: 0,
             source: None,
             player: None,
             resume: None,
-            preview: Preview::new(ctx.clone(), errors.clone()),
             requested: None,
-            errors,
+            looping: false,
+            quality: Quality::Auto,
+            proxy: Default::default(),
             message: String::new(),
             message_since: None,
             jobs: channel(),
-            thumbnails: HashMap::new(),
-            peaks: Peaks::new(),
-            search: String::new(),
-            media_order: Default::default(),
-            analyzed: Default::default(),
-            analyses: 0,
-            export_window: None,
-            closed: Vec::new(),
-            export: None,
-            queue: Default::default(),
+            workers: Default::default(),
+            library: Default::default(),
+            exporting: Default::default(),
+            speech: Default::default(),
+            copied: Default::default(),
+            returns: Vec::new(),
+            palette: None,
+            palette_recent: Vec::new(),
+            microphone: true,
+            microphone_asked: None,
+            recording: None,
             overlay: Default::default(),
-            listening: None,
-            fetching: None,
-            ask_fetch: None,
-            script: None,
-            mixer_window: false,
-            show_media: true,
-            show_inspector: true,
-            picking: false,
+            preset_name: String::new(),
+            style_name: String::new(),
+            bundling: None,
+            motion: None,
+            matting: None,
             silence_window: None,
+            silences: None,
             thumbnail_title: None,
             versions_name: None,
-            recording: None,
-            scopes: false,
             angles: false,
             angle_grid: None,
-            scope_images: None,
-            curve: 0,
-            fullscreen: false,
-            fullscreen_sent: false,
             quit_question: None,
             quit_confirmed: false,
-            silences: None,
-            measured: None,
         };
         app.apply_layout(layout);
         app.apply_prefs(layout::Prefs::load(&app.data));
@@ -311,15 +219,15 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        if self.fullscreen {
+        if self.view.fullscreen {
             self.error_bar(ui);
         } else {
             self.workspace(ui);
         }
         self.stage(ui);
-        if self.fullscreen != self.fullscreen_sent {
-            self.fullscreen_sent = self.fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        if self.view.fullscreen != self.view.fullscreen_sent {
+            self.view.fullscreen_sent = self.view.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.view.fullscreen));
         }
         self.keys_ui(&ctx);
         self.palette_ui(&ctx);
@@ -354,7 +262,7 @@ impl eframe::App for App {
             self.requested = Some((self.editor.revision, wanted));
             self.preview.request(
                 self.watched_snapshot(),
-                self.proxies.clone(),
+                self.proxy.ready.clone(),
                 rate.frame_time(wanted),
                 self.speed() > 0,
             );
@@ -372,13 +280,13 @@ impl eframe::App for App {
         if self.recording.is_some() {
             self.toggle_recording();
         }
-        self.quitting.store(true, Relaxed);
+        self.workers.quitting.store(true, Relaxed);
         self.end_lines();
-        self.queue.clear();
-        for thread in self.decoding.drain(..) {
+        self.exporting.queue.clear();
+        for thread in self.workers.decoding.drain(..) {
             let _ = thread.join();
         }
-        if let Some(mut running) = self.export.take() {
+        if let Some(mut running) = self.exporting.running.take() {
             // Let the export remove its partial file.
             running.cancel.store(true, Relaxed);
             if let Some(thread) = running.thread.take() {

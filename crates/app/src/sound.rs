@@ -44,7 +44,7 @@ impl App {
     }
 
     pub fn mixer_ui(&mut self, ctx: &egui::Context) {
-        if !self.mixer_window {
+        if !self.view.mixer {
             return;
         }
         let tracks = self.audio_tracks();
@@ -110,7 +110,7 @@ impl App {
         if responses.iter().any(finished) {
             self.editor.finish_gesture();
         }
-        self.mixer_window = open;
+        self.view.mixer = open;
     }
 
     /// What would be cut, or None while a waveform is still being made.
@@ -129,7 +129,7 @@ impl App {
         let found = ready.then(|| {
             p.silences(
                 track,
-                |media, stream| self.peaks.get(&(media, stream)).map(Vec::as_slice),
+                |media, stream| self.library.peaks.get(&(media, stream)).map(Vec::as_slice),
                 level,
                 ticks(s.shortest),
                 ticks(s.keep),
@@ -153,7 +153,7 @@ impl App {
                 p.media(c.media)
                     .is_some_and(|m| m.generated.is_none() && m.path.exists())
             })
-            .all(|c| self.peaks.contains_key(&(c.media, c.stream)))
+            .all(|c| self.library.peaks.contains_key(&(c.media, c.stream)))
     }
 
     /// Markers after every long pause, at least a minute apart.
@@ -182,7 +182,11 @@ impl App {
         if !sounds.all(|clips| self.waveforms_ready(clips)) {
             return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
         }
-        let found = p.highlights(|m, s| self.peaks.get(&(m, s)).map(Vec::as_slice), 30 * SECOND, 3);
+        let found = p.highlights(
+            |m, s| self.library.peaks.get(&(m, s)).map(Vec::as_slice),
+            30 * SECOND,
+            3,
+        );
         let mut added = 0;
         self.editor.edit(|p| added = p.mark_highlights(&found));
         self.message = match (found.len(), added) {
@@ -276,7 +280,7 @@ mod tests {
         assert!(app.editor.project.markers.is_empty(), "no waveform yet");
         let mut wave = vec![60u8; 60_000];
         wave[20_000..21_000].fill(230);
-        app.peaks.insert((app.editor.project.media[0].id, 0), wave);
+        app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
         app.suggest_highlights();
         let marked: Vec<_> = app.editor.project.markers.iter().map(|m| m.note.as_str()).collect();
         assert_eq!(marked, ["하이라이트 1", "하이라이트 1 끝"]);
