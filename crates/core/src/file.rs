@@ -233,80 +233,9 @@ impl History {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn steps(history: &mut History, p: &mut Project) -> usize {
-        std::iter::from_fn(|| history.undo(p).then_some(())).count()
-    }
-
-    #[test]
-    fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
-        let mut small = Project::default();
-        let id = small.add_media("a".into(), crate::SECOND, None, 1);
-        small.append(id);
-        let mut large = small.clone();
-        large.subtitles = vec![
-            crate::Cue {
-                start: 0,
-                duration: 1,
-                text: String::new(),
-                words: Vec::new(),
-            };
-            2000
-        ];
-        // Media, keyframes and title words take memory too.
-        let mut heavy = small.clone();
-        heavy.media = vec![heavy.media[0].clone(); 2000];
-        let mut keyed = small.clone();
-        let key = crate::Keyframe {
-            at: 0,
-            transform: Default::default(),
-            ease: Default::default(),
-        };
-        keyed
-            .tracks
-            .iter_mut()
-            .flat_map(|t| &mut t.clips)
-            .for_each(|c| c.keys = vec![key; 16_000]);
-        let mut wordy = small.clone();
-        let text = "a".repeat(500 * 2000);
-        wordy.add_title(
-            crate::SECOND,
-            crate::SECOND,
-            crate::Title {
-                text,
-                ..Default::default()
-            },
-        );
-        for (mut p, want) in [(small, 500), (large, 99), (heavy, 99), (keyed, 99), (wordy, 99)] {
-            let mut history = History::default();
-            for _ in 0..600 {
-                history.record(p.clone());
-            }
-            assert_eq!(steps(&mut history, &mut p), want);
-        }
-    }
-}
+#[path = "tests/file.rs"]
+mod tests;
 
 #[cfg(test)]
-mod check_tests {
-    use super::*;
-    use crate::Time;
-
-    #[test]
-    fn a_file_with_impossible_video_or_fades_is_refused() {
-        let p = crate::tests::support::tiny_recording(1, 0);
-        assert!(check(&p).is_ok());
-        let broken: [fn(&mut Project); 3] = [
-            |p| p.media[0].video.as_mut().unwrap().rate.den = 0,
-            |p| p.tracks[0].clips[0].fade_in = Time::MIN,
-            |p| p.tracks[0].clips[0].fade_out = Time::MAX,
-        ];
-        for (i, broken) in broken.into_iter().enumerate() {
-            let mut bad = p.clone();
-            broken(&mut bad);
-            assert!(check(&bad).is_err(), "{i}");
-        }
-    }
-}
+#[path = "tests/check.rs"]
+mod check_tests;

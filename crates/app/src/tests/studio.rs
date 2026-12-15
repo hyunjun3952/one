@@ -1,0 +1,87 @@
+use super::*;
+use egui::{Event, Modifiers, PointerButton, RawInput, pos2};
+use one_core::Transform;
+
+/// Draws a widget in a headless egui, presses at `from` and drags to `to`.
+fn drag(from: Pos2, to: Pos2, mut widget: impl FnMut(&mut egui::Ui, &mut Vec<egui::Response>)) {
+    let ctx = egui::Context::default();
+    let button = |pos, pressed| crate::tests::support::pointer(pos, PointerButton::Primary, pressed, Modifiers::NONE);
+    let frames = [
+        vec![Event::PointerMoved(from)],
+        vec![button(from, true)],
+        vec![Event::PointerMoved(to)],
+        vec![button(to, false)],
+    ];
+    for events in frames {
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| widget(ui, &mut Vec::new()));
+        output.textures_delta.clear();
+    }
+}
+
+/// Where a widget of `size` lands in an empty window.
+fn place(size: egui::Vec2) -> egui::Rect {
+    let mut rect = egui::Rect::NOTHING;
+    let mut output = egui::Context::default().run_ui(RawInput::default(), |ui| {
+        rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    });
+    output.textures_delta.clear();
+    rect
+}
+
+#[test]
+fn dragging_a_wheel_towards_red_adds_red() {
+    let rect = place(vec2(64.0, 64.0));
+    let mut rgb = [0.0; 3];
+    drag(rect.center(), pos2(rect.center().x, rect.top()), |ui, r| {
+        wheel(ui, r, &mut rgb)
+    });
+    assert!(rgb[0] > 0.3 && rgb[1] < 0.0 && rgb[2] < 0.0, "{rgb:?}");
+}
+
+#[test]
+fn dragging_the_middle_of_a_curve_up_raises_the_middle() {
+    let mut available = 0.0;
+    let mut output = egui::Context::default().run_ui(RawInput::default(), |ui| {
+        available = ui.available_width().min(200.0);
+    });
+    output.textures_delta.clear();
+    let rect = place(vec2(available, available));
+    let mut points = [0.0; 5];
+    let to = pos2(rect.center().x, rect.top() + rect.height() * 0.25);
+    drag(rect.center(), to, |ui, r| curve(ui, r, &mut points));
+    assert!((points[2] - 0.25).abs() < 0.05, "{points:?}");
+    assert_eq!([points[0], points[1], points[3], points[4]], [0.0; 4]);
+}
+
+#[test]
+fn scopes_are_measured_again_only_for_another_picture() {
+    let data = crate::tests::support::data_dir("scopes");
+    let mut app = App::new(&egui::Context::default(), data);
+    let frame = Arc::new(one_media::Frame {
+        pts: 0,
+        nv12: Canvas::new(
+            (16, 16),
+            Colour {
+                bt709: true,
+                full_range: false,
+            },
+        )
+        .compose(&[])
+        .unwrap(),
+        colour: Colour {
+            bt709: true,
+            full_range: false,
+        },
+        turn: 0,
+        alpha: None,
+    });
+    let mut layers = vec![(frame, Transform::default(), 1.0)];
+    assert!(app.measure(&layers, (640, 360)));
+    assert!(!app.measure(&layers, (640, 360)));
+    layers[0].2 = 0.5;
+    assert!(app.measure(&layers, (640, 360)));
+}

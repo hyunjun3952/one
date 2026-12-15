@@ -73,7 +73,7 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 
 ## Testing the UI
 
-Tests that need a file of their own are in each crate's `src/tests/`, where they see private items; `crates/*/tests/` is for tests of the public API.
+Unit tests go in the crate's `src/tests/`, not at the end of the source file. A module declares its own with `#[cfg(test)] #[path = "tests/<name>.rs"] mod tests;`, so they see its private items; `crates/*/tests/` is for tests of the public API.
 
 
 Timeline mouse gestures are tested headlessly by feeding pointer events to egui (`Bench` in `tests/timeline.rs`). Logic behind file dialogs is split into a method a test can call (`App::new_project_at`).

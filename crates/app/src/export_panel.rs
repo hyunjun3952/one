@@ -286,23 +286,5 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn marks_set_during_playback_land_on_frames() {
-        let mut p = Project::default();
-        let id = p.add_media("a".into(), 10 * one_core::SECOND, None, 1);
-        p.append(id);
-        let t = one_core::SECOND + 5;
-        assert_eq!(ranged(&p, (Some(t), Some(2 * t))), (p.rate.snap(t), p.rate.snap(2 * t)));
-    }
-
-    #[test]
-    fn a_dot_in_the_name_is_not_taken_for_the_format() {
-        let name = |p: &str| named(p.into(), Codec::H264);
-        assert_eq!(name("v1.2"), PathBuf::from("v1.2.mp4"));
-        assert_eq!(name("a"), PathBuf::from("a.mp4"));
-        assert_eq!(name("a.MKV"), PathBuf::from("a.MKV"));
-    }
-}
+#[path = "tests/export_panel.rs"]
+mod tests;

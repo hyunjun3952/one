@@ -1,4 +1,5 @@
-//! Tests of the crate as a whole; a module's own tests are at the end of its file.
+//! Tests of the crate as a whole. The files here that are not listed are a module's own tests, declared by
+//! that module so that they see what is private there.
 mod edits;
 mod highlight;
 mod lock;

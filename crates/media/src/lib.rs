@@ -452,73 +452,13 @@ fn unreferenced(mut data: &[u8], framing: Framing) -> bool {
 }
 
 #[cfg(test)]
-mod skip_tests {
-    use super::*;
-
-    fn packet(units: &[&[u8]]) -> Vec<u8> {
-        units
-            .iter()
-            .flat_map(|u| [&[0, 0, 0, u.len() as u8][..], u].concat())
-            .collect()
-    }
-
-    #[test]
-    fn hevc_pictures_go_only_when_nothing_in_a_higher_layer_can_use_them() {
-        let hevc = |top| Framing {
-            length: Some(4),
-            top_layer: Some(top),
-        };
-        // TRAIL_N (type 0) and TRAIL_R (type 1) in temporal layer 0, then TRAIL_N in layer 1.
-        let trail_n0 = packet(&[&[0x00, 0x01, 0xaa]]);
-        let trail_r0 = packet(&[&[0x02, 0x01, 0xaa]]);
-        let trail_n1 = packet(&[&[0x00, 0x02, 0xaa]]);
-        assert!(unreferenced(&trail_n0, hevc(0)));
-        assert!(!unreferenced(&trail_r0, hevc(0)));
-        assert!(!unreferenced(&trail_n0, hevc(1)), "layer 1 may use a layer 0 picture");
-        assert!(unreferenced(&trail_n1, hevc(1)));
-        // A parameter set next to the slice does not matter; a packet with no slice is kept.
-        assert!(unreferenced(
-            &packet(&[&[0x44, 0x01, 0x01], &[0x00, 0x01, 0xaa]]),
-            hevc(0)
-        ));
-        assert!(!unreferenced(&packet(&[&[0x44, 0x01, 0x01]]), hevc(0)));
-    }
-}
+#[path = "tests/skip.rs"]
+mod skip_tests;
 
 #[cfg(test)]
-mod rate_tests {
-    use super::*;
-
-    #[test]
-    fn a_file_that_gives_no_frame_rate_is_taken_as_thirty() {
-        assert_eq!(standard_rate(0.0), Rate { num: 30, den: 1 });
-        assert_eq!(standard_rate(29.97), Rate { num: 30000, den: 1001 });
-    }
-}
+#[path = "tests/rate.rs"]
+mod rate_tests;
 
 #[cfg(test)]
-mod length_tests {
-    use super::*;
-
-    #[test]
-    fn a_long_streamed_file_gives_its_length_from_its_end() {
-        init().unwrap();
-        let path = std::env::temp_dir().join(format!("one-length-{}.mkv", std::process::id()));
-        // Raw pictures, so that a short recording is larger than what is read of its end.
-        let status = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30"])
-            .args([
-                "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f", "matroska", "-live", "1",
-            ])
-            .arg(&path)
-            .status()
-            .expect("ffmpeg command");
-        assert!(status.success());
-        let url = header_and_tail(&path).expect("header and tail");
-        let mut shortened = format::input(&url).unwrap();
-        assert!(shortened.packets().count() < 600, "the middle was read too");
-        drop(shortened);
-        assert_eq!(probe(&path).unwrap().duration, 30 * one_core::SECOND);
-        std::fs::remove_file(path).unwrap();
-    }
-}
+#[path = "tests/length.rs"]
+mod length_tests;
