@@ -234,7 +234,7 @@ fn a_title_reaches_the_preview_composed() {
 #[test]
 fn reopening_shows_the_file_as_it_is_now() {
     one_media::init().unwrap();
-    let dir = crate::test_support::data_dir("reopen");
+    let dir = crate::tests::support::data_dir("reopen");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.mkv");
     let write = |colour: &str| {

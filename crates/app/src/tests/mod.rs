@@ -1,16 +1,15 @@
 use super::*;
-use crate::test_support::press;
+use crate::tests::support::press;
 use one_core::SECOND;
 
-// The window, its panels and dialogs are tested here; the rest is beside, by topic.
-#[path = "main_tests/closing.rs"]
+// The window, its panels and dialogs are tested here; the rest is beside, by topic. `timeline.rs` and
+// `playback.rs` are declared by the modules they test, to see what is private there.
 mod closing;
-#[path = "main_tests/editing.rs"]
 mod editing;
-#[path = "main_tests/playing.rs"]
 mod playing;
-#[path = "main_tests/project.rs"]
+pub(crate) mod probe;
 mod project;
+pub(crate) mod support;
 
 /// WCAG 2 contrast between two colours.
 fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
@@ -69,7 +68,7 @@ fn buttons_that_are_pictures_have_names() {
 }
 
 fn app(name: &str) -> App {
-    let data = crate::test_support::data_dir(name);
+    let data = crate::tests::support::data_dir(name);
     let mut app = App::new(&egui::Context::default(), data);
     app.editor.edit(|p| {
         let id = p.add_media("a.mp4".into(), 10 * SECOND, None, 1);
@@ -198,7 +197,7 @@ fn draws_the_inspector_and_changes_nothing(app: &mut App) {
     let before = app.editor.project.clone();
     let ctx = egui::Context::default();
     for _ in 0..3 {
-        crate::test_support::frame(&ctx, Default::default(), |ui| app.inspector(ui));
+        crate::tests::support::frame(&ctx, Default::default(), |ui| app.inspector(ui));
     }
     assert_eq!(app.editor.project, before);
 }
@@ -300,17 +299,17 @@ fn shortcuts_wait_while_the_mouse_is_held() {
     let ctx = egui::Context::default();
     let input = egui::RawInput {
         events: vec![
-            crate::test_support::pointer(
+            crate::tests::support::pointer(
                 egui::pos2(5.0, 5.0),
                 egui::PointerButton::Primary,
                 true,
                 egui::Modifiers::NONE,
             ),
-            crate::test_support::key_event(egui::Key::M, true),
+            crate::tests::support::key_event(egui::Key::M, true),
         ],
         ..Default::default()
     };
-    crate::test_support::frame(&ctx, input, |ui| app.keyboard(&ui.ctx().clone()));
+    crate::tests::support::frame(&ctx, input, |ui| app.keyboard(&ui.ctx().clone()));
     assert!(app.editor.project.markers.is_empty());
 }
 
@@ -400,7 +399,7 @@ fn a_double_click_on_the_picture_fills_the_screen() {
         let pos = egui::pos2(400.0, 300.0);
         let mut events = vec![egui::Event::PointerMoved(pos)];
         events.extend(pressed.map(|pressed| {
-            crate::test_support::pointer(pos, egui::PointerButton::Primary, pressed, egui::Modifiers::NONE)
+            crate::tests::support::pointer(pos, egui::PointerButton::Primary, pressed, egui::Modifiers::NONE)
         }));
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
@@ -408,7 +407,7 @@ fn a_double_click_on_the_picture_fills_the_screen() {
             events,
             ..Default::default()
         };
-        crate::test_support::frame(&ctx, input, |ui| app.viewer(ui));
+        crate::tests::support::frame(&ctx, input, |ui| app.viewer(ui));
     }
     assert!(app.view.fullscreen);
 }
@@ -430,7 +429,7 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
     let mut app = app("release");
     let ctx = egui::Context::default();
     let held = egui::RawInput {
-        events: vec![crate::test_support::pointer(
+        events: vec![crate::tests::support::pointer(
             egui::pos2(5.0, 5.0),
             egui::PointerButton::Primary,
             true,
@@ -448,7 +447,7 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
     output.textures_delta.clear();
     assert!(app.editor.dragging());
     let let_go = egui::RawInput {
-        events: vec![crate::test_support::pointer(
+        events: vec![crate::tests::support::pointer(
             egui::pos2(5.0, 5.0),
             egui::PointerButton::Primary,
             false,
@@ -456,7 +455,7 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
         )],
         ..Default::default()
     };
-    crate::test_support::frame(&ctx, let_go, |ui| app.release_gesture(ui.ctx()));
+    crate::tests::support::frame(&ctx, let_go, |ui| app.release_gesture(ui.ctx()));
     assert!(!app.editor.dragging());
 }
 
@@ -563,7 +562,7 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
         let found = texts(&ctx, |ui| app.media_list(ui));
         let at = found.iter().find(|t| t.0 == "타임라인에 추가").unwrap().1 + egui::vec2(20.0, 6.0);
         let button =
-            |pressed| crate::test_support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
+            |pressed| crate::tests::support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
         let mut cursor = egui::CursorIcon::Default;
         let shaky = egui::Event::PointerMoved(at + egui::vec2(9.0, 0.0));
         for events in [
@@ -578,7 +577,7 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
                 events,
                 ..Default::default()
             };
-            let output = crate::test_support::frame(&ctx, input, |ui| app.media_list(ui));
+            let output = crate::tests::support::frame(&ctx, input, |ui| app.media_list(ui));
             cursor = output.platform_output.cursor_icon;
         }
         assert_eq!(app.editor.project.clips().count(), 1);
@@ -598,7 +597,7 @@ fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
             events,
             ..Default::default()
         };
-        let output = crate::test_support::frame(&ctx, input, |ui| app.workspace(ui));
+        let output = crate::tests::support::frame(&ctx, input, |ui| app.workspace(ui));
         let texts = output.shapes.iter().filter_map(|s| match &s.shape {
             egui::Shape::Text(t) if s.clip_rect.contains(t.pos) => Some((t.galley.text().to_owned(), t.pos)),
             _ => None,
@@ -606,7 +605,8 @@ fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
         texts.collect::<Vec<_>>()
     };
     let at = frame(vec![]).iter().find(|t| t.0 == "클립").unwrap().1 + egui::vec2(8.0, 6.0);
-    let button = |pressed| crate::test_support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
+    let button =
+        |pressed| crate::tests::support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
     for events in [
         vec![egui::Event::PointerMoved(at)],
         vec![button(true)],
@@ -668,7 +668,7 @@ fn double_clicking_the_subtitle_on_the_picture_edits_it() {
         .expect("the subtitle is drawn");
     let mut double = |app: &mut App, at: egui::Pos2| {
         let button =
-            |pressed| crate::test_support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
+            |pressed| crate::tests::support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
         // Long after the last one, or three clicks in a row are counted.
         for events in [
             vec![egui::Event::PointerMoved(at)],

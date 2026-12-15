@@ -175,8 +175,8 @@ mod tests {
 
     #[test]
     fn a_result_is_one_undo_step_unless_the_clip_changed_meanwhile() {
-        let data = crate::test_support::data_dir("motion");
-        let (mut app, _) = crate::test_support::app_with_a_file(data.clone());
+        let data = crate::tests::support::data_dir("motion");
+        let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
         let id = app.editor.project.clips().next().unwrap().id;
         let (stale, keys) = job(&app, Kind::Stabilize);
         // Cut while it was analysed.

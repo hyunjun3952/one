@@ -1,5 +1,5 @@
 //! A locked track: nothing on it is moved, trimmed, cut, deleted or put there by any edit.
-use crate::test_support::video_info;
+use crate::tests::support::video_info;
 use crate::{Clip, Edge, Project, SECOND, Time, Title, Track, TrackKind, Transform, Zoom};
 
 /// A film of 10 s cut at 2 s and 6 s, its sound on A1 linked to it, and A1 locked.

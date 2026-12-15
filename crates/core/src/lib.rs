@@ -9,26 +9,12 @@ mod compound;
 mod edit;
 mod effects;
 mod file;
-#[cfg(test)]
-mod highlight_tests;
-#[cfg(test)]
-mod lock_tests;
-#[cfg(test)]
-mod m3_tests;
-#[cfg(test)]
-mod m4_tests;
-#[cfg(test)]
-mod m5_tests;
 mod marker;
 mod matte;
 mod multicam;
 mod ranges;
-#[cfg(test)]
-mod still_tests;
 mod subtitle;
 mod sync;
-#[cfg(test)]
-mod test_support;
 #[cfg(test)]
 mod tests;
 mod timing;

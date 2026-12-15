@@ -5,7 +5,7 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn an_import_keeps_the_path_the_user_picked() {
-    let dir = crate::test_support::data_dir("import");
+    let dir = crate::tests::support::data_dir("import");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("real.mp4"), b"x").unwrap();
     std::os::unix::fs::symlink(dir.join("real.mp4"), dir.join("picked.mp4")).unwrap();
@@ -16,7 +16,7 @@ fn an_import_keeps_the_path_the_user_picked() {
 
 #[test]
 fn a_new_project_is_the_one_opened_next_time() {
-    let data = crate::test_support::data_dir("new");
+    let data = crate::tests::support::data_dir("new");
     let mut app = App::new(&egui::Context::default(), data.clone());
     // An edit that autosave has not written yet.
     app.editor.edit(|p| {
@@ -78,7 +78,7 @@ fn a_late_result_of_an_old_analysis_is_dropped() {
 
 #[test]
 fn a_missing_last_project_is_not_silently_replaced() {
-    let data = crate::test_support::data_dir("gone");
+    let data = crate::tests::support::data_dir("gone");
     std::fs::create_dir_all(&data).unwrap();
     let gone = data.join("elsewhere").join("film.one.json");
     std::fs::write(data.join("last.txt"), gone.to_string_lossy().as_bytes()).unwrap();
@@ -101,7 +101,7 @@ fn a_failed_save_as_keeps_the_old_file() {
 
 #[test]
 fn only_one_copy_holds_the_data_folder() {
-    let data = crate::test_support::data_dir("lock");
+    let data = crate::tests::support::data_dir("lock");
     let first = lock_data(&data).unwrap();
     assert!(lock_data(&data).is_err());
     drop(first);
@@ -113,7 +113,7 @@ fn only_one_copy_holds_the_data_folder() {
 #[test]
 fn importing_a_changed_file_takes_its_new_length() {
     one_media::init().unwrap();
-    let data = crate::test_support::data_dir("reimport");
+    let data = crate::tests::support::data_dir("reimport");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let file = data.join("intro.wav");
@@ -142,7 +142,7 @@ fn importing_a_changed_file_takes_its_new_length() {
 #[test]
 fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
     one_media::init().unwrap();
-    let data = crate::test_support::data_dir("resound");
+    let data = crate::tests::support::data_dir("resound");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let file = data.join("intro.wav");
@@ -174,7 +174,7 @@ fn another_project_keeps_snapping_off_and_takes_no_pending_speech_request() {
 #[test]
 fn a_file_missing_at_the_start_is_analysed_when_it_comes_back() {
     one_media::init().unwrap();
-    let data = crate::test_support::data_dir("back");
+    let data = crate::tests::support::data_dir("back");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let wav = data.join("voice.wav");

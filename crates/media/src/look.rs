@@ -690,5 +690,5 @@ impl Grader {
 }
 
 #[cfg(test)]
-#[path = "look_tests.rs"]
+#[path = "tests/look.rs"]
 mod tests;

@@ -57,7 +57,7 @@ impl Probe {
         let at = at.unwrap_or_else(|| panic!("no {text:?} in {found:?}")).1;
         self.frame(modifiers, Some(Event::PointerMoved(at)), &mut draw);
         for pressed in [true, false] {
-            let button = crate::test_support::pointer(at, PointerButton::Primary, pressed, modifiers);
+            let button = crate::tests::support::pointer(at, PointerButton::Primary, pressed, modifiers);
             self.frame(modifiers, Some(button), &mut draw);
         }
     }

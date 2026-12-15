@@ -134,10 +134,10 @@ mod tests {
     fn frame(app: &mut App, ctx: &egui::Context, keys: &[egui::Key]) {
         let events = keys
             .iter()
-            .flat_map(|&key| [true, false].map(|pressed| crate::test_support::key_event(key, pressed)))
+            .flat_map(|&key| [true, false].map(|pressed| crate::tests::support::key_event(key, pressed)))
             .collect();
         let input = screen(events);
-        crate::test_support::frame(ctx, input, |ui| app.palette_ui(&ui.ctx().clone()));
+        crate::tests::support::frame(ctx, input, |ui| app.palette_ui(&ui.ctx().clone()));
     }
 
     fn screen(events: Vec<egui::Event>) -> egui::RawInput {
@@ -157,7 +157,7 @@ mod tests {
     }
 
     fn app() -> App {
-        let data = crate::test_support::data_dir("palette");
+        let data = crate::tests::support::data_dir("palette");
         App::new(&egui::Context::default(), data)
     }
 
@@ -174,12 +174,12 @@ mod tests {
     #[test]
     fn a_click_outside_closes_the_palette_and_one_inside_does_not() {
         let press = |at: egui::Pos2| {
-            crate::test_support::pointer(at, egui::PointerButton::Primary, true, egui::Modifiers::NONE)
+            crate::tests::support::pointer(at, egui::PointerButton::Primary, true, egui::Modifiers::NONE)
         };
         let (mut app, ctx) = (app(), egui::Context::default());
         app.palette = Some(String::new());
         let run = |app: &mut App, events| {
-            crate::test_support::frame(&ctx, screen(events), |ui| app.palette_ui(&ui.ctx().clone()));
+            crate::tests::support::frame(&ctx, screen(events), |ui| app.palette_ui(&ui.ctx().clone()));
         };
         run(&mut app, vec![]);
         // The window hangs at the top middle: 60 px down, 420 wide.

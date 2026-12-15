@@ -233,7 +233,7 @@ mod tests {
     /// Two one colour cameras of 4 s, made one multicam.
     fn two_cameras(name: &str) -> (App, PathBuf) {
         one_media::init().unwrap();
-        let dir = crate::test_support::data_dir(&format!("angles-{name}"));
+        let dir = crate::tests::support::data_dir(&format!("angles-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new(&egui::Context::default(), dir.join("data"));
         let files = ["red", "blue"].map(|colour| {

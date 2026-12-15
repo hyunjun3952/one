@@ -108,7 +108,7 @@ pub(crate) fn offset<'a>(still: &Clip, mover: &Clip, peaks: &impl Fn(u32, u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::noise;
+    use crate::tests::support::noise;
 
     /// 40 s of quiet with a clap-like burst every 1.7 s, the first at bin `first`.
     fn claps(first: usize, length: usize) -> Vec<u8> {

@@ -1,5 +1,5 @@
 //! Speed ramps, titles, adjustment layers, blend modes and nested sequences.
-use crate::test_support::one_recording;
+use crate::tests::support::one_recording;
 use crate::*;
 
 const S: Time = SECOND;

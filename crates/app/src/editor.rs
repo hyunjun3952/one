@@ -309,7 +309,7 @@ mod tests {
     use super::*;
 
     fn data(name: &str) -> PathBuf {
-        let d = crate::test_support::data_dir(&format!("editor-{name}"));
+        let d = crate::tests::support::data_dir(&format!("editor-{name}"));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

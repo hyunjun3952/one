@@ -191,8 +191,8 @@ mod tests {
 
     #[test]
     fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
-        let data = crate::test_support::data_dir("matte-stale");
-        let (mut app, media) = crate::test_support::app_with_a_file(data.clone());
+        let data = crate::tests::support::data_dir("matte-stale");
+        let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
         let job = Removing {
             media,
             path: "a.mp4".into(),
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
-        let data = crate::test_support::data_dir("matte-window");
+        let data = crate::tests::support::data_dir("matte-window");
         let mut app = App::new(&egui::Context::default(), data);
         app.editor.edit(|p| {
             p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
@@ -226,7 +226,7 @@ mod tests {
             stage: Default::default(),
             work: Default::default(),
         };
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         let job = running();
         let (worker, stage) = (job.work.worker(), job.stage.clone());
         app.matting = Some(job);
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet() {
-        let data = crate::test_support::data_dir("matte-switch");
+        let data = crate::tests::support::data_dir("matte-switch");
         let mut app = App::new(&egui::Context::default(), data);
         app.editor.edit(|p| {
             let video = one_core::VideoInfo {
@@ -259,7 +259,7 @@ mod tests {
         });
         let clip = app.editor.project.clips().next().unwrap().id;
         let mut look = Look::default();
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         assert!(probe.shows("26 MB", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
         look.matte = true;
         assert!(probe.shows("사람 찾기", |ui| {
@@ -272,8 +272,8 @@ mod tests {
 
     #[test]
     fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
-        let data = crate::test_support::data_dir("matte-app");
-        let (mut app, media) = crate::test_support::app_with_a_file(data.clone());
+        let data = crate::tests::support::data_dir("matte-app");
+        let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
         app.finish_matte(media, "a.mp4".as_ref(), Err("모델 없음".to_owned()));
         assert!(app.editor.project.media[0].matte.is_none());
         let matte = Matte {

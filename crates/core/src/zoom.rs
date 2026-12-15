@@ -110,7 +110,7 @@ fn drop_punches(c: &mut Clip, from: Time, until: Time) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::video_info;
+    use crate::tests::support::video_info;
 
     fn project() -> (Project, u32) {
         let mut p = Project::default();

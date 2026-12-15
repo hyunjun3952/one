@@ -566,5 +566,5 @@ impl Canvas {
 }
 
 #[cfg(test)]
-#[path = "compose_tests.rs"]
+#[path = "tests/compose.rs"]
 mod tests;

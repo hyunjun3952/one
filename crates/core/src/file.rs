@@ -296,7 +296,7 @@ mod check_tests {
 
     #[test]
     fn a_file_with_impossible_video_or_fades_is_refused() {
-        let p = crate::test_support::tiny_recording(1, 0);
+        let p = crate::tests::support::tiny_recording(1, 0);
         assert!(check(&p).is_ok());
         let broken: [fn(&mut Project); 3] = [
             |p| p.media[0].video.as_mut().unwrap().rate.den = 0,

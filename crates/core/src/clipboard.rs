@@ -121,7 +121,7 @@ mod tests {
 
     /// One filmed clip of two seconds: picture on V1, sound on A1.
     fn project() -> Project {
-        crate::test_support::tiny_recording(2, 1)
+        crate::tests::support::tiny_recording(2, 1)
     }
 
     fn all(p: &Project) -> Vec<u32> {

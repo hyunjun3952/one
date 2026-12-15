@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> std::path::PathBuf {
-        let d = crate::test_support::data_dir(&format!("presets-{name}"));
+        let d = crate::tests::support::data_dir(&format!("presets-{name}"));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn highlights_wait_for_the_waveform_and_come_off_in_one_undo() {
-        let data = crate::test_support::data_dir("highlights");
+        let data = crate::tests::support::data_dir("highlights");
         let mut app = App::new(&egui::Context::default(), data);
         app.editor.edit(|p| {
             let id = p.add_media(env!("CARGO_MANIFEST_DIR").into(), 600 * SECOND, None, 1);

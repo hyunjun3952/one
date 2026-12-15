@@ -73,4 +73,7 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 
 ## Testing the UI
 
-Timeline mouse gestures are tested headlessly by feeding pointer events to egui (`Bench` in `timeline_tests.rs`). Logic behind file dialogs is split into a method a test can call (`App::new_project_at`).
+Tests that need a file of their own are in each crate's `src/tests/`, where they see private items; `crates/*/tests/` is for tests of the public API.
+
+
+Timeline mouse gestures are tested headlessly by feeding pointer events to egui (`Bench` in `tests/timeline.rs`). Logic behind file dialogs is split into a method a test can call (`App::new_project_at`).

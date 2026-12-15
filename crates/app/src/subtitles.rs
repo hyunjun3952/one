@@ -215,7 +215,7 @@ mod tests {
     use eframe::egui;
 
     fn app(name: &str) -> crate::App {
-        let data = crate::test_support::data_dir(name);
+        let data = crate::tests::support::data_dir(name);
         crate::App::new(&egui::Context::default(), data)
     }
 
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn asking_again_while_downloading_only_changes_what_follows() {
-        let data = crate::test_support::data_dir("fetch-again");
+        let data = crate::tests::support::data_dir("fetch-again");
         let mut app = crate::App::new(&egui::Context::default(), data);
         let dead = ("http://127.0.0.1:1/x", "");
         app.fetch_whisper_from(&egui::Context::default(), Purpose::Subtitles, dead, dead);
@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn scripted(name: &str) -> crate::App {
-        let data = crate::test_support::data_dir(name);
+        let data = crate::tests::support::data_dir(name);
         let mut app = crate::App::new(&egui::Context::default(), data);
         app.speech.script = Some(super::Script {
             heard: app.editor.snapshot.clone(),
@@ -350,7 +350,7 @@ mod tests {
     fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
         use super::Purpose::{Fillers, Subtitles};
         let mut app = talking("heard");
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         let ten = 10 * one_core::SECOND;
         for (purpose, result, said) in [
             (Subtitles, Ok(Vec::new()), "알아들은 말이 없습니다"),
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(app.speech.script.as_ref().unwrap().words.len(), 1);
         app.speech.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Err("고장".to_owned()))));
         probe.words(|ui| app.listening_ui(ui.ctx()));
-        assert!(crate::probe::failure(&app).contains("고장"));
+        assert!(crate::tests::probe::failure(&app).contains("고장"));
     }
 
     #[test]
@@ -384,7 +384,7 @@ mod tests {
             let job = heard(&app, purpose, None);
             let worker = job.work.worker();
             app.speech.listening = Some(job);
-            let mut probe = crate::probe::Probe::default();
+            let mut probe = crate::tests::probe::Probe::default();
             assert!(probe.shows(title, |ui| app.listening_ui(ui.ctx())));
             probe.click("취소", |ui| app.listening_ui(ui.ctx()));
             assert!(app.speech.listening.is_none() && worker.cancelled());
@@ -400,7 +400,7 @@ mod tests {
         });
         app.cut_fillers(&before, vec![cue(2, "음")]);
         assert_eq!(app.editor.project.duration(), 10 * one_core::SECOND);
-        assert!(crate::probe::failure(&app).contains("바뀌어"));
+        assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
     }
 
     #[test]
@@ -411,7 +411,7 @@ mod tests {
             words: vec![cue(2, "하나"), cue(6, "두울")],
             marked: vec![false; 2],
         });
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         probe.click("두울", |ui| app.script_ui(ui.ctx()));
         assert_eq!(app.playhead, 6 * one_core::SECOND);
         probe.click_with(egui::Modifiers::COMMAND, "하나", |ui| app.script_ui(ui.ctx()));
@@ -438,7 +438,7 @@ mod tests {
                 then: None,
             }
         };
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         let job = running(None);
         let worker = job.work.worker();
         app.speech.fetching = Some(job);
@@ -449,7 +449,7 @@ mod tests {
             app.speech.fetching = Some(running(Some(result)));
             probe.words(|ui| app.fetching_ui(ui.ctx()));
             assert!(app.speech.fetching.is_none());
-            let told = crate::probe::failure(&app) + &app.message;
+            let told = crate::tests::probe::failure(&app) + &app.message;
             assert!(told.contains(said), "{told}");
         }
         app.speech.ask_fetch = Some(Purpose::Subtitles);
@@ -464,7 +464,7 @@ mod tests {
         let file = app.data.join("a.srt");
         std::fs::write(&file, "1\n00:00:00,000 --> 00:00:01,000\n새것\n").unwrap();
         app.editor.edit(|p| p.set_cues(vec![cue(0, "지금 것")]));
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         for (answer, text) in [("취소", "지금 것"), ("바꾸기", "새것")] {
             app.speech.ask_replace = Some(Replace::Import(file.clone()));
             probe.click(answer, |ui| app.ask_replace_ui(ui.ctx()));
@@ -485,14 +485,14 @@ mod tests {
         // Lines that do not match leave the subtitles as they are.
         std::fs::write(&file, "").unwrap();
         app.add_translation_from(&file);
-        assert!(crate::probe::failure(&app).contains("번역"));
+        assert!(crate::tests::probe::failure(&app).contains("번역"));
         app.add_translation_from(&app.data.join("none.srt"));
-        assert!(crate::probe::failure(&app).contains("가져올 수 없습니다"));
+        assert!(crate::tests::probe::failure(&app).contains("가져올 수 없습니다"));
         let out = app.data.join("out.txt");
         app.save_text(&out, "글");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "글");
         app.save_text("a.mp4".as_ref(), "글");
-        assert!(crate::probe::failure(&app).contains("원본"));
+        assert!(crate::tests::probe::failure(&app).contains("원본"));
     }
 
     #[test]

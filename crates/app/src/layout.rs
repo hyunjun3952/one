@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn the_layout_survives_a_restart_and_a_missing_file_gives_the_default() {
-        let dir = crate::test_support::data_dir("layout");
+        let dir = crate::tests::support::data_dir("layout");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Layout::load(&dir), Layout::default());
         let layout = Layout {
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
-        let dir = crate::test_support::data_dir("prefs");
+        let dir = crate::tests::support::data_dir("prefs");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Prefs::load(&dir), Prefs::default());
         let prefs = Prefs {

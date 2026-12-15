@@ -299,7 +299,7 @@ impl Project {
 }
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{noise, video_info};
+    use crate::tests::support::{noise, video_info};
     use crate::{Clip, Look, Project, SECOND, Time, TrackKind, Transform};
 
     /// Camera `a` from 0 s and camera `b` laid at 5 s, whose first sound is 0.7 s into `a`'s.

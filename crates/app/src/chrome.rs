@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn every_greyed_out_action_says_what_to_do() {
-        let data = crate::test_support::data_dir("why");
+        let data = crate::tests::support::data_dir("why");
         let app = App::new(&egui::Context::default(), data);
         for &action in Action::ALL.iter().filter(|&&a| !app.can(a)) {
             assert!(why_not(action).is_some(), "{}", action.label());

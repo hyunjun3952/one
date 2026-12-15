@@ -187,14 +187,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::press;
+    use crate::tests::support::press;
     use crate::{Action, App};
     use eframe::egui;
     use one_core::{Project, SECOND, Time, VideoInfo};
 
     /// A 10 s file, on the timeline once.
     fn app(name: &str) -> (App, u32) {
-        let data = crate::test_support::data_dir(&format!("src-{name}"));
+        let data = crate::tests::support::data_dir(&format!("src-{name}"));
         let mut app = App::new(&egui::Context::default(), data);
         let mut media = 0;
         app.editor.edit(|p| {
@@ -311,8 +311,9 @@ mod tests {
         let (mut app, media) = app("scrub");
         app.open_source(media);
         let ctx = egui::Context::default();
-        let button =
-            |pos, pressed| crate::test_support::pointer(pos, egui::PointerButton::Primary, pressed, Default::default());
+        let button = |pos, pressed| {
+            crate::tests::support::pointer(pos, egui::PointerButton::Primary, pressed, Default::default())
+        };
         let mut frame = |events| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),

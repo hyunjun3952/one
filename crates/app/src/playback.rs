@@ -668,5 +668,5 @@ impl Worker {
 }
 
 #[cfg(test)]
-#[path = "playback_tests.rs"]
+#[path = "tests/playback.rs"]
 mod tests;

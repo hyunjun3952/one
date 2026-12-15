@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn files_are_copied_and_a_missing_one_is_reported() {
-        let dir = crate::test_support::data_dir("bundle");
+        let dir = crate::tests::support::data_dir("bundle");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("out")).unwrap();
         std::fs::write(dir.join("a.bin"), b"hello").unwrap();
@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_bundle_holds_the_project_and_its_files_and_says_when_one_is_gone() {
-        let data = crate::test_support::data_dir("bundled");
+        let data = crate::tests::support::data_dir("bundled");
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(data.join("out")).unwrap();
         std::fs::write(data.join("a.mp4"), b"picture").unwrap();
@@ -194,13 +194,13 @@ mod tests {
         // The folder is there now: nothing is written over.
         app.bundle_into(&data.join("out"));
         assert!(app.bundling.is_none());
-        assert!(crate::probe::failure(&app).contains("이미 있습니다"));
+        assert!(crate::tests::probe::failure(&app).contains("이미 있습니다"));
         std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]
     fn the_bundle_window_shows_progress_cancels_and_reports_a_failure() {
-        let data = crate::test_support::data_dir("bundle-window");
+        let data = crate::tests::support::data_dir("bundle-window");
         let mut app = App::new(&egui::Context::default(), data);
         let running = || Bundling {
             total: 3,
@@ -210,7 +210,7 @@ mod tests {
         let job = running();
         let worker = job.work.worker();
         app.bundling = Some(job);
-        let mut probe = crate::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::default();
         assert!(probe.shows("1/3", |ui| app.bundle_ui(ui.ctx())));
         probe.click("취소", |ui| app.bundle_ui(ui.ctx()));
         assert!(app.bundling.is_none() && worker.cancelled());
@@ -218,6 +218,6 @@ mod tests {
         job.work.worker().finish(Err("디스크가 가득 찼습니다".to_owned()));
         app.bundling = Some(job);
         probe.words(|ui| app.bundle_ui(ui.ctx()));
-        assert!(crate::probe::failure(&app).contains("가득"));
+        assert!(crate::tests::probe::failure(&app).contains("가득"));
     }
 }

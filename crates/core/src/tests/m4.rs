@@ -1,5 +1,5 @@
 //! Speed, transitions, keyframes and looks.
-use crate::test_support::one_recording;
+use crate::tests::support::one_recording;
 use crate::*;
 
 const S: Time = SECOND;

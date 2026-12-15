@@ -1,4 +1,4 @@
-use crate::test_support::video_info;
+use crate::tests::support::video_info;
 use crate::*;
 
 const S: Time = SECOND;

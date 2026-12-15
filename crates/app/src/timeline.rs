@@ -365,5 +365,5 @@ impl Timeline {
 }
 
 #[cfg(test)]
-#[path = "timeline_tests.rs"]
+#[path = "tests/timeline.rs"]
 mod tests;
