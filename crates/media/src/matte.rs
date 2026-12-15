@@ -174,14 +174,7 @@ pub fn find_person(
             if !progress((done as f32 / expected).min(1.0)) {
                 return Ok(false);
             }
-            let mattes: Vec<Result<Vec<f32>>> = std::thread::scope(|s| {
-                let jobs: Vec<_> = batch
-                    .iter()
-                    .map(|f| s.spawn(move || infer(&input(f, size), size)))
-                    .collect();
-                jobs.into_iter().map(|j| j.join().expect("matting thread")).collect()
-            });
-            for (frame, matte) in batch.iter().zip(mattes) {
+            for (frame, matte) in batch.iter().zip(mattes(&batch, size, infer)) {
                 let matte = matte?;
                 ensure!(
                     matte.len() == size.0 * size.1,
@@ -204,20 +197,36 @@ pub fn find_person(
     })();
     match written {
         Ok(true) => {
-            // A program holding the earlier file may not let it be replaced: then both stay.
-            let out = match out {
-                Some(out) if std::fs::rename(&part, &out).is_ok() => out,
-                _ => {
-                    std::fs::rename(&part, &fresh)?;
-                    fresh
-                }
-            };
+            let path = keep(&part, out, fresh)?;
             let before = media.matte.clone().filter(|m| m.path.is_file()).unwrap_or_default();
-            Ok(Some(Matte { path: out, ..before }.with(range)))
+            Ok(Some(Matte { path, ..before }.with(range)))
         }
         other => {
             let _ = std::fs::remove_file(&part);
             other.map(|_| None)
+        }
+    }
+}
+
+/// What the model finds in each frame, all at once.
+fn mattes(batch: &[Arc<Frame>], size: (usize, usize), infer: &Infer) -> Vec<Result<Vec<f32>>> {
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = batch
+            .iter()
+            .map(|f| s.spawn(move || infer(&input(f, size), size)))
+            .collect();
+        jobs.into_iter().map(|j| j.join().expect("matting thread")).collect()
+    })
+}
+
+/// Gives the finished `part` the name `earlier`, or `fresh` when there is none or it cannot be replaced: a
+/// program holding the earlier file may not let it be, and then both stay.
+fn keep(part: &Path, earlier: Option<PathBuf>, fresh: PathBuf) -> Result<PathBuf> {
+    match earlier {
+        Some(earlier) if std::fs::rename(part, &earlier).is_ok() => Ok(earlier),
+        _ => {
+            std::fs::rename(part, &fresh)?;
+            Ok(fresh)
         }
     }
 }

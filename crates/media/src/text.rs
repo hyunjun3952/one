@@ -1,5 +1,5 @@
 //! Subtitles as pictures. The export and the preview draw the same bitmap.
-use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontArc, FontVec, PxScale, PxScaleFont, ScaleFont, point};
 use anyhow::{Context as _, Result};
 use one_core::SubtitleStyle;
 use std::path::{Path, PathBuf};
@@ -163,41 +163,33 @@ fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
     edge
 }
 
-/// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font).
-fn draw(
-    fonts: [&FontArc; 2],
-    text: &str,
-    style: &SubtitleStyle,
-    canvas: (u32, u32),
-    word: Option<usize>,
-) -> Option<Bitmap> {
-    let font = fonts[0];
-    let size = style.size * canvas.1 as f32;
-    // PxScale is the height from ascent to descent.
-    let scaled = font.as_scaled(PxScale::from(size));
-    let face = |c: char| fonts[(font.glyph_id(c).0 == 0) as usize].as_scaled(PxScale::from(size));
-    let advance = |c: char| face(c).h_advance(face(c).glyph_id(c));
-    let lines = wrap(&advance, text.trim(), canvas.0 as f32 * 0.92);
-    let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
-    let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
-    if widest <= 0.0 {
-        return None;
-    }
-    let line_height = scaled.height() + scaled.line_gap();
-    let outline = (style.outline * size).round() as isize;
-    let shadow = (style.shadow * size).round() as isize;
-    let pad = outline + shadow + (size * 0.25) as isize;
-    let width = widest.ceil() as usize + 2 * pad as usize;
-    let height = (line_height * lines.len() as f32).ceil() as usize + 2 * pad as usize;
+/// The face that draws `c`: the chosen font, or the other one for a letter it does not have.
+fn face(fonts: [&FontArc; 2], size: f32, c: char) -> PxScaleFont<&FontArc> {
+    fonts[(fonts[0].glyph_id(c).0 == 0) as usize].as_scaled(PxScale::from(size))
+}
 
+/// Where the letters of a cue go in its bitmap.
+struct Layout {
+    size: f32,
+    widest: f32,
+    line_height: f32,
+    pad: isize,
+    width: usize,
+    height: usize,
+}
+
+/// How much of each pixel the letters cover: all of them, and those of the word being said.
+fn cover(fonts: [&FontArc; 2], lines: &[(&str, f32)], at: &Layout, word: Option<usize>) -> (Vec<f32>, Vec<f32>) {
+    let (width, height) = (at.width, at.height);
+    let scaled = fonts[0].as_scaled(PxScale::from(at.size));
     let mut fill = vec![0.0f32; width * height];
     // The letters of the word being said, drawn again in the highlight colour.
     let mut lit = vec![0.0f32; if word.is_some() { width * height } else { 0 }];
     // Words are counted as the cue's own words are, though a word too long for a line is cut in two.
     let mut counted = 0;
-    for (i, (line, w)) in lines.iter().zip(&widths).enumerate() {
-        let mut x = pad as f32 + (widest - w) / 2.0;
-        let baseline = pad as f32 + i as f32 * line_height + scaled.ascent();
+    for (i, &(line, w)) in lines.iter().enumerate() {
+        let mut x = at.pad as f32 + (at.widest - w) / 2.0;
+        let baseline = at.pad as f32 + i as f32 * at.line_height + scaled.ascent();
         let mut inside = false;
         for c in line.chars() {
             if c.is_whitespace() {
@@ -206,7 +198,7 @@ fn draw(
                 (inside, counted) = (true, counted + 1);
             }
             let spoken = word.is_some_and(|w| w + 1 == counted) && !c.is_whitespace();
-            let face = face(c);
+            let face = face(fonts, at.size, c);
             let mut glyph = face.scaled_glyph(c);
             glyph.position = point(x, baseline);
             x += face.h_advance(glyph.id);
@@ -215,20 +207,30 @@ fn draw(
                 g.draw(|gx, gy, coverage| {
                     let (px, py) = (bounds.min.x as isize + gx as isize, bounds.min.y as isize + gy as isize);
                     if (0..width as isize).contains(&px) && (0..height as isize).contains(&py) {
-                        let at = &mut fill[py as usize * width + px as usize];
-                        *at = at.max(coverage);
+                        let i = py as usize * width + px as usize;
+                        fill[i] = fill[i].max(coverage);
                         if spoken {
-                            let at = &mut lit[py as usize * width + px as usize];
-                            *at = at.max(coverage);
+                            lit[i] = lit[i].max(coverage);
                         }
                     }
                 });
             }
         }
     }
+    (fill, lit)
+}
 
-    let edge = grow(&fill, width, outline);
-
+/// The pixels: the box, the shadow, the outline and the letters, one over the other. `reach` is how far the
+/// outline and the shadow go.
+fn paint(
+    style: &SubtitleStyle,
+    width: usize,
+    height: usize,
+    fill: &[f32],
+    lit: &[f32],
+    edge: &[f32],
+    (outline, shadow): (isize, isize),
+) -> Vec<u8> {
     let colour = |c: [u8; 3]| c.map(|v| v as f32);
     let mut rgba = vec![0u8; width * height * 4];
     for y in 0..height {
@@ -258,6 +260,45 @@ fn draw(
             rgba[i * 4..i * 4 + 4].copy_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, (a * 255.0 + 0.5) as u8]);
         }
     }
+    rgba
+}
+/// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font).
+fn draw(
+    fonts: [&FontArc; 2],
+    text: &str,
+    style: &SubtitleStyle,
+    canvas: (u32, u32),
+    word: Option<usize>,
+) -> Option<Bitmap> {
+    let size = style.size * canvas.1 as f32;
+    // PxScale is the height from ascent to descent.
+    let scaled = fonts[0].as_scaled(PxScale::from(size));
+    let advance = |c: char| face(fonts, size, c).h_advance(face(fonts, size, c).glyph_id(c));
+    let lines = wrap(&advance, text.trim(), canvas.0 as f32 * 0.92);
+    let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
+    let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
+    if widest <= 0.0 {
+        return None;
+    }
+    let line_height = scaled.height() + scaled.line_gap();
+    let outline = (style.outline * size).round() as isize;
+    let shadow = (style.shadow * size).round() as isize;
+    let pad = outline + shadow + (size * 0.25) as isize;
+    let width = widest.ceil() as usize + 2 * pad as usize;
+    let height = (line_height * lines.len() as f32).ceil() as usize + 2 * pad as usize;
+
+    let lines: Vec<(&str, f32)> = lines.iter().map(String::as_str).zip(widths).collect();
+    let at = Layout {
+        size,
+        widest,
+        line_height,
+        pad,
+        width,
+        height,
+    };
+    let (fill, lit) = cover(fonts, &lines, &at, word);
+    let edge = grow(&fill, width, outline);
+    let rgba = paint(style, width, height, &fill, &lit, &edge, (outline, shadow));
     Some(Bitmap {
         x: (canvas.0 as i32 - width as i32) / 2,
         y: (style.bottom * canvas.1 as f32) as i32 - height as i32 + pad as i32,

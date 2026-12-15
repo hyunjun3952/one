@@ -40,6 +40,35 @@ struct Recording {
     sound: Clip,
 }
 
+/// Lines the recordings up by sound with the first: an angle for each camera, and the first picture with
+/// how far it has to move.
+fn line_up<'a>(
+    recordings: &[Recording],
+    peaks: &impl Fn(u32, u32) -> Option<&'a [u8]>,
+) -> Result<(Vec<Angle>, Clip, Time), &'static str> {
+    let reference = &recordings[0];
+    let (mut angles, mut program) = (Vec::<Angle>::new(), None);
+    for r in recordings {
+        let moved = if r.group == reference.group {
+            0
+        } else {
+            offset(&reference.sound, &r.sound, peaks)
+                .ok_or("소리가 닮지 않은 녹화가 있습니다. 같은 장면을 녹음했는지 확인하세요")?
+        };
+        let Some(picture) = &r.picture else { continue };
+        if !angles.iter().any(|a| a.media == picture.media) {
+            let lead = picture.source_in - picture.start - moved;
+            angles.push(Angle {
+                media: picture.media,
+                lead,
+                style: None,
+            });
+            program.get_or_insert((picture.clone(), moved));
+        }
+    }
+    let (picture, moved) = program.expect("two cameras were found");
+    Ok((angles, picture, moved))
+}
 impl Project {
     /// Makes the recordings of the picked clips one multicam, lined up by the sound of the first, which is
     /// the sound kept. The first recording with a picture stays as the picture, linked to that sound; the
@@ -55,33 +84,10 @@ impl Project {
                 groups.push(group);
             }
         }
-        let filmed = |c: &&Clip| {
-            self.media(c.media)
-                .is_some_and(|m| m.generated.is_none() && !m.is_still() && m.video.is_some())
-        };
-        let mut recordings = Vec::new();
-        for &group in &groups {
-            if self.group(group).count() != self.open_group(group).count() {
-                return Err("잠긴 트랙에 있는 녹화는 쓸 수 없습니다");
-            }
-            let of = |kind| {
-                let tracks = self.tracks.iter().filter(move |t| t.kind == kind);
-                tracks.flat_map(|t| &t.clips).filter(move |c| c.group == group)
-            };
-            let picture = of(TrackKind::Video).find(filmed).cloned();
-            let sound = of(TrackKind::Audio)
-                .next()
-                .cloned()
-                .ok_or("소리가 없는 녹화는 맞출 수 없습니다")?;
-            if [Some(&sound), picture.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|c| c.speed != 100 || c.ramp.is_some())
-            {
-                return Err("속도가 100%인 녹화만 쓸 수 있습니다");
-            }
-            recordings.push(Recording { group, picture, sound });
-        }
+        let recordings = groups
+            .iter()
+            .map(|&group| self.recording(group))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut cameras: Vec<u32> = recordings
             .iter()
             .filter_map(|r| Some(r.picture.as_ref()?.media))
@@ -96,27 +102,8 @@ impl Project {
         {
             return Err(WAVEFORM);
         }
-        let reference = &recordings[0];
-        let (mut angles, mut program) = (Vec::<Angle>::new(), None);
-        for r in &recordings {
-            let moved = if r.group == reference.group {
-                0
-            } else {
-                offset(&reference.sound, &r.sound, &peaks)
-                    .ok_or("소리가 닮지 않은 녹화가 있습니다. 같은 장면을 녹음했는지 확인하세요")?
-            };
-            let Some(picture) = &r.picture else { continue };
-            if !angles.iter().any(|a| a.media == picture.media) {
-                let lead = picture.source_in - picture.start - moved;
-                angles.push(Angle {
-                    media: picture.media,
-                    lead,
-                    style: None,
-                });
-                program.get_or_insert((picture.clone(), moved));
-            }
-        }
-        let (mut picture, moved) = program.expect("two cameras were found");
+        let kept = recordings[0].group;
+        let (angles, mut picture, moved) = line_up(&recordings, &peaks)?;
         let home = self
             .tracks
             .iter()
@@ -128,8 +115,7 @@ impl Project {
         if picture.duration <= 0 {
             return Err("맞춘 영상이 타임라인 처음보다 앞에서 끝납니다");
         }
-        picture.group = reference.group;
-        let kept = reference.group;
+        picture.group = kept;
         for track in &mut self.tracks {
             track
                 .clips
@@ -149,6 +135,34 @@ impl Project {
         self.multicams.retain(|set| set.len() > 1);
         self.multicams.push(angles);
         Ok(id)
+    }
+
+    /// The picture and sound of the recording `group`, if it can be part of a multicam.
+    fn recording(&self, group: u32) -> Result<Recording, &'static str> {
+        if self.group(group).count() != self.open_group(group).count() {
+            return Err("잠긴 트랙에 있는 녹화는 쓸 수 없습니다");
+        }
+        let filmed = |c: &&Clip| {
+            self.media(c.media)
+                .is_some_and(|m| m.generated.is_none() && !m.is_still() && m.video.is_some())
+        };
+        let of = |kind| {
+            let tracks = self.tracks.iter().filter(move |t| t.kind == kind);
+            tracks.flat_map(|t| &t.clips).filter(move |c| c.group == group)
+        };
+        let picture = of(TrackKind::Video).find(filmed).cloned();
+        let sound = of(TrackKind::Audio)
+            .next()
+            .cloned()
+            .ok_or("소리가 없는 녹화는 맞출 수 없습니다")?;
+        if [Some(&sound), picture.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|c| c.speed != 100 || c.ramp.is_some())
+        {
+            return Err("속도가 100%인 녹화만 쓸 수 있습니다");
+        }
+        Ok(Recording { group, picture, sound })
     }
 
     fn angles(&self, media: u32) -> Option<&[Angle]> {

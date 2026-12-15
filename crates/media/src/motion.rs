@@ -304,20 +304,13 @@ pub fn stabilize(project: &Project, clip: u32, progress: &mut dyn FnMut(f32) -> 
     Ok(Some(thin(&keys)))
 }
 
-/// Keyframes that move an adjustment layer so that its blur and mosaic area follows what is under it in
-/// the video below, from the adjustment's start, on into the clips that follow on that track. None when
-/// cancelled.
-pub fn track(
-    project: &Project,
-    adjustment: u32,
-    progress: &mut dyn FnMut(f32) -> bool,
-) -> Result<Option<Vec<Keyframe>>> {
-    const RADIUS: i32 = 64;
-    let adjust = project.clip(adjustment).context("no such clip")?;
+/// The filmed clip under the adjustment layer and those that play on from it without a gap, as far as the
+/// layer lasts.
+fn followed<'a>(project: &'a Project, adjust: &Clip) -> Result<Vec<&'a Clip>> {
     let layers = project.layers(adjust.start);
     let mine = layers
         .iter()
-        .position(|l| l.clip.id == adjustment)
+        .position(|l| l.clip.id == adjust.id)
         .context("조정 레이어가 보이지 않습니다")?;
     let filmed = |c: &Clip| {
         project
@@ -330,7 +323,6 @@ pub fn track(
         .map(|l| l.clip)
         .find(|c| filmed(c))
         .context("아래에 따라갈 영상이 없습니다")?;
-    // The clips that play on from the first without a gap, as far as the adjustment lasts.
     let below = project
         .tracks
         .iter()
@@ -344,18 +336,116 @@ pub fn track(
         }
         targets.push(c);
     }
+    Ok(targets)
+}
+
+/// The area being followed, from one picture to the next.
+struct Follower<'a> {
+    adjust: &'a Clip,
+    size: (u32, u32),
+    canvas: [f32; 2],
+    /// The middle of the area as it was set, on a canvas of 1 by 1.
+    middle: [f32; 2],
+    base: Transform,
+    /// Where the area is, as an offset of the adjustment layer.
+    here: [f32; 2],
+    /// Its middle and size in picture pixels.
+    at: [f32; 2],
+    rect_size: [i32; 2],
+    /// The last picture, with the file and turn it came from.
+    previous: Option<(u32, u8, Levels)>,
+}
+
+impl<'a> Follower<'a> {
+    fn new(adjust: &'a Clip, size: (u32, u32)) -> Self {
+        let [l, t, r, b] = adjust.look.area;
+        let base = adjust.transform_at(0);
+        Self {
+            adjust,
+            size,
+            canvas: [size.0 as f32, size.1 as f32],
+            middle: [(l + 1.0 - r) / 2.0, (t + 1.0 - b) / 2.0],
+            base,
+            here: [base.x, base.y],
+            at: [0.0; 2],
+            rect_size: [0; 2],
+            previous: None,
+        }
+    }
+
+    /// Looks for the area in `picture`, of the clip `target` shown as `under`, no further than `reach` from
+    /// where it was. Returns where the adjustment layer has to be now.
+    fn see(&mut self, target: &Clip, picture: &Frame, under: Transform, reach: i32) -> [f32; 2] {
+        let now = levels(Grey::luma(picture));
+        let (w, h) = (now[0].width, now[0].height);
+        let placed = place((w as u32, h as u32), picture.turn, self.size, &under);
+        let dims = [w as f32, h as f32];
+        // A jump cut in one recording is followed across; another file is picked up where the area was.
+        let before = self
+            .previous
+            .take()
+            .filter(|(media, turn, p)| (*media, *turn, p[0].width, p[0].height) == (target.media, picture.turn, w, h));
+        match before {
+            None => {
+                // The middle of the area, from canvas to picture pixels.
+                let centre = [self.middle[0] + self.here[0], self.middle[1] + self.here[1]];
+                let off = spun(
+                    [0, 1].map(|a| centre[a] * self.canvas[a] - placed.centre[a]),
+                    -under.rotate,
+                );
+                let u = [0, 1].map(|a| off[a] / placed.size[a] + 0.5);
+                let d = turned(u, picture.turn);
+                self.at = [d[0] * dims[0], d[1] * dims[1]];
+                // The area along the sides of the picture: the box around it when the clip is rotated.
+                let set = self.adjust.look.area;
+                let area = [0, 1].map(|a| (1.0 - set[a] - set[a + 2]) * self.canvas[a] * self.base.scale);
+                let (sin, cos) = (self.base.rotate - under.rotate).to_radians().sin_cos();
+                let along = [
+                    cos.abs() * area[0] + sin.abs() * area[1],
+                    sin.abs() * area[0] + cos.abs() * area[1],
+                ];
+                let side = |a: usize, decoded: usize| along[a] / placed.size[a] * dims[decoded];
+                let (sw, sh) = if picture.turn % 2 == 1 {
+                    (side(1, 0), side(0, 1))
+                } else {
+                    (side(0, 0), side(1, 1))
+                };
+                self.rect_size = [(sw as i32).clamp(16, w as i32), (sh as i32).clamp(16, h as i32)];
+            }
+            Some((_, _, before)) => {
+                let [rw, rh] = self.rect_size;
+                let x = (self.at[0].round() as i32 - rw / 2).clamp(0, w as i32 - rw);
+                let y = (self.at[1].round() as i32 - rh / 2).clamp(0, h as i32 - rh);
+                if let Some(d) = shift(&before, &now, [x, y, rw, rh], reach) {
+                    self.at = [self.at[0] + d[0], self.at[1] + d[1]];
+                }
+            }
+        }
+        self.previous = Some((target.media, picture.turn, now));
+        // Back from picture pixels to the canvas.
+        let u = turned([self.at[0] / dims[0], self.at[1] / dims[1]], (4 - picture.turn % 4) % 4);
+        let off = spun([0, 1].map(|a| (u[a] - 0.5) * placed.size[a]), under.rotate);
+        self.here = [0, 1].map(|a| (placed.centre[a] + off[a]) / self.canvas[a] - self.middle[a]);
+        self.here
+    }
+}
+
+/// Keyframes that move an adjustment layer so that its blur and mosaic area follows what is under it in
+/// the video below, from the adjustment's start, on into the clips that follow on that track. None when
+/// cancelled.
+pub fn track(
+    project: &Project,
+    adjustment: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Option<Vec<Keyframe>>> {
+    const RADIUS: i32 = 64;
+    let adjust = project.clip(adjustment).context("no such clip")?;
+    let targets = followed(project, adjust)?;
     let frame = project.rate.frame_time(1);
-    let [l, t, r, b] = adjust.look.area;
-    let middle = [(l + 1.0 - r) / 2.0, (t + 1.0 - b) / 2.0];
-    let base = adjust.transform_at(0);
-    let canvas = [project.size.0 as f32, project.size.1 as f32];
     let end = adjust.end().min(targets.last().map_or(0, |c| c.end()));
     let whole = ((end - adjust.start) / frame).max(1) as f32;
-    // Where the area is, as an offset of the adjustment layer.
-    let mut here = [base.x, base.y];
-    let (mut at, mut rect_size, mut keys) = ([0.0f32; 2], [0i32; 2], Vec::new());
-    // The last picture, with the file and turn it came from.
-    let mut previous: Option<(u32, u8, Levels)> = None;
+    let mut follower = Follower::new(adjust, project.size);
+    let mut keys = Vec::new();
     for target in targets {
         let start = target.start.max(adjust.start);
         let from = start - target.start;
@@ -368,59 +458,14 @@ pub fn track(
         // Across a cut the target may have moved much further than from one frame to the next.
         let mut reach = if keys.is_empty() { RADIUS } else { 3 * RADIUS };
         let finished = read(project, target, from, frames, &mut going, |offset, picture| {
-            let now = levels(Grey::luma(picture));
-            let (w, h) = (now[0].width, now[0].height);
-            let under = target.transform_at(from + offset);
-            let placed = place((w as u32, h as u32), picture.turn, project.size, &under);
-            let dims = [w as f32, h as f32];
-            // A jump cut in one recording is followed across; another file is picked up where the area was.
-            let before = previous.take().filter(|(media, turn, p)| {
-                (*media, *turn, p[0].width, p[0].height) == (target.media, picture.turn, w, h)
-            });
-            match before {
-                None => {
-                    // The middle of the area, from canvas to picture pixels.
-                    let centre = [middle[0] + here[0], middle[1] + here[1]];
-                    let off = spun([0, 1].map(|a| centre[a] * canvas[a] - placed.centre[a]), -under.rotate);
-                    let u = [0, 1].map(|a| off[a] / placed.size[a] + 0.5);
-                    let d = turned(u, picture.turn);
-                    at = [d[0] * dims[0], d[1] * dims[1]];
-                    // The area along the sides of the picture: the box around it when the clip is rotated.
-                    let area =
-                        [0, 1].map(|a| (1.0 - adjust.look.area[a] - adjust.look.area[a + 2]) * canvas[a] * base.scale);
-                    let (sin, cos) = (base.rotate - under.rotate).to_radians().sin_cos();
-                    let along = [
-                        cos.abs() * area[0] + sin.abs() * area[1],
-                        sin.abs() * area[0] + cos.abs() * area[1],
-                    ];
-                    let side = |a: usize, decoded: usize| along[a] / placed.size[a] * dims[decoded];
-                    let (sw, sh) = if picture.turn % 2 == 1 {
-                        (side(1, 0), side(0, 1))
-                    } else {
-                        (side(0, 0), side(1, 1))
-                    };
-                    rect_size = [(sw as i32).clamp(16, w as i32), (sh as i32).clamp(16, h as i32)];
-                }
-                Some((_, _, before)) => {
-                    let x = (at[0].round() as i32 - rect_size[0] / 2).clamp(0, w as i32 - rect_size[0]);
-                    let y = (at[1].round() as i32 - rect_size[1] / 2).clamp(0, h as i32 - rect_size[1]);
-                    if let Some(d) = shift(&before, &now, [x, y, rect_size[0], rect_size[1]], reach) {
-                        at = [at[0] + d[0], at[1] + d[1]];
-                    }
-                }
-            }
-            previous = Some((target.media, picture.turn, now));
+            let [x, y] = follower.see(target, picture, target.transform_at(from + offset), reach);
             reach = RADIUS;
-            // Back from picture pixels to the canvas.
-            let u = turned([at[0] / dims[0], at[1] / dims[1]], (4 - picture.turn % 4) % 4);
-            let off = spun([0, 1].map(|a| (u[a] - 0.5) * placed.size[a]), under.rotate);
-            here = [0, 1].map(|a| (placed.centre[a] + off[a]) / canvas[a] - middle[a]);
             let after = start - adjust.start + offset;
             keys.push(Keyframe {
                 at: after,
                 transform: Transform {
-                    x: here[0],
-                    y: here[1],
+                    x,
+                    y,
                     ..adjust.transform_at(after)
                 },
                 ease: Ease::Linear,

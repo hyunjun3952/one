@@ -335,61 +335,21 @@ fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational) -> Result<fil
     Ok(graph)
 }
 
-fn video_stream(
-    project: &Project,
-    settings: &Export,
-    octx: &mut format::context::Output,
-    size: (u32, u32),
-    colour: Colour,
-) -> Result<Video> {
-    let rate = project.rate;
-    let codec = settings.codec;
-    let name = match codec {
-        Codec::H264 => "h264_nvenc",
-        Codec::Hevc => "hevc_nvenc",
+/// The encoder of a picture format and the pixels it takes.
+fn encoder_of(codec: Codec) -> Result<(&'static str, Pixel)> {
+    Ok(match codec {
+        Codec::H264 => ("h264_nvenc", Pixel::NV12),
+        Codec::Hevc => ("hevc_nvenc", Pixel::NV12),
         // Several times as quick as prores_ks, for a file about a third bigger.
-        Codec::ProRes => "prores_aw",
-        Codec::Vp9 => "libvpx-vp9",
-        Codec::Gif => "gif",
+        Codec::ProRes => ("prores_aw", Pixel::YUV422P10LE),
+        Codec::Vp9 => ("libvpx-vp9", Pixel::YUV420P),
+        Codec::Gif => ("gif", Pixel::PAL8),
         Codec::Mp3 | Codec::Wav => bail!("no picture in this format"),
-    };
-    let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
-    let fps = rate.num as f64 / rate.den as f64;
-    let step = if codec == Codec::Gif {
-        (fps / 15.0).ceil().max(1.0) as i64
-    } else {
-        1
-    };
-    let time = Rational(rate.den as i32 * step as i32, rate.num as i32);
-    let out_size = if codec == Codec::Gif && size.0 > 640 {
-        (640, (size.1 * 640 / size.0).max(2) & !1)
-    } else {
-        size
-    };
-    let pixel = match codec {
-        Codec::H264 | Codec::Hevc => Pixel::NV12,
-        Codec::ProRes => Pixel::YUV422P10LE,
-        Codec::Gif => Pixel::PAL8,
-        _ => Pixel::YUV420P,
-    };
-    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
-    v.set_width(out_size.0);
-    v.set_height(out_size.1);
-    v.set_format(pixel);
-    v.set_time_base(time);
-    v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32 * step as i32)));
-    if codec.has_bit_rate() {
-        v.set_bit_rate(settings.bit_rate);
-        v.set_max_bit_rate(settings.bit_rate * 3 / 2);
-        v.set_gop((fps * 2.0).round() as u32);
-    }
-    // A GIF is RGB: nothing to tag.
-    if codec != Codec::Gif {
-        tag_colour(&mut v, colour);
-    }
-    if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
-        v.set_flags(codec::Flags::GLOBAL_HEADER);
-    }
+    })
+}
+
+/// What an encoder has to be told beside the picture's size and rate.
+fn tune(v: &mut encoder::video::Video, codec: Codec) -> Dictionary<'static> {
     let mut options = Dictionary::new();
     match codec {
         Codec::H264 | Codec::Hevc => {
@@ -413,6 +373,51 @@ fn video_stream(
         // A count of zero, the default, is one thread a core.
         v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
     }
+    options
+}
+
+fn video_stream(
+    project: &Project,
+    settings: &Export,
+    octx: &mut format::context::Output,
+    size: (u32, u32),
+    colour: Colour,
+) -> Result<Video> {
+    let rate = project.rate;
+    let codec = settings.codec;
+    let (name, pixel) = encoder_of(codec)?;
+    let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
+    let fps = rate.num as f64 / rate.den as f64;
+    let step = if codec == Codec::Gif {
+        (fps / 15.0).ceil().max(1.0) as i64
+    } else {
+        1
+    };
+    let time = Rational(rate.den as i32 * step as i32, rate.num as i32);
+    let out_size = if codec == Codec::Gif && size.0 > 640 {
+        (640, (size.1 * 640 / size.0).max(2) & !1)
+    } else {
+        size
+    };
+    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
+    v.set_width(out_size.0);
+    v.set_height(out_size.1);
+    v.set_format(pixel);
+    v.set_time_base(time);
+    v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32 * step as i32)));
+    if codec.has_bit_rate() {
+        v.set_bit_rate(settings.bit_rate);
+        v.set_max_bit_rate(settings.bit_rate * 3 / 2);
+        v.set_gop((fps * 2.0).round() as u32);
+    }
+    // A GIF is RGB: nothing to tag.
+    if codec != Codec::Gif {
+        tag_colour(&mut v, colour);
+    }
+    if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
+        v.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    let options = tune(&mut v, codec);
     let opened = v.open_with(options);
     let encoder = match codec {
         Codec::H264 | Codec::Hevc => opened.context("NVENC did not start. Is the NVIDIA driver current?")?,
@@ -511,6 +516,38 @@ fn sound(format: ff::format::Sample, mixed: &[f32]) -> frame::Audio {
     f
 }
 
+impl Video {
+    fn encode(&mut self, picture: frame::Video, n: i64, octx: &mut format::context::Output) -> Result<()> {
+        let out = self.change.apply(picture, n)?;
+        self.encoder.send_frame(&out)?;
+        self.write_out(octx)
+    }
+
+    fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
+        self.encoder.send_eof()?;
+        self.write_out(octx)
+    }
+
+    fn write_out(&mut self, octx: &mut format::context::Output) -> Result<()> {
+        let time = self.encoder.time_base();
+        drain(&mut self.encoder, octx, self.stream, time)
+    }
+}
+
+impl Audio {
+    /// `mixed` starts `at` samples into the file.
+    fn encode(&mut self, mixed: &[f32], at: i64, octx: &mut format::context::Output) -> Result<()> {
+        let mut f = sound(self.format, mixed);
+        f.set_pts(Some(at));
+        self.encoder.send_frame(&f)?;
+        drain(&mut self.encoder, octx, self.stream, AUDIO_TIME)
+    }
+
+    fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
+        self.encoder.send_eof()?;
+        drain(&mut self.encoder, octx, self.stream, AUDIO_TIME)
+    }
+}
 fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl FnMut(i64, i64) -> bool) -> Result<()> {
     let size = (project.size.0 & !1, project.size.1 & !1);
     let rate = project.rate;
@@ -577,10 +614,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
                 && n % video.step == 0
             {
                 let picture = composed.recv().context("the pictures stopped coming")??;
-                let out = video.change.apply(picture, n / video.step)?;
-                video.encoder.send_frame(&out)?;
-                let time = video.encoder.time_base();
-                drain(&mut video.encoder, &mut octx, video.stream, time)?;
+                video.encode(picture, n / video.step, &mut octx)?;
             }
 
             // Keep audio level with the picture so the muxer does not have to buffer.
@@ -590,10 +624,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
                 while sample < reached.min(total_samples) {
                     let count = audio.block.min((total_samples - sample) as usize);
                     let mixed = mixer.whole(project, first_sample + sample, count)?;
-                    let mut f = sound(audio.format, &mixed);
-                    f.set_pts(Some(sample));
-                    audio.encoder.send_frame(&f)?;
-                    drain(&mut audio.encoder, &mut octx, audio.stream, AUDIO_TIME)?;
+                    audio.encode(&mixed, sample, &mut octx)?;
                     sample += count as i64;
                 }
             }
@@ -602,13 +633,10 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     });
     encoded?;
     if let Some(video) = &mut video {
-        video.encoder.send_eof()?;
-        let time = video.encoder.time_base();
-        drain(&mut video.encoder, &mut octx, video.stream, time)?;
+        video.finish(&mut octx)?;
     }
     if let Some(audio) = &mut audio {
-        audio.encoder.send_eof()?;
-        drain(&mut audio.encoder, &mut octx, audio.stream, AUDIO_TIME)?;
+        audio.finish(&mut octx)?;
     }
     octx.write_trailer()?;
     progress(lead + total, lead + total);
