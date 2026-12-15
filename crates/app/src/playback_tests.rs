@@ -1,0 +1,298 @@
+#[test]
+fn backwards_from_past_the_out_point_starts_where_it_was_started() {
+    let s = SECOND;
+    assert_eq!(looped(8 * s, (2 * s, 5 * s), 0), 8 * s);
+}
+
+#[test]
+fn going_round_plays_on_to_the_out_point_once_and_then_from_the_in_point() {
+    let (s, cycle) = (SECOND, (2 * SECOND, 5 * SECOND));
+    assert_eq!(looped(s, cycle, s / 2), s * 3 / 2);
+    assert_eq!(looped(s, cycle, 3 * s), 4 * s);
+    // The out point is the in point.
+    assert_eq!(looped(s, cycle, 4 * s), 2 * s);
+    assert_eq!(looped(s, cycle, 4 * s + s / 2), 2 * s + s / 2);
+    // Seven seconds in: four to the out point, then one whole round.
+    assert_eq!(looped(s, cycle, 7 * s), 2 * s);
+    assert_eq!(looped(s, cycle, 9 * s), 4 * s);
+}
+
+#[test]
+fn going_round_backwards_runs_down_to_the_in_point_and_on_from_the_out_point() {
+    let (s, cycle) = (SECOND, (2 * SECOND, 5 * SECOND));
+    assert_eq!(looped(4 * s, cycle, -s), 3 * s);
+    // The in point is the out point.
+    assert_eq!(looped(4 * s, cycle, -2 * s), 5 * s);
+    assert_eq!(looped(4 * s, cycle, -3 * s), 4 * s);
+    // One whole round after reaching the in point.
+    assert_eq!(looped(4 * s, cycle, -5 * s), 5 * s);
+}
+
+#[test]
+fn the_meter_shows_the_block_being_heard_not_the_ones_queued_ahead() {
+    let mut blocks: super::Blocks = [
+        (0, 1024, vec![(1, 0.1)]),
+        (1024, 2048, vec![(1, 0.5)]),
+        (2048, 3072, vec![(1, 0.9)]),
+    ]
+    .into();
+    assert!(super::heard_peaks(&blocks, -5).is_empty(), "nothing heard yet");
+    assert_eq!(super::heard_peaks(&blocks, 1000), [(1, 0.1)]);
+    assert_eq!(super::heard_peaks(&blocks, 1500), [(1, 0.5)]);
+    assert_eq!(super::heard_peaks(&blocks, 3071), [(1, 0.9)]);
+    assert!(super::heard_peaks(&blocks, 3072).is_empty(), "past the last block");
+    // Played backwards the blocks are visited from the last one, and the same lookup finds them.
+    assert_eq!(super::heard_peaks(&blocks, 1024), [(1, 0.5)]);
+    blocks.clear();
+    assert!(super::heard_peaks(&blocks, 0).is_empty());
+}
+
+use super::*;
+
+/// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
+/// Plays `ticks` of the timeline at 60 a second: the worst number of frames the picture was behind the
+/// source time `want` gives, and how many ticks it was more than one frame behind.
+fn keeping_up(
+    preview: &Preview,
+    project: &Arc<Project>,
+    ticks: std::ops::Range<i64>,
+    want: impl Fn(i64, Time) -> Time,
+) -> (i64, u32) {
+    let frame = project.rate.frame_time(1);
+    let (mut worst, mut late) = (0, 0);
+    let mut tick = Instant::now();
+    for n in ticks {
+        let t = project.rate.frame_time(n);
+        preview.request(project.clone(), Default::default(), t, true);
+        tick += Duration::from_micros(16_667);
+        std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+        let behind = (want(n, t) - preview.layers().first().expect("a picture").0.pts) / frame;
+        worst = worst.max(behind.abs());
+        late += (behind.abs() > 1) as u32;
+    }
+    (worst, late)
+}
+
+fn test_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
+    let source = format!("testsrc2=s=1920x1080:r=60:d={seconds}");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+        .args(["-c:v", "h264_nvenc", "-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    path
+}
+
+/// Plays across a cut at 60 Hz and reports how far the picture fell behind.
+/// A timing measurement, so it runs only on request: cargo test --release -- --ignored --nocapture
+#[test]
+#[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
+fn playing_across_a_cut_keeps_up() {
+    one_media::init().unwrap();
+    let path = test_pattern("cut", 20);
+
+    // Keep 0..3 s and 11..20 s: the cut jumps forward in the source, far from a keyframe.
+    let mut project = Project::default();
+    let info = one_media::probe(&path).unwrap();
+    let id = project.add_media(path.clone(), info.duration, info.video, 0);
+    project.append(id);
+    project.split(3 * SECOND, None);
+    project.split(11 * SECOND, None);
+    let middle = project.tracks[0].clips[1].group;
+    project.delete(middle, true);
+    let project = Arc::new(project);
+
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    preview.request(project.clone(), Default::default(), 0, false);
+    std::thread::sleep(Duration::from_millis(500));
+
+    // Past 3 s the cut has taken 8 s out of the file.
+    let source = |n: i64, t: Time| if n < 180 { t } else { t + 8 * SECOND };
+    let (worst, late) = keeping_up(&preview, &project, 0..360, source);
+    println!("worst {worst} frames off, {late} of 360 ticks more than one frame off");
+    // Back to the start and over the same cut again.
+    preview.request(project.clone(), Default::default(), 0, false);
+    std::thread::sleep(Duration::from_millis(500));
+    let (again, _) = keeping_up(&preview, &project, 0..240, source);
+    println!("second pass: worst {again} frames off");
+    assert!(again <= 3, "the picture stalled the second time");
+    drop(preview);
+    std::fs::remove_file(path).unwrap();
+    assert!(worst <= 3, "the picture stalled");
+}
+
+/// Plays a 1080p60 clip with a blended copy over it and reports how far the picture fell behind.
+/// cargo test --release -p one -- --ignored --nocapture
+#[test]
+#[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
+fn playing_a_blended_layer_keeps_up() {
+    one_media::init().unwrap();
+    let path = test_pattern("blend", 10);
+    let mut project = Project::default();
+    let info = one_media::probe(&path).unwrap();
+    let id = project.add_media(path.clone(), info.duration, info.video, 0);
+    project.append(id);
+    let over = project.overlay(id, SECOND).unwrap();
+    let top = project.group(over).next().unwrap().id;
+    project.set_blend(top, one_core::Blend::Screen);
+    let project = Arc::new(project);
+
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    preview.request(project.clone(), Default::default(), SECOND, false);
+    // The first picture takes longer on a busy machine; what is timed starts once there is one.
+    let waiting = Instant::now();
+    while preview.layers().is_empty() && waiting.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (worst, late) = keeping_up(&preview, &project, 60..420, |_, t| t);
+    println!("blend: worst {worst} frames off, {late} of 360 ticks more than one frame off");
+    drop(preview);
+    std::fs::remove_file(path).unwrap();
+    assert!(late < 18, "the blended picture dropped frames");
+}
+
+/// Not every device takes f32.
+#[test]
+fn sound_is_converted_to_what_the_device_takes() {
+    let (mut tx, mut rx) = HeapRb::<f32>::new(8).split();
+    tx.push_slice(&[1.0, -1.0, 0.5]);
+    let mut out = [7i16; 4];
+    assert_eq!(fill(&mut rx, &mut out), 3);
+    assert_eq!(out, [i16::MAX, i16::MIN, 16384, 0]);
+}
+
+#[test]
+fn playing_backwards_hears_the_timeline_from_the_end() {
+    one_media::init().unwrap();
+    let path = std::env::temp_dir().join(format!("one-j-{}.wav", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut wav = one_media::Wav::create(&path, 48_000, 1).unwrap();
+    let samples: Vec<f32> = (0..3 * 48_000).map(|i| (i / 48_000 + 1) as f32 * 0.2).collect();
+    wav.push(&samples).unwrap();
+    wav.finish().unwrap();
+    let mut project = Project::default();
+    let info = one_media::probe(&path).unwrap();
+    let id = project.add_media(path.clone(), info.duration, None, 1);
+    project.append(id);
+
+    let (mut mixer, mut sample) = (Mixer::new(48_000), 3 * 48_000);
+    let mut heard = Vec::new();
+    while let Some(block) = next_block(&mut mixer, &project, &mut sample, -2, None) {
+        heard.extend(block.unwrap());
+    }
+    // Twice as fast: three seconds in one and a half.
+    assert_eq!(heard.len(), 3 * 48_000 / 2 * 2);
+    for (half, level) in [(0, 0.6), (1, 0.4), (2, 0.2)] {
+        let got = heard[(half * 24_000 + 12_000) * 2];
+        assert!((got - level * 0.707).abs() < 0.02, "{half}: {got}");
+    }
+    drop(mixer);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Composing on the CPU at full size is too slow for playback.
+#[test]
+fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
+    let mut project = Project::default();
+    project.size = (1920, 1080);
+    project.add_title(0, SECOND, Default::default()).unwrap();
+    let project = Arc::new(project);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    for (playing, size) in [(true, (960, 540)), (false, (1920, 1080))] {
+        preview.request(project.clone(), Default::default(), 0, playing);
+        let end = Instant::now() + Duration::from_secs(5);
+        let shown = || preview.layers().first().map(|l| (l.0.nv12.width(), l.0.nv12.height()));
+        while shown() != Some(size) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(shown(), Some(size), "playing {playing}");
+    }
+}
+
+/// No file is decoded here: a title is drawn, and goes to the screen as one finished picture.
+#[test]
+fn a_title_reaches_the_preview_composed() {
+    let mut project = Project::default();
+    project.size = (320, 180);
+    project.add_title(0, SECOND, Default::default()).unwrap();
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    preview.request(Arc::new(project), Default::default(), 0, false);
+    let end = Instant::now() + Duration::from_secs(5);
+    while preview.layers().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let layers = preview.layers();
+    assert_eq!(layers.len(), 1);
+    assert!(layers[0].0.alpha.is_none());
+    assert!(layers[0].0.nv12.data(0).iter().any(|&y| y > 200), "white letters");
+}
+
+/// A file rendered again under the same name must not be shown through the old decoder.
+#[test]
+fn reopening_shows_the_file_as_it_is_now() {
+    one_media::init().unwrap();
+    let dir = crate::test_support::data_dir("reopen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.mkv");
+    let write = |colour: &str| {
+        let next = dir.join("next.mkv");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=c={colour}:s=320x180:r=30:d=1"))
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&next)
+            .status()
+            .expect("ffmpeg command");
+        assert!(status.success());
+        // Written over in place: Windows does not let an open file be replaced by renaming.
+        std::fs::copy(next, &file).unwrap();
+    };
+    write("black");
+    let mut project = Project::default();
+    let info = one_core::VideoInfo {
+        width: 320,
+        height: 180,
+        rate: project.rate,
+    };
+    let id = project.add_media(file.clone(), SECOND, Some(info), 0);
+    project.append(id);
+    let project = Arc::new(project);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    let luma = |want: fn(u8) -> bool| {
+        preview.request(project.clone(), Default::default(), 0, false);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !preview.layers().first().is_some_and(|l| want(l.0.nv12.data(0)[0])) {
+            assert!(Instant::now() < end, "the picture did not arrive");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    luma(|y| y < 60);
+    write("white");
+    preview.reopen();
+    luma(|y| y > 200);
+    drop(preview);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "timing; needs an audio device"]
+fn the_audio_clock_advances_in_real_time() {
+    let errors = Errors::default();
+    let mut project = Project::default();
+    // A muted clip gives the timeline a length without needing a file: the mixer produces silence.
+    let id = project.add_media("silent".into(), 10 * SECOND, None, 1);
+    project.append(id);
+    project.tracks[1].muted = true;
+    let long = Arc::new(project);
+    let player = Player::start(long, 0, 1, None, errors.clone());
+    assert_eq!(*errors.lock().unwrap(), None);
+    std::thread::sleep(Duration::from_secs(1));
+    let first = player.now();
+    std::thread::sleep(Duration::from_secs(3));
+    let advanced = (player.now() - first) as f64 / SECOND as f64;
+    println!("advanced {advanced:.3} s in 3 s");
+    assert!((advanced - 3.0).abs() < 0.05);
+}

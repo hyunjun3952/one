@@ -1,0 +1,445 @@
+//! Cutting, selecting and the other edits.
+use super::*;
+
+#[test]
+fn a_cut_edit_needs_only_the_keyboard() {
+    let mut app = app("keys");
+    app.playhead = 4 * SECOND;
+    app.run(Action::Split);
+    app.playhead = 7 * SECOND;
+    app.run(Action::TrimStart);
+    assert_eq!((app.playhead, app.editor.project.duration()), (4 * SECOND, 7 * SECOND));
+    app.run(Action::PreviousCut);
+    assert_eq!(app.playhead, 0);
+    app.run(Action::SelectAtPlayhead);
+    app.run(Action::RippleDelete);
+    assert_eq!(app.editor.project.duration(), 3 * SECOND);
+    app.run(Action::Marker);
+    assert_eq!(app.editor.project.markers.len(), 1);
+}
+
+#[test]
+fn a_clip_is_copied_and_pasted_with_the_keys_the_window_turns_into_events() {
+    let mut app = app("clipboard");
+    app.run(Action::SelectAtPlayhead);
+    let ctx = egui::Context::default();
+    let press = |app: &mut App, event| {
+        let input = egui::RawInput {
+            events: vec![event],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
+        output.textures_delta.clear();
+    };
+    press(&mut app, egui::Event::Copy);
+    app.playhead = 10 * SECOND;
+    // Copying nothing keeps what was copied.
+    app.timeline.selected.clear();
+    press(&mut app, egui::Event::Copy);
+    press(&mut app, egui::Event::Paste("anything".into()));
+    assert_eq!(app.editor.project.duration(), 20 * SECOND);
+    assert_eq!(app.editor.project.tracks.len(), 2);
+}
+
+#[test]
+fn a_duplicate_follows_the_selection_and_is_selected() {
+    let mut app = app("duplicate");
+    app.run(Action::SelectAtPlayhead);
+    app.run(Action::Duplicate);
+    app.run(Action::Duplicate);
+    assert_eq!(app.editor.project.duration(), 30 * SECOND);
+    assert_eq!(app.editor.project.tracks.len(), 2);
+    let selected = app.selected_clip().unwrap();
+    assert_eq!(app.editor.project.clip(selected).unwrap().start, 20 * SECOND);
+    app.run(Action::Undo);
+    assert_eq!(app.editor.project.duration(), 20 * SECOND);
+}
+
+#[test]
+fn a_subtitle_is_added_and_deleted_from_the_keyboard() {
+    let mut app = app("cue");
+    app.playhead = SECOND;
+    app.run(Action::AddSubtitle);
+    assert_eq!(
+        (app.editor.project.subtitles.len(), app.timeline.cue),
+        (1, Some(SECOND))
+    );
+    app.run(Action::RippleDelete);
+    assert!(app.editor.project.subtitles.is_empty());
+    assert_eq!(app.editor.project.duration(), 10 * SECOND, "no clip was touched");
+}
+
+#[test]
+fn silent_stretches_are_cut_from_the_whole_timeline() {
+    let mut app = app("silence");
+    let mut wave = vec![200u8; 1000];
+    wave[300..600].fill(0);
+    app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
+    let found = app.found_silences(&sound::Silence::default()).unwrap();
+    assert_eq!(found.len(), 1);
+    app.cut_ranges(&found);
+    assert!((app.editor.project.duration() - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30);
+    app.editor.undo();
+    assert_eq!(app.editor.project.duration(), 10 * SECOND);
+}
+
+#[test]
+fn a_dissolving_clip_is_selected_only_where_it_is() {
+    let mut app = app("select");
+    app.editor.edit(|p| {
+        *p = Project::default();
+        let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 0);
+        p.append(id);
+        p.split(4 * SECOND, None);
+        let second = p.tracks[0].clips[1].id;
+        p.set_transition(
+            second,
+            Some(one_core::Transition {
+                kind: one_core::TransitionKind::Dissolve,
+                duration: SECOND,
+            }),
+        );
+    });
+    app.playhead = 4 * SECOND + SECOND / 2;
+    app.run(Action::SelectAtPlayhead);
+    assert_eq!(app.selected_clip(), Some(app.editor.project.tracks[0].clips[1].id));
+}
+
+#[test]
+fn a_bad_lut_is_refused_and_the_clip_keeps_its_look() {
+    let mut app = app("lut");
+    let clip = app.editor.project.tracks[1].clips[0].id;
+    let file = std::env::temp_dir().join(format!("one-bad-{}.cube", std::process::id()));
+    std::fs::write(&file, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+    app.set_lut(clip, file.clone());
+    assert!(app.errors.lock().unwrap().is_some());
+    assert_eq!(app.editor.project.clip(clip).unwrap().look.lut, None);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn actions_with_nothing_to_act_on_are_off() {
+    let data = crate::test_support::data_dir("off");
+    let mut app = App::new(&egui::Context::default(), data);
+    for action in [Action::Undo, Action::Redo, Action::Split] {
+        assert!(!app.can(action), "{action:?}");
+    }
+    app.editor.edit(|p| {
+        let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
+        p.append(id);
+    });
+    assert!(app.can(Action::Undo));
+    assert!(!app.can(Action::Split), "the playhead is on the first cut");
+    app.playhead = SECOND;
+    assert!(app.can(Action::Split));
+    app.editor.undo();
+    assert!(app.can(Action::Redo));
+}
+
+#[test]
+fn recognised_speech_does_not_land_on_a_changed_timeline() {
+    let mut app = app("stale");
+    let heard = app.editor.snapshot.clone();
+    let cues = vec![one_core::Cue {
+        start: SECOND,
+        duration: SECOND,
+        text: "말".into(),
+        words: Vec::new(),
+    }];
+    app.editor.edit(|p| p.style.size = 0.1);
+    app.recognised(&heard, cues.clone());
+    assert_eq!(app.editor.project.subtitles, cues, "the look is not timing");
+    app.editor.edit(|p| {
+        p.set_cues(Vec::new());
+        p.remove_ranges(&[(0, SECOND)]);
+    });
+    app.recognised(&heard, cues.clone());
+    assert!(app.editor.project.subtitles.is_empty());
+    let saved = std::fs::read_to_string(app.data.join("speech.srt")).unwrap();
+    assert_eq!(one_core::srt::parse(&saved).unwrap(), cues);
+    std::fs::remove_dir_all(&app.data).unwrap();
+}
+
+#[test]
+fn a_nested_sequence_opens_from_the_keyboard_and_leaving_returns_to_where_you_were() {
+    let mut app = app("open-nest");
+    app.run(Action::AddTitle);
+    app.run(Action::Nest);
+    let nest = app.selected_clip().unwrap();
+    app.playhead = SECOND;
+    app.run(Action::OpenSequence);
+    assert!(app.editor.nested() && app.selected_clip().is_none());
+    assert_eq!(app.playhead, 0);
+    assert!(!app.can(Action::AddSubtitle) && !app.can(Action::OpenSequence));
+    app.run(Action::CloseSequence);
+    assert!(!app.editor.nested());
+    assert_eq!((app.playhead, app.selected_clip()), (SECOND, Some(nest)));
+
+    // The export is of the whole project, so it leaves the sequence first.
+    app.run(Action::OpenSequence);
+    app.open_export();
+    assert!(!app.editor.nested());
+}
+
+#[test]
+fn titles_and_nesting_work_from_the_keyboard() {
+    let mut app = app("nesting");
+    app.playhead = SECOND;
+    app.run(Action::AddTitle);
+    let title = app.selected_clip().unwrap();
+    assert_eq!(app.editor.project.clip(title).unwrap().start, SECOND);
+    app.run(Action::Nest);
+    let nest = app.selected_clip().unwrap();
+    let media = app.editor.project.clip(nest).unwrap().media;
+    assert!(app.editor.project.sequence(media).is_some());
+    app.run(Action::Unnest);
+    assert!(app.editor.project.sequence(media).is_none());
+    assert_eq!(app.editor.project.clips().count(), 2, "the title and the sound");
+}
+
+#[test]
+fn found_silences_are_kept_until_the_project_changes() {
+    let mut app = app("silence-kept");
+    let media = app.editor.project.media[0].id;
+    app.library.peaks.insert((media, 0), vec![0; 1000]);
+    let settings = sound::Silence::default();
+    let found = app.found_silences(&settings).unwrap();
+    assert!(!found.is_empty());
+    app.library.peaks.insert((media, 0), vec![255; 1000]);
+    assert_eq!(app.found_silences(&settings), Some(found), "not worked out again");
+    app.editor.edit(|p| p.toggle_marker(SECOND));
+    assert_eq!(app.found_silences(&settings), Some(Vec::new()));
+}
+
+#[test]
+fn silences_are_found_when_a_file_is_missing() {
+    let mut app = app("gone-wave");
+    assert_eq!(app.found_silences(&sound::Silence::default()), Some(Vec::new()));
+    app.editor.edit(|p| p.media[0].path = env!("CARGO_MANIFEST_DIR").into());
+    assert_eq!(
+        app.found_silences(&sound::Silence::default()),
+        None,
+        "still being analysed"
+    );
+}
+
+#[test]
+fn shift_delete_that_windows_turns_into_a_cut_still_deletes() {
+    let ctx = egui::Context::default();
+    let cut = |app: &mut App, modifiers| {
+        let input = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Cut],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
+        output.textures_delta.clear();
+    };
+    let mut app = app("shift-delete");
+    app.run(Action::SelectAtPlayhead);
+    cut(&mut app, egui::Modifiers::COMMAND);
+    assert_eq!(app.editor.project.clips().count(), 1, "Ctrl+X is not Shift+Delete");
+    cut(&mut app, egui::Modifiers::SHIFT);
+    assert_eq!(app.editor.project.clips().count(), 0);
+}
+
+#[test]
+fn marks_set_inside_a_sequence_stay_there() {
+    let mut app = with_a_clip("marks-nest");
+    app.run(Action::Nest);
+    app.timeline.marks = (Some(SECOND), None);
+    app.run(Action::OpenSequence);
+    assert_eq!(app.timeline.marks, (None, None));
+    app.playhead = 2 * SECOND;
+    app.run(Action::MarkOut);
+    app.run(Action::CloseSequence);
+    assert_eq!(app.timeline.marks, (Some(SECOND), None));
+}
+
+#[test]
+fn no_subtitle_is_made_inside_a_sequence() {
+    let mut app = inside_a_sequence("cue-nest");
+    app.playhead = SECOND;
+    app.run(Action::AddSubtitle);
+    assert!(app.editor.project.subtitles.is_empty());
+    app.run(Action::CloseSequence);
+    assert!(app.editor.project.subtitles.is_empty());
+}
+
+#[test]
+fn typing_right_after_adding_a_subtitle_replaces_its_placeholder() {
+    let mut app = app("type-cue");
+    let ctx = egui::Context::default();
+    app.run(Action::AddSubtitle);
+    texts(&ctx, |ui| app.inspector(ui));
+    let input = egui::RawInput {
+        events: vec![egui::Event::Text("안녕".into())],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.inspector(ui));
+    output.textures_delta.clear();
+    assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+}
+
+#[test]
+fn every_clip_or_those_from_the_playhead_on_are_selected_with_one_key() {
+    let mut app = app("select-all");
+    app.run(Action::AddVideoTrack);
+    for t in [2, 4, 6] {
+        app.playhead = t * SECOND;
+        app.run(Action::Split);
+    }
+    let all = app.editor.project.clips().count();
+    app.run(Action::SelectAll);
+    assert_eq!(app.timeline.selected.len(), all);
+    app.playhead = 5 * SECOND;
+    app.run(Action::SelectAfter);
+    let p = &app.editor.project;
+    assert!(
+        app.timeline
+            .selected
+            .iter()
+            .all(|&id| p.clip(id).unwrap().end() > 5 * SECOND)
+    );
+    // 4 to 6 s and 6 to 10 s.
+    assert_eq!(app.timeline.selected.len(), 2);
+    // A locked track is left alone.
+    let sound = app.editor.project.clips().next().unwrap().id;
+    let locked = app
+        .editor
+        .project
+        .tracks
+        .iter()
+        .position(|x| x.clips.iter().any(|c| c.id == sound))
+        .unwrap();
+    app.editor.edit(|p| p.tracks[locked].locked = true);
+    app.run(Action::SelectAll);
+    assert!(app.timeline.selected.is_empty());
+}
+
+#[test]
+fn the_marked_part_is_deleted_and_the_rest_pulled_together() {
+    let mut app = app("ripple-marks");
+    app.run(Action::RippleMarks);
+    assert_eq!(app.editor.project.duration(), 10 * SECOND, "nothing is marked");
+    app.timeline.marks = (Some(2 * SECOND), Some(5 * SECOND));
+    app.run(Action::RippleMarks);
+    assert_eq!(app.editor.project.duration(), 7 * SECOND);
+    assert_eq!((app.playhead, app.timeline.marks), (2 * SECOND, (None, None)));
+    app.run(Action::Undo);
+    assert_eq!(app.editor.project.duration(), 10 * SECOND);
+}
+
+#[test]
+fn the_gap_at_the_playhead_is_closed() {
+    let mut app = app("close-gap");
+    for t in [2, 4] {
+        app.playhead = t * SECOND;
+        app.run(Action::Split);
+    }
+    app.playhead = 3 * SECOND;
+    app.run(Action::SelectAtPlayhead);
+    app.run(Action::Delete);
+    app.playhead = SECOND;
+    app.run(Action::CloseGap);
+    assert_eq!(app.editor.project.duration(), 10 * SECOND, "a clip is there");
+    app.playhead = 3 * SECOND;
+    app.run(Action::CloseGap);
+    assert_eq!(app.editor.project.duration(), 8 * SECOND);
+    assert_eq!(app.playhead, 2 * SECOND);
+}
+
+#[test]
+fn slip_slide_and_roll_move_the_cuts_of_the_selected_clip() {
+    let (mut app, middle) = three_pieces("trim-keys");
+    let at = |app: &App| {
+        let c = app.editor.project.clip(middle).unwrap();
+        (c.start, c.source_in, c.duration)
+    };
+    let frame = app.editor.project.rate.frame_time(1);
+    app.run(Action::SlipForward);
+    assert_eq!(at(&app), (2 * SECOND, 2 * SECOND + frame, 4 * SECOND));
+    app.run(Action::SlipBack);
+    app.run(Action::SlideForward);
+    assert_eq!(at(&app).0, 2 * SECOND + frame);
+    app.run(Action::SlideBack);
+    assert_eq!(at(&app), (2 * SECOND, 2 * SECOND, 4 * SECOND));
+    // The nearer edge goes to the playhead: the start, then the end.
+    app.playhead = 3 * SECOND;
+    app.run(Action::Roll);
+    assert_eq!((at(&app).0, at(&app).2), (3 * SECOND, 3 * SECOND));
+    app.playhead = 5 * SECOND;
+    app.run(Action::Roll);
+    assert_eq!((at(&app).0, at(&app).2), (3 * SECOND, 2 * SECOND));
+}
+
+#[test]
+fn clips_change_layers_and_are_tied_and_untied_from_the_keyboard() {
+    let (mut app, middle) = three_pieces("layer-keys");
+    app.run(Action::AddVideoTrack);
+    let tracks = app.editor.project.tracks.len();
+    let track_of = |app: &App| {
+        let p = &app.editor.project;
+        p.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == middle))
+    };
+    let below = track_of(&app);
+    app.run(Action::LayerUp);
+    assert_ne!(track_of(&app), below);
+    app.run(Action::LayerDown);
+    assert_eq!(track_of(&app), below);
+    let group = |app: &App| app.editor.project.clip(middle).unwrap().group;
+    let sound = app.editor.project.tracks[1].clips[1].id;
+    app.run(Action::Unlink);
+    assert_ne!(group(&app), app.editor.project.clip(sound).unwrap().group);
+    app.timeline.selected = vec![middle, sound];
+    app.run(Action::Link);
+    assert_eq!(group(&app), app.editor.project.clip(sound).unwrap().group);
+    app.run(Action::AddAudioTrack);
+    assert_eq!(app.editor.project.tracks.len(), tracks + 1);
+    app.run(Action::RemoveEmptyTracks);
+    assert_eq!(app.editor.project.tracks.len(), 2);
+    for _ in 0..20 {
+        app.run(Action::AddAudioTrack);
+    }
+    assert!(app.message.contains("16"), "{}", app.message);
+}
+
+#[test]
+fn the_playhead_goes_to_cuts_markers_and_both_ends() {
+    let (mut app, _) = three_pieces("jump-keys");
+    app.playhead = 3 * SECOND;
+    app.run(Action::Marker);
+    app.playhead = 8 * SECOND;
+    app.run(Action::Marker);
+    app.run(Action::Home);
+    assert_eq!(app.playhead, 0);
+    for (action, at) in [
+        (Action::NextCut, 2),
+        (Action::NextMarker, 3),
+        (Action::NextCut, 6),
+        (Action::NextMarker, 8),
+        (Action::PreviousMarker, 3),
+        (Action::PreviousCut, 2),
+        (Action::End, 10),
+        (Action::SecondBack, 9),
+        (Action::SecondForward, 10),
+    ] {
+        app.run(action);
+        assert_eq!(app.playhead, at * SECOND, "{action:?}");
+    }
+    let frame = app.editor.project.rate.frame_time(1);
+    app.run(Action::StepBack);
+    assert_eq!(app.playhead, 10 * SECOND - frame);
+    app.run(Action::StepForward);
+    assert_eq!(app.playhead, 10 * SECOND);
+}
+
+#[test]
+fn trimming_to_the_playhead_pulls_the_rest_in() {
+    let (mut app, _) = three_pieces("trim-to-playhead");
+    app.playhead = 3 * SECOND;
+    app.run(Action::TrimStart);
+    assert_eq!((app.editor.project.duration(), app.playhead), (9 * SECOND, 2 * SECOND));
+    app.playhead = 4 * SECOND;
+    app.run(Action::TrimEnd);
+    assert_eq!(app.editor.project.duration(), 8 * SECOND);
+}
