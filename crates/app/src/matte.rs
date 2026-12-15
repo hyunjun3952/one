@@ -192,12 +192,7 @@ mod tests {
     #[test]
     fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
         let data = crate::test_support::data_dir("matte-stale");
-        let mut app = App::new(&egui::Context::default(), data.clone());
-        app.editor.edit(|p| {
-            let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
-            p.append(m);
-        });
-        let media = app.editor.project.media[0].id;
+        let (mut app, media) = crate::test_support::app_with_a_file(data.clone());
         let job = Removing {
             media,
             path: "a.mp4".into(),
@@ -278,12 +273,7 @@ mod tests {
     #[test]
     fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
         let data = crate::test_support::data_dir("matte-app");
-        let mut app = App::new(&egui::Context::default(), data.clone());
-        app.editor.edit(|p| {
-            let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
-            p.append(m);
-        });
-        let media = app.editor.project.media[0].id;
+        let (mut app, media) = crate::test_support::app_with_a_file(data.clone());
         app.finish_matte(media, "a.mp4".as_ref(), Err("모델 없음".to_owned()));
         assert!(app.editor.project.media[0].matte.is_none());
         let matte = Matte {

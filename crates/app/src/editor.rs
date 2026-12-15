@@ -344,15 +344,19 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn add_a_second(e: &mut Editor) {
+        e.edit(|p| {
+            let id = p.add_media("a.mp4".into(), one_core::SECOND, None, 1);
+            p.append(id);
+        });
+    }
+
     #[test]
     fn work_survives_a_restart() {
         let dir = data("restart");
         let (mut e, error) = Editor::restore(&dir);
         assert!(error.is_none());
-        e.edit(|p| {
-            let id = p.add_media("a.mp4".into(), one_core::SECOND, None, 1);
-            p.append(id);
-        });
+        add_a_second(&mut e);
         e.save_now(&dir).unwrap();
         let (again, _) = Editor::restore(&dir);
         assert_eq!(again.project, e.project);
@@ -432,10 +436,7 @@ mod tests {
     #[test]
     fn a_drag_is_one_undo_step() {
         let mut e = Editor::new(Project::default(), "unused".into());
-        e.edit(|p| {
-            let id = p.add_media("a.mp4".into(), one_core::SECOND, None, 1);
-            p.append(id);
-        });
+        add_a_second(&mut e);
         let group = e.project.clips().next().unwrap().group;
         for d in 1..=5 {
             e.gesture(|p| {

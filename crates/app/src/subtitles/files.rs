@@ -35,20 +35,11 @@ impl App {
         if self.speech.ask_replace.is_none() {
             return;
         }
-        let mut answer = None;
-        crate::chrome::dialog(ctx, "자막 바꾸기").show(ctx, |ui| {
-            ui.label("지금 있는 자막은 손본 것까지 모두 새 자막으로 바뀝니다.");
-            ui.label("바꾼 뒤에도 실행 취소로 되돌릴 수 있습니다.");
-            crate::chrome::footer(ui, |ui| {
-                if ui.add(crate::chrome::primary("바꾸기")).clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("취소").clicked() {
-                    answer = Some(false);
-                }
-            });
-        });
-        if let Some(yes) = answer
+        let lines = [
+            "지금 있는 자막은 손본 것까지 모두 새 자막으로 바뀝니다.",
+            "바꾼 뒤에도 실행 취소로 되돌릴 수 있습니다.",
+        ];
+        if let Some(yes) = crate::chrome::ask(ctx, "자막 바꾸기", &lines, "바꾸기")
             && let Some(what) = self.speech.ask_replace.take()
             && yes
         {

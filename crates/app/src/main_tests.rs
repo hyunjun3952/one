@@ -193,6 +193,16 @@ fn a_section_is_put_back_and_a_folded_one_stays_folded() {
     assert!(!texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨"));
 }
 
+/// The inspector only shows: a few frames of it make no edit.
+fn draws_the_inspector_and_changes_nothing(app: &mut App) {
+    let before = app.editor.project.clone();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        crate::test_support::frame(&ctx, Default::default(), |ui| app.inspector(ui));
+    }
+    assert_eq!(app.editor.project, before);
+}
+
 #[test]
 fn the_inspector_draws_every_section_without_changing_the_project() {
     let mut app = app("inspector");
@@ -202,14 +212,7 @@ fn the_inspector_draws_every_section_without_changing_the_project() {
         p.append(id);
     });
     app.timeline.selected = vec![app.editor.project.tracks[0].clips[0].id];
-    let before = app.editor.project.clone();
-    let ctx = egui::Context::default();
-    for _ in 0..3 {
-        ctx.run_ui(Default::default(), |ui| app.inspector(ui))
-            .textures_delta
-            .clear();
-    }
-    assert_eq!(app.editor.project, before);
+    draws_the_inspector_and_changes_nothing(&mut app);
 }
 
 #[test]
@@ -220,14 +223,7 @@ fn the_marker_under_the_playhead_is_shown_in_the_inspector_and_left_alone() {
         p.set_marker(2 * SECOND, one_core::MarkerColor::Blue, "소개");
     });
     app.playhead = 2 * SECOND;
-    let before = app.editor.project.clone();
-    let ctx = egui::Context::default();
-    for _ in 0..3 {
-        ctx.run_ui(Default::default(), |ui| app.inspector(ui))
-            .textures_delta
-            .clear();
-    }
-    assert_eq!(app.editor.project, before);
+    draws_the_inspector_and_changes_nothing(&mut app);
 }
 
 /// Recognised and imported times fall between frames.
@@ -314,8 +310,7 @@ fn shortcuts_wait_while_the_mouse_is_held() {
         ],
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
-    output.textures_delta.clear();
+    crate::test_support::frame(&ctx, input, |ui| app.keyboard(&ui.ctx().clone()));
     assert!(app.editor.project.markers.is_empty());
 }
 
@@ -413,8 +408,7 @@ fn a_double_click_on_the_picture_fills_the_screen() {
             events,
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| app.viewer(ui));
-        output.textures_delta.clear();
+        crate::test_support::frame(&ctx, input, |ui| app.viewer(ui));
     }
     assert!(app.view.fullscreen);
 }
@@ -462,8 +456,7 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
         )],
         ..Default::default()
     };
-    let mut output = ctx.run_ui(let_go, |ui| app.release_gesture(ui.ctx()));
-    output.textures_delta.clear();
+    crate::test_support::frame(&ctx, let_go, |ui| app.release_gesture(ui.ctx()));
     assert!(!app.editor.dragging());
 }
 
@@ -585,8 +578,7 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
                 events,
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| app.media_list(ui));
-            output.textures_delta.clear();
+            let output = crate::test_support::frame(&ctx, input, |ui| app.media_list(ui));
             cursor = output.platform_output.cursor_icon;
         }
         assert_eq!(app.editor.project.clips().count(), 1);
@@ -606,8 +598,7 @@ fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
             events,
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| app.workspace(ui));
-        output.textures_delta.clear();
+        let output = crate::test_support::frame(&ctx, input, |ui| app.workspace(ui));
         let texts = output.shapes.iter().filter_map(|s| match &s.shape {
             egui::Shape::Text(t) if s.clip_rect.contains(t.pos) => Some((t.galley.text().to_owned(), t.pos)),
             _ => None,

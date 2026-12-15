@@ -136,13 +136,24 @@ mod tests {
             .iter()
             .flat_map(|&key| [true, false].map(|pressed| crate::test_support::key_event(key, pressed)))
             .collect();
-        let input = egui::RawInput {
+        let input = screen(events);
+        crate::test_support::frame(ctx, input, |ui| app.palette_ui(&ui.ctx().clone()));
+    }
+
+    fn screen(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
             events,
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
             ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| app.palette_ui(&ui.ctx().clone()));
-        output.textures_delta.clear();
+        }
+    }
+
+    /// An app with the palette open on query, drawn once.
+    fn asking(query: &str) -> (App, egui::Context) {
+        let (mut app, ctx) = (app(), egui::Context::default());
+        app.palette = Some(query.into());
+        frame(&mut app, &ctx, &[]);
+        (app, ctx)
     }
 
     fn app() -> App {
@@ -152,10 +163,8 @@ mod tests {
 
     #[test]
     fn enter_runs_the_first_match_and_closes_the_palette() {
-        let (mut app, ctx) = (app(), egui::Context::default());
+        let (mut app, ctx) = asking("확대");
         let before = app.timeline.zoom;
-        app.palette = Some("확대".into());
-        frame(&mut app, &ctx, &[]);
         assert!(app.palette.is_some());
         frame(&mut app, &ctx, &[egui::Key::Enter]);
         assert!(app.palette.is_none(), "still open");
@@ -167,16 +176,10 @@ mod tests {
         let press = |at: egui::Pos2| {
             crate::test_support::pointer(at, egui::PointerButton::Primary, true, egui::Modifiers::NONE)
         };
-        let input = |events| egui::RawInput {
-            events,
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
-            ..Default::default()
-        };
         let (mut app, ctx) = (app(), egui::Context::default());
         app.palette = Some(String::new());
         let run = |app: &mut App, events| {
-            let mut output = ctx.run_ui(input(events), |ui| app.palette_ui(&ui.ctx().clone()));
-            output.textures_delta.clear();
+            crate::test_support::frame(&ctx, screen(events), |ui| app.palette_ui(&ui.ctx().clone()));
         };
         run(&mut app, vec![]);
         // The window hangs at the top middle: 60 px down, 420 wide.
@@ -188,10 +191,8 @@ mod tests {
 
     #[test]
     fn escape_closes_the_palette_without_running_anything() {
-        let (mut app, ctx) = (app(), egui::Context::default());
+        let (mut app, ctx) = asking("확대");
         let before = app.timeline.zoom;
-        app.palette = Some("확대".into());
-        frame(&mut app, &ctx, &[]);
         frame(&mut app, &ctx, &[egui::Key::Escape]);
         assert!(app.palette.is_none());
         assert_eq!(app.timeline.zoom, before);

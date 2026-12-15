@@ -347,6 +347,25 @@ impl App {
 }
 
 /// Says on a greyed out control of an action what to do first.
+/// A question in a dialog, answered by the `yes` button or "취소". None while it waits.
+pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes: &str) -> Option<bool> {
+    let mut answer = None;
+    dialog(ctx, title).show(ctx, |ui| {
+        for &line in lines {
+            ui.label(line);
+        }
+        footer(ui, |ui| {
+            if ui.add(primary(yes)).clicked() {
+                answer = Some(true);
+            }
+            if ui.button("취소").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
+}
+
 pub(crate) fn explain(response: egui::Response, why: Option<&'static str>) -> egui::Response {
     match why {
         Some(why) => response.on_disabled_hover_text(why),

@@ -23,14 +23,7 @@ fn a_clip_is_copied_and_pasted_with_the_keys_the_window_turns_into_events() {
     let mut app = app("clipboard");
     app.run(Action::SelectAtPlayhead);
     let ctx = egui::Context::default();
-    let press = |app: &mut App, event| {
-        let input = egui::RawInput {
-            events: vec![event],
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
-        output.textures_delta.clear();
-    };
+    let press = |app: &mut App, event| crate::test_support::send(app, &ctx, vec![event]);
     press(&mut app, egui::Event::Copy);
     app.playhead = 10 * SECOND;
     // Copying nothing keeps what was copied.
@@ -227,12 +220,8 @@ fn silences_are_found_when_a_file_is_missing() {
 fn shift_delete_that_windows_turns_into_a_cut_still_deletes() {
     let ctx = egui::Context::default();
     let cut = |app: &mut App, modifiers| {
-        let input = egui::RawInput {
-            events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Cut],
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
-        output.textures_delta.clear();
+        let events = vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Cut];
+        crate::test_support::send(app, &ctx, events);
     };
     let mut app = app("shift-delete");
     app.run(Action::SelectAtPlayhead);
@@ -275,8 +264,7 @@ fn typing_right_after_adding_a_subtitle_replaces_its_placeholder() {
         events: vec![egui::Event::Text("안녕".into())],
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| app.inspector(ui));
-    output.textures_delta.clear();
+    crate::test_support::frame(&ctx, input, |ui| app.inspector(ui));
     assert_eq!(app.editor.project.subtitles[0].text, "안녕");
 }
 

@@ -22,15 +22,17 @@ impl App {
         self.timeline.selected = new;
     }
 
+    /// The group of each selected clip, one for each clip.
+    fn selected_groups(&self) -> Vec<u32> {
+        let p = &self.editor.project;
+        let selected = self.timeline.selected.iter();
+        selected.filter_map(|&id| Some(p.clip(id)?.group)).collect()
+    }
+
     /// The selection again, right after it.
     pub(crate) fn duplicate(&mut self) {
         let p = &self.editor.project;
-        let groups: Vec<u32> = self
-            .timeline
-            .selected
-            .iter()
-            .filter_map(|&id| Some(p.clip(id)?.group))
-            .collect();
+        let groups = self.selected_groups();
         let Some(end) = p.clips().filter(|c| groups.contains(&c.group)).map(|c| c.end()).max() else {
             return;
         };
@@ -132,12 +134,7 @@ impl App {
             return self.delete_cue();
         }
         let p = &self.editor.project;
-        let mut groups: Vec<u32> = self
-            .timeline
-            .selected
-            .iter()
-            .filter_map(|&id| Some(p.clip(id)?.group))
-            .collect();
+        let mut groups = self.selected_groups();
         groups.sort_unstable();
         groups.dedup();
         // Latest first, so that closing one gap does not move the ones still to go.

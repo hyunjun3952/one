@@ -267,12 +267,18 @@ fn dragging_a_clip_moves_picture_and_sound_as_one_undo_step() {
     assert_eq!(b.video(), (0.0, 10.0));
 }
 
-#[test]
-fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
+/// The usual clips, and a subtitle from the first second to the third.
+fn with_a_cue() -> Bench {
     let mut b = Bench::new();
     b.editor.edit(|p| {
         p.add_cue(SECOND, 2 * SECOND, "a");
     });
+    b
+}
+
+#[test]
+fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
+    let mut b = with_a_cue();
     // The subtitle row is below the video and the audio track.
     let on = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
     b.drag(on(2.0), on(2.0));
@@ -571,10 +577,7 @@ fn a_box_over_a_recording_ends_on_its_picture() {
 
 #[test]
 fn double_clicking_a_subtitle_asks_to_type_in_it() {
-    let mut b = Bench::new();
-    b.editor.edit(|p| {
-        p.add_cue(SECOND, 2 * SECOND, "a");
-    });
+    let mut b = with_a_cue();
     let on = at(2.0) + vec2(0.0, 2.0 * ROW);
     b.drag(on, on);
     assert!(!b.timeline.type_cue, "one click only selects");

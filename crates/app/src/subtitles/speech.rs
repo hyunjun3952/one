@@ -265,20 +265,11 @@ impl App {
     /// Asks before downloading about 1 GB.
     pub fn ask_fetch_ui(&mut self, ctx: &egui::Context) {
         let Some(request) = self.speech.ask_fetch else { return };
-        let mut answer = None;
-        crate::chrome::dialog(ctx, "음성 인식 구성 요소").show(ctx, |ui| {
-            ui.label("자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.");
-            ui.label("지금 받을까요? (약 1 GB, 처음 한 번만. 끝나면 이어서 실행합니다.)");
-            crate::chrome::footer(ui, |ui| {
-                if ui.add(crate::chrome::primary("받기")).clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("취소").clicked() {
-                    answer = Some(false);
-                }
-            });
-        });
-        if let Some(yes) = answer {
+        let lines = [
+            "자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.",
+            "지금 받을까요? (약 1 GB, 처음 한 번만. 끝나면 이어서 실행합니다.)",
+        ];
+        if let Some(yes) = crate::chrome::ask(ctx, "음성 인식 구성 요소", &lines, "받기") {
             self.speech.ask_fetch = None;
             if yes {
                 self.fetch_whisper(ctx, request);

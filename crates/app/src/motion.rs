@@ -176,11 +176,7 @@ mod tests {
     #[test]
     fn a_result_is_one_undo_step_unless_the_clip_changed_meanwhile() {
         let data = crate::test_support::data_dir("motion");
-        let mut app = App::new(&egui::Context::default(), data.clone());
-        app.editor.edit(|p| {
-            let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
-            p.append(m);
-        });
+        let (mut app, _) = crate::test_support::app_with_a_file(data.clone());
         let id = app.editor.project.clips().next().unwrap().id;
         let (stale, keys) = job(&app, Kind::Stabilize);
         // Cut while it was analysed.

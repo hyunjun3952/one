@@ -154,15 +154,20 @@ impl Timeline {
         self.paint_meter(painter, slot, index);
     }
 
+    /// Where a clip or a cue from `start` to `end` lies in the row at `top`. None when it is off the screen.
+    fn block(&self, area: Rect, top: f32, start: Time, end: Time) -> Option<Rect> {
+        let rect = Rect::from_min_max(
+            pos2(self.x(area, start), top + 2.0),
+            pos2(self.x(area, end), top + self.row - 2.0),
+        );
+        (rect.right() >= area.left() + HEADER && rect.left() <= area.right()).then_some(rect)
+    }
+
     fn paint_clips(&self, body: &egui::Painter, area: Rect, top: f32, track: &Track, scene: &Scene) {
         for c in &track.clips {
-            let rect = Rect::from_min_max(
-                pos2(self.x(area, c.start), top + 2.0),
-                pos2(self.x(area, c.end()), top + self.row - 2.0),
-            );
-            if rect.right() < area.left() + HEADER || rect.left() > area.right() {
+            let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
-            }
+            };
             let mut fill = match track.kind {
                 TrackKind::Video => Color32::from_rgb(52, 86, 140),
                 TrackKind::Audio => Color32::from_rgb(40, 105, 80),
@@ -248,13 +253,9 @@ impl Timeline {
         let name = pos2(area.left() + 8.0, top + self.row / 2.0);
         label(painter, name, "자막", Color32::LIGHT_GRAY);
         for c in &editor.project.subtitles {
-            let rect = Rect::from_min_max(
-                pos2(self.x(area, c.start), top + 2.0),
-                pos2(self.x(area, c.end()), top + self.row - 2.0),
-            );
-            if rect.right() < area.left() + HEADER || rect.left() > area.right() {
+            let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
-            }
+            };
             body.rect_filled(rect, 4.0, Color32::from_rgb(120, 80, 140));
             label(
                 &body.with_clip_rect(rect.intersect(body.clip_rect())),

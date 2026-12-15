@@ -1,6 +1,6 @@
 //! Background removal. A portrait matting model (MODNet) finds the person in every source frame of a clip
 //! once; the opacity is saved per frame, and preview and export read it back as the frame's alpha.
-use crate::compose::{byte, parallel_rows, to_rgb, turned};
+use crate::compose::{byte, each_pixel, to_rgb, turned};
 use crate::{Cursor, Frame};
 use anyhow::{Context as _, Result, bail, ensure};
 use one_core::{Matte, Project, SECOND, Time};
@@ -288,21 +288,16 @@ fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Frame {
     let (w, h) = (frame.nv12.width() as usize, frame.nv12.height() as usize);
     let mut alpha = frame.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
     let back = (4 - frame.turn % 4) % 4;
-    parallel_rows(&mut alpha, w, |first, rows| {
-        for (j, line) in rows.chunks_mut(w).enumerate() {
-            let y = first + j;
-            for (x, a) in line.iter_mut().enumerate() {
-                let [u, v] = turned([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], back);
-                let (fx, fy) = ((u * mw as f32 - 0.5).max(0.0), (v * mh as f32 - 0.5).max(0.0));
-                let (x0, y0) = ((fx as usize).min(mw - 1), (fy as usize).min(mh - 1));
-                let (x1, y1) = ((x0 + 1).min(mw - 1), (y0 + 1).min(mh - 1));
-                let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
-                let m = |x: usize, y: usize| matte[y * mw + x] as f32;
-                let top = m(x0, y0) + (m(x1, y0) - m(x0, y0)) * ax;
-                let bottom = m(x0, y1) + (m(x1, y1) - m(x0, y1)) * ax;
-                *a = byte(*a as f32 * (top + (bottom - top) * ay) / 255.0);
-            }
-        }
+    each_pixel(&mut alpha, w, |x, y, a| {
+        let [u, v] = turned([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], back);
+        let (fx, fy) = ((u * mw as f32 - 0.5).max(0.0), (v * mh as f32 - 0.5).max(0.0));
+        let (x0, y0) = ((fx as usize).min(mw - 1), (fy as usize).min(mh - 1));
+        let (x1, y1) = ((x0 + 1).min(mw - 1), (y0 + 1).min(mh - 1));
+        let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
+        let m = |x: usize, y: usize| matte[y * mw + x] as f32;
+        let top = m(x0, y0) + (m(x1, y0) - m(x0, y0)) * ax;
+        let bottom = m(x0, y1) + (m(x1, y1) - m(x0, y1)) * ax;
+        *a = byte(*a as f32 * (top + (bottom - top) * ay) / 255.0);
     });
     Frame {
         alpha: Some(alpha),

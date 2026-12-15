@@ -103,6 +103,17 @@ pub(crate) fn parallel_rows(out: &mut [u8], stride: usize, draw: impl Fn(usize, 
         .for_each(|(i, rows)| draw(i * band, rows));
 }
 
+/// Changes every pixel of a plane `width` wide, on all cores.
+pub(crate) fn each_pixel(plane: &mut [u8], width: usize, change: impl Fn(usize, usize, &mut u8) + Sync) {
+    parallel_rows(plane, width, |first, rows| {
+        for (j, line) in rows.chunks_mut(width).enumerate() {
+            for (x, value) in line.iter_mut().enumerate() {
+                change(x, first + j, value);
+            }
+        }
+    });
+}
+
 pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
     let mut f = frame::Video::new(Pixel::NV12, width, height);
     f.data_mut(0).fill(if full_range { 0 } else { 16 });

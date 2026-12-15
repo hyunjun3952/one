@@ -23,6 +23,14 @@ fn set_volume(editor: &mut Editor, track: usize, volume: f32) {
     });
 }
 
+/// What this frame's pointer is read against: the same for every step of `interact`.
+struct Pointed<'a> {
+    ui: &'a egui::Ui,
+    response: &'a egui::Response,
+    area: Rect,
+    rows: &'a [(usize, String)],
+}
+
 impl Timeline {
     /// Selects what is under the pointer, so that the menu acts on it, and notes what kind of thing it is.
     pub(super) fn right_click(
@@ -248,7 +256,13 @@ impl Timeline {
         if response.hover_pos().is_some_and(on_button) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        if self.press_header(ui, response, area, rows, editor) || self.drag_height(ui, response, area, rows, editor) {
+        let at = Pointed {
+            ui,
+            response,
+            area,
+            rows,
+        };
+        if self.press_header(&at, editor) || self.drag_height(&at, editor) {
             return;
         }
         // A drag starts where the button went down, not where egui noticed the movement.
@@ -256,12 +270,12 @@ impl Timeline {
         let pointer = response.interact_pointer_pos();
         if response.drag_started() || response.clicked() {
             let Some(p) = pressed.or(pointer) else { return };
-            if !self.begin_drag(ui, response, area, rows, editor, p) {
+            if !self.begin_drag(&at, editor, p) {
                 return;
             }
         }
         if let Some(p) = pointer {
-            self.apply_drag(response, area, rows, editor, playhead, p);
+            self.apply_drag(&at, editor, playhead, p);
         }
         if response.drag_stopped() || response.clicked() {
             self.drag = None;
@@ -271,14 +285,14 @@ impl Timeline {
     }
 
     /// The buttons and the volume bar of the track headers. True when the press was for one of them.
-    fn press_header(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        area: Rect,
-        rows: &[(usize, String)],
-        editor: &mut Editor,
-    ) -> bool {
+    fn press_header(&mut self, at: &Pointed, editor: &mut Editor) -> bool {
+        let Pointed {
+            ui,
+            response,
+            area,
+            rows,
+            ..
+        } = *at;
         let clicked = response.interact_pointer_pos().filter(|_| response.clicked());
         let on = |p: Pos2, rect: fn(&Self, Rect, usize) -> Rect| {
             (0..rows.len()).find(|&row| rect(self, area, row).contains(p))
@@ -327,14 +341,14 @@ impl Timeline {
     }
 
     /// The line under a header: drag it to make every track taller or shorter. True while it is dragged.
-    fn drag_height(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        area: Rect,
-        rows: &[(usize, String)],
-        editor: &mut Editor,
-    ) -> bool {
+    fn drag_height(&mut self, at: &Pointed, editor: &mut Editor) -> bool {
+        let Pointed {
+            ui,
+            response,
+            area,
+            rows,
+            ..
+        } = *at;
         let pressed_at = ui.input(|i| i.pointer.press_origin());
         if response.drag_started()
             && let Some(row) = pressed_at.and_then(|p| self.divider(area, rows.len(), p))
@@ -362,15 +376,14 @@ impl Timeline {
     }
 
     /// Selects what was pressed at `p` and takes hold of it. False when there is nothing more to do.
-    fn begin_drag(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        area: Rect,
-        rows: &[(usize, String)],
-        editor: &mut Editor,
-        p: Pos2,
-    ) -> bool {
+    fn begin_drag(&mut self, at: &Pointed, editor: &mut Editor, p: Pos2) -> bool {
+        let Pointed {
+            ui,
+            response,
+            area,
+            rows,
+            ..
+        } = *at;
         // Anything still open (a volume slider) is its own undo step.
         editor.finish_gesture();
         let hit = self.hit(area, rows, editor, p);
@@ -431,15 +444,10 @@ impl Timeline {
     }
 
     /// Moves what is held to where the pointer is.
-    fn apply_drag(
-        &mut self,
-        response: &egui::Response,
-        area: Rect,
-        rows: &[(usize, String)],
-        editor: &mut Editor,
-        playhead: &mut Time,
-        p: Pos2,
-    ) {
+    fn apply_drag(&mut self, at: &Pointed, editor: &mut Editor, playhead: &mut Time, p: Pos2) {
+        let Pointed {
+            response, area, rows, ..
+        } = *at;
         let Some(drag) = self.drag else { return };
         let (t, near) = (self.time(area, p.x), self.near());
         match drag {

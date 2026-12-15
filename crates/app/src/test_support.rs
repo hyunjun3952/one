@@ -35,12 +35,34 @@ pub(crate) fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
     }
 }
 
-/// One frame in which the app sees `key` pressed.
-pub(crate) fn press(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+/// One frame of `draw` given `input`, without a renderer to take the textures.
+pub(crate) fn frame(ctx: &egui::Context, input: egui::RawInput, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    let mut output = ctx.run_ui(input, draw);
+    output.textures_delta.clear();
+    output
+}
+
+/// One frame in which the app's keyboard handling sees `events`.
+pub(crate) fn send(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
     let input = egui::RawInput {
-        events: vec![key_event(key, true)],
+        events,
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
-    output.textures_delta.clear();
+    frame(ctx, input, |ui| app.keyboard(&ui.ctx().clone()));
+}
+
+/// One frame in which the app sees `key` pressed.
+pub(crate) fn press(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+    send(app, ctx, vec![key_event(key, true)]);
+}
+
+/// An app whose timeline holds four seconds of a sound file, and the file's media id.
+pub(crate) fn app_with_a_file(data: std::path::PathBuf) -> (App, u32) {
+    let mut app = App::new(&egui::Context::default(), data);
+    app.editor.edit(|p| {
+        let m = p.add_media("a.mp4".into(), 4 * one_core::SECOND, None, 1);
+        p.append(m);
+    });
+    let media = app.editor.project.media[0].id;
+    (app, media)
 }

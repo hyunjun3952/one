@@ -4,6 +4,12 @@ use crate::{Grader, Item};
 use one_core::{Blend, Look, Mask, Transform};
 use std::sync::Arc;
 
+/// What HD video is tagged with.
+const BT709: Colour = Colour {
+    bt709: true,
+    full_range: false,
+};
+
 fn flat(size: (u32, u32), y: u8, bt709: bool) -> Frame {
     let mut nv12 = blank(size.0, size.1, false);
     nv12.data_mut(0).fill(y);
@@ -63,13 +69,7 @@ fn a_small_picture_sits_over_the_one_below() {
         scale: 0.5,
         ..Default::default()
     };
-    let mut canvas = Canvas::new(
-        (64, 32),
-        Colour {
-            bt709: true,
-            full_range: false,
-        },
-    );
+    let mut canvas = Canvas::new((64, 32), BT709);
     let out = canvas
         .compose(&[(&below, Transform::default(), 1.0), (&above, small, 1.0)])
         .unwrap();
@@ -87,13 +87,7 @@ fn rotation_turns_the_picture_around_its_centre() {
         scale: 0.5,
         ..Default::default()
     };
-    let mut canvas = Canvas::new(
-        (64, 32),
-        Colour {
-            bt709: true,
-            full_range: false,
-        },
-    );
+    let mut canvas = Canvas::new((64, 32), BT709);
     let out = canvas.compose(&[(&wide, turned, 1.0)]).unwrap();
     // 32x16 turned upright covers x 24..40 and the whole height.
     assert_eq!(luma_at(&out, 32, 2), 200);
@@ -132,13 +126,7 @@ fn a_different_colour_matrix_is_converted_not_copied() {
 fn opacity_blends_with_what_is_below() {
     let below = flat((64, 32), 50, true);
     let above = flat((64, 32), 200, true);
-    let mut canvas = Canvas::new(
-        (64, 32),
-        Colour {
-            bt709: true,
-            full_range: false,
-        },
-    );
+    let mut canvas = Canvas::new((64, 32), BT709);
     let full = Transform::default();
     let out = canvas.compose(&[(&below, full, 1.0), (&above, full, 0.5)]).unwrap();
     assert_eq!(luma_at(&out, 10, 10), 125);
@@ -157,13 +145,7 @@ fn picture(frame: Frame, opacity: f32, blend: Blend) -> Item {
 }
 
 fn composed(items: &[Item], transparent: bool) -> (frame::Video, Option<Vec<u8>>) {
-    let mut canvas = Canvas::new(
-        (64, 32),
-        Colour {
-            bt709: true,
-            full_range: false,
-        },
-    );
+    let mut canvas = Canvas::new((64, 32), BT709);
     canvas
         .compose_items(items, &mut Grader::default(), transparent)
         .unwrap()
@@ -255,10 +237,7 @@ fn a_turned_area_hides_what_it_lies_on_and_no_more() {
         let below = Item::Picture {
             frame: Arc::new(Frame {
                 nv12: original.clone(),
-                colour: Colour {
-                    bt709: true,
-                    full_range: false,
-                },
+                colour: BT709,
                 ..noise((64, 32), 7, false)
             }),
             transform: Transform::default(),

@@ -2,7 +2,7 @@
 //! through here, so there is no second version of any effect in a shader.
 use crate::Colour;
 use crate::Frame;
-use crate::compose::{byte, cores, from_rgb, parallel_rows, to_rgb, turned, weights};
+use crate::compose::{byte, cores, each_pixel, from_rgb, parallel_rows, to_rgb, turned, weights};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{frame, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -186,39 +186,34 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
     // The mask is given on the upright picture.
     let (uw, uh) = if source.turn % 2 == 1 { (h, w) } else { (w, h) };
     let side = uw.min(uh) as f32;
-    parallel_rows(&mut alpha, w, |first, rows| {
-        for (j, line) in rows.chunks_mut(w).enumerate() {
-            let y = first + j;
-            for (x, a) in line.iter_mut().enumerate() {
-                let mut keep = 1.0;
-                if let Some((kcb, kcr, tolerance, softness)) = key {
-                    let at = y / 2 * stride + x / 2 * 2;
-                    let (cb, cr) = (chroma[at] as f32 - kcb, chroma[at + 1] as f32 - kcr);
-                    keep = ((cb.hypot(cr) / 112.0 - tolerance) / softness).clamp(0.0, 1.0);
-                }
-                if let Some(m) = mask {
-                    let decoded = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
-                    let [u, v] = turned(decoded, (4 - source.turn % 4) % 4);
-                    let [l, t, r, b] = m.area;
-                    // Distance inside the shape in pixels, negative outside.
-                    let inside = if m.ellipse {
-                        let (rx, ry) = ((1.0 - l - r) / 2.0, (1.0 - t - b) / 2.0);
-                        let (dx, dy) = ((u - l - rx) / rx, (v - t - ry) / ry);
-                        (1.0 - dx.hypot(dy)) * (rx * uw as f32).min(ry * uh as f32)
-                    } else {
-                        let across = (u - l).min(1.0 - r - u) * uw as f32;
-                        across.min((v - t).min(1.0 - b - v) * uh as f32)
-                    };
-                    let shown = if m.feather > 0.0 {
-                        (inside / (m.feather * side) + 0.5).clamp(0.0, 1.0)
-                    } else {
-                        (inside >= 0.0) as u8 as f32
-                    };
-                    keep *= if m.invert { 1.0 - shown } else { shown };
-                }
-                *a = byte(*a as f32 * keep);
-            }
+    each_pixel(&mut alpha, w, |x, y, a| {
+        let mut keep = 1.0;
+        if let Some((kcb, kcr, tolerance, softness)) = key {
+            let at = y / 2 * stride + x / 2 * 2;
+            let (cb, cr) = (chroma[at] as f32 - kcb, chroma[at + 1] as f32 - kcr);
+            keep = ((cb.hypot(cr) / 112.0 - tolerance) / softness).clamp(0.0, 1.0);
         }
+        if let Some(m) = mask {
+            let decoded = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+            let [u, v] = turned(decoded, (4 - source.turn % 4) % 4);
+            let [l, t, r, b] = m.area;
+            // Distance inside the shape in pixels, negative outside.
+            let inside = if m.ellipse {
+                let (rx, ry) = ((1.0 - l - r) / 2.0, (1.0 - t - b) / 2.0);
+                let (dx, dy) = ((u - l - rx) / rx, (v - t - ry) / ry);
+                (1.0 - dx.hypot(dy)) * (rx * uw as f32).min(ry * uh as f32)
+            } else {
+                let across = (u - l).min(1.0 - r - u) * uw as f32;
+                across.min((v - t).min(1.0 - b - v) * uh as f32)
+            };
+            let shown = if m.feather > 0.0 {
+                (inside / (m.feather * side) + 0.5).clamp(0.0, 1.0)
+            } else {
+                (inside >= 0.0) as u8 as f32
+            };
+            keep *= if m.invert { 1.0 - shown } else { shown };
+        }
+        *a = byte(*a as f32 * keep);
     });
     alpha
 }

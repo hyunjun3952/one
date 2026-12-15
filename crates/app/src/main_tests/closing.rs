@@ -19,13 +19,7 @@ fn only_the_marked_stretch_is_exported() {
 fn escape_leaves_full_screen_during_an_export() {
     let mut app = app("export-esc");
     app.view.fullscreen = true;
-    app.exporting.running = Some(Running {
-        done: Default::default(),
-        total: Default::default(),
-        cancel: Default::default(),
-        result: Default::default(),
-        thread: None,
-    });
+    app.exporting.running = Some(running());
     press(&mut app, &egui::Context::default(), egui::Key::Escape);
     assert!(!app.view.fullscreen);
 }
