@@ -1,0 +1,360 @@
+//! What a shortcut, a button or a menu item does.
+use super::*;
+
+impl App {
+    /// Everything a shortcut or a button can do.
+    pub(crate) fn run(&mut self, action: Action) {
+        // The timeline is not what is on screen: nothing may edit it unseen.
+        if self.source.is_some() && !chrome::in_source(action) {
+            return;
+        }
+        let t = self.head();
+        let rate = self.watched().rate;
+        let frame = rate.frame_time(1);
+        let second = ((rate.num + rate.den / 2) / rate.den) as i64;
+        let (group, target) = (self.selected_group(), self.target());
+        match action {
+            Action::PlayPause => self.toggle_play(),
+            Action::Forward => self.shuttle(1),
+            Action::Backward => self.shuttle(-1),
+            Action::Stop => self.pause(),
+            Action::StepBack => self.step(-1),
+            Action::StepForward => self.step(1),
+            Action::SecondBack => self.step(-second),
+            Action::SecondForward => self.step(second),
+            Action::PreviousCut => self.jump_to_cut(false),
+            Action::NextCut => self.jump_to_cut(true),
+            Action::PreviousMarker => self.jump_to_marker(false),
+            Action::NextMarker => self.jump_to_marker(true),
+            Action::Home => self.seek(0),
+            Action::End => self.seek(self.watched().duration()),
+            Action::Split => self.editor.edit(|p| {
+                p.split(t, None);
+            }),
+            Action::TrimStart => self.trim_at_playhead(Edge::Start),
+            Action::TrimEnd => self.trim_at_playhead(Edge::End),
+            Action::SelectAtPlayhead => self.select_at_playhead(),
+            Action::RippleDelete => self.delete(true),
+            Action::Delete => self.delete(false),
+            Action::RippleMarks => self.ripple_marks(),
+            Action::CloseGap => self.close_gap(t),
+            Action::SelectAll => self.select_from(0),
+            Action::SelectAfter => self.select_from(t),
+            Action::Copy => self.copy(),
+            Action::Paste => self.paste_at(t),
+            Action::Duplicate => self.duplicate(),
+            Action::Roll => self.roll_here(),
+            Action::SlipBack => self.slip(target, -frame),
+            Action::SlipForward => self.slip(target, frame),
+            Action::SlideBack => self.slide(target, -frame),
+            Action::SlideForward => self.slide(target, frame),
+            Action::LayerUp => self.shift_layer(group, 1),
+            Action::LayerDown => self.shift_layer(group, -1),
+            Action::AddVideoTrack | Action::AddAudioTrack if !self.can(action) => {
+                self.message = "트랙은 종류마다 16개까지입니다.".into()
+            }
+            Action::AddVideoTrack => self.add_track(TrackKind::Video),
+            Action::AddAudioTrack => self.add_track(TrackKind::Audio),
+            Action::RemoveEmptyTracks => self.editor.edit(|p| {
+                p.remove_empty_tracks();
+            }),
+            Action::Link => {
+                let clips = self.timeline.selected.clone();
+                self.editor.edit(|p| {
+                    p.link(&clips);
+                });
+            }
+            Action::Unlink => {
+                if let Some(group) = group {
+                    self.editor.edit(|p| {
+                        p.unlink(group);
+                    });
+                }
+            }
+            Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
+            Action::ZoomIn => self.timeline.zoom_by(1.25),
+            Action::ZoomOut => self.timeline.zoom_by(0.8),
+            Action::UiLarger => self.zoom = (self.zoom + 10).min(*layout::UI_ZOOM.end()),
+            Action::UiSmaller => self.zoom = (self.zoom - 10).max(*layout::UI_ZOOM.start()),
+            Action::UiReset => self.zoom = 100,
+            Action::Loop => self.toggle_loop(),
+            Action::Guides => self.guides ^= true,
+            Action::Snap => self.toggle_snapping(),
+            Action::ZoomFit => self.timeline.fit(self.editor.project.duration()),
+            Action::Undo => {
+                self.pause();
+                self.editor.undo();
+            }
+            Action::Redo => {
+                self.pause();
+                self.editor.redo();
+            }
+            Action::Save => self.save(),
+            Action::SaveFrame => self.save_frame(),
+            Action::AddSubtitle => self.timeline.add_cue(&mut self.editor, t),
+            Action::MarkIn => self.mark_in(rate.snap(t)),
+            Action::MarkOut => self.mark_out(rate.snap(t)),
+            Action::ClearMarks => {
+                *self.marks_mut() = (None, None);
+                self.restart_loop();
+            }
+            Action::AddTitle => self.add_title(0),
+            Action::AddAdjustment => self.add_adjustment(),
+            Action::Nest => self.nest(),
+            Action::Unnest => self.unnest(),
+            Action::OpenSequence => self.open_sequence(),
+            Action::CloseSequence => self.close_sequence(),
+            Action::Record => self.toggle_recording(),
+            Action::Fullscreen => self.fullscreen ^= true,
+            Action::Shortcuts => self.keys_window ^= true,
+            Action::Palette => self.palette = self.palette.is_none().then(String::new),
+            Action::OpenSource => {
+                if let Some(media) = target.and_then(|id| self.editor.project.clip(id)).map(|c| c.media) {
+                    self.open_source(media);
+                }
+            }
+            Action::InsertSource => self.take_source(true),
+            Action::AppendSource => self.take_source(false),
+            Action::CloseSource => self.close_source(),
+            Action::MakeMulticam => self.make_multicam(),
+            Action::Angle1
+            | Action::Angle2
+            | Action::Angle3
+            | Action::Angle4
+            | Action::Angle5
+            | Action::Angle6
+            | Action::Angle7
+            | Action::Angle8
+            | Action::Angle9
+            | Action::WholeAngle1
+            | Action::WholeAngle2
+            | Action::WholeAngle3
+            | Action::WholeAngle4
+            | Action::WholeAngle5
+            | Action::WholeAngle6
+            | Action::WholeAngle7
+            | Action::WholeAngle8
+            | Action::WholeAngle9 => self.angle(action),
+        }
+    }
+
+    /// J and L.
+    fn shuttle(&mut self, direction: i32) {
+        let speed = faster(self.speed(), direction);
+        if self.player.is_some() {
+            self.pause();
+        }
+        self.play(speed);
+    }
+
+    fn jump_to_cut(&mut self, forward: bool) {
+        let cuts = self.watched().clips().flat_map(|c| [c.start, c.end()]);
+        let points: Vec<Time> = cuts.chain([0]).collect();
+        self.jump(points.into_iter(), forward);
+    }
+
+    fn jump_to_marker(&mut self, forward: bool) {
+        let points: Vec<Time> = self.watched().markers.iter().map(|m| m.at).collect();
+        self.jump(points.into_iter(), forward);
+    }
+
+    fn trim_at_playhead(&mut self, side: Edge) {
+        let t = self.head();
+        let mut from = None;
+        self.pause();
+        self.editor.edit(|p| from = p.ripple_trim(t, side));
+        if let Some(from) = from {
+            self.timeline.selected.clear();
+            self.seek(from);
+        }
+    }
+
+    fn slip(&mut self, clip: Option<u32>, by: Time) {
+        if let Some(id) = clip {
+            self.editor.edit(|p| {
+                p.slip(id, by);
+            });
+        }
+    }
+
+    fn slide(&mut self, clip: Option<u32>, by: Time) {
+        if let Some(id) = clip {
+            self.editor.edit(|p| {
+                p.slide(id, by);
+            });
+        }
+    }
+
+    fn shift_layer(&mut self, group: Option<u32>, by: i32) {
+        if let Some(group) = group {
+            self.editor.edit(|p| {
+                p.shift_track(group, by);
+            });
+        }
+    }
+
+    fn add_track(&mut self, kind: TrackKind) {
+        self.editor.edit(|p| {
+            p.add_track(kind);
+        });
+    }
+
+    fn toggle_loop(&mut self) {
+        self.looping ^= true;
+        self.restart();
+        let now = if self.looping {
+            "구간 반복 켬"
+        } else {
+            "구간 반복 끔"
+        };
+        self.message = now.into();
+    }
+
+    fn toggle_snapping(&mut self) {
+        self.timeline.snapping ^= true;
+        let now = if self.timeline.snapping {
+            "자석 켬"
+        } else {
+            "자석 끔"
+        };
+        self.message = now.into();
+    }
+
+    /// `t` is on a frame: the playhead lies between frames while playing.
+    fn mark_in(&mut self, t: Time) {
+        let out = self.marks().1.filter(|&o| o > t);
+        *self.marks_mut() = (Some(t), out);
+        self.restart_loop();
+    }
+
+    fn mark_out(&mut self, t: Time) {
+        let start = self.marks().0.filter(|&i| i < t);
+        *self.marks_mut() = (start, (t > 0).then_some(t));
+        // Marked while playing: that was the end of the round, go to its start.
+        if self.looping && self.speed() > 0 && t > 0 {
+            *self.head_mut() = start.unwrap_or(0);
+        }
+        self.restart_loop();
+    }
+    pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
+        if let Some(action) = self.rebinding {
+            let pressed = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*modifiers, *key)),
+                    _ => None,
+                })
+            });
+            if let Some((modifiers, key)) = pressed {
+                ctx.input_mut(|i| i.consume_key(modifiers, key));
+                self.rebinding = None;
+                if key != egui::Key::Escape {
+                    self.keys.bind(action, (modifiers, key));
+                    self.save_keys();
+                }
+            }
+            return;
+        }
+        // Before anything that holds keys back: leaving full screen must always work.
+        if self.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.fullscreen = false;
+        }
+        // Escape in a text field or an open list is theirs first.
+        if !ctx.egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && self.close_window(ctx)
+        {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        // An edit in the middle of a drag would be applied twice by the drag.
+        if ctx.egui_wants_keyboard_input() || ctx.input(|i| i.pointer.primary_down()) {
+            return;
+        }
+        // The window system turns Ctrl+C, Ctrl+V, Ctrl+X and (on Windows) Shift+Delete into events of their
+        // own: they are those keys again here, with whether the key was held with Shift rather than Ctrl.
+        let clipboard = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Copy => Some((egui::Key::C, false)),
+                egui::Event::Paste(_) => Some((egui::Key::V, false)),
+                egui::Event::Cut if i.modifiers.shift => Some((egui::Key::Delete, true)),
+                egui::Event::Cut => Some((egui::Key::X, false)),
+                _ => None,
+            })
+        });
+        for (action, (modifiers, key)) in self.keys.by_specificity() {
+            // The timeline is out of sight in full screen: only watching keys work there.
+            if self.fullscreen && !chrome::watches(action) {
+                continue;
+            }
+            let held = |shift| {
+                if shift {
+                    modifiers.shift_only()
+                } else {
+                    modifiers.command_only()
+                }
+            };
+            // Escape closes an open list before it leaves the source.
+            if action == Action::CloseSource && (self.source.is_none() || egui::Popup::is_any_open(ctx)) {
+                continue;
+            }
+            if ctx.input_mut(|i| i.consume_key(modifiers, key))
+                || clipboard.is_some_and(|(k, shift)| k == key && held(shift))
+            {
+                self.run(action);
+            }
+        }
+    }
+
+    pub(crate) fn save_keys(&mut self) {
+        if let Err(e) = self.keys.save(&self.data) {
+            self.fail(format!("단축키를 저장하지 못했습니다: {e}"));
+        }
+    }
+
+    pub(crate) fn keys_ui(&mut self, ctx: &egui::Context) {
+        if !self.keys_window {
+            self.rebinding = None;
+            return;
+        }
+        let mut open = true;
+        crate::chrome::dialog(ctx, "단축키").open(&mut open).show(ctx, |ui| {
+            ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
+            ui.add(egui::TextEdit::singleline(&mut self.keys_search).hint_text("기능 검색"));
+            let wanted = self.keys_search.trim().to_lowercase();
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                egui::Grid::new("keys").striped(true).show(ui, |ui| {
+                    for &action in Action::ALL {
+                        if !action.label().to_lowercase().contains(&wanted) {
+                            continue;
+                        }
+                        ui.label(action.label());
+                        let text = if self.rebinding == Some(action) {
+                            "키를 누르세요".to_owned()
+                        } else {
+                            let names: Vec<String> = self.keys.of(action).into_iter().map(keys::shown).collect();
+                            if names.is_empty() {
+                                "없음".to_owned()
+                            } else {
+                                names.join(", ")
+                            }
+                        };
+                        if ui.button(text).clicked() {
+                            self.rebinding = Some(action);
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            if crate::chrome::footer(ui, |ui| ui.button("처음 값으로").clicked()) {
+                self.keys = Keymap::default();
+                self.save_keys();
+            }
+        });
+        self.keys_window = open;
+    }
+}

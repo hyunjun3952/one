@@ -1,0 +1,257 @@
+//! The window around the timeline: the panels, the preview and what lies over it.
+use super::*;
+
+/// What an empty preview asks the user to do.
+#[derive(Debug, PartialEq)]
+pub(crate) enum NextStep {
+    Import,
+    /// Put this file on the empty timeline.
+    Add(u32),
+}
+
+/// The least width the picture and its transport need between the side panels.
+pub(crate) const CENTRE_MIN: f32 = 320.0;
+
+pub(crate) const MEDIA_MIN: f32 = 160.0;
+pub(crate) const INSPECTOR_MIN: f32 = 200.0;
+
+impl App {
+    pub(crate) fn next_step(&self) -> Option<NextStep> {
+        let p = &self.editor.project;
+        if p.duration() > 0 {
+            return None;
+        }
+        let file = p.media.iter().find(|m| m.generated.is_none());
+        Some(file.map_or(NextStep::Import, |m| NextStep::Add(m.id)))
+    }
+
+    /// The one thing to do next, in the middle of an empty preview.
+    pub(crate) fn next_step_ui(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {
+        let Some(step) = self.next_step() else { return };
+        let (text, note) = match step {
+            NextStep::Import => ("영상 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
+            NextStep::Add(_) => ("타임라인에 추가", "가져온 영상을 타임라인에 올리면 편집할 수 있습니다"),
+        };
+        let button = egui::Button::new(egui::RichText::new(text).size(15.0).color(Color32::from_gray(24)))
+            .fill(Color32::from_gray(232));
+        let at = egui::Rect::from_center_size(canvas.center(), vec2(200.0, 40.0));
+        if ui.put(at, button).clicked() {
+            match step {
+                NextStep::Import => self.import_dialog(),
+                NextStep::Add(id) => self.editor.edit(|p| {
+                    p.append(id);
+                }),
+            }
+        }
+        ui.painter().text(
+            at.center_bottom() + vec2(0.0, 12.0),
+            egui::Align2::CENTER_TOP,
+            note,
+            egui::FontId::proportional(13.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+
+    /// Lines that help to place things in a picture: the thirds, and a box 5 % in from every side.
+    pub(crate) fn guide_lines(canvas: egui::Rect) -> Vec<[egui::Pos2; 2]> {
+        let (l, t, r, b) = (canvas.left(), canvas.top(), canvas.right(), canvas.bottom());
+        let (w, h) = (canvas.width(), canvas.height());
+        let mut lines = Vec::new();
+        for i in 1..3 {
+            let (x, y) = (l + w * i as f32 / 3.0, t + h * i as f32 / 3.0);
+            lines.push([egui::pos2(x, t), egui::pos2(x, b)]);
+            lines.push([egui::pos2(l, y), egui::pos2(r, y)]);
+        }
+        let safe = egui::Rect::from_min_max(
+            egui::pos2(l + w * 0.05, t + h * 0.05),
+            egui::pos2(r - w * 0.05, b - h * 0.05),
+        );
+        let c = [
+            safe.left_top(),
+            safe.right_top(),
+            safe.right_bottom(),
+            safe.left_bottom(),
+        ];
+        for i in 0..4 {
+            lines.push([c[i], c[(i + 1) % 4]]);
+        }
+        lines
+    }
+
+    pub(crate) fn viewer(&mut self, ui: &mut egui::Ui) {
+        let area = ui.available_rect_before_wrap();
+        let picture = ui.interact(area, ui.scope_id().with("viewer"), egui::Sense::click());
+        let (w, h) = self.watched().size;
+        let scale = (area.width() / w as f32).min(area.height() / h as f32);
+        let canvas = egui::Rect::from_center_size(area.center(), vec2(w as f32, h as f32) * scale);
+        ui.painter().rect_filled(canvas, 0.0, Color32::BLACK);
+        let layers = self.preview.layers();
+        if !layers.is_empty() {
+            gpu::paint(ui.painter(), canvas, (w, h), layers);
+        }
+        let words = match self.source {
+            None => self.paint_subtitle(ui, canvas),
+            Some(_) => None,
+        };
+        if picture.double_clicked() {
+            let on_words = picture
+                .interact_pointer_pos()
+                .zip(words)
+                .is_some_and(|(at, r)| r.contains(at));
+            // In full screen there is no box to type in.
+            if on_words && !self.fullscreen {
+                self.edit_cue_at_playhead(ui.ctx());
+            } else {
+                self.run(Action::Fullscreen);
+            }
+        }
+        if self.guides {
+            let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
+            for [a, b] in Self::guide_lines(canvas) {
+                ui.painter().line_segment([a, b], stroke);
+            }
+        }
+        if self.source.is_none() {
+            self.next_step_ui(ui, canvas);
+        }
+    }
+
+    /// The transport with the picture above it.
+    pub(crate) fn stage(&mut self, ui: &mut egui::Ui) {
+        // Black around the picture in full screen, like a player.
+        let (behind, margin) = if self.fullscreen {
+            (Color32::BLACK, 0)
+        } else {
+            (chrome::WELL, 12)
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(behind))
+            .show(ui, |ui| {
+                egui::Panel::bottom("transport")
+                    .frame(chrome::bar(chrome::PANEL))
+                    .show(ui, |ui| {
+                        self.source_bar(ui);
+                        self.transport(ui);
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(behind).inner_margin(margin))
+                    .show(ui, |ui| self.viewer(ui));
+            });
+    }
+
+    /// Menus, timeline and side panels.
+    pub(crate) fn workspace(&mut self, ui: &mut egui::Ui) {
+        // Less on the left: the first menu name sits 10 in from its button's edge.
+        let margin = egui::Margin {
+            left: 6,
+            right: 16,
+            top: 12,
+            bottom: 12,
+        };
+        egui::Panel::top("menu")
+            .frame(chrome::bar(chrome::PANEL).inner_margin(margin))
+            .show(ui, |ui| self.menu_bar(ui));
+        self.status_bar(ui);
+        self.error_bar(ui);
+        // Shorter in a short window, so that the picture keeps its room.
+        let (width, height) = (ui.available_width(), ui.available_height());
+        // Not in the first frames, when the window has not got its size yet.
+        let settled = ui.ctx().cumulative_frame_nr() > 10;
+        let (still, saved) = (settled && !ui.input(|i| i.pointer.any_down()), self.sizes);
+        let size = |n: usize, fallback: f32| if saved[n] > 0 { saved[n] as f32 } else { fallback };
+        let timeline = egui::Panel::bottom("timeline")
+            .resizable(true)
+            .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)))
+            .show(ui, |ui| {
+                self.tool_strip(ui);
+                self.timeline.actions = self.menu_state();
+                let before = self.playhead;
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .scroll_source(egui::containers::scroll_area::ScrollSource::SCROLL_BAR)
+                    .show(ui, |ui| {
+                        self.timeline.show(
+                            ui,
+                            &mut self.editor,
+                            (&self.thumbnails, &self.peaks),
+                            &mut self.playhead,
+                            self.player.is_some() && self.source.is_none(),
+                        );
+                    });
+                // The user dragged the playhead.
+                if self.playhead != before {
+                    self.close_source();
+                    self.pause();
+                }
+            });
+        // Measured when no button is down, so that a drag does not write the file at every step.
+        if still {
+            self.sizes[0] = timeline.response.rect.height().round() as u16;
+        }
+        // A subtitle asked to be typed: the box for it is in the properties.
+        self.show_inspector |= self.timeline.type_cue;
+        // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
+        // window.
+        let (media_width, inspector_width) = side_panels(
+            width,
+            (self.show_media, size(1, (width * 0.2).clamp(240.0, 260.0))),
+            (self.show_inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
+        );
+        if let Some(shown) = media_width {
+            // Dragging it wider stops before the middle gets too narrow.
+            let beside = if inspector_width.is_some() { INSPECTOR_MIN } else { 0.0 };
+            let media = egui::Panel::left("media")
+                .default_size(shown)
+                .size_range(MEDIA_MIN..=(width - CENTRE_MIN - beside).max(MEDIA_MIN))
+                .frame(chrome::side())
+                .show(ui, |ui| self.media_list(ui));
+            if still {
+                self.sizes[1] = media.response.rect.width().round() as u16;
+            }
+        }
+        // Not hidden by a selection, so that the picture does not jump when something is selected.
+        if let Some(shown) = inspector_width {
+            // What the media list, already laid out, left over.
+            let most = (ui.available_width() - CENTRE_MIN).max(INSPECTOR_MIN);
+            let inspector = egui::Panel::right("inspector")
+                .default_size(shown)
+                .size_range(INSPECTOR_MIN..=most)
+                .frame(chrome::side())
+                .show(ui, |ui| self.inspector(ui));
+            if still {
+                self.sizes[2] = inspector.response.rect.width().round() as u16;
+            }
+        }
+    }
+
+    // Only errors take a row of their own; other notes sit in the menu bar.
+    pub(crate) fn error_bar(&mut self, ui: &mut egui::Ui) {
+        let error = self.errors.lock().unwrap().clone();
+        if let Some(e) = error {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("닫기").clicked() {
+                        *self.errors.lock().unwrap() = None;
+                    }
+                    ui.colored_label(Color32::LIGHT_RED, e);
+                });
+            });
+        }
+    }
+}
+
+/// The widths the side panels get in a window `width` wide, given whether each is on and the width asked
+/// for, leaving the middle `CENTRE_MIN`. Too wide is narrowed; None when off or when not even the narrowest
+/// fits. The media list goes first, but leaves room for a narrow properties panel.
+pub(crate) fn side_panels(width: f32, media: (bool, f32), inspector: (bool, f32)) -> (Option<f32>, Option<f32>) {
+    let room = width - CENTRE_MIN;
+    let beside = if inspector.0 && room - INSPECTOR_MIN >= MEDIA_MIN {
+        INSPECTOR_MIN
+    } else {
+        0.0
+    };
+    let media = (media.0 && room >= MEDIA_MIN).then(|| media.1.min(room - beside));
+    let room = room - media.unwrap_or(0.0);
+    let inspector = (inspector.0 && room >= INSPECTOR_MIN).then(|| inspector.1.min(room));
+    (media, inspector)
+}
