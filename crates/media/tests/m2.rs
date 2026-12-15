@@ -1,47 +1,10 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg, grey_clip};
 use one_core::{Project, SECOND, Transform};
 use one_media::{Cursor, Export, Mixer, export, make_proxy, probe, still};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-m2-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// A 2 s 640x360 grey clip with a tone. Frame n has luma 28 + n * 3.
-fn source(dir: &Path) -> PathBuf {
-    let out = dir.join("source.mp4");
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "color=black:s=640x360:r=30:d=2,format=yuv420p,geq=lum='28+N*3':cb=128:cr=128",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=f=440:r=48000:d=2,volume=4",
-        "-c:v",
-        "h264_nvenc",
-        "-qp",
-        "8",
-        "-c:a",
-        "aac",
-        "-shortest",
-        out.to_str().unwrap(),
-    ]);
-    out
-}
+use std::path::Path;
 
 fn add(p: &mut Project, path: &Path) -> u32 {
     let info = probe(path).unwrap();
@@ -57,7 +20,7 @@ fn luma(path: &Path, t: i64, x: usize, y: usize) -> u8 {
 fn a_missing_file_silences_only_its_own_clips() {
     one_media::init().unwrap();
     let dir = dir("missing");
-    let src = source(&dir);
+    let src = grey_clip(&dir, &[]);
     let mut p = Project::default();
     let ok = add(&mut p, &src);
     p.append(ok);
@@ -84,7 +47,7 @@ fn a_missing_file_silences_only_its_own_clips() {
 fn a_rotated_recording_is_upright_in_probe_and_export() {
     one_media::init().unwrap();
     let dir = dir("rotate");
-    let flat = source(&dir);
+    let flat = grey_clip(&dir, &[]);
     let phone = dir.join("phone.mp4");
     ffmpeg(&[
         "-display_rotation",
@@ -116,7 +79,7 @@ fn a_rotated_recording_is_upright_in_probe_and_export() {
 fn export_and_still_show_the_picture_in_picture() {
     one_media::init().unwrap();
     let dir = dir("pip");
-    let src = source(&dir);
+    let src = grey_clip(&dir, &[]);
     let mut p = Project::default();
     let id = add(&mut p, &src);
     p.append(id);

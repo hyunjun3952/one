@@ -1,24 +1,11 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg};
 use one_core::{Blend, Look, Project, SECOND, Title};
 use one_media::{Canvas, Cursor, Export, Frame, Mixer, Renderer, export, probe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-m5-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 /// 4 s of grey at 30 fps with a tone that is 440 Hz in the first half and 880 Hz after.
 fn source(dir: &Path) -> PathBuf {

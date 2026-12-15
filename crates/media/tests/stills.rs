@@ -1,23 +1,10 @@
 //! Picture files as clips. Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg};
 use one_core::{Project, SECOND};
 use one_media::{Canvas, Cursor, Export, Frame, export, probe, rgb, still};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-stills-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 /// One picture of `filter`, in the format its name asks for.
 fn picture(dir: &Path, name: &str, filter: &str) -> PathBuf {

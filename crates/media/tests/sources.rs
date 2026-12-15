@@ -1,29 +1,13 @@
 //! Recordings that are odd in one way: broadcast streams, open GOPs, HDR, turned photos, sound with a gap
 //! in its time stamps, files that do not say how long they are. Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg, level};
 use one_core::{Project, SECOND, Time};
 use one_media::{Cursor, Mixer, probe};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-sources-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// 30 fps, frame n has this luma.
-fn level(n: i64) -> i64 {
-    (n * 37).rem_euclid(200) + 28
-}
 const COUNTING: &str = "color=black:s=320x180:r=30:d=10,format=yuv420p,geq=lum='mod(N*37,200)+28':cb=128:cr=128";
 
 fn center(cursor: &mut Cursor, t: Time) -> (u8, u8, u8) {

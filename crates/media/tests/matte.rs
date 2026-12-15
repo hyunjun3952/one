@@ -1,26 +1,12 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg};
 use one_core::{Look, Project, SECOND};
 use one_media::{Item, Modnet, Renderer, find_person, plain, probe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-matte-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 /// One clip of `source`, with its background removed.
 fn project(source: &Path) -> (Project, u32) {

@@ -1,28 +1,10 @@
 //! Needs the ffmpeg command (to make sources) and an NVIDIA GPU (to export).
+mod common;
+
+use common::{dir, ffmpeg, level};
 use one_core::{Project, SECOND};
 use one_media::{Cursor, Export, export, peaks, probe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-media-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// Frame n is a flat grey with this level, so a decoded picture says which frame it is.
-fn level(n: i64) -> i64 {
-    (n * 37).rem_euclid(200) + 28
-}
 
 fn luma(cursor: &mut Cursor, t: i64) -> i64 {
     let f = cursor.frame_at(t).unwrap();

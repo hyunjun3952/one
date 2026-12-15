@@ -1,24 +1,21 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg};
 use one_core::{Project, SECOND, TrackMix};
 use one_media::{Cursor, Export, Loudness, Mixer, Whisper, export, probe};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-m3-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn source(dir: &Path, name: &str, sound: &str, picture: bool) -> Project {
     let out = dir.join(name);
-    let mut args = vec!["-v", "error", "-y"];
+    let mut args = Vec::new();
     if picture {
         args.extend(["-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=4"]);
     }
     args.extend(["-f", "lavfi", "-i", sound, "-c:a", "pcm_f32le", "-pix_fmt", "yuv420p"]);
-    let ok = Command::new("ffmpeg").args(args).arg(&out).status().unwrap();
-    assert!(ok.success());
+    args.push(out.to_str().unwrap());
+    ffmpeg(&args);
     let info = probe(&out).unwrap();
     let mut p = Project::default();
     let id = p.add_media(out, info.duration, info.video, info.audio_streams);

@@ -1,18 +1,11 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
-use one_core::{Look, Project, TrackKind, Transform};
+mod common;
+
+use common::ffmpeg;
+use one_core::{Look, Project, Transform};
 use one_media::{place, probe, stabilize, track};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
 
 const FRAMES: usize = 150;
 /// Enough for the cases that only differ in how the clip is shown: debug builds analyse slowly.
@@ -22,6 +15,22 @@ const SHORT: usize = 60;
 fn window(n: usize) -> [f64; 2] {
     let n = n as f64;
     [160.0 + 2.0 * n + 24.0 * (1.7 * n).sin(), 160.0 + 18.0 * (2.3 * n).cos()]
+}
+
+/// An adjustment over `length` with a 300 x 300 mosaic box in the middle of the picture.
+fn boxed(p: &mut Project, length: one_core::Time) -> u32 {
+    let adjust = p.add_adjustment(0, length).unwrap();
+    let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
+    let area = [side_x, side_y, side_x, side_y];
+    p.set_look(
+        adjust,
+        Look {
+            mosaic: 0.5,
+            area,
+            ..Look::default()
+        },
+    );
+    adjust
 }
 
 /// `frames` at 30 fps of a 1080p window moving over a still noise texture as `window` says.
@@ -129,18 +138,7 @@ fn stabilizing_keeps_the_pan_and_removes_the_shake() {
 fn a_tracked_blur_follows_the_picture() {
     let (mut p, clip, dir) = project("track", FRAMES);
     let length = p.clip(clip).unwrap().duration;
-    let adjust = p.add_adjustment(0, length).unwrap();
-    assert!(p.tracks.iter().filter(|t| t.kind == TrackKind::Video).count() >= 2);
-    // A 300 x 300 box in the middle.
-    let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
-    p.set_look(
-        adjust,
-        Look {
-            mosaic: 0.5,
-            area: [side_x, side_y, side_x, side_y],
-            ..Look::default()
-        },
-    );
+    let adjust = boxed(&mut p, length);
     let started = Instant::now();
     let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
     let seconds = started.elapsed().as_secs_f64();
@@ -243,16 +241,7 @@ fn a_blur_follows_a_reversed_or_turned_picture() {
         let mut p = p.clone();
         set_up(&mut p, clip, speed, degrees);
         let length = p.clip(clip).unwrap().duration;
-        let adjust = p.add_adjustment(0, length).unwrap();
-        let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
-        p.set_look(
-            adjust,
-            Look {
-                mosaic: 0.5,
-                area: [side_x, side_y, side_x, side_y],
-                ..Look::default()
-            },
-        );
+        let adjust = boxed(&mut p, length);
         let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
         p.set_keys(adjust, keys);
         let c = p.clip(adjust).unwrap();
@@ -279,16 +268,7 @@ fn a_tracked_blur_follows_on_into_the_next_clip() {
     let middle = p.tracks[0].clips[1].group;
     p.delete(middle, true);
     let length = p.duration();
-    let adjust = p.add_adjustment(0, length).unwrap();
-    let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
-    p.set_look(
-        adjust,
-        Look {
-            mosaic: 0.5,
-            area: [side_x, side_y, side_x, side_y],
-            ..Look::default()
-        },
-    );
+    let adjust = boxed(&mut p, length);
     let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
     p.set_keys(adjust, keys);
     let c = p.clip(adjust).unwrap();

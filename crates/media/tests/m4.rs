@@ -1,50 +1,12 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
+mod common;
+
+use common::{dir, ffmpeg, grey_clip};
 use one_core::{Look, Project, SECOND, Transition, TransitionKind};
 use one_media::{Cursor, Export, Grader, Mixer, export, probe, still};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-
-fn ffmpeg(args: &[&str]) {
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(args)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("one-m4-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// A 2 s 30 fps grey clip with a 440 Hz tone. Frame n has luma 28 + n * 3.
-fn source(dir: &Path) -> PathBuf {
-    let out = dir.join("source.mp4");
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "color=black:s=640x360:r=30:d=2,format=yuv420p,geq=lum='28+N*3':cb=128:cr=128",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=f=440:r=48000:d=2,volume=4",
-        "-c:v",
-        "h264_nvenc",
-        "-qp",
-        "8",
-        "-g",
-        "20",
-        "-c:a",
-        "aac",
-        "-shortest",
-        out.to_str().unwrap(),
-    ]);
-    out
-}
 
 fn project(src: &Path) -> (Project, u32) {
     let info = probe(src).unwrap();
@@ -84,7 +46,7 @@ fn assert_frames(path: &Path, p: &Project, want: &[(i64, i64)]) {
 fn speed_changes_the_pitch_reverse_keeps_it_and_freeze_is_silent() {
     one_media::init().unwrap();
     let dir = dir("speed");
-    let (mut p, group) = project(&source(&dir));
+    let (mut p, group) = project(&grey_clip(&dir, &["-g", "20"]));
     for (speed, hz) in [(100, 440.0), (200, 880.0), (50, 220.0), (-100, 440.0), (0, 0.0)] {
         p.set_speed(group, speed);
         let mix = Mixer::new(48_000).mix(&p, 4800, 24_000).unwrap();
@@ -99,7 +61,7 @@ fn speed_changes_the_pitch_reverse_keeps_it_and_freeze_is_silent() {
 fn speed_reverse_and_freeze_export_the_right_frames() {
     one_media::init().unwrap();
     let dir = dir("frames");
-    let src = source(&dir);
+    let src = grey_clip(&dir, &["-g", "20"]);
     for (speed, want) in [
         // Output frame -> source frame * 3 + 28.
         (200, vec![(0, 28), (10, 88), (29, 202)]),
@@ -126,7 +88,7 @@ fn speed_reverse_and_freeze_export_the_right_frames() {
 fn a_dissolve_holds_the_last_frame_and_the_export_matches_the_saved_frame() {
     one_media::init().unwrap();
     let dir = dir("dissolve");
-    let src = source(&dir);
+    let src = grey_clip(&dir, &["-g", "20"]);
     let (mut p, _) = project(&src);
     let media = p.media[0].id;
     p.append(media);
@@ -288,7 +250,7 @@ fn the_cost_of_a_full_grade_at_1080p() {
 fn reading_backwards_does_not_seek_for_every_frame() {
     one_media::init().unwrap();
     let dir = dir("backwards");
-    let src = source(&dir);
+    let src = grey_clip(&dir, &["-g", "20"]);
     let (p, _) = project(&src);
     let mut cursor = Cursor::open(&src).unwrap();
     for n in (0..60).rev() {

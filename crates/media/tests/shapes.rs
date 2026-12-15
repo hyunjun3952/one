@@ -1,20 +1,16 @@
 //! Pixels that are not square, and pictures made of two fields. Needs the ffmpeg command.
+mod common;
+
+use common::ffmpeg;
 use one_media::{Cursor, probe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn video(name: &str, filter: &str, options: &[&str]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("one-shapes-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join(name);
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", filter])
-        .args(["-frames:v", "5", "-pix_fmt", "yuv420p"])
-        .args(options)
-        .arg(&out)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success());
+    let input = ["-f", "lavfi", "-i", filter, "-frames:v", "5", "-pix_fmt", "yuv420p"];
+    ffmpeg(&[&input[..], options, &[out.to_str().unwrap()]].concat());
     out
 }
 
