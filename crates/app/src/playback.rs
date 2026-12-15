@@ -6,6 +6,7 @@ use cpal::{FromSample, SizedSample};
 use eframe::egui;
 use one_core::ticks_in;
 use one_core::{Blend, Media, Project, SECOND, Time, Transform};
+use one_media::Colour;
 use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, pooled, smaller};
 use ringbuf::{HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
@@ -439,7 +440,7 @@ const AHEAD: Time = 2 * SECOND;
 type Prepared = (PathBuf, Option<Cursor>);
 
 /// A canvas with the size and colours it was made for.
-type Flat = ((u32, u32), (bool, bool), Canvas);
+type Flat = ((u32, u32), Colour, Canvas);
 
 struct Worker {
     quality: Arc<AtomicU8>,
@@ -588,7 +589,7 @@ impl Worker {
         let size = smaller(r.project.size, self.renderer.divide);
         let colours = one_media::colours(items, r.project.size.1);
         if self.canvas.as_ref().is_none_or(|c| (c.0, c.1) != (size, colours)) {
-            self.canvas = Some((size, colours, Canvas::new(size, colours.0, colours.1)));
+            self.canvas = Some((size, colours, Canvas::new(size, colours)));
         }
         let canvas = &mut self.canvas.as_mut().unwrap().2;
         canvas.draft = r.playing;
@@ -602,8 +603,7 @@ impl Worker {
                 })
                 .unwrap_or(r.t),
             nv12: self.renderer.compose(canvas, items)?,
-            bt709: colours.0,
-            full_range: colours.1,
+            colour: colours,
             turn: 0,
             alpha: None,
         };

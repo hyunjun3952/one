@@ -1,5 +1,6 @@
 //! Puts pictures on the output canvas. The export draws here on the CPU; the preview draws the same
 //! [`Placement`] on the GPU.
+use crate::Colour;
 use crate::{Bitmap, Frame, Grader};
 use anyhow::{Result, ensure};
 use ff::{ffi, frame, software, util::format::Pixel};
@@ -109,7 +110,11 @@ pub(crate) fn weights(bt709: bool) -> (f32, f32) {
 /// Y'CbCr code values to R'G'B' in 0..1.
 /// Multiplications by constants only: a division per channel is what a full-size blend spent its time on.
 #[inline]
-pub(crate) fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
+pub(crate) fn to_rgb([y, cb, cr]: [f32; 3], colour: Colour) -> [f32; 3] {
+    let Colour {
+        bt709,
+        full_range: full,
+    } = colour;
     let (y, cb, cr) = if full {
         (
             y * (1.0 / 255.0),
@@ -135,7 +140,11 @@ pub(crate) fn to_rgb([y, cb, cr]: [f32; 3], bt709: bool, full: bool) -> [f32; 3]
 }
 
 #[inline]
-pub(crate) fn from_rgb([r, g, b]: [f32; 3], bt709: bool, full: bool) -> [f32; 3] {
+pub(crate) fn from_rgb([r, g, b]: [f32; 3], colour: Colour) -> [f32; 3] {
+    let Colour {
+        bt709,
+        full_range: full,
+    } = colour;
     let (kr, kb) = weights(bt709);
     let y = kr * r + (1.0 - kr - kb) * g + kb * b;
     let (cb, cr) = (
@@ -155,9 +164,9 @@ pub(crate) fn byte(v: f32) -> u8 {
 }
 
 /// The same picture expressed in another matrix and range.
-fn recolour(f: &frame::Video, from: (bool, bool), to: (bool, bool)) -> frame::Video {
+fn recolour(f: &frame::Video, from: Colour, to: Colour) -> frame::Video {
     // The conversion is affine: find it once from four points.
-    let convert = |p| from_rgb(to_rgb(p, from.0, from.1), to.0, to.1);
+    let convert = |p| from_rgb(to_rgb(p, from), to);
     let zero = convert([0.0; 3]);
     let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| {
         let p = convert(axis);
@@ -195,7 +204,7 @@ fn recolour(f: &frame::Video, from: (bool, bool), to: (bool, bool)) -> frame::Vi
 }
 
 /// Interleaved RGB of an NV12 picture.
-pub fn rgb(f: &frame::Video, bt709: bool, full_range: bool) -> Vec<u8> {
+pub fn rgb(f: &frame::Video, colour: Colour) -> Vec<u8> {
     let (w, h) = (f.width() as usize, f.height() as usize);
     let mut out = Vec::with_capacity(w * h * 3);
     for row in 0..h {
@@ -206,7 +215,7 @@ pub fn rgb(f: &frame::Video, bt709: bool, full_range: bool) -> Vec<u8> {
                 f.data(1)[at] as f32,
                 f.data(1)[at + 1] as f32,
             ];
-            out.extend(to_rgb(yuv, bt709, full_range).map(|c| byte(c * 255.0)));
+            out.extend(to_rgb(yuv, colour).map(|c| byte(c * 255.0)));
         }
     }
     out
@@ -272,13 +281,13 @@ pub enum Item {
     },
 }
 
-/// Matrix (BT.709) and range (full) of what `items` make on a canvas `height` tall: those of the bottom picture.
-pub fn colours(items: &[Item], height: u32) -> (bool, bool) {
+/// The colour of what `items` make on a canvas `height` tall: that of the bottom picture.
+pub fn colours(items: &[Item], height: u32) -> Colour {
     let bottom = items.iter().find_map(|i| match i {
-        Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
+        Item::Picture { frame, .. } => Some(frame.colour),
         Item::Adjust { .. } => None,
     });
-    bottom.unwrap_or((height >= 720, false))
+    bottom.unwrap_or_else(|| Colour::usual(height))
 }
 
 /// `frame` upright and no larger than `max`, as RGB: its width, height and pixels. `draft` trades some
@@ -289,10 +298,10 @@ pub fn shrunk(frame: &Frame, max: (u32, u32), draft: bool) -> Result<(u32, u32, 
         (w, h) = (h, w);
     }
     let (_, _, width, height) = crate::fit((w, h), max);
-    let mut canvas = Canvas::new((width, height), frame.bt709, frame.full_range);
+    let mut canvas = Canvas::new((width, height), frame.colour);
     canvas.draft = draft;
     let small = canvas.compose(&[(frame, Default::default(), 1.0)])?;
-    Ok((width, height, crate::rgb(&small, frame.bt709, frame.full_range)))
+    Ok((width, height, crate::rgb(&small, frame.colour)))
 }
 
 /// Pixels of a row mixed in one go: arrays this long are what the compiler turns into vector instructions.
@@ -309,8 +318,7 @@ struct Layer<'a> {
     turn: (f32, f32),
     exact: bool,
     opacity: f32,
-    bt709: bool,
-    full: bool,
+    colour: Colour,
     width: usize,
 }
 
@@ -336,7 +344,7 @@ impl Layer<'_> {
 
     #[inline(always)]
     fn rows(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
-        let (bt709, full) = (self.bt709, self.full);
+        let colour = self.colour;
         for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
             let top = (first + j) * 2;
             for from in (0..self.width / 2).step_by(LANES / 2) {
@@ -399,8 +407,8 @@ impl Layer<'_> {
                 let affine = |chroma: &[Lanes; 2]| {
                     let (mut zero, mut step) = ([[0.0; LANES]; 3], [[0.0; LANES]; 3]);
                     for i in 0..LANES {
-                        let at_zero = to_rgb([0.0, chroma[0][i], chroma[1][i]], bt709, full);
-                        let at_one = to_rgb([1.0, chroma[0][i], chroma[1][i]], bt709, full);
+                        let at_zero = to_rgb([0.0, chroma[0][i], chroma[1][i]], colour);
+                        let at_one = to_rgb([1.0, chroma[0][i], chroma[1][i]], colour);
                         for k in 0..3 {
                             (zero[k][i], step[k][i]) = (at_zero[k], at_one[k] - at_zero[k]);
                         }
@@ -423,7 +431,7 @@ impl Layer<'_> {
                         for k in 0..3 {
                             result[dy][k][i] = if covered[dy][i] { mixed[k] } else { below[k] };
                         }
-                        new_y[dy][i] = byte(from_rgb(mixed, bt709, full)[0]);
+                        new_y[dy][i] = byte(from_rgb(mixed, colour)[0]);
                     }
                 }
 
@@ -444,7 +452,7 @@ impl Layer<'_> {
                         (result[0][k][lane] + result[0][k][lane + 1] + result[1][k][lane] + result[1][k][lane + 1])
                             / 4.0
                     });
-                    let [_, cb, cr] = from_rgb(mean, bt709, full);
+                    let [_, cb, cr] = from_rgb(mean, colour);
                     (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(cb), byte(cr));
                 }
             }
@@ -618,19 +626,17 @@ impl Drop for Scaler {
 /// An output picture of one size and colour description.
 pub struct Canvas {
     size: (u32, u32),
-    bt709: bool,
-    full_range: bool,
+    colour: Colour,
     scaler: Option<Scaler>,
     /// Playback: a faster filter when scaling down, which bicubic spends 4 ms of a 1080p60 frame on.
     pub draft: bool,
 }
 
 impl Canvas {
-    pub fn new(size: (u32, u32), bt709: bool, full_range: bool) -> Self {
+    pub fn new(size: (u32, u32), colour: Colour) -> Self {
         Self {
             size,
-            bt709,
-            full_range,
+            colour,
             scaler: None,
             draft: false,
         }
@@ -642,7 +648,7 @@ impl Canvas {
 
     /// The layers drawn bottom first over black.
     pub fn compose(&mut self, layers: &[(&Frame, Transform, f32)]) -> Result<frame::Video> {
-        let mut out = blank(self.size.0, self.size.1, self.full_range);
+        let mut out = blank(self.size.0, self.size.1, self.colour.full_range);
         for &(source, transform, opacity) in layers {
             self.draw(&mut out, None, source, transform, opacity, Blend::Normal)?;
         }
@@ -658,7 +664,7 @@ impl Canvas {
         transparent: bool,
     ) -> Result<(frame::Video, Option<Vec<u8>>)> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-        let mut out = blank(self.size.0, self.size.1, self.full_range);
+        let mut out = blank(self.size.0, self.size.1, self.colour.full_range);
         let mut cover = transparent.then(|| vec![0u8; w * h]);
         for item in items {
             match item {
@@ -694,14 +700,10 @@ impl Canvas {
         blend: Blend,
     ) -> Result<()> {
         let converted;
-        let picture = if (source.bt709, source.full_range) == (self.bt709, self.full_range) {
+        let picture = if source.colour == self.colour {
             &source.nv12
         } else {
-            converted = recolour(
-                &source.nv12,
-                (source.bt709, source.full_range),
-                (self.bt709, self.full_range),
-            );
+            converted = recolour(&source.nv12, source.colour, self.colour);
             &converted
         };
         let from = (picture.width(), picture.height());
@@ -783,8 +785,7 @@ impl Canvas {
             turn: p.angle.sin_cos(),
             exact,
             opacity,
-            bt709: self.bt709,
-            full: self.full_range,
+            colour: self.colour,
             width: w,
         };
         // One plane at a time can be borrowed from the frame.
@@ -831,8 +832,7 @@ impl Canvas {
         let below = Arc::new(Frame {
             pts: 0,
             nv12: out,
-            bt709: self.bt709,
-            full_range: self.full_range,
+            colour: self.colour,
             turn: 0,
             alpha: None,
         });
@@ -841,7 +841,7 @@ impl Canvas {
         } else {
             grader.apply(slot, &below, look)?
         };
-        let mut result = blank(self.size.0, self.size.1, self.full_range);
+        let mut result = blank(self.size.0, self.size.1, self.colour.full_range);
         self.letterbox(&mut result, &below.nv12, self.size)?;
         if !Arc::ptr_eq(&graded, &below) {
             self.draw(&mut result, None, &graded, Transform::default(), opacity, Blend::Normal)?;
@@ -900,19 +900,17 @@ impl Canvas {
         let over = Frame {
             pts: filtered.pts,
             nv12: filtered.nv12.clone(),
-            bt709: self.bt709,
-            full_range: self.full_range,
+            colour: self.colour,
             turn: 0,
             alpha: Some(inside),
         };
-        let mut result = blank(self.size.0, self.size.1, self.full_range);
+        let mut result = blank(self.size.0, self.size.1, self.colour.full_range);
         self.letterbox(&mut result, &colour.nv12, self.size)?;
         self.draw(&mut result, None, &over, Transform::default(), 1.0, Blend::Normal)?;
         Ok(Arc::new(Frame {
             pts: 0,
             nv12: result,
-            bt709: self.bt709,
-            full_range: self.full_range,
+            colour: self.colour,
             turn: 0,
             alpha: None,
         }))
@@ -921,7 +919,7 @@ impl Canvas {
     /// Takes the black behind out of the colours, which the coverage now stands for.
     fn uncover(&self, out: &mut frame::Video, cover: &[u8]) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-        let black = if self.full_range { 0.0 } else { 16.0 };
+        let black = if self.colour.full_range { 0.0 } else { 16.0 };
         let stride = out.stride(0);
         for (row, line) in out.data_mut(0).chunks_mut(stride).take(h).enumerate() {
             for (p, &a) in line.iter_mut().zip(&cover[row * w..][..w]) {
@@ -947,7 +945,7 @@ impl Canvas {
     /// Draws a bitmap over a composed picture, clipped to it.
     pub fn overlay(&self, out: &mut frame::Video, b: &Bitmap) {
         let (w, h) = (out.width() as i32, out.height() as i32);
-        let (bt709, full) = (self.bt709, self.full_range);
+        let colour = self.colour;
         // Colour and opacity of the bitmap at a canvas position.
         let at = |x: i32, y: i32| {
             let (bx, by) = (x - b.x, y - b.y);
@@ -956,7 +954,7 @@ impl Canvas {
             }
             let p = &b.rgba[(by as usize * b.width + bx as usize) * 4..][..4];
             let rgb = [p[0], p[1], p[2]].map(|v| v as f32 / 255.0);
-            (from_rgb(rgb, bt709, full), p[3] as f32 / 255.0)
+            (from_rgb(rgb, colour), p[3] as f32 / 255.0)
         };
         let (left, right) = (b.x.max(0), (b.x + b.width as i32).min(w));
         let (top, bottom) = (b.y.max(0), (b.y + b.height as i32).min(h));

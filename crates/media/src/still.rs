@@ -41,10 +41,10 @@ fn still_with_text(project: &Project, t: Time, path: &Path, title: Option<(&str,
     crate::export::refuse_source(project, path)?;
     let mut picture = Picture::default();
     let n = project.rate.frame_at(t);
-    let (bt709, full_range) = picture.colour(project, n)?;
-    let mut canvas = Canvas::new(project.size, bt709, full_range);
+    let colour = picture.colour(project, n)?;
+    let mut canvas = Canvas::new(project.size, colour);
     let nv12 = picture.at(project, n, &mut canvas)?;
-    let mut pixels = rgb(&nv12, bt709, full_range);
+    let mut pixels = rgb(&nv12, colour);
 
     let (w, h) = project.size;
     if let Some((text, style)) = title

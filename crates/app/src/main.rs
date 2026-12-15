@@ -124,7 +124,7 @@ struct App {
     listening: Option<subtitles::Listening>,
     fetching: Option<subtitles::Fetching>,
     /// The speech request that waits for the download to be agreed to.
-    ask_fetch: Option<(bool, bool)>,
+    ask_fetch: Option<subtitles::Purpose>,
     script: Option<subtitles::Script>,
     mixer_window: bool,
     show_media: bool,

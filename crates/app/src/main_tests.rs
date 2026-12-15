@@ -1035,7 +1035,7 @@ fn a_second_is_thirty_frames_at_ntsc_rate() {
 fn another_project_keeps_snapping_off_and_takes_no_pending_speech_request() {
     let mut app = app("switch");
     app.timeline.snapping = false;
-    app.ask_fetch = Some((false, false));
+    app.ask_fetch = Some(subtitles::Purpose::Subtitles);
     app.replace(Editor::new(Project::default(), app.data.join("b.one.json")));
     assert!(!app.timeline.snapping);
     assert_eq!(app.ask_fetch, None);

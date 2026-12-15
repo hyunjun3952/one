@@ -32,7 +32,7 @@ pub use setup::{MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_ma
 pub use speech::Whisper;
 pub use still::{still, thumbnail};
 pub use text::{Bitmap, Subtitles, font_bytes, font_file, fonts, set_font_dirs, system_font};
-pub use video::{Cursor, Frame, fit, pooled, set_picture_max, thumbnails};
+pub use video::{Colour, Cursor, Frame, fit, pooled, set_picture_max, thumbnails};
 pub use wav::Wav;
 
 use anyhow::{Context, Result, bail, ensure};

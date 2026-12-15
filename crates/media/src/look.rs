@@ -1,5 +1,6 @@
 //! Colour and filters, applied to a decoded picture before it is placed. Preview and export both go
 //! through here, so there is no second version of any effect in a shader.
+use crate::Colour;
 use crate::Frame;
 use crate::compose::{byte, cores, from_rgb, parallel_rows, to_rgb, turned, weights};
 use anyhow::{Context as _, Result, bail, ensure};
@@ -126,7 +127,7 @@ const CELL: f32 = 4.0;
 struct Baked(Vec<[f32; 4]>);
 
 /// Exposure, white balance, contrast, saturation and LUT, on the R'G'B' values.
-fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
+fn bake(colour: Colour, look: &Look, lut: Option<&Lut>) -> Baked {
     // A stop doubles the light, which in gamma-coded values is a smaller factor.
     let exposure = (look.exposure / 2.2).exp2();
     let gain = [
@@ -134,7 +135,7 @@ fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
         exposure * (1.0 - 0.2 * look.tint),
         exposure * (1.0 - 0.2 * look.temperature),
     ];
-    let (kr, kb) = weights(bt709);
+    let (kr, kb) = weights(colour.bt709);
     let grade = |rgb: [f32; 3]| {
         let mut c: [f32; 3] = std::array::from_fn(|i| (rgb[i] * gain[i] - 0.5) * (1.0 + look.contrast) + 0.5);
         let grey = kr * c[0] + (1.0 - kr - kb) * c[1] + kb * c[2];
@@ -159,7 +160,7 @@ fn bake((bt709, full): (bool, bool), look: &Look, lut: Option<&Lut>) -> Baked {
     let code = |i: usize| i as f32 * CELL;
     let point = |i: usize| {
         let yuv = [code(i % GRID), code(i / GRID % GRID), code(i / GRID / GRID)];
-        let [y, cb, cr] = from_rgb(grade(to_rgb(yuv, bt709, full)), bt709, full);
+        let [y, cb, cr] = from_rgb(grade(to_rgb(yuv, colour)), colour);
         let (b, r) = (cb - 128.0, cr - 128.0);
         [y, 128.0 + b * cos - r * sin, 128.0 + b * sin + r * cos, 0.0]
     };
@@ -178,7 +179,7 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
     let mut alpha = source.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
     let key = key.map(|k| {
         let rgb = k.color.map(|v| v as f32 / 255.0);
-        let [_, cb, cr] = from_rgb(rgb, source.bt709, source.full_range);
+        let [_, cb, cr] = from_rgb(rgb, source.colour);
         (cb, cr, k.tolerance, k.softness.max(0.001))
     });
     let (chroma, stride) = (source.nv12.data(1), source.nv12.stride(1));
@@ -250,8 +251,8 @@ fn vignette(picture: &mut frame::Video, full: bool, strength: f32) {
 
 /// Takes the cast of the keyed colour off what stays: the rim around a person picks it up from the screen.
 /// Hues within some 25 degrees of the key lose it all, further ones less, those past 60 nothing.
-fn despill(picture: &mut frame::Video, (bt709, full): (bool, bool), key: Key) {
-    let [_, cb, cr] = from_rgb(key.color.map(|v| v as f32 / 255.0), bt709, full);
+fn despill(picture: &mut frame::Video, colour: Colour, key: Key) {
+    let [_, cb, cr] = from_rgb(key.color.map(|v| v as f32 / 255.0), colour);
     let length = (cb - 128.0).hypot(cr - 128.0);
     // A grey key has no cast.
     if length < 8.0 {
@@ -549,14 +550,14 @@ fn filters(picture: &mut frame::Video, turn: u8, look: &Look) {
 fn grade(source: &Frame, look: &Look, table: Option<&Baked>) -> Frame {
     let mut nv12 = copy(&source.nv12);
     if let Some(key) = look.key {
-        despill(&mut nv12, (source.bt709, source.full_range), key);
+        despill(&mut nv12, source.colour, key);
     }
     if let Some(table) = table {
         colour(&mut nv12, table);
     }
     filters(&mut nv12, source.turn, look);
     if look.vignette > 0.0 {
-        vignette(&mut nv12, source.full_range, look.vignette);
+        vignette(&mut nv12, source.colour.full_range, look.vignette);
     }
     let alpha = if look.key.is_some() || look.mask.is_some() {
         Some(cut_out(source, look.key, look.mask))
@@ -567,8 +568,7 @@ fn grade(source: &Frame, look: &Look, table: Option<&Baked>) -> Frame {
         alpha,
         pts: source.pts,
         nv12,
-        bt709: source.bt709,
-        full_range: source.full_range,
+        colour: source.colour,
         turn: source.turn,
     }
 }
@@ -606,7 +606,7 @@ struct Done {
 /// A baked grade and what it was baked from.
 struct Table {
     look: Look,
-    colours: (bool, bool),
+    colours: Colour,
     lut: Option<Arc<Lut>>,
     baked: Baked,
 }
@@ -653,7 +653,7 @@ impl Grader {
         if let Some(done) = self.done.get(&slot).filter(same) {
             return Ok(done.result.clone());
         }
-        let colours = (frame.bt709, frame.full_range);
+        let colours = frame.colour;
         let table = coloured(look).then(|| {
             // The filters do not go into the table: dragging one of them keeps it.
             let key = Look {

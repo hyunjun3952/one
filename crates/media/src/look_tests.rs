@@ -1,4 +1,5 @@
 use super::*;
+use crate::Colour;
 use crate::compose::blank;
 use one_core::{Key, Mask};
 
@@ -9,8 +10,10 @@ fn grey(size: (u32, u32), y: u8) -> Arc<Frame> {
     Arc::new(Frame {
         pts: 0,
         nv12,
-        bt709: true,
-        full_range: false,
+        colour: Colour {
+            bt709: true,
+            full_range: false,
+        },
         turn: 0,
         alpha: None,
     })
@@ -180,7 +183,13 @@ fn blur_and_mosaic_stay_inside_their_area_and_sharpen_steepens_edges() {
 fn green_screen_is_cut_out_and_other_colours_stay() {
     let mut f = grey((64, 32), 100);
     // Right half the key colour.
-    let green = crate::compose::from_rgb([0.0, 177.0 / 255.0, 64.0 / 255.0], true, false);
+    let green = crate::compose::from_rgb(
+        [0.0, 177.0 / 255.0, 64.0 / 255.0],
+        Colour {
+            bt709: true,
+            full_range: false,
+        },
+    );
     {
         let nv12 = &mut Arc::get_mut(&mut f).unwrap().nv12;
         let stride = nv12.stride(1);
@@ -255,7 +264,13 @@ fn keying_takes_the_green_cast_off_what_is_kept() {
     // Chroma of the key colour, a mix of it with grey as on the rim of a person, and red.
     let key = Key::default();
     let of = |c: [u8; 3]| {
-        let [_, cb, cr] = crate::compose::from_rgb(c.map(|v| v as f32 / 255.0), true, false);
+        let [_, cb, cr] = crate::compose::from_rgb(
+            c.map(|v| v as f32 / 255.0),
+            Colour {
+                bt709: true,
+                full_range: false,
+            },
+        );
         [cb.round() as u8, cr.round() as u8]
     };
     let green = of(key.color);

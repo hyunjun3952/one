@@ -1,4 +1,5 @@
 use super::*;
+use crate::Colour;
 use crate::{Grader, Item};
 use one_core::{Blend, Look, Mask, Transform};
 use std::sync::Arc;
@@ -9,8 +10,10 @@ fn flat(size: (u32, u32), y: u8, bt709: bool) -> Frame {
     Frame {
         pts: 0,
         nv12,
-        bt709,
-        full_range: false,
+        colour: Colour {
+            bt709,
+            full_range: false,
+        },
         turn: 0,
         alpha: None,
     }
@@ -60,7 +63,13 @@ fn a_small_picture_sits_over_the_one_below() {
         scale: 0.5,
         ..Default::default()
     };
-    let mut canvas = Canvas::new((64, 32), true, false);
+    let mut canvas = Canvas::new(
+        (64, 32),
+        Colour {
+            bt709: true,
+            full_range: false,
+        },
+    );
     let out = canvas
         .compose(&[(&below, Transform::default(), 1.0), (&above, small, 1.0)])
         .unwrap();
@@ -78,7 +87,13 @@ fn rotation_turns_the_picture_around_its_centre() {
         scale: 0.5,
         ..Default::default()
     };
-    let mut canvas = Canvas::new((64, 32), true, false);
+    let mut canvas = Canvas::new(
+        (64, 32),
+        Colour {
+            bt709: true,
+            full_range: false,
+        },
+    );
     let out = canvas.compose(&[(&wide, turned, 1.0)]).unwrap();
     // 32x16 turned upright covers x 24..40 and the whole height.
     assert_eq!(luma_at(&out, 32, 2), 200);
@@ -91,13 +106,25 @@ fn a_different_colour_matrix_is_converted_not_copied() {
     for pair in red.nv12.data_mut(1).chunks_mut(2) {
         pair.copy_from_slice(&[102, 240]);
     }
-    let mut canvas = Canvas::new((16, 16), false, false);
+    let mut canvas = Canvas::new(
+        (16, 16),
+        Colour {
+            bt709: false,
+            full_range: false,
+        },
+    );
     let out = canvas.compose(&[(&red, Transform::default(), 1.0)]).unwrap();
     // The same red in BT.601 is Y 81, Cb 90, Cr 240.
     let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
     assert!(near(luma_at(&out, 8, 8), 81), "{}", luma_at(&out, 8, 8));
     assert!(near(out.data(1)[0], 90) && near(out.data(1)[1], 240));
-    let rgb = rgb(&out, false, false);
+    let rgb = rgb(
+        &out,
+        Colour {
+            bt709: false,
+            full_range: false,
+        },
+    );
     assert!(rgb[0] >= 253 && rgb[1] <= 2 && rgb[2] <= 2, "{:?}", &rgb[..3]);
 }
 
@@ -105,7 +132,13 @@ fn a_different_colour_matrix_is_converted_not_copied() {
 fn opacity_blends_with_what_is_below() {
     let below = flat((64, 32), 50, true);
     let above = flat((64, 32), 200, true);
-    let mut canvas = Canvas::new((64, 32), true, false);
+    let mut canvas = Canvas::new(
+        (64, 32),
+        Colour {
+            bt709: true,
+            full_range: false,
+        },
+    );
     let full = Transform::default();
     let out = canvas.compose(&[(&below, full, 1.0), (&above, full, 0.5)]).unwrap();
     assert_eq!(luma_at(&out, 10, 10), 125);
@@ -124,7 +157,13 @@ fn picture(frame: Frame, opacity: f32, blend: Blend) -> Item {
 }
 
 fn composed(items: &[Item], transparent: bool) -> (frame::Video, Option<Vec<u8>>) {
-    let mut canvas = Canvas::new((64, 32), true, false);
+    let mut canvas = Canvas::new(
+        (64, 32),
+        Colour {
+            bt709: true,
+            full_range: false,
+        },
+    );
     canvas
         .compose_items(items, &mut Grader::default(), transparent)
         .unwrap()
@@ -216,7 +255,10 @@ fn a_turned_area_hides_what_it_lies_on_and_no_more() {
         let below = Item::Picture {
             frame: Arc::new(Frame {
                 nv12: original.clone(),
-                bt709: true,
+                colour: Colour {
+                    bt709: true,
+                    full_range: false,
+                },
                 ..noise((64, 32), 7, false)
             }),
             transform: Transform::default(),
@@ -264,8 +306,10 @@ fn noise(size: (u32, u32), seed: u32, full_range: bool) -> Frame {
     Frame {
         pts: 0,
         nv12,
-        bt709: true,
-        full_range,
+        colour: Colour {
+            bt709: true,
+            full_range,
+        },
         turn: 0,
         alpha: None,
     }
@@ -325,7 +369,13 @@ fn blending_gives_the_same_pixels_however_it_is_done() {
                         blend,
                     },
                 ];
-                let mut canvas = Canvas::new((70, 32), true, full_range);
+                let mut canvas = Canvas::new(
+                    (70, 32),
+                    Colour {
+                        bt709: true,
+                        full_range,
+                    },
+                );
                 let (out, _) = canvas.compose_items(&items, &mut Grader::default(), false).unwrap();
                 got.push(fingerprint(&out));
             }
@@ -378,7 +428,13 @@ fn a_scaled_picture_is_what_one_thread_would_make() {
             unsafe {
                 (*source.nv12.as_mut_ptr()).chroma_location = ffmpeg_next::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT
             };
-            let mut canvas = Canvas::new((640, 360), true, full_range);
+            let mut canvas = Canvas::new(
+                (640, 360),
+                Colour {
+                    bt709: true,
+                    full_range,
+                },
+            );
             canvas.draft = draft;
             let out = canvas.compose(&[(&source, Transform::default(), 1.0)]).unwrap();
             let filter = if draft {

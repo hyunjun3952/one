@@ -209,8 +209,7 @@ fn the_cost_of_a_full_grade_at_1080p() {
                 alpha: None,
                 pts: 0,
                 nv12: frame.nv12.clone(),
-                bt709: frame.bt709,
-                full_range: frame.full_range,
+                colour: frame.colour,
                 turn: 0,
             });
             let one = std::time::Instant::now();

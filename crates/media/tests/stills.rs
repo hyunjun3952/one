@@ -3,10 +3,15 @@ mod common;
 
 use common::{dir, exported, ffmpeg};
 use one_core::{Project, SECOND};
-use one_media::{Canvas, Cursor, Frame, probe, rgb, still};
+use one_media::{Canvas, Colour, Cursor, Frame, probe, rgb, still};
 use std::path::{Path, PathBuf};
 
 /// One picture of `filter`, in the format its name asks for.
+const COLOUR: Colour = Colour {
+    bt709: true,
+    full_range: false,
+};
+
 fn picture(dir: &Path, name: &str, filter: &str) -> PathBuf {
     let out = dir.join(name);
     ffmpeg(&["-f", "lavfi", "-i", filter, "-frames:v", "1", out.to_str().unwrap()]);
@@ -19,9 +24,9 @@ const HALF: &str = "color=red:s=64x48,format=rgba,geq=r=255:g=0:b=0:a='255*lt(X,
 /// The colour at a point of the frame drawn alone on black.
 fn drawn(f: &Frame, x: usize, y: usize) -> [u8; 3] {
     let size = (f.nv12.width() & !1, f.nv12.height() & !1);
-    let mut canvas = Canvas::new(size, true, false);
+    let mut canvas = Canvas::new(size, COLOUR);
     let out = canvas.compose(&[(f, Default::default(), 1.0)]).unwrap();
-    let pixels = rgb(&out, true, false);
+    let pixels = rgb(&out, COLOUR);
     pixels[(y * size.0 as usize + x) * 3..][..3].try_into().unwrap()
 }
 

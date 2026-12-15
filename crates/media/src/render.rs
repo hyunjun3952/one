@@ -1,5 +1,6 @@
 //! Turns a moment of the timeline into things to draw. Export, preview and the saved frame all go
 //! through here; they differ only in how a file's pictures are decoded.
+use crate::Colour;
 use crate::matte::Mattes;
 use crate::{Canvas, Frame, Grader, Item, Subtitles, compose};
 use anyhow::{Context as _, Result};
@@ -32,11 +33,6 @@ pub struct Renderer {
 pub fn smaller(size: (u32, u32), divide: u32) -> (u32, u32) {
     let side = |v: u32| if divide > 1 { (v / divide).max(2) & !1 } else { v };
     (side(size.0), side(size.1))
-}
-
-/// The matrix and range of a canvas holding made-up pictures.
-fn colours(size: (u32, u32)) -> (bool, bool) {
-    (size.1 >= 720, false)
 }
 
 /// Pictures that can go straight to the GPU: nothing that needs the pixels below.
@@ -97,21 +93,17 @@ impl Renderer {
                     // `source` aims half a frame in, and so does the sequence's own `layers`.
                     let at = (layer.source - project.rate.frame_time(1) / 2).max(0);
                     let below = self.collect(inner, at, fetch, slot)?;
-                    let (bt709, full) = colours(inner.size);
+                    let colour = Colour::usual(inner.size.1);
                     let size = smaller(inner.size, self.divide);
-                    let canvas = self
-                        .canvases
-                        .entry(mine)
-                        .or_insert_with(|| Canvas::new(size, bt709, full));
+                    let canvas = self.canvases.entry(mine).or_insert_with(|| Canvas::new(size, colour));
                     if canvas.size() != size {
-                        *canvas = Canvas::new(size, bt709, full);
+                        *canvas = Canvas::new(size, colour);
                     }
                     let (nv12, alpha) = canvas.compose_items(&below, &mut self.grader, true)?;
                     Some(Arc::new(Frame {
                         pts: at,
                         nv12,
-                        bt709,
-                        full_range: full,
+                        colour,
                         turn: 0,
                         alpha,
                     }))
@@ -157,12 +149,12 @@ impl Renderer {
             return Ok(frame.clone());
         }
         let (w, h) = (size.0 as usize, size.1 as usize);
-        let (bt709, full) = colours(size);
-        let mut nv12 = compose::blank(size.0, size.1, full);
+        let colour = Colour::usual(size.1);
+        let mut nv12 = compose::blank(size.0, size.1, colour.full_range);
         let mut alpha = vec![0; w * h];
         if let Some(b) = self.text.bitmap(&title.text, &title.style, size)? {
             // Colour everywhere under the bitmap, so that the edges of letters do not fade to black.
-            Canvas::new(size, bt709, full).stamp(&mut nv12, &b);
+            Canvas::new(size, colour).stamp(&mut nv12, &b);
             let across = (-b.x).max(0) as usize..b.width.min((w as i32 - b.x).max(0) as usize);
             for y in (-b.y).max(0) as usize..b.height.min((h as i32 - b.y).max(0) as usize) {
                 for x in across.clone() {
@@ -174,8 +166,7 @@ impl Renderer {
         let frame = Arc::new(Frame {
             pts: 0,
             nv12,
-            bt709,
-            full_range: full,
+            colour,
             turn: 0,
             alpha: Some(alpha),
         });
@@ -195,7 +186,13 @@ mod tests {
 
     fn brightness(project: &Project, renderer: &mut Renderer) -> (u8, usize) {
         let items = renderer.items(project, SECOND / 2, &mut nothing()).unwrap();
-        let mut canvas = Canvas::new(project.size, true, false);
+        let mut canvas = Canvas::new(
+            project.size,
+            Colour {
+                bt709: true,
+                full_range: false,
+            },
+        );
         let out = renderer.compose(&mut canvas, &items).unwrap();
         let stride = out.stride(0);
         let rows = out.data(0).chunks(stride).take(project.size.1 as usize);

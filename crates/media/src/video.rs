@@ -10,12 +10,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+/// How Y'CbCr values stand for light.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Colour {
+    /// BT.709 rather than BT.601.
+    pub bt709: bool,
+    pub full_range: bool,
+}
+
+impl Colour {
+    /// What is taken of a picture `height` tall that says nothing about itself.
+    pub fn usual(height: u32) -> Self {
+        Self {
+            bt709: height >= 720,
+            full_range: false,
+        }
+    }
+}
+
 /// A decoded picture in NV12.
 pub struct Frame {
     pub pts: Time,
     pub nv12: frame::Video,
-    pub bt709: bool,
-    pub full_range: bool,
+    pub colour: Colour,
     /// Quarter turns clockwise needed to show it upright.
     pub turn: u8,
     /// Opacity of every pixel, `width` bytes a row. None is opaque.
@@ -121,8 +138,10 @@ fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Frame> {
     Ok(Frame {
         pts,
         nv12,
-        bt709: false,
-        full_range: false,
+        colour: Colour {
+            bt709: false,
+            full_range: false,
+        },
         turn,
         // An opaque picture can go straight to the screen.
         alpha: alpha.iter().any(|&a| a < 255).then_some(alpha),
@@ -415,7 +434,7 @@ impl Cursor {
         let mut bt709 = match raw.color_space() {
             color::Space::BT709 | color::Space::BT2020NCL => true,
             color::Space::BT470BG | color::Space::SMPTE170M => false,
-            _ => raw.height() >= 720,
+            _ => Colour::usual(raw.height()).bt709,
         };
         let mut full_range = raw.color_range() == color::Range::JPEG;
         let fields = raw.is_interlaced().then(|| raw.is_top_first());
@@ -458,8 +477,7 @@ impl Cursor {
         Ok(Arc::new(Frame {
             pts,
             nv12,
-            bt709,
-            full_range,
+            colour: Colour { bt709, full_range },
             turn: self.turn,
             alpha: None,
         }))

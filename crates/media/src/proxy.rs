@@ -28,7 +28,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) ->
         ((w as f64 * scale) as u32 & !1).max(2),
         ((h as f64 * scale) as u32 & !1).max(2),
     );
-    let (bt709, full_range) = (first.bt709, first.full_range);
+    let colour = first.colour;
 
     let mut octx = format::output_as(part, "mp4")?;
     let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
@@ -42,7 +42,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) ->
     v.set_bit_rate(8_000_000);
     v.set_gop(15);
     v.set_max_b_frames(0);
-    crate::export::tag_colour(&mut v, bt709, full_range);
+    crate::export::tag_colour(&mut v, colour);
     if global_header {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
     }
@@ -55,7 +55,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) ->
     ost.set_parameters(&venc);
     octx.write_header()?;
 
-    let mut canvas = Canvas::new(size, bt709, full_range);
+    let mut canvas = Canvas::new(size, colour);
     let mut packet = Packet::empty();
     let mut last = -1;
     loop {

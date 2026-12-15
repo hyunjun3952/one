@@ -17,8 +17,16 @@ fn timing(p: &Project) -> Vec<(u32, u32, Time, Time, Time, i32)> {
         .collect()
 }
 
-/// What was asked of the speech recognition: words, and for the script window.
-type Request = (bool, bool);
+/// What speech recognition was asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Purpose {
+    /// Make subtitles.
+    Subtitles,
+    /// Find the hesitations and cut them.
+    Fillers,
+    /// Show every word, to pick what to cut.
+    Script,
+}
 
 type Recognised = Result<Vec<Cue>, String>;
 
@@ -27,10 +35,7 @@ pub struct Listening {
     /// The timeline that is being listened to.
     heard: Arc<Project>,
     work: Job<Recognised>,
-    /// Looking for hesitations to cut, not making subtitles.
-    words: bool,
-    /// The words are for the script window, not for cutting at once.
-    script: bool,
+    purpose: Purpose,
 }
 
 /// The speech recognition program and model being downloaded.
@@ -40,7 +45,7 @@ pub struct Fetching {
     work: Job<Result<(), String>>,
     /// What to do once it is there.
     /// None once the project it was asked for is gone.
-    pub(crate) then: Option<Request>,
+    pub(crate) then: Option<Purpose>,
 }
 
 /// The words of the speech, to read and cut out: the timeline they were heard on, and which are marked.
@@ -57,8 +62,8 @@ pub struct Overlay {
     texture: Option<(Arc<Bitmap>, egui::TextureHandle)>,
 }
 
-/// Korean names of the downloaded fonts; other files go by their own name.
-const NAMES: &[(&str, &str)] = &[
+/// The downloaded fonts with Korean letters, under their Korean names. Other files go by their own name.
+const KOREAN: &[(&str, &str)] = &[
     ("Pretendard-Regular", "프리텐다드"),
     ("Pretendard-SemiBold", "프리텐다드 SemiBold"),
     ("Pretendard-Bold", "프리텐다드 Bold"),
@@ -103,6 +108,10 @@ const NAMES: &[(&str, &str)] = &[
     ("YeonSung-Regular", "연성"),
     ("PoorStory-Regular", "서툰 이야기"),
     ("GowunDodum-Regular", "고운돋움"),
+];
+
+/// The downloaded fonts without Korean letters.
+const LATIN: &[(&str, &str)] = &[
     ("Anton-Regular", "Anton"),
     ("BebasNeue-Regular", "Bebas Neue"),
     ("Poppins-Bold", "Poppins"),
@@ -117,18 +126,15 @@ const NAMES: &[(&str, &str)] = &[
     ("Creepster-Regular", "Creepster"),
 ];
 
-/// A downloaded font without Korean letters: its name here is its own.
 fn latin_only(font: &str) -> bool {
     let stem = font.rsplit_once('.').map_or(font, |f| f.0);
-    NAMES
-        .iter()
-        .any(|n| n.0 == stem && n.1.starts_with(|c: char| c.is_ascii_uppercase()) && !stem.starts_with("KCC"))
+    LATIN.iter().any(|n| n.0 == stem)
 }
 
 fn font_label(font: &str) -> String {
     let file = font.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = file.rsplit_once('.').map_or(file, |f| f.0);
-    match NAMES.iter().find(|n| n.0 == stem) {
+    match KOREAN.iter().chain(LATIN).find(|n| n.0 == stem) {
         Some(n) => n.1.to_owned(),
         None if stem.is_empty() => "기본 글꼴".to_owned(),
         None => stem.to_owned(),
@@ -370,7 +376,7 @@ impl App {
     fn bring_subtitles(&mut self, what: Replace, ctx: &egui::Context) {
         match what {
             Replace::Import(path) => self.import_srt(&path),
-            Replace::Recognise => self.listen(ctx, (false, false)),
+            Replace::Recognise => self.listen(ctx, Purpose::Subtitles),
         }
     }
 
@@ -474,7 +480,7 @@ impl App {
     }
 
     /// The speech recognition program. When it is missing, asks to download it and then does `request`.
-    fn find_whisper(&mut self, request: Request) -> Option<Whisper> {
+    fn find_whisper(&mut self, request: Purpose) -> Option<Whisper> {
         let exe = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_owned()));
         let roots: Vec<_> = exe.into_iter().chain([self.data.clone()]).collect();
         let found = Whisper::find(&roots);
@@ -488,9 +494,9 @@ impl App {
         found
     }
 
-    fn listen(&mut self, ctx: &egui::Context, request: Request) {
+    fn listen(&mut self, ctx: &egui::Context, request: Purpose) {
         if let Some(whisper) = self.find_whisper(request) {
-            self.start_listening(whisper, ctx, request.0, request.1);
+            self.start_listening(whisper, ctx, request);
         }
     }
 
@@ -500,12 +506,12 @@ impl App {
 
     /// Finds the "음" and "어" of the speech, to cut them out.
     pub fn find_fillers(&mut self, ctx: &egui::Context) {
-        self.listen(ctx, (true, false));
+        self.listen(ctx, Purpose::Fillers);
     }
 
     /// Listens for every word, then shows them to pick the ones to cut.
     pub fn open_script(&mut self, ctx: &egui::Context) {
-        self.listen(ctx, (true, true));
+        self.listen(ctx, Purpose::Script);
     }
 
     pub fn script_ui(&mut self, ctx: &egui::Context) {
@@ -593,13 +599,12 @@ impl App {
         });
     }
 
-    pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, words: bool, script: bool) {
+    pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, purpose: Purpose) {
         whisper.language = self.language.clone();
         let job = Listening {
             heard: self.editor.snapshot.clone(),
             work: Default::default(),
-            words,
-            script,
+            purpose,
         };
         let worker = job.work.worker();
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
@@ -607,7 +612,7 @@ impl App {
         // Joined on exit, so that the program is not left running.
         self.decoding.push(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
-            let outcome = if words {
+            let outcome = if purpose != Purpose::Subtitles {
                 whisper.words(&project, &work, cancelled)
             } else {
                 whisper.transcribe(&project, &work, cancelled)
@@ -658,7 +663,7 @@ impl App {
     }
 
     /// Downloads the speech recognition program and model into the data folder, in the background.
-    pub fn fetch_whisper(&mut self, ctx: &egui::Context, then: Request) {
+    pub fn fetch_whisper(&mut self, ctx: &egui::Context, then: Purpose) {
         let program = (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256);
         let model = (one_media::MODEL_URL, one_media::MODEL_SHA256);
         self.fetch_whisper_from(ctx, then, program, model);
@@ -668,7 +673,7 @@ impl App {
     fn fetch_whisper_from(
         &mut self,
         ctx: &egui::Context,
-        then: Request,
+        then: Purpose,
         program: (&'static str, &'static str),
         model: (&'static str, &'static str),
     ) {
@@ -754,35 +759,33 @@ impl App {
         let Some(job) = &self.listening else { return };
         let result = job.work.take();
         if let Some(result) = result {
-            let (heard, words, script) = (job.heard.clone(), job.words, job.script);
+            let (heard, purpose) = (job.heard.clone(), job.purpose);
             self.listening = None;
             match result {
                 Ok(cues) if cues.is_empty() => self.message = "알아들은 말이 없습니다".to_owned(),
-                Ok(words) if script => {
+                Ok(words) if purpose == Purpose::Script => {
                     self.script = Some(Script {
                         heard,
                         marked: vec![false; words.len()],
                         words,
                     });
                 }
-                Ok(cues) if words => self.cut_fillers(&heard, cues),
+                Ok(cues) if purpose == Purpose::Fillers => self.cut_fillers(&heard, cues),
                 Ok(cues) => self.recognised(&heard, cues),
                 Err(e) => self.fail(format!("자동 자막을 만들지 못했습니다: {e}")),
             }
             return;
         }
-        let (title, text) = if job.script {
-            (
+        let (title, text) = match job.purpose {
+            Purpose::Script => (
                 "대본으로 편집",
                 "말을 단어로 받아 적는 중입니다. 끝나면 대본 창이 열립니다.",
-            )
-        } else if job.words {
-            (
+            ),
+            Purpose::Fillers => (
                 "군말 삭제",
                 "군말을 찾는 중입니다. 끝나면 모든 트랙에서 잘라내고 당깁니다.",
-            )
-        } else {
-            ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다.")
+            ),
+            Purpose::Subtitles => ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다."),
         };
         let cancel = crate::chrome::progress(ctx, title, |ui| {
             ui.horizontal(|ui| {
@@ -844,6 +847,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::Purpose;
     use super::Replace;
     use eframe::egui;
 
@@ -853,17 +857,30 @@ mod tests {
     }
 
     #[test]
+    fn only_the_fonts_without_korean_letters_are_taken_as_latin() {
+        for korean in [
+            "GmarketSansMedium.otf",
+            "GmarketSansBold.otf",
+            "KCC-Ganpan.ttf",
+            "Pretendard-Bold.otf",
+        ] {
+            assert!(!super::latin_only(korean), "{korean}");
+        }
+        assert!(super::latin_only("Anton-Regular.ttf"));
+    }
+
+    #[test]
     fn asking_again_while_downloading_only_changes_what_follows() {
         let data = crate::test_support::data_dir("fetch-again");
         let mut app = crate::App::new(&egui::Context::default(), data);
         let dead = ("http://127.0.0.1:1/x", "");
-        app.fetch_whisper_from(&egui::Context::default(), (false, false), dead, dead);
+        app.fetch_whisper_from(&egui::Context::default(), Purpose::Subtitles, dead, dead);
         // Its thread holds no decoder: a stalled download must not keep the app from closing.
         assert!(app.decoding.is_empty());
         app.recognise_speech(&egui::Context::default());
         app.find_fillers(&egui::Context::default());
         assert_eq!(app.ask_fetch, None);
-        assert_eq!(app.fetching.as_ref().unwrap().then, Some((true, false)));
+        assert_eq!(app.fetching.as_ref().unwrap().then, Some(Purpose::Fillers));
         // Another project: the download goes on, nothing runs on it afterwards.
         app.replace(crate::editor::Editor::new(
             Default::default(),
@@ -888,7 +905,7 @@ mod tests {
         let mut app = scripted("esc-script");
         let ctx = app.ctx.clone();
         assert!(app.close_window(&ctx) && app.script.is_none());
-        app.ask_fetch = Some((false, false));
+        app.ask_fetch = Some(Purpose::Subtitles);
         assert!(app.close_window(&ctx) && app.ask_fetch.is_none());
         assert!(!app.close_window(&ctx));
     }
@@ -954,7 +971,7 @@ mod tests {
         app
     }
 
-    fn heard(app: &crate::App, words: bool, script: bool, result: Option<super::Recognised>) -> super::Listening {
+    fn heard(app: &crate::App, purpose: super::Purpose, result: Option<super::Recognised>) -> super::Listening {
         let work = crate::job::Job::default();
         if let Some(result) = result {
             work.worker().finish(result);
@@ -962,45 +979,46 @@ mod tests {
         super::Listening {
             heard: app.editor.snapshot.clone(),
             work,
-            words,
-            script,
+            purpose,
         }
     }
 
     #[test]
     fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
+        use super::Purpose::{Fillers, Subtitles};
         let mut app = talking("heard");
         let mut probe = crate::probe::Probe::default();
         let ten = 10 * one_core::SECOND;
-        for (words, script, result, said) in [
-            (false, false, Ok(Vec::new()), "알아들은 말이 없습니다"),
-            (false, false, Ok(vec![cue(1, "안녕")]), "자막 1개"),
-            (true, false, Ok(vec![cue(1, "안녕")]), "군말을 찾지 못했습니다"),
-            (true, false, Ok(vec![cue(2, "음")]), "군말 1곳"),
+        for (purpose, result, said) in [
+            (Subtitles, Ok(Vec::new()), "알아들은 말이 없습니다"),
+            (Subtitles, Ok(vec![cue(1, "안녕")]), "자막 1개"),
+            (Fillers, Ok(vec![cue(1, "안녕")]), "군말을 찾지 못했습니다"),
+            (Fillers, Ok(vec![cue(2, "음")]), "군말 1곳"),
         ] {
-            app.listening = Some(heard(&app, words, script, Some(result)));
+            app.listening = Some(heard(&app, purpose, Some(result)));
             probe.words(|ui| app.listening_ui(ui.ctx()));
             assert!(app.listening.is_none());
             assert!(app.message.contains(said), "{}", app.message);
         }
         assert_eq!(app.editor.project.duration(), ten - one_core::SECOND);
-        app.listening = Some(heard(&app, true, true, Some(Ok(vec![cue(1, "하나")]))));
+        app.listening = Some(heard(&app, super::Purpose::Script, Some(Ok(vec![cue(1, "하나")]))));
         probe.words(|ui| app.listening_ui(ui.ctx()));
         assert_eq!(app.script.as_ref().unwrap().words.len(), 1);
-        app.listening = Some(heard(&app, false, false, Some(Err("고장".to_owned()))));
+        app.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Err("고장".to_owned()))));
         probe.words(|ui| app.listening_ui(ui.ctx()));
         assert!(crate::probe::failure(&app).contains("고장"));
     }
 
     #[test]
     fn listening_says_what_it_is_for_and_can_be_cancelled() {
+        use super::Purpose::{Fillers, Script, Subtitles};
         let mut app = talking("listening");
-        for (words, script, title) in [
-            (false, false, "자동 자막"),
-            (true, false, "군말 삭제"),
-            (true, true, "대본으로 편집"),
+        for (purpose, title) in [
+            (Subtitles, "자동 자막"),
+            (Fillers, "군말 삭제"),
+            (Script, "대본으로 편집"),
         ] {
-            let job = heard(&app, words, script, None);
+            let job = heard(&app, purpose, None);
             let worker = job.work.worker();
             app.listening = Some(job);
             let mut probe = crate::probe::Probe::default();
@@ -1071,7 +1089,7 @@ mod tests {
             let told = crate::probe::failure(&app) + &app.message;
             assert!(told.contains(said), "{told}");
         }
-        app.ask_fetch = Some((false, false));
+        app.ask_fetch = Some(Purpose::Subtitles);
         probe.click("취소", |ui| app.ask_fetch_ui(ui.ctx()));
         assert_eq!(app.ask_fetch, None);
     }

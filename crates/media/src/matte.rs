@@ -92,7 +92,7 @@ fn input(frame: &Frame, (mw, mh): (usize, usize)) -> Vec<f32> {
                 let y = ((v * h as f32) as usize).min(h - 1);
                 let at = y / 2 * cs + x / 2 * 2;
                 let yuv = [luma[y * ls + x] as f32, chroma[at] as f32, chroma[at + 1] as f32];
-                let rgb = to_rgb(yuv, frame.bt709, frame.full_range);
+                let rgb = to_rgb(yuv, frame.colour);
                 for c in 0..3 {
                     sum[c] += rgb[c].clamp(0.0, 1.0);
                 }

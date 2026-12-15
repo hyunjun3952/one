@@ -4,6 +4,7 @@ use crate::inspector::{finished, slider};
 use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
 use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, Title, TrackKind};
+use one_media::Colour;
 use one_media::{Canvas, VECTOR, WAVE, vectorscope, waveform};
 use std::sync::Arc;
 
@@ -271,10 +272,13 @@ impl App {
 
     fn draw_scopes(&mut self, ctx: &egui::Context, layers: &Layers, (w, h): (u32, u32)) {
         let refs: Vec<_> = layers.iter().map(|(f, t, o)| (f.as_ref(), *t, *o)).collect();
-        let bt709 = layers.first().is_none_or(|l| l.0.bt709);
+        let colour = Colour {
+            bt709: layers.first().is_none_or(|l| l.0.colour.bt709),
+            full_range: false,
+        };
         // A small copy is enough to measure.
         let size = (480, (480 * h / w.max(1)).clamp(2, 960) & !1);
-        match Canvas::new(size, bt709, false).compose(&refs) {
+        match Canvas::new(size, colour).compose(&refs) {
             Ok(picture) => {
                 let grey = |data: Vec<u8>, width, height| egui::ColorImage::from_gray([width, height], &data);
                 let images = [
@@ -490,9 +494,19 @@ mod tests {
         let mut app = App::new(&egui::Context::default(), data);
         let frame = Arc::new(one_media::Frame {
             pts: 0,
-            nv12: Canvas::new((16, 16), true, false).compose(&[]).unwrap(),
-            bt709: true,
-            full_range: false,
+            nv12: Canvas::new(
+                (16, 16),
+                Colour {
+                    bt709: true,
+                    full_range: false,
+                },
+            )
+            .compose(&[])
+            .unwrap(),
+            colour: Colour {
+                bt709: true,
+                full_range: false,
+            },
             turn: 0,
             alpha: None,
         });

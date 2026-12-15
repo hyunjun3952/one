@@ -137,7 +137,7 @@ fn an_hdr_recording_is_shown_in_sdr_colours() {
             assert_eq!(cursor.hardware, hardware, "{name}");
             let got = center(&mut cursor, 0);
             let frame = cursor.frame_at(0).unwrap();
-            assert!(frame.bt709 && !frame.full_range, "{what} {name}");
+            assert!(frame.colour.bt709 && !frame.colour.full_range, "{what} {name}");
             // swscale moves a saturated colour a little (red comes out 74, 97, 231). Read as BT.709, the
             // HDR signal is far off: white is 143.
             let near = |a: u8, b: u8| a.abs_diff(b) <= 12;

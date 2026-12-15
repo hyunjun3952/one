@@ -1,5 +1,6 @@
 //! Writes the timeline to a file: MP4 for YouTube by default, and the other formats of [`Codec`].
 //! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
+use crate::Colour;
 use crate::compose::Scaler;
 use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles, pooled};
 use anyhow::{Context as _, Result, bail, ensure};
@@ -195,7 +196,7 @@ impl Picture {
     }
 
     /// Matrix and range of the output: those of the bottom picture at frame `n`.
-    pub(crate) fn colour(&mut self, project: &Project, n: i64) -> Result<(bool, bool)> {
+    pub(crate) fn colour(&mut self, project: &Project, n: i64) -> Result<Colour> {
         Ok(crate::colours(&self.items(project, n)?, project.size.1))
     }
 
@@ -339,7 +340,7 @@ fn video_stream(
     settings: &Export,
     octx: &mut format::context::Output,
     size: (u32, u32),
-    (bt709, full_range): (bool, bool),
+    colour: Colour,
 ) -> Result<Video> {
     let rate = project.rate;
     let codec = settings.codec;
@@ -384,7 +385,7 @@ fn video_stream(
     }
     // A GIF is RGB: nothing to tag.
     if codec != Codec::Gif {
-        tag_colour(&mut v, bt709, full_range);
+        tag_colour(&mut v, colour);
     }
     if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
@@ -526,9 +527,9 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     if codec.has_picture() {
         // The output is tagged like the first picture; the others are converted to match.
         let first = (first_frame..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
-        let (bt709, full_range) = picture.colour(project, first.unwrap_or(first_frame))?;
-        video = Some(video_stream(project, settings, &mut octx, size, (bt709, full_range))?);
-        canvas = Some(Canvas::new(size, bt709, full_range));
+        let colour = picture.colour(project, first.unwrap_or(first_frame))?;
+        video = Some(video_stream(project, settings, &mut octx, size, colour)?);
+        canvas = Some(Canvas::new(size, colour));
     }
     let mut audio = codec.has_sound().then(|| audio_stream(codec, &mut octx)).transpose()?;
 
@@ -615,7 +616,8 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
 }
 
 /// Says in the stream which colour matrix and range its frames are in.
-pub(crate) fn tag_colour(v: &mut ffmpeg_next::encoder::video::Video, bt709: bool, full_range: bool) {
+pub(crate) fn tag_colour(v: &mut ffmpeg_next::encoder::video::Video, colour: Colour) {
+    let Colour { bt709, full_range } = colour;
     v.set_colorspace(if bt709 {
         color::Space::BT709
     } else {

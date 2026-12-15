@@ -223,7 +223,7 @@ impl Nv12 {
                 p.uploaded = Some(f.clone());
             }
             let mut values = [0.0f32; UNIFORM];
-            (values[0], values[1]) = (f.bt709 as u32 as f32, f.full_range as u32 as f32);
+            (values[0], values[1]) = (f.colour.bt709 as u32 as f32, f.colour.full_range as u32 as f32);
             values[2] = *opacity;
             for (corner, (at, uv)) in values[4..].chunks_mut(4).zip(placement.corners()) {
                 corner.copy_from_slice(&[at[0] / canvas[0], at[1] / canvas[1], uv[0], uv[1]]);
@@ -371,6 +371,7 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers
 mod tests {
     use super::*;
     use one_core::Transform;
+    use one_media::Colour;
     use one_media::{Canvas, rgb};
 
     const SIZE: (u32, u32) = (64, 36);
@@ -466,15 +467,15 @@ mod tests {
     }
 
     /// Four patches of different colour, one in each quarter, so that a picture turned or flipped shows.
-    fn frame(bt709: bool, full_range: bool, turn: u8) -> Arc<Frame> {
+    fn frame(colour: Colour, turn: u8) -> Arc<Frame> {
         // Colours RGB can hold.
         let patches = [[60, 110, 150], [180, 150, 110], [120, 110, 110], [150, 140, 160]];
-        picture(patches, bt709, full_range, turn)
+        picture(patches, colour, turn)
     }
 
     /// `frame` with the Y, U and V of each quarter given.
-    fn picture(patches: [[u8; 3]; 4], bt709: bool, full_range: bool, turn: u8) -> Arc<Frame> {
-        let mut nv12 = Canvas::new(SIZE, bt709, full_range).compose(&[]).unwrap();
+    fn picture(patches: [[u8; 3]; 4], colour: Colour, turn: u8) -> Arc<Frame> {
+        let mut nv12 = Canvas::new(SIZE, colour).compose(&[]).unwrap();
         let patch = |x: usize, y: usize| patches[usize::from(x >= 32) + 2 * usize::from(y >= 18)];
         let (luma, chroma) = (nv12.stride(0), nv12.stride(1));
         for y in 0..SIZE.1 as usize {
@@ -491,8 +492,7 @@ mod tests {
         Arc::new(Frame {
             pts: 0,
             nv12,
-            bt709,
-            full_range,
+            colour,
             turn,
             alpha: None,
         })
@@ -500,7 +500,6 @@ mod tests {
 
     /// Compares the two at points away from the edges of the patches, where filtering differs.
     fn same(gpu: &mut Gpu, layers: &[(Arc<Frame>, Transform, f32)], points: &[(usize, usize)], what: &str) {
-        let (bt709, full) = (layers[0].0.bt709, layers[0].0.full_range);
         let placed: Vec<Layer> = layers
             .iter()
             .map(|(f, t, o)| {
@@ -510,8 +509,9 @@ mod tests {
             .collect();
         let shown = gpu.show(&placed);
         let drawn: Vec<(&Frame, Transform, f32)> = layers.iter().map(|(f, t, o)| (&**f, *t, *o)).collect();
-        let exported = Canvas::new(SIZE, bt709, full).compose(&drawn).unwrap();
-        let exported = rgb(&exported, bt709, full);
+        let colour = layers[0].0.colour;
+        let exported = Canvas::new(SIZE, colour).compose(&drawn).unwrap();
+        let exported = rgb(&exported, colour);
         for &(x, y) in points {
             let i = y * SIZE.0 as usize + x;
             let (a, b) = (&shown[i * 4..][..3], &exported[i * 3..][..3]);
@@ -530,15 +530,60 @@ mod tests {
         for bt709 in [false, true] {
             for full in [false, true] {
                 let what = format!("bt709 {bt709}, full range {full}");
-                same(&mut gpu, &[(frame(bt709, full, 0), still, 1.0)], &POINTS, &what);
+                same(
+                    &mut gpu,
+                    &[(
+                        frame(
+                            Colour {
+                                bt709,
+                                full_range: full,
+                            },
+                            0,
+                        ),
+                        still,
+                        1.0,
+                    )],
+                    &POINTS,
+                    &what,
+                );
             }
         }
-        same(&mut gpu, &[(frame(true, false, 2), still, 1.0)], &POINTS, "turned 2");
+        same(
+            &mut gpu,
+            &[(
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    2,
+                ),
+                still,
+                1.0,
+            )],
+            &POINTS,
+            "turned 2",
+        );
         // On its side the picture is a narrow strip in the middle; the last two points are beside it.
         let strip = [(27, 9), (37, 9), (27, 27), (37, 27), (8, 18), (56, 18)];
         for turn in [1, 3] {
             let what = format!("turned {turn}");
-            same(&mut gpu, &[(frame(true, false, turn), still, 1.0)], &strip, &what);
+            same(
+                &mut gpu,
+                &[(
+                    frame(
+                        Colour {
+                            bt709: true,
+                            full_range: false,
+                        },
+                        turn,
+                    ),
+                    still,
+                    1.0,
+                )],
+                &strip,
+                &what,
+            );
         }
         // Half size, up and to the right; the last two points are where it was.
         let moved = Transform {
@@ -548,19 +593,87 @@ mod tests {
             ..still
         };
         let inside = [(40, 4), (56, 4), (40, 13), (56, 13), (16, 9), (16, 27)];
-        same(&mut gpu, &[(frame(true, false, 0), moved, 1.0)], &inside, "moved");
+        same(
+            &mut gpu,
+            &[(
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    0,
+                ),
+                moved,
+                1.0,
+            )],
+            &inside,
+            "moved",
+        );
         // A quarter cut from the left and the top; the last two points are in what was cut.
         let cropped = Transform {
             crop: [0.25, 0.25, 0.0, 0.0],
             ..still
         };
         let left = [(24, 13), (48, 13), (24, 27), (48, 27), (4, 4), (8, 27)];
-        same(&mut gpu, &[(frame(true, false, 0), cropped, 1.0)], &left, "cropped");
+        same(
+            &mut gpu,
+            &[(
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    0,
+                ),
+                cropped,
+                1.0,
+            )],
+            &left,
+            "cropped",
+        );
         let turned = Transform { rotate: 180.0, ..still };
-        same(&mut gpu, &[(frame(true, false, 0), turned, 1.0)], &POINTS, "rotated");
+        same(
+            &mut gpu,
+            &[(
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    0,
+                ),
+                turned,
+                1.0,
+            )],
+            &POINTS,
+            "rotated",
+        );
         // A second layer, half seen through, over the first.
         let small = Transform { scale: 0.5, ..still };
-        let layers = [(frame(true, false, 0), still, 1.0), (frame(true, false, 2), small, 0.5)];
+        let layers = [
+            (
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    0,
+                ),
+                still,
+                1.0,
+            ),
+            (
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    2,
+                ),
+                small,
+                0.5,
+            ),
+        ];
         same(
             &mut gpu,
             &layers,
@@ -575,10 +688,30 @@ mod tests {
         let mut gpu = Gpu::new();
         let still = Transform::default();
         let patches = [[250, 128, 128], [235, 60, 200], [5, 150, 110], [200, 200, 60]];
-        let bright = picture(patches, true, false, 0);
+        let bright = picture(
+            patches,
+            Colour {
+                bt709: true,
+                full_range: false,
+            },
+            0,
+        );
         same(&mut gpu, &[(bright.clone(), still, 0.5)], &POINTS, "faded");
         let small = Transform { scale: 0.5, ..still };
-        let layers = [(bright, still, 1.0), (frame(true, false, 0), small, 0.5)];
+        let layers = [
+            (bright, still, 1.0),
+            (
+                frame(
+                    Colour {
+                        bt709: true,
+                        full_range: false,
+                    },
+                    0,
+                ),
+                small,
+                0.5,
+            ),
+        ];
         let points = [(24, 14), (40, 14), (24, 22), (40, 22), (2, 2), (61, 33)];
         same(&mut gpu, &layers, &points, "blended");
     }

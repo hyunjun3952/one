@@ -3,7 +3,7 @@ mod common;
 
 use common::{dir, exported, ffmpeg, hd_pattern, project_of};
 use one_core::{Blend, Look, Project, SECOND, Title};
-use one_media::{Canvas, Cursor, Frame, Mixer, Renderer};
+use one_media::{Canvas, Colour, Cursor, Frame, Mixer, Renderer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -135,15 +135,20 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
     let frame = Cursor::open(&src).unwrap().frame_at(SECOND).unwrap();
     let run = |name: &str, p: &Project| {
         let mut renderer = Renderer::default();
-        let mut canvas = Canvas::new((1920, 1080), true, false);
+        let mut canvas = Canvas::new(
+            (1920, 1080),
+            Colour {
+                bt709: true,
+                full_range: false,
+            },
+        );
         let start = std::time::Instant::now();
         for _ in 0..60 {
             // A new picture each time, as in playback, so that no look is remembered.
             let copy = Arc::new(Frame {
                 pts: frame.pts,
                 nv12: frame.nv12.clone(),
-                bt709: frame.bt709,
-                full_range: frame.full_range,
+                colour: frame.colour,
                 turn: 0,
                 alpha: None,
             });
@@ -165,7 +170,13 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
     p.set_blend(id, Blend::Screen);
     run("blend", &p);
     // What the preview does while playing.
-    let mut canvas = Canvas::new((960, 540), true, false);
+    let mut canvas = Canvas::new(
+        (960, 540),
+        Colour {
+            bt709: true,
+            full_range: false,
+        },
+    );
     let mut renderer = Renderer::default();
     let start = std::time::Instant::now();
     for _ in 0..60 {
