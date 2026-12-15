@@ -1689,3 +1689,15 @@ fn switches_of_the_view_flip_and_say_so() {
     app.run(Action::Stop);
     assert!(app.player.is_none());
 }
+
+/// A test program without a console gets a window on the screen for every ffmpeg it starts. The app is
+/// built without one in release, so this is checked with the release tests.
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn the_test_program_has_a_console_for_what_it_starts() {
+    let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let header = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+    // IMAGE_OPTIONAL_HEADER.Subsystem: 2 is a window program, 3 a console one.
+    assert_eq!(u16::from_le_bytes(exe[header + 92..header + 94].try_into().unwrap()), 3);
+}
