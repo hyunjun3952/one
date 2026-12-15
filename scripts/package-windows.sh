@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds dist/one-<version>-windows.zip on Windows, run with the sh that comes with Git.
 # Needs: Rust with the MSVC toolchain and the Visual Studio C++ build tools, and LLVM (for bindgen).
+# Checks nothing: release what has been pushed, which the pre-push hook has tested.
 set -e
 cd "$(dirname "$0")/.."
-scripts/check.sh
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
 grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
 # The C runtime goes into the program, so that a PC without the Visual C++ runtime can start it.

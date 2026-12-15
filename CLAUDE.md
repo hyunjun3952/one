@@ -18,14 +18,14 @@ sh scripts/bench.sh                    # every timing measurement in release; co
 cargo run --release -- clip.mkv                        # opens the app and imports the files
 $env:ONE_DATA_DIR="$env:TEMP\x"; cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
 sh scripts/fetch-fonts.sh              # fonts into fonts/ (not in git), checked against fonts.sha256
-sh scripts/package-windows.sh          # dist/one-<version>-windows.zip (runs scripts/check.sh first)
+sh scripts/package-windows.sh          # dist/one-<version>-windows.zip (checks nothing: push first)
 ```
 
 - The build needs the MSVC toolchain, LLVM (bindgen) and FFmpeg 9. `scripts/fetch-ffmpeg.sh` puts a pinned LGPL build in `ffmpeg-win/`, and `.cargo/config.toml` points `FFMPEG_DIR` there. Its `bin` must be on `PATH` to run the app or tests, and `cli` (a GPL `ffmpeg` command with x264 and x265, for test footage only) ahead of it for tests (the setup script and `check.sh` see to it). The `one-media` tests also need an NVIDIA GPU (they use NVENC).
 - Always set `ONE_DATA_DIR` when running the app for a check. Without it the app opens and autosaves the real project.
 - Shell scripts and hooks run with Git's `sh` and must stay LF (`.gitattributes`).
 
-Hooks in `.husky/`: `pre-commit` runs `scripts/check.sh`; `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/check.sh` plus the timing checks.
+Hooks in `.husky/`: `pre-commit` runs `scripts/check.sh quick` (format and clippy, no tests); `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/check.sh` plus the timing checks.
 
 ## Architecture
 
