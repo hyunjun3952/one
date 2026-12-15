@@ -1,0 +1,343 @@
+//! The menu bar and what is in each menu.
+use super::*;
+
+pub(super) type Groups = &'static [&'static [Action]];
+
+use Action::*;
+pub(super) const FILE: Groups = &[&[Save, SaveFrame]];
+pub(super) const EDIT: Groups = &[
+    &[Undo, Redo],
+    &[Split, TrimStart, TrimEnd, RippleDelete, Delete, RippleMarks, CloseGap],
+    &[Copy, Paste, Duplicate],
+    &[Roll, SlipBack, SlipForward, SlideBack, SlideForward],
+    &[SelectAtPlayhead, SelectAll, SelectAfter],
+    &[MarkIn, MarkOut, ClearMarks],
+];
+pub(super) const CLIP: Groups = &[
+    &[Link, Unlink, LayerUp, LayerDown],
+    &[AddVideoTrack, AddAudioTrack, RemoveEmptyTracks],
+    &[Nest, Unnest, OpenSequence, CloseSequence],
+    &[AddTitle, AddAdjustment, AddSubtitle],
+    &[OpenSource, InsertSource, AppendSource, CloseSource],
+];
+pub(super) const PLAY: Groups = &[
+    &[PlayPause, Backward, Stop, Forward],
+    &[StepBack, StepForward, SecondBack, SecondForward],
+    &[PreviousCut, NextCut, Home, End],
+    &[Marker, PreviousMarker, NextMarker],
+    &[Loop],
+    &[Record],
+];
+/// A submenu of 클립.
+pub(super) const MULTICAM: Groups = &[&[MakeMulticam], &keys::ANGLES, &keys::WHOLE_ANGLES];
+pub(super) const VIEW: Groups = &[
+    &[Fullscreen],
+    &[ZoomIn, ZoomOut, ZoomFit, Snap, Guides],
+    &[UiLarger, UiSmaller, UiReset],
+    &[Palette, Shortcuts],
+];
+
+/// Whether an action only looks at the video, so it is safe with the timeline out of sight.
+pub fn watches(action: Action) -> bool {
+    matches!(
+        action,
+        PlayPause
+            | Backward
+            | Stop
+            | Forward
+            | StepBack
+            | StepForward
+            | SecondBack
+            | SecondForward
+            | PreviousCut
+            | NextCut
+            | PreviousMarker
+            | NextMarker
+            | Home
+            | End
+            | Fullscreen
+            | UiLarger
+            | UiSmaller
+            | UiReset
+    )
+}
+
+/// Whether an action works with a source open: it watches, marks or takes the source, or leaves the
+/// timeline's clips alone.
+pub fn in_source(action: Action) -> bool {
+    watches(action)
+        || matches!(
+            action,
+            MarkIn
+                | MarkOut
+                | ClearMarks
+                | Loop
+                | ZoomIn
+                | ZoomOut
+                | ZoomFit
+                | Snap
+                | Guides
+                | OpenSource
+                | InsertSource
+                | AppendSource
+                | CloseSource
+                | Undo
+                | Redo
+                | Save
+                | Shortcuts
+                | Palette
+        )
+}
+
+#[cfg(test)]
+pub(super) const MENUS: &[Groups] = &[FILE, EDIT, CLIP, MULTICAM, PLAY, VIEW];
+
+/// The menu bar and the menus that drop from it.
+/// A menu of the bar. egui cuts off what does not fit the window, so it scrolls.
+fn menu(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.menu_button(name, |ui| {
+        let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, add);
+    });
+}
+
+pub(super) fn menus() -> egui::MenuBar {
+    egui::MenuBar::new()
+        .config(egui::containers::menu::MenuConfig::new().style(roomy))
+        .style(|s: &mut egui::Style| {
+            roomy(s);
+            s.spacing.item_spacing.x = 0.0;
+        })
+}
+
+/// A menu entry that closes the menu when clicked.
+fn item(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+    let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+impl App {
+    pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        menus().ui(ui, |ui| {
+            menu(ui, "파일", |ui| self.file_menu(ui));
+            menu(ui, "편집", |ui| self.actions(ui, EDIT));
+            menu(ui, "클립", |ui| self.clip_menu(ui));
+            menu(ui, "재생", |ui| self.actions(ui, PLAY));
+            menu(ui, "자막", |ui| self.subtitle_menu(ui));
+            menu(ui, "보기", |ui| self.view_menu(ui));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.menu_buttons(ui)
+            });
+        });
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
+        let filled = self.filled();
+        if item(ui, "새 프로젝트", true) {
+            self.new_project();
+        }
+        if item(ui, "열기", true) {
+            self.open_project();
+        }
+        let recent: Vec<_> = Editor::recent(&self.data)
+            .into_iter()
+            .filter(|p| *p != self.editor.path && p.exists())
+            .collect();
+        let no_recent = recent.is_empty();
+        let menu = ui.add_enabled_ui(!no_recent, |ui| {
+            ui.menu_button("최근 프로젝트", |ui| {
+                for path in recent {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
+                        self.open_project_at(path);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        menu.response
+            .on_disabled_hover_text("최근에 연 다른 프로젝트가 없습니다");
+        self.actions(ui, FILE);
+        if item(ui, "다른 이름으로 저장", true) {
+            self.save_as();
+        }
+        if item(ui, "버전 (이름 붙여 저장, 되돌리기)", true) {
+            self.versions_name.get_or_insert_with(String::new);
+        }
+        ui.separator();
+        if item(ui, "미디어 가져오기", true) {
+            self.import_dialog();
+        }
+        if item(ui, "프로젝트 묶기 (파일 모으기)", filled && self.bundling.is_none()) {
+            self.bundle_project();
+        }
+        if item(ui, "썸네일 만들기", filled) {
+            self.pause();
+            self.thumbnail_title.get_or_insert_with(String::new);
+        }
+        if item(ui, "내보내기", filled) {
+            self.open_export();
+        }
+    }
+
+    fn clip_menu(&mut self, ui: &mut egui::Ui) {
+        let filled = self.filled();
+        self.actions(ui, CLIP);
+        ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
+        ui.separator();
+        if item(ui, "무음 삭제", true) {
+            self.silence_window = match self.silence_window {
+                Some(_) => None,
+                None => Some(sound::Silence::default()),
+            };
+        }
+        if item(ui, "군말 삭제 (음, 어)", filled && self.speech.listening.is_none()) {
+            self.find_fillers(ui.ctx());
+        }
+        if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", filled) {
+            self.suggest_chapters();
+        }
+        if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", filled) {
+            self.suggest_highlights();
+        }
+        if item(ui, "대본으로 편집", filled && self.speech.listening.is_none()) {
+            self.open_script(ui.ctx());
+        }
+        if item(ui, "소리로 맞추기 (클립 두 개 선택)", self.timeline.selected.len() == 2) {
+            self.sync_sound();
+        }
+        ui.separator();
+        for (label, kind) in [
+            ("천천히 확대", Zoom::SlowIn),
+            ("천천히 축소", Zoom::SlowOut),
+            ("강조 확대 (재생 위치부터)", Zoom::Punch),
+        ] {
+            if item(ui, label, filled) {
+                self.zoom_clip(kind);
+            }
+        }
+    }
+
+    fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
+        let filled = self.filled();
+        if self.editor.nested() {
+            ui.disable();
+        }
+        if item(ui, "자막 가져오기", true) {
+            self.import_subtitles();
+        }
+        if item(
+            ui,
+            "번역 자막 붙이기 (줄 수가 같은 SRT)",
+            !self.editor.project.subtitles.is_empty(),
+        ) {
+            self.import_translation();
+        }
+        if item(ui, "자막 내보내기", !self.editor.project.subtitles.is_empty()) {
+            self.export_subtitles();
+        }
+        if item(ui, "자동 자막", filled && self.speech.listening.is_none()) {
+            self.recognise_speech(ui.ctx());
+        }
+        ui.menu_button("인식 언어", |ui| {
+            for (code, name) in crate::layout::LANGUAGES {
+                if ui.selectable_label(self.speech.language == code, name).clicked() {
+                    self.speech.language = code.to_owned();
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        self.actions(ui, VIEW);
+        ui.separator();
+        ui.checkbox(&mut self.view.media, "미디어 패널");
+        ui.checkbox(&mut self.view.inspector, "속성 패널");
+        ui.separator();
+        if item(ui, "믹서", true) {
+            self.view.mixer ^= true;
+        }
+        if item(ui, "스코프", true) {
+            self.view.scopes ^= true;
+        }
+        if item(ui, "멀티캠 각도", true) {
+            self.angles ^= true;
+        }
+        if ui
+            .checkbox(&mut self.proxy.on, "프록시 보기")
+            .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
+            .changed()
+        {
+            self.refresh_proxies();
+        }
+        ui.separator();
+        self.workspace_menu(ui);
+    }
+
+    /// Export and import, at the right end of the menu bar.
+    fn menu_buttons(&mut self, ui: &mut egui::Ui) {
+        let filled = self.filled();
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let size = vec2(92.0, 28.0);
+        let export = primary("내보내기").min_size(size);
+        let export = ui
+            .add_enabled(filled, export)
+            .on_disabled_hover_text("타임라인에 영상을 올리면 내보낼 수 있습니다");
+        if export.clicked() {
+            self.open_export();
+        }
+        let fill = ui.ctx().global_style().visuals.widgets.inactive.weak_bg_fill;
+        if ui
+            .add(egui::Button::new("가져오기").fill(fill).min_size(size))
+            .clicked()
+        {
+            self.import_dialog();
+        }
+    }
+
+    /// Whether there is anything on the timeline.
+    fn filled(&self) -> bool {
+        self.editor.project.duration() > 0
+    }
+
+    pub(super) fn actions(&mut self, ui: &mut egui::Ui, groups: Groups) {
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            for &action in *group {
+                if action == AddTitle {
+                    self.title_menu(ui);
+                    continue;
+                }
+                let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
+                let response = ui.add_enabled(self.can(action), button);
+                if self.with_reason(response, action).clicked() {
+                    self.run(action);
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    /// The entry of the menu bar, which draws its own arrow.
+    pub(super) fn title_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("제목 추가", |ui| self.title_templates(ui));
+    }
+
+    pub(super) fn title_templates(&mut self, ui: &mut egui::Ui) {
+        for (i, (name, _)) in one_core::Title::templates().iter().enumerate() {
+            if ui.button(*name).clicked() {
+                self.add_title(i);
+                ui.close();
+            }
+        }
+    }
+}

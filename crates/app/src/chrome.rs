@@ -1,8 +1,13 @@
 //! The frame around the work: theme, menu bar, tool strip and transport.
+mod menu;
+mod transport;
+
 use crate::editor::Editor;
 use crate::keys::{self, Action};
 use crate::{App, sound};
+use Action::*;
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
+pub use menu::{in_source, watches};
 use one_core::MAX_TRACKS;
 use one_core::{Rate, SECOND, Time, Zoom};
 use std::sync::atomic::Ordering::Relaxed;
@@ -89,94 +94,6 @@ pub fn digits(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     }
 }
 
-type Groups = &'static [&'static [Action]];
-
-use Action::*;
-const FILE: Groups = &[&[Save, SaveFrame]];
-const EDIT: Groups = &[
-    &[Undo, Redo],
-    &[Split, TrimStart, TrimEnd, RippleDelete, Delete, RippleMarks, CloseGap],
-    &[Copy, Paste, Duplicate],
-    &[Roll, SlipBack, SlipForward, SlideBack, SlideForward],
-    &[SelectAtPlayhead, SelectAll, SelectAfter],
-    &[MarkIn, MarkOut, ClearMarks],
-];
-const CLIP: Groups = &[
-    &[Link, Unlink, LayerUp, LayerDown],
-    &[AddVideoTrack, AddAudioTrack, RemoveEmptyTracks],
-    &[Nest, Unnest, OpenSequence, CloseSequence],
-    &[AddTitle, AddAdjustment, AddSubtitle],
-    &[OpenSource, InsertSource, AppendSource, CloseSource],
-];
-const PLAY: Groups = &[
-    &[PlayPause, Backward, Stop, Forward],
-    &[StepBack, StepForward, SecondBack, SecondForward],
-    &[PreviousCut, NextCut, Home, End],
-    &[Marker, PreviousMarker, NextMarker],
-    &[Loop],
-    &[Record],
-];
-/// A submenu of 클립.
-const MULTICAM: Groups = &[&[MakeMulticam], &keys::ANGLES, &keys::WHOLE_ANGLES];
-const VIEW: Groups = &[
-    &[Fullscreen],
-    &[ZoomIn, ZoomOut, ZoomFit, Snap, Guides],
-    &[UiLarger, UiSmaller, UiReset],
-    &[Palette, Shortcuts],
-];
-
-/// Whether an action only looks at the video, so it is safe with the timeline out of sight.
-pub fn watches(action: Action) -> bool {
-    matches!(
-        action,
-        PlayPause
-            | Backward
-            | Stop
-            | Forward
-            | StepBack
-            | StepForward
-            | SecondBack
-            | SecondForward
-            | PreviousCut
-            | NextCut
-            | PreviousMarker
-            | NextMarker
-            | Home
-            | End
-            | Fullscreen
-            | UiLarger
-            | UiSmaller
-            | UiReset
-    )
-}
-
-/// Whether an action works with a source open: it watches, marks or takes the source, or leaves the
-/// timeline's clips alone.
-pub fn in_source(action: Action) -> bool {
-    watches(action)
-        || matches!(
-            action,
-            MarkIn
-                | MarkOut
-                | ClearMarks
-                | Loop
-                | ZoomIn
-                | ZoomOut
-                | ZoomFit
-                | Snap
-                | Guides
-                | OpenSource
-                | InsertSource
-                | AppendSource
-                | CloseSource
-                | Undo
-                | Redo
-                | Save
-                | Shortcuts
-                | Palette
-        )
-}
-
 /// The frame of the menu and transport rows.
 pub fn bar(fill: Color32) -> egui::Frame {
     egui::Frame::new()
@@ -188,27 +105,6 @@ pub fn bar(fill: Color32) -> egui::Frame {
 fn roomy(s: &mut egui::Style) {
     egui::containers::menu::menu_style(s);
     s.spacing.button_padding = vec2(10.0, 4.0);
-}
-
-/// The menu bar and the menus that drop from it.
-/// A menu of the bar. egui cuts off what does not fit the window, so it scrolls.
-fn menu(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.menu_button(name, |ui| {
-        let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
-        egui::ScrollArea::vertical()
-            .max_height(room)
-            .min_scrolled_height(room)
-            .show(ui, add);
-    });
-}
-
-fn menus() -> egui::MenuBar {
-    egui::MenuBar::new()
-        .config(egui::containers::menu::MenuConfig::new().style(roomy))
-        .style(|s: &mut egui::Style| {
-            roomy(s);
-            s.spacing.item_spacing.x = 0.0;
-        })
 }
 
 /// The one button that goes ahead: filled, as on 내보내기.
@@ -238,9 +134,6 @@ pub fn side() -> egui::Frame {
 }
 
 /// Every action by menu; each inner slice is separated from the next by a line.
-#[cfg(test)]
-const MENUS: &[Groups] = &[FILE, EDIT, CLIP, MULTICAM, PLAY, VIEW];
-
 /// The look of every panel and control.
 pub fn theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -390,27 +283,6 @@ impl App {
         names.first().cloned().unwrap_or_default()
     }
 
-    /// A button that runs an action, with its name and shortcut as the tooltip.
-    fn tool(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
-        let hint = format!("{} ({})", action.label(), self.keys_text(action));
-        let button = egui::Button::new(text);
-        let response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
-        if self.with_reason(response, action).clicked() {
-            self.run(action);
-        }
-    }
-
-    /// A tool button: a small picture and the name, the shortcut in the tooltip.
-    fn tool_icon(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
-        let hint = format!("{} ({})", action.label(), self.keys_text(action));
-        let enabled = self.can(action);
-        let on = matches!(action, Record) && self.recording();
-        let response = self.with_reason(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
-        if enabled && response.clicked() {
-            self.run(action);
-        }
-    }
-
     /// What to do before a greyed out action works, the open source first.
     fn why(&self, action: Action) -> Option<&'static str> {
         if self.source.is_some() && !in_source(action) {
@@ -422,210 +294,6 @@ impl App {
 
     fn with_reason(&self, response: egui::Response, action: Action) -> egui::Response {
         explain(response, self.why(action))
-    }
-
-    fn actions(&mut self, ui: &mut egui::Ui, groups: Groups) {
-        for (i, group) in groups.iter().enumerate() {
-            if i > 0 {
-                ui.separator();
-            }
-            for &action in *group {
-                if action == AddTitle {
-                    self.title_menu(ui);
-                    continue;
-                }
-                let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
-                let response = ui.add_enabled(self.can(action), button);
-                if self.with_reason(response, action).clicked() {
-                    self.run(action);
-                    ui.close();
-                }
-            }
-        }
-    }
-
-    /// The entry of the menu bar, which draws its own arrow.
-    fn title_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("제목 추가", |ui| self.title_templates(ui));
-    }
-
-    fn title_templates(&mut self, ui: &mut egui::Ui) {
-        for (i, (name, _)) in one_core::Title::templates().iter().enumerate() {
-            if ui.button(*name).clicked() {
-                self.add_title(i);
-                ui.close();
-            }
-        }
-    }
-
-    pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let item = |ui: &mut egui::Ui, text: &str, enabled: bool| {
-            let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
-            if clicked {
-                ui.close();
-            }
-            clicked
-        };
-        let filled = self.editor.project.duration() > 0;
-        menus().ui(ui, |ui| {
-            menu(ui, "파일", |ui| {
-                if item(ui, "새 프로젝트", true) {
-                    self.new_project();
-                }
-                if item(ui, "열기", true) {
-                    self.open_project();
-                }
-                let recent: Vec<_> = Editor::recent(&self.data)
-                    .into_iter()
-                    .filter(|p| *p != self.editor.path && p.exists())
-                    .collect();
-                let no_recent = recent.is_empty();
-                let menu = ui.add_enabled_ui(!no_recent, |ui| {
-                    ui.menu_button("최근 프로젝트", |ui| {
-                        for path in recent {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                            if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
-                                self.open_project_at(path);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                menu.response
-                    .on_disabled_hover_text("최근에 연 다른 프로젝트가 없습니다");
-                self.actions(ui, FILE);
-                if item(ui, "다른 이름으로 저장", true) {
-                    self.save_as();
-                }
-                if item(ui, "버전 (이름 붙여 저장, 되돌리기)", true) {
-                    self.versions_name.get_or_insert_with(String::new);
-                }
-                ui.separator();
-                if item(ui, "미디어 가져오기", true) {
-                    self.import_dialog();
-                }
-                if item(ui, "프로젝트 묶기 (파일 모으기)", filled && self.bundling.is_none()) {
-                    self.bundle_project();
-                }
-                if item(ui, "썸네일 만들기", filled) {
-                    self.pause();
-                    self.thumbnail_title.get_or_insert_with(String::new);
-                }
-                if item(ui, "내보내기", filled) {
-                    self.open_export();
-                }
-            });
-            menu(ui, "편집", |ui| self.actions(ui, EDIT));
-            menu(ui, "클립", |ui| {
-                self.actions(ui, CLIP);
-                ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
-                ui.separator();
-                if item(ui, "무음 삭제", true) {
-                    self.silence_window = match self.silence_window {
-                        Some(_) => None,
-                        None => Some(sound::Silence::default()),
-                    };
-                }
-                if item(ui, "군말 삭제 (음, 어)", filled && self.speech.listening.is_none()) {
-                    self.find_fillers(ui.ctx());
-                }
-                if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", filled) {
-                    self.suggest_chapters();
-                }
-                if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", filled) {
-                    self.suggest_highlights();
-                }
-                if item(ui, "대본으로 편집", filled && self.speech.listening.is_none()) {
-                    self.open_script(ui.ctx());
-                }
-                if item(ui, "소리로 맞추기 (클립 두 개 선택)", self.timeline.selected.len() == 2) {
-                    self.sync_sound();
-                }
-                ui.separator();
-                for (label, kind) in [
-                    ("천천히 확대", Zoom::SlowIn),
-                    ("천천히 축소", Zoom::SlowOut),
-                    ("강조 확대 (재생 위치부터)", Zoom::Punch),
-                ] {
-                    if item(ui, label, filled) {
-                        self.zoom_clip(kind);
-                    }
-                }
-            });
-            menu(ui, "재생", |ui| self.actions(ui, PLAY));
-            menu(ui, "자막", |ui| {
-                if self.editor.nested() {
-                    ui.disable();
-                }
-                if item(ui, "자막 가져오기", true) {
-                    self.import_subtitles();
-                }
-                if item(
-                    ui,
-                    "번역 자막 붙이기 (줄 수가 같은 SRT)",
-                    !self.editor.project.subtitles.is_empty(),
-                ) {
-                    self.import_translation();
-                }
-                if item(ui, "자막 내보내기", !self.editor.project.subtitles.is_empty()) {
-                    self.export_subtitles();
-                }
-                if item(ui, "자동 자막", filled && self.speech.listening.is_none()) {
-                    self.recognise_speech(ui.ctx());
-                }
-                ui.menu_button("인식 언어", |ui| {
-                    for (code, name) in crate::layout::LANGUAGES {
-                        if ui.selectable_label(self.speech.language == code, name).clicked() {
-                            self.speech.language = code.to_owned();
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            menu(ui, "보기", |ui| {
-                self.actions(ui, VIEW);
-                ui.separator();
-                ui.checkbox(&mut self.view.media, "미디어 패널");
-                ui.checkbox(&mut self.view.inspector, "속성 패널");
-                ui.separator();
-                if item(ui, "믹서", true) {
-                    self.view.mixer ^= true;
-                }
-                if item(ui, "스코프", true) {
-                    self.view.scopes ^= true;
-                }
-                if item(ui, "멀티캠 각도", true) {
-                    self.angles ^= true;
-                }
-                if ui
-                    .checkbox(&mut self.proxy.on, "프록시 보기")
-                    .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
-                    .changed()
-                {
-                    self.refresh_proxies();
-                }
-                ui.separator();
-                self.workspace_menu(ui);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let size = vec2(92.0, 28.0);
-                let export = primary("내보내기").min_size(size);
-                let export = ui
-                    .add_enabled(filled, export)
-                    .on_disabled_hover_text("타임라인에 영상을 올리면 내보낼 수 있습니다");
-                if export.clicked() {
-                    self.open_export();
-                }
-                let fill = ui.ctx().global_style().visuals.widgets.inactive.weak_bg_fill;
-                if ui
-                    .add(egui::Button::new("가져오기").fill(fill).min_size(size))
-                    .clicked()
-                {
-                    self.import_dialog();
-                }
-            });
-        });
     }
 
     /// The bottom line: what just happened, and which project file this is.
@@ -674,97 +342,6 @@ impl App {
     pub fn import_dialog(&mut self) {
         if let Some(files) = rfd::FileDialog::new().pick_files() {
             self.import(files);
-        }
-    }
-
-    /// The edits used most, right above the tracks.
-    pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
-        // Air above and below, between the picture and the tracks.
-        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12));
-        // Wraps to a second row in a narrow window, instead of running off the edge.
-        margin.show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                // Arrows everyone knows: no names, so that the row stays one.
-                self.tool_icon(ui, "", Undo);
-                self.tool_icon(ui, "", Redo);
-                ui.separator();
-                self.tool_icon(ui, "자르기", Split);
-                self.tool_icon(ui, "삭제", RippleDelete);
-                self.tool_icon(ui, "마커", Marker);
-                ui.separator();
-                let title = icon_button(ui, "제목 추가", AddTitle, true, false);
-                egui::Popup::menu(&title).show(|ui| self.title_templates(ui));
-                self.tool_icon(ui, "자막 추가", AddSubtitle);
-                let record = if self.recording() { "녹음 끝" } else { "녹음" };
-                self.tool_icon(ui, record, Record);
-                ui.separator();
-                // In line with the rest: pinned to the right it would lie over them in a narrow window.
-                magnifier(ui);
-                self.tool(ui, "−", ZoomOut);
-                let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
-                    .logarithmic(true)
-                    .show_value(false);
-                ui.add(zoom);
-                self.tool(ui, "+", ZoomIn);
-                self.tool(ui, "전체 보기", ZoomFit);
-            })
-        });
-    }
-
-    /// Playback controls and the time, centred under the picture.
-    pub fn transport(&mut self, ui: &mut egui::Ui) {
-        // Five playback buttons and the full screen one, all of one width, so the row can be centred.
-        let (width, gap) = (36.0, 4.0);
-        let buttons = 6.0 * width + 5.0 * gap;
-        // In a narrow window the buttons get a row of their own under the time.
-        if ui.available_width() < buttons + 230.0 {
-            ui.horizontal(|ui| self.clock(ui));
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - buttons).max(0.0) / 2.0);
-                self.playback_buttons(ui, width, gap);
-            });
-        } else {
-            ui.horizontal(|ui| {
-                let (left, full) = (ui.cursor().left(), ui.available_width());
-                self.clock(ui);
-                // Under the middle of the picture, or after the time when there is no room for that.
-                let centred = left + (full - buttons) / 2.0;
-                ui.add_space((centred - ui.cursor().left()).max(0.0));
-                self.playback_buttons(ui, width, gap);
-            });
-        }
-    }
-
-    fn clock(&self, ui: &mut egui::Ui) {
-        let rate = self.watched().rate;
-        digits(ui, &timecode(rate, self.head()), 18.0, PLAYHEAD);
-        let quiet = ui.visuals().weak_text_color();
-        let total = format!("/ {}", timecode(rate, self.watched().duration()));
-        digits(ui, &total, 13.0, quiet);
-        if !matches!(self.speed(), 0 | 1) {
-            ui.monospace(format!("{}x", self.speed()));
-        }
-    }
-
-    fn playback_buttons(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) {
-        ui.spacing_mut().item_spacing.x = gap;
-        for action in [Home, StepBack, PlayPause, StepForward, End, Fullscreen] {
-            let hint = format!("{} ({})", action.label(), self.keys_text(action));
-            let button = ui.add(egui::Button::new("").min_size(vec2(width, 28.0)));
-            let color = ui.style().interact(&button).fg_stroke.color;
-            let on = match action {
-                Fullscreen => self.view.fullscreen,
-                _ => self.player.is_some(),
-            };
-            glyph(ui.painter(), button.rect.center(), action, on, color);
-            named(&button, true, action);
-            // Above, so that it does not cover the tool strip.
-            let mut tip = egui::Tooltip::for_enabled(&button);
-            tip.popup = tip.popup.align(egui::RectAlign::TOP);
-            tip.show(|ui| ui.label(hint));
-            if button.clicked() {
-                self.run(action);
-            }
         }
     }
 }
@@ -817,165 +394,6 @@ fn why_not(action: Action) -> Option<&'static str> {
     }
 }
 
-/// Says that the slider and its buttons are the timeline's zoom.
-fn magnifier(ui: &mut egui::Ui) {
-    let (rect, response) = ui.allocate_exact_size(vec2(14.0, 28.0), egui::Sense::hover());
-    response.on_hover_text("타임라인 확대, 축소");
-    let pen = Stroke::new(1.5, ui.visuals().weak_text_color());
-    let c = rect.center() - vec2(1.5, 1.5);
-    ui.painter().circle_stroke(c, 4.5, pen);
-    ui.painter().line_segment([c + vec2(3.2, 3.2), c + vec2(7.0, 7.0)], pen);
-}
-
-fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on: bool) -> egui::Response {
-    let font = egui::FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
-    let (icon, pad) = (14.0, 10.0);
-    let gap = if text.is_empty() { 0.0 } else { 6.0 };
-    // Drawn, not written: the arrow character comes out wrong with some system fonts.
-    let menu = if action == AddTitle { 14.0 } else { 0.0 };
-    let size = vec2(pad * 2.0 + icon + gap + galley.size().x + menu, 28.0);
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
-    let style = *ui.style().interact(&response);
-    let ink = if enabled {
-        style.fg_stroke.color
-    } else {
-        ui.visuals().weak_text_color().gamma_multiply(0.6)
-    };
-    ui.painter().rect_filled(rect, style.corner_radius, style.weak_bg_fill);
-    let centre = egui::pos2(rect.left() + pad + icon / 2.0, rect.center().y);
-    tool_glyph(ui.painter(), centre, action, on, ink);
-    let at = egui::pos2(rect.left() + pad + icon + 6.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, ink);
-    if menu > 0.0 {
-        let c = egui::pos2(rect.right() - pad - 3.0, rect.center().y);
-        let points = vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)];
-        ui.painter().add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
-    }
-    named(&response, enabled, action);
-    response
-}
-
-/// A drawn button has no words of its own for a screen reader.
-fn named(response: &egui::Response, enabled: bool, action: Action) {
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, action.label()));
-}
-
-/// The tool strip symbols, in a 14 pixel square around `c`.
-fn tool_glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color: Color32) {
-    let at = |x: f32, y: f32| c + vec2(x, y);
-    let pen = Stroke::new(1.5, color);
-    let line = |points: Vec<egui::Pos2>| painter.add(egui::Shape::line(points, pen));
-    // An arc round to an arrowhead, mirrored for redo: `s` is 1 for undo and -1 for redo.
-    let turn = |s: f32| {
-        let p = |t: f32| at(s * 5.5 * t.cos(), 5.5 * t.sin() + 1.0);
-        let arc: Vec<_> = (0..=8).map(|i| p(1.2 - 3.6 * i as f32 / 8.0)).collect();
-        let tip = p(-2.4);
-        let d = (tip - arc[7]).normalized();
-        let side = vec2(-d.y, d.x) * 3.0;
-        line(arc);
-        line(vec![tip - d * 3.0 + side, tip, tip - d * 3.0 - side]);
-    };
-    match action {
-        Undo => turn(1.0),
-        Redo => turn(-1.0),
-        // Scissors: two blades crossing above their rings.
-        Split => {
-            for s in [-1.0, 1.0] {
-                line(vec![at(s * 4.5, -7.0), at(-s * 2.0, 2.5)]);
-                painter.circle_stroke(at(-s * 3.5, 4.5), 2.3, pen);
-            }
-        }
-        AddTitle => {
-            line(vec![at(-5.5, -3.5), at(-5.5, -6.0), at(5.5, -6.0), at(5.5, -3.5)]);
-            line(vec![at(0.0, -6.0), at(0.0, 6.0)]);
-            line(vec![at(-2.5, 6.0), at(2.5, 6.0)]);
-        }
-        // A screen with two lines of words at the bottom.
-        AddSubtitle => {
-            let screen = egui::Rect::from_center_size(c, vec2(14.0, 12.0));
-            painter.rect_stroke(screen, 2.0, pen, egui::StrokeKind::Inside);
-            line(vec![at(-4.0, 0.5), at(4.0, 0.5)]);
-            line(vec![at(-4.0, 3.5), at(1.5, 3.5)]);
-        }
-        RippleDelete => {
-            line(vec![at(-6.0, -4.5), at(6.0, -4.5)]);
-            line(vec![at(-2.0, -4.5), at(-2.0, -7.0), at(2.0, -7.0), at(2.0, -4.5)]);
-            line(vec![at(-4.5, -4.5), at(-3.8, 7.0), at(3.8, 7.0), at(4.5, -4.5)]);
-        }
-        Marker => {
-            line(vec![at(-4.0, 7.0), at(-4.0, -7.0)]);
-            let flag = vec![at(-4.0, -7.0), at(6.0, -3.5), at(-4.0, 0.0)];
-            painter.add(egui::Shape::convex_polygon(flag, color, Stroke::NONE));
-        }
-        Record if on => {
-            painter.rect_filled(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, RECORD);
-        }
-        _ => {
-            painter.circle_filled(c, 5.5, RECORD);
-        }
-    }
-}
-
-/// The transport symbols, drawn here: the font's media characters come out as coloured emoji.
-fn glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, color: Color32) {
-    let at = |x: f32, y: f32| c + vec2(x, y);
-    // A triangle with its flat side at `base` and its tip at `tip`.
-    let triangle = |base: f32, tip: f32| {
-        let points = vec![at(base, -6.0), at(tip, 0.0), at(base, 6.0)];
-        painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-    };
-    let bar = |x: f32, width: f32| {
-        let rect = egui::Rect::from_center_size(at(x, 0.0), vec2(width, 12.0));
-        painter.rect_filled(rect, 0.0, color);
-    };
-    let chevron = |back: f32, tip: f32| {
-        let points = vec![at(back, -5.0), at(tip, 0.0), at(back, 5.0)];
-        painter.add(egui::Shape::line(points, Stroke::new(1.8, color)));
-    };
-    match action {
-        Home => {
-            bar(-5.0, 2.0);
-            triangle(5.0, -4.0);
-        }
-        // One frame: a step up to a line, unlike the filled jumps to the ends.
-        StepBack => {
-            bar(-3.5, 1.8);
-            chevron(3.5, -0.5);
-        }
-        PlayPause if on => {
-            bar(-3.0, 3.0);
-            bar(3.0, 3.0);
-        }
-        PlayPause => triangle(-4.0, 6.0),
-        StepForward => {
-            bar(3.5, 1.8);
-            chevron(-3.5, 0.5);
-        }
-        // Four corners, pointing out to fill the screen and in to leave it.
-        Fullscreen => {
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let (corner, arm) = if on { (2.5, 4.0) } else { (6.5, -4.0) };
-                let points = vec![
-                    at(x * (corner + arm), y * corner),
-                    at(x * corner, y * corner),
-                    at(x * corner, y * (corner + arm)),
-                ];
-                painter.add(egui::Shape::line(points, Stroke::new(1.8, color)));
-            }
-        }
-        _ => {
-            triangle(-5.0, 4.0);
-            bar(5.0, 2.0);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -984,7 +402,7 @@ mod tests {
         super::theme(&ctx);
         let mut room = egui::Vec2::ZERO;
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            super::menus().ui(ui, |ui| {
+            super::menu::menus().ui(ui, |ui| {
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let text = ui.painter().layout_no_wrap("파일".into(), font, super::Color32::WHITE);
                 let name = ui.menu_button("파일", |_| {}).response;
@@ -995,6 +413,7 @@ mod tests {
         assert!(room.x >= 16.0 && room.y >= 8.0, "{room}");
     }
 
+    use super::menu::MENUS;
     use super::*;
 
     #[test]
