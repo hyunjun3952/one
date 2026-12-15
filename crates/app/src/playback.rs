@@ -739,30 +739,27 @@ mod tests {
 
     use super::*;
 
+    /// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
+    fn test_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
+        let source = format!("testsrc2=s=1920x1080:r=60:d={seconds}");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+            .args(["-c:v", "h264_nvenc", "-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        path
+    }
+
     /// Plays across a cut at 60 Hz and reports how far the picture fell behind.
     /// A timing measurement, so it runs only on request: cargo test --release -- --ignored --nocapture
     #[test]
     #[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
     fn playing_across_a_cut_keeps_up() {
         one_media::init().unwrap();
-        let path = std::env::temp_dir().join(format!("one-cut-{}.mp4", std::process::id()));
-        let status = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=1920x1080:r=60:d=20",
-                "-c:v",
-                "h264_nvenc",
-            ])
-            .args(["-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let path = test_pattern("cut", 20);
 
         // Keep 0..3 s and 11..20 s: the cut jumps forward in the source, far from a keyframe.
         let mut project = Project::default();
@@ -819,22 +816,7 @@ mod tests {
     #[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
     fn playing_a_blended_layer_keeps_up() {
         one_media::init().unwrap();
-        let path = std::env::temp_dir().join(format!("one-blend-{}.mp4", std::process::id()));
-        let status = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=1920x1080:r=60:d=10",
-            ])
-            .args(["-c:v", "h264_nvenc", "-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let path = test_pattern("blend", 10);
         let mut project = Project::default();
         let info = one_media::probe(&path).unwrap();
         let id = project.add_media(path.clone(), info.duration, info.video, 0);
@@ -949,7 +931,7 @@ mod tests {
     #[test]
     fn reopening_shows_the_file_as_it_is_now() {
         one_media::init().unwrap();
-        let dir = std::env::temp_dir().join(format!("one-reopen-{}", std::process::id()));
+        let dir = crate::test_support::data_dir("reopen");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.mkv");
         let write = |colour: &str| {

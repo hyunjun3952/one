@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_result_is_one_undo_step_unless_the_clip_changed_meanwhile() {
-        let data = std::env::temp_dir().join(format!("one-motion-{}", std::process::id()));
+        let data = crate::test_support::data_dir("motion");
         let mut app = App::new(&egui::Context::default(), data.clone());
         app.editor.edit(|p| {
             let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);

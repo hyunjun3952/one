@@ -133,15 +133,7 @@ mod tests {
     fn frame(app: &mut App, ctx: &egui::Context, keys: &[egui::Key]) {
         let events = keys
             .iter()
-            .flat_map(|&key| {
-                [true, false].map(|pressed| egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                })
-            })
+            .flat_map(|&key| [true, false].map(|pressed| crate::test_support::key_event(key, pressed)))
             .collect();
         let input = egui::RawInput {
             events,
@@ -153,7 +145,7 @@ mod tests {
     }
 
     fn app() -> App {
-        let data = std::env::temp_dir().join(format!("one-palette-{}", std::process::id()));
+        let data = crate::test_support::data_dir("palette");
         App::new(&egui::Context::default(), data)
     }
 
@@ -171,11 +163,8 @@ mod tests {
 
     #[test]
     fn a_click_outside_closes_the_palette_and_one_inside_does_not() {
-        let press = |at: egui::Pos2| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
+        let press = |at: egui::Pos2| {
+            crate::test_support::pointer(at, egui::PointerButton::Primary, true, egui::Modifiers::NONE)
         };
         let input = |events| egui::RawInput {
             events,

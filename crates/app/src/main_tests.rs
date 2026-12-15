@@ -1,11 +1,12 @@
 use super::*;
+use crate::test_support::press;
 use one_core::SECOND;
 
 /// `canonicalize` rewrites the path (on Windows into a `\\\\?\\` form FFmpeg may refuse).
 #[cfg(unix)]
 #[test]
 fn an_import_keeps_the_path_the_user_picked() {
-    let dir = std::env::temp_dir().join(format!("one-import-{}", std::process::id()));
+    let dir = crate::test_support::data_dir("import");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("real.mp4"), b"x").unwrap();
     std::os::unix::fs::symlink(dir.join("real.mp4"), dir.join("picked.mp4")).unwrap();
@@ -16,7 +17,7 @@ fn an_import_keeps_the_path_the_user_picked() {
 
 #[test]
 fn a_new_project_is_the_one_opened_next_time() {
-    let data = std::env::temp_dir().join(format!("one-new-{}", std::process::id()));
+    let data = crate::test_support::data_dir("new");
     let mut app = App::new(&egui::Context::default(), data.clone());
     // An edit that autosave has not written yet.
     app.editor.edit(|p| {
@@ -90,9 +91,7 @@ fn buttons_that_are_pictures_have_names() {
 }
 
 fn app(name: &str) -> App {
-    let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
-    // A process id comes round again, with what that run left: its preferences among it.
-    let _ = std::fs::remove_dir_all(&data);
+    let data = crate::test_support::data_dir(name);
     let mut app = App::new(&egui::Context::default(), data);
     app.editor.edit(|p| {
         let id = p.add_media("a.mp4".into(), 10 * SECOND, None, 1);
@@ -254,7 +253,7 @@ fn a_bad_lut_is_refused_and_the_clip_keeps_its_look() {
 
 #[test]
 fn actions_with_nothing_to_act_on_are_off() {
-    let data = std::env::temp_dir().join(format!("one-off-{}", std::process::id()));
+    let data = crate::test_support::data_dir("off");
     let mut app = App::new(&egui::Context::default(), data);
     for action in [Action::Undo, Action::Redo, Action::Split] {
         assert!(!app.can(action), "{action:?}");
@@ -540,19 +539,13 @@ fn shortcuts_wait_while_the_mouse_is_held() {
     let ctx = egui::Context::default();
     let input = egui::RawInput {
         events: vec![
-            egui::Event::PointerButton {
-                pos: egui::pos2(5.0, 5.0),
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::Key {
-                key: egui::Key::M,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
+            crate::test_support::pointer(
+                egui::pos2(5.0, 5.0),
+                egui::PointerButton::Primary,
+                true,
+                egui::Modifiers::NONE,
+            ),
+            crate::test_support::key_event(egui::Key::M, true),
         ],
         ..Default::default()
     };
@@ -654,21 +647,6 @@ fn a_recording_lands_where_it_started() {
     std::fs::remove_file(file).unwrap();
 }
 
-fn press(app: &mut App, ctx: &egui::Context, key: egui::Key) {
-    let input = egui::RawInput {
-        events: vec![egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-        ..Default::default()
-    };
-    let mut output = ctx.run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
-    output.textures_delta.clear();
-}
-
 #[test]
 fn escape_closes_one_window_at_a_time() {
     let mut app = with_a_clip("escape");
@@ -726,11 +704,8 @@ fn a_double_click_on_the_picture_fills_the_screen() {
     {
         let pos = egui::pos2(400.0, 300.0);
         let mut events = vec![egui::Event::PointerMoved(pos)];
-        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
+        events.extend(pressed.map(|pressed| {
+            crate::test_support::pointer(pos, egui::PointerButton::Primary, pressed, egui::Modifiers::NONE)
         }));
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
@@ -814,7 +789,7 @@ fn going_to_the_end_while_playing_stays_there() {
 
 #[test]
 fn a_missing_last_project_is_not_silently_replaced() {
-    let data = std::env::temp_dir().join(format!("one-gone-{}", std::process::id()));
+    let data = crate::test_support::data_dir("gone");
     std::fs::create_dir_all(&data).unwrap();
     let gone = data.join("elsewhere").join("film.one.json");
     std::fs::write(data.join("last.txt"), gone.to_string_lossy().as_bytes()).unwrap();
@@ -840,12 +815,12 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
     let mut app = app("release");
     let ctx = egui::Context::default();
     let held = egui::RawInput {
-        events: vec![egui::Event::PointerButton {
-            pos: egui::pos2(5.0, 5.0),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        }],
+        events: vec![crate::test_support::pointer(
+            egui::pos2(5.0, 5.0),
+            egui::PointerButton::Primary,
+            true,
+            egui::Modifiers::NONE,
+        )],
         ..Default::default()
     };
     app.adjust(|p| p.toggle_marker(SECOND));
@@ -858,12 +833,12 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
     output.textures_delta.clear();
     assert!(app.editor.dragging());
     let let_go = egui::RawInput {
-        events: vec![egui::Event::PointerButton {
-            pos: egui::pos2(5.0, 5.0),
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
+        events: vec![crate::test_support::pointer(
+            egui::pos2(5.0, 5.0),
+            egui::PointerButton::Primary,
+            false,
+            egui::Modifiers::NONE,
+        )],
         ..Default::default()
     };
     let mut output = ctx.run_ui(let_go, |ui| app.release_gesture(ui.ctx()));
@@ -910,7 +885,7 @@ fn close_refused(app: &mut App, ctx: &egui::Context) -> bool {
 
 #[test]
 fn only_one_copy_holds_the_data_folder() {
-    let data = std::env::temp_dir().join(format!("one-lock-{}", std::process::id()));
+    let data = crate::test_support::data_dir("lock");
     let first = lock_data(&data).unwrap();
     assert!(lock_data(&data).is_err());
     drop(first);
@@ -963,7 +938,7 @@ fn shortcuts_work_during_an_export() {
 #[test]
 fn importing_a_changed_file_takes_its_new_length() {
     one_media::init().unwrap();
-    let data = std::env::temp_dir().join(format!("one-reimport-{}", std::process::id()));
+    let data = crate::test_support::data_dir("reimport");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let file = data.join("intro.wav");
@@ -992,7 +967,7 @@ fn importing_a_changed_file_takes_its_new_length() {
 #[test]
 fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
     one_media::init().unwrap();
-    let data = std::env::temp_dir().join(format!("one-resound-{}", std::process::id()));
+    let data = crate::test_support::data_dir("resound");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let file = data.join("intro.wav");
@@ -1175,7 +1150,7 @@ fn no_subtitle_is_made_inside_a_sequence() {
 #[test]
 fn a_file_missing_at_the_start_is_analysed_when_it_comes_back() {
     one_media::init().unwrap();
-    let data = std::env::temp_dir().join(format!("one-back-{}", std::process::id()));
+    let data = crate::test_support::data_dir("back");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let wav = data.join("voice.wav");
@@ -1304,12 +1279,8 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
         let ctx = egui::Context::default();
         let found = texts(&ctx, |ui| app.media_list(ui));
         let at = found.iter().find(|t| t.0 == "타임라인에 추가").unwrap().1 + egui::vec2(20.0, 6.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
+        let button =
+            |pressed| crate::test_support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
         let mut cursor = egui::CursorIcon::Default;
         let shaky = egui::Event::PointerMoved(at + egui::vec2(9.0, 0.0));
         for events in [
@@ -1354,12 +1325,7 @@ fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
         texts.collect::<Vec<_>>()
     };
     let at = frame(vec![]).iter().find(|t| t.0 == "클립").unwrap().1 + egui::vec2(8.0, 6.0);
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
+    let button = |pressed| crate::test_support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
     for events in [
         vec![egui::Event::PointerMoved(at)],
         vec![button(true)],
@@ -1420,12 +1386,8 @@ fn double_clicking_the_subtitle_on_the_picture_edits_it() {
         })
         .expect("the subtitle is drawn");
     let mut double = |app: &mut App, at: egui::Pos2| {
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
+        let button =
+            |pressed| crate::test_support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
         // Long after the last one, or three clicks in a row are counted.
         for events in [
             vec![egui::Event::PointerMoved(at)],

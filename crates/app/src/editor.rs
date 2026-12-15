@@ -311,7 +311,7 @@ mod tests {
     use super::*;
 
     fn data(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("one-editor-{name}-{}", std::process::id()));
+        let d = crate::test_support::data_dir(&format!("editor-{name}"));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
-        let data = std::env::temp_dir().join(format!("one-matte-stale-{}", std::process::id()));
+        let data = crate::test_support::data_dir("matte-stale");
         let mut app = App::new(&egui::Context::default(), data.clone());
         app.editor.edit(|p| {
             let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
-        let data = std::env::temp_dir().join(format!("one-matte-window-{}", std::process::id()));
+        let data = crate::test_support::data_dir("matte-window");
         let mut app = App::new(&egui::Context::default(), data);
         app.editor.edit(|p| {
             p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet() {
-        let data = std::env::temp_dir().join(format!("one-matte-switch-{}", std::process::id()));
+        let data = crate::test_support::data_dir("matte-switch");
         let mut app = App::new(&egui::Context::default(), data);
         app.editor.edit(|p| {
             let video = one_core::VideoInfo {
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
-        let data = std::env::temp_dir().join(format!("one-matte-app-{}", std::process::id()));
+        let data = crate::test_support::data_dir("matte-app");
         let mut app = App::new(&egui::Context::default(), data.clone());
         app.editor.edit(|p| {
             let m = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);

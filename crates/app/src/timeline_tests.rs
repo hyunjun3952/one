@@ -129,12 +129,7 @@ impl Bench {
 
     fn drag_with(&mut self, modifiers: Modifiers, from: Pos2, to: Pos2) {
         self.modifiers = modifiers;
-        let button = |pressed, pos| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers,
-        };
+        let button = |pressed, pos| crate::test_support::pointer(pos, PointerButton::Primary, pressed, modifiers);
         self.frame(vec![Event::PointerMoved(from)]);
         self.frame(vec![button(true, from)]);
         self.frame(vec![Event::PointerMoved(from + (to - from) / 2.0)]);
@@ -155,12 +150,12 @@ fn at(seconds: f32) -> Pos2 {
 }
 
 fn button(b: &mut Bench, button: PointerButton, pos: Pos2, pressed: bool) -> Vec<String> {
-    b.frame(vec![Event::PointerButton {
+    b.frame(vec![crate::test_support::pointer(
         pos,
         button,
         pressed,
-        modifiers: Modifiers::NONE,
-    }])
+        Modifiers::NONE,
+    )])
 }
 
 fn right_click(b: &mut Bench, pos: Pos2) -> Vec<String> {
@@ -250,12 +245,7 @@ fn a_drag_shows_how_far_it_has_gone() {
 fn a_right_click_selects_the_clip_under_it_and_empty_space_selects_nothing() {
     let mut b = Bench::new();
     let click = |b: &mut Bench, pos: Pos2| {
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Secondary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
+        let button = |pressed| crate::test_support::pointer(pos, PointerButton::Secondary, pressed, Modifiers::NONE);
         b.frame(vec![Event::PointerMoved(pos)]);
         b.frame(vec![button(true)]);
         b.frame(vec![button(false)]);
@@ -389,12 +379,7 @@ fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step()
     };
     let steps = b.editor.revision;
     let to = at(5.0);
-    let button = |pressed| Event::PointerButton {
-        pos: to,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
+    let button = |pressed| crate::test_support::pointer(to, PointerButton::Primary, pressed, Modifiers::NONE);
     b.frame(vec![Event::PointerMoved(to)]);
     egui::DragAndDrop::set_payload(&b.ctx, id);
     b.frame(vec![button(true)]);
@@ -596,12 +581,7 @@ fn double_clicking_a_subtitle_asks_to_type_in_it() {
     // Two clicks quick enough to count as one double click, well after the first one.
     b.time += 1.0;
     for pressed in [true, false, true, false] {
-        let button = Event::PointerButton {
-            pos: on,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
+        let button = crate::test_support::pointer(on, PointerButton::Primary, pressed, Modifiers::NONE);
         b.frame(vec![button]);
     }
     assert!(b.timeline.type_cue);
@@ -641,12 +621,12 @@ fn a_right_click_on_a_gap_offers_to_close_that_gap() {
     });
     let offered = |texts: &[String]| texts.iter().any(|t| t == "이 빈자리 당기기");
     assert!(!offered(&right_click(&mut b, at(20.0))), "nothing follows");
-    b.frame(vec![Event::PointerButton {
-        pos: at(12.0),
-        button: PointerButton::Primary,
-        pressed: true,
-        modifiers: Modifiers::NONE,
-    }]);
+    b.frame(vec![crate::test_support::pointer(
+        at(12.0),
+        PointerButton::Primary,
+        true,
+        Modifiers::NONE,
+    )]);
     button(&mut b, PointerButton::Primary, at(12.0), false);
     assert!(offered(&right_click(&mut b, at(3.0))));
 }

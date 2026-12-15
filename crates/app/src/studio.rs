@@ -432,12 +432,7 @@ mod tests {
     /// Draws a widget in a headless egui, presses at `from` and drags to `to`.
     fn drag(from: Pos2, to: Pos2, mut widget: impl FnMut(&mut egui::Ui, &mut Vec<egui::Response>)) {
         let ctx = egui::Context::default();
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
+        let button = |pos, pressed| crate::test_support::pointer(pos, PointerButton::Primary, pressed, Modifiers::NONE);
         let frames = [
             vec![Event::PointerMoved(from)],
             vec![button(from, true)],
@@ -491,7 +486,7 @@ mod tests {
 
     #[test]
     fn scopes_are_measured_again_only_for_another_picture() {
-        let data = std::env::temp_dir().join(format!("one-scopes-{}", std::process::id()));
+        let data = crate::test_support::data_dir("scopes");
         let mut app = App::new(&egui::Context::default(), data);
         let frame = Arc::new(one_media::Frame {
             pts: 0,

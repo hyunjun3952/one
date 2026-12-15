@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn a_picture_is_written_off_the_ui_thread_and_reported() {
-        let data = std::env::temp_dir().join(format!("one-picture-{}", std::process::id()));
+        let data = crate::test_support::data_dir("picture");
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, data.clone());
         let ui = std::thread::current().id();

@@ -186,13 +186,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::press;
     use crate::{Action, App};
     use eframe::egui;
     use one_core::{Project, SECOND, Time, VideoInfo};
 
     /// A 10 s file, on the timeline once.
     fn app(name: &str) -> (App, u32) {
-        let data = std::env::temp_dir().join(format!("one-src-{name}-{}", std::process::id()));
+        let data = crate::test_support::data_dir(&format!("src-{name}"));
         let mut app = App::new(&egui::Context::default(), data);
         let mut media = 0;
         app.editor.edit(|p| {
@@ -224,21 +225,6 @@ mod tests {
             .collect()
     }
 
-    fn press(app: &mut App, key: egui::Key) {
-        let input = egui::RawInput {
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        };
-        let mut output = egui::Context::default().run_ui(input, |ui| app.keyboard(&ui.ctx().clone()));
-        output.textures_delta.clear();
-    }
-
     #[test]
     fn the_marked_part_of_a_source_goes_in_at_the_timeline_playhead_as_one_step() {
         let (mut app, media) = app("insert");
@@ -247,7 +233,7 @@ mod tests {
         mark(&mut app, 2 * SECOND, 5 * SECOND);
         assert_eq!(app.timeline.marks, (None, None), "the export range is not touched");
         assert_eq!(app.playhead, 4 * SECOND, "seeking in the source leaves the timeline");
-        press(&mut app, egui::Key::B);
+        press(&mut app, &egui::Context::default(), egui::Key::B);
         assert_eq!(picture(&app), [(0, 4, 0), (4, 3, 2), (7, 6, 4)]);
         assert_eq!(app.playhead, 7 * SECOND, "the next one goes after it");
         assert!(app.source.is_some(), "for another part of the same file");
@@ -260,7 +246,7 @@ mod tests {
         let (mut app, media) = app("append");
         app.open_source(media);
         mark(&mut app, SECOND, 3 * SECOND);
-        press(&mut app, egui::Key::A);
+        press(&mut app, &egui::Context::default(), egui::Key::A);
         assert_eq!(picture(&app), [(0, 10, 0), (10, 2, 1)]);
     }
 
@@ -278,12 +264,12 @@ mod tests {
         let (mut app, media) = app("escape");
         app.playhead = 4 * SECOND;
         app.open_source(media);
-        press(&mut app, egui::Key::S);
+        press(&mut app, &egui::Context::default(), egui::Key::S);
         assert_eq!(picture(&app), [(0, 10, 0)]);
         assert!(!app.can(Action::Split));
         app.run(Action::End);
         assert_eq!(app.head(), 10 * SECOND);
-        press(&mut app, egui::Key::Escape);
+        press(&mut app, &egui::Context::default(), egui::Key::Escape);
         assert!(app.source.is_none());
         assert_eq!((app.head(), app.playhead), (4 * SECOND, 4 * SECOND));
     }
@@ -315,7 +301,7 @@ mod tests {
     #[test]
     fn the_match_frame_key_opens_the_file_of_the_clip() {
         let (mut app, media) = app("match");
-        press(&mut app, egui::Key::V);
+        press(&mut app, &egui::Context::default(), egui::Key::V);
         assert_eq!(app.source.as_ref().map(|s| s.media), Some(media));
     }
 
@@ -324,12 +310,8 @@ mod tests {
         let (mut app, media) = app("scrub");
         app.open_source(media);
         let ctx = egui::Context::default();
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
+        let button =
+            |pos, pressed| crate::test_support::pointer(pos, egui::PointerButton::Primary, pressed, Default::default());
         let mut frame = |events| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),

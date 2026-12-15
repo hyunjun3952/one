@@ -126,7 +126,7 @@ mod tests {
     use one_core::{SECOND, VideoInfo};
 
     fn app(name: &str) -> App {
-        let data = std::env::temp_dir().join(format!("one-quick-{name}-{}", std::process::id()));
+        let data = crate::test_support::data_dir(&format!("quick-{name}"));
         let mut app = App::new(&egui::Context::default(), data);
         app.editor.edit(|p| {
             let video = Some(VideoInfo {

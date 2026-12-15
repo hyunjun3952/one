@@ -1692,6 +1692,8 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod probe;
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

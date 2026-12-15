@@ -867,13 +867,13 @@ mod tests {
     use eframe::egui;
 
     fn app(name: &str) -> crate::App {
-        let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
+        let data = crate::test_support::data_dir(name);
         crate::App::new(&egui::Context::default(), data)
     }
 
     #[test]
     fn asking_again_while_downloading_only_changes_what_follows() {
-        let data = std::env::temp_dir().join(format!("one-fetch-again-{}", std::process::id()));
+        let data = crate::test_support::data_dir("fetch-again");
         let mut app = crate::App::new(&egui::Context::default(), data);
         let dead = ("http://127.0.0.1:1/x", "");
         app.fetch_whisper_from(&egui::Context::default(), (false, false), dead, dead);
@@ -892,7 +892,7 @@ mod tests {
     }
 
     fn scripted(name: &str) -> crate::App {
-        let data = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
+        let data = crate::test_support::data_dir(name);
         let mut app = crate::App::new(&egui::Context::default(), data);
         app.script = Some(super::Script {
             heard: app.editor.snapshot.clone(),

@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_changed_shortcut_is_kept_and_takes_the_key_from_others() {
-        let dir = std::env::temp_dir().join(format!("one-keymap-{}", std::process::id()));
+        let dir = crate::test_support::data_dir("keymap");
         std::fs::create_dir_all(&dir).unwrap();
         let mut keys = Keymap::default();
         let s = (Modifiers::NONE, Key::S);

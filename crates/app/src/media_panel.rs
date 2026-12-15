@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_proxy_unused_for_months_is_deleted_and_a_used_one_is_not() {
-        let data = std::env::temp_dir().join(format!("one-prune-{}", std::process::id()));
+        let data = crate::test_support::data_dir("prune");
         std::fs::create_dir_all(data.join("proxies")).unwrap();
         let [old, used, new] = ["a.mp4", "b.mp4", "c.mp4"].map(|n| data.join("proxies").join(n));
         let long_ago = SystemTime::now() - PROXY_KEPT - Duration::from_secs(60);
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn a_proxy_of_the_open_project_counts_as_used_with_proxies_off() {
-        let data = std::env::temp_dir().join(format!("one-off-{}", std::process::id()));
+        let data = crate::test_support::data_dir("off");
         std::fs::create_dir_all(data.join("proxies")).unwrap();
         let source = data.join("a.mp4");
         std::fs::write(&source, b"x").unwrap();

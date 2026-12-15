@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn files_are_copied_and_a_missing_one_is_reported() {
-        let dir = std::env::temp_dir().join(format!("one-bundle-{}", std::process::id()));
+        let dir = crate::test_support::data_dir("bundle");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("out")).unwrap();
         std::fs::write(dir.join("a.bin"), b"hello").unwrap();
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_bundle_holds_the_project_and_its_files_and_says_when_one_is_gone() {
-        let data = std::env::temp_dir().join(format!("one-bundled-{}", std::process::id()));
+        let data = crate::test_support::data_dir("bundled");
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(data.join("out")).unwrap();
         std::fs::write(data.join("a.mp4"), b"picture").unwrap();
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn the_bundle_window_shows_progress_cancels_and_reports_a_failure() {
-        let data = std::env::temp_dir().join(format!("one-bundle-window-{}", std::process::id()));
+        let data = crate::test_support::data_dir("bundle-window");
         let mut app = App::new(&egui::Context::default(), data);
         let running = || Bundling {
             total: 3,
