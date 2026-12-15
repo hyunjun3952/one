@@ -203,11 +203,7 @@ impl Picture {
 
     /// Matrix and range of the output: those of the bottom picture at frame `n`.
     pub(crate) fn colour(&mut self, project: &Project, n: i64) -> Result<(bool, bool)> {
-        let bottom = self.items(project, n)?.into_iter().find_map(|i| match i {
-            Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
-            Item::Adjust { .. } => None,
-        });
-        Ok(bottom.unwrap_or((project.size.1 >= 720, false)))
+        Ok(crate::colours(&self.items(project, n)?, project.size.1))
     }
 
     pub(crate) fn at(&mut self, project: &Project, n: i64, canvas: &mut Canvas) -> Result<frame::Video> {

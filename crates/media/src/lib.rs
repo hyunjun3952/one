@@ -19,7 +19,7 @@ mod video;
 mod wav;
 
 pub use audio::{MASTER, Mixer, peaks};
-pub use compose::{Canvas, Item, Placement, place, rgb};
+pub use compose::{Canvas, Item, Placement, colours, place, rgb, shrunk};
 pub use dsp::Loudness;
 pub use export::{Codec, Export, YOUTUBE_LOUDNESS, export};
 pub use look::{Grader, Lut};

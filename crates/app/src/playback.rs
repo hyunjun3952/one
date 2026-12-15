@@ -1,4 +1,5 @@
 //! Audio output (the master clock) and the preview decode thread.
+use crate::job::Server;
 use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -388,26 +389,22 @@ pub struct Preview {
     quality: Arc<AtomicU8>,
     /// Counts the calls to `reopen`.
     stale: Arc<AtomicU64>,
-    /// None once the thread was told to end.
-    requests: Option<Sender<Request>>,
-    thread: Option<JoinHandle<()>>,
+    decoder: Server<Request>,
     latest: Arc<Mutex<Layers>>,
 }
 
 impl Preview {
     pub fn new(ctx: egui::Context, errors: Errors) -> Self {
-        let (requests, inbox) = channel();
         let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
         let quality = Arc::new(AtomicU8::new(0));
         let stale = Arc::new(AtomicU64::new(0));
         let shared = (quality.clone(), stale.clone());
-        let thread = std::thread::spawn(move || Worker::new(shared.0).run(shared.1, inbox, out, ctx, errors));
+        let decoder = Server::new(move |inbox| Worker::new(shared.0).run(shared.1, inbox, out, ctx, errors));
         Self {
             quality,
             stale,
-            requests: Some(requests),
-            thread: Some(thread),
+            decoder,
             latest,
         }
     }
@@ -423,29 +420,17 @@ impl Preview {
     }
 
     pub fn request(&self, project: Arc<Project>, proxies: Proxies, t: Time, playing: bool) {
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(Request {
-                project,
-                proxies,
-                t,
-                playing,
-            });
-        }
+        self.decoder.send(Request {
+            project,
+            proxies,
+            t,
+            playing,
+        });
     }
 
     /// Empty means black.
     pub fn layers(&self) -> Layers {
         self.latest.lock().unwrap().clone()
-    }
-}
-
-/// A decoder still being torn down when the process exits crashes it, so wait for the thread.
-impl Drop for Preview {
-    fn drop(&mut self) {
-        self.requests = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
@@ -601,13 +586,7 @@ impl Worker {
     /// While playing they are put together at about 960 pixels wide, a quarter of the work of 1080p.
     fn flatten(&mut self, r: &Request, items: &[Item]) -> Result<Layers> {
         let size = smaller(r.project.size, self.renderer.divide);
-        let colours = items
-            .iter()
-            .find_map(|i| match i {
-                Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
-                Item::Adjust { .. } => None,
-            })
-            .unwrap_or((r.project.size.1 >= 720, false));
+        let colours = one_media::colours(items, r.project.size.1);
         if self.canvas.as_ref().is_none_or(|c| (c.0, c.1) != (size, colours)) {
             self.canvas = Some((size, colours, Canvas::new(size, colours.0, colours.1)));
         }

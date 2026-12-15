@@ -16,6 +16,23 @@ pub struct Layout {
     pub sizes: [u16; 3],
 }
 
+/// Settings kept as a text file of their own in the data folder.
+pub(crate) trait Kept: Default {
+    const FILE: &'static str;
+    fn text(&self) -> String;
+    /// What is missing or unreadable takes its default.
+    fn parse(text: &str) -> Self;
+
+    fn load(data: &Path) -> Self {
+        std::fs::read_to_string(data.join(Self::FILE)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    }
+
+    fn save(&self, data: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(data)?;
+        crate::editor::replace_file(&data.join(Self::FILE), self.text().as_bytes())
+    }
+}
+
 impl Default for Layout {
     fn default() -> Self {
         Self::EDIT
@@ -59,10 +76,12 @@ impl Layout {
             },
         ),
     ];
+}
 
+impl Kept for Layout {
     const FILE: &'static str = "layout.txt";
 
-    fn text(self) -> String {
+    fn text(&self) -> String {
         let q = Quality::ALL.iter().position(|&q| q == self.quality).unwrap_or(0);
         format!(
             "media={}\ninspector={}\nscopes={}\nmixer={}\nquality={q}\nsizes={},{},{}\n",
@@ -97,15 +116,6 @@ impl Layout {
             }
         }
         layout
-    }
-
-    pub fn load(data: &Path) -> Self {
-        std::fs::read_to_string(data.join(Self::FILE)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
-    }
-
-    pub fn save(self, data: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(data)?;
-        std::fs::write(data.join(Self::FILE), self.text())
     }
 }
 
@@ -160,7 +170,7 @@ impl Default for Prefs {
     }
 }
 
-impl Prefs {
+impl Kept for Prefs {
     const FILE: &'static str = "prefs.txt";
 
     fn text(&self) -> String {
@@ -202,15 +212,6 @@ impl Prefs {
             }
         }
         prefs
-    }
-
-    pub fn load(data: &Path) -> Self {
-        std::fs::read_to_string(data.join(Self::FILE)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
-    }
-
-    pub fn save(&self, data: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(data)?;
-        std::fs::write(data.join(Self::FILE), self.text())
     }
 }
 

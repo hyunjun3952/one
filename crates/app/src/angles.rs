@@ -1,14 +1,14 @@
 //! Every camera of the multicam at the playhead side by side, to pick one by looking. A thread with a
 //! decoder per camera draws small pictures, and catches up with playback as fast as it can.
 use crate::App;
+use crate::job::Server;
 use eframe::egui::{self, Color32, vec2};
 use one_core::{AngleView, Time};
-use one_media::{Canvas, Cursor, fit, rgb};
+use one_media::{Cursor, shrunk};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// The box a picture is fitted into, in points and pixels.
@@ -29,30 +29,17 @@ struct Want {
 type Pictures = Vec<Option<egui::ColorImage>>;
 
 pub struct Grid {
-    /// None once the thread was told to end.
-    requests: Option<Sender<Vec<Want>>>,
-    thread: Option<JoinHandle<()>>,
+    decoder: Server<Vec<Want>>,
     drawn: Arc<Mutex<Option<Pictures>>>,
     asked: Vec<Want>,
     textures: Vec<Option<egui::TextureHandle>>,
 }
 
-/// A decoder still being torn down when the process exits crashes it, so wait for the thread.
-impl Drop for Grid {
-    fn drop(&mut self) {
-        self.requests = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 impl Grid {
     fn new(ctx: egui::Context) -> Self {
-        let (requests, inbox) = channel::<Vec<Want>>();
         let drawn = Arc::new(Mutex::new(None));
         let out = drawn.clone();
-        let thread = std::thread::spawn(move || {
+        let decoder = Server::new(move |inbox: Receiver<Vec<Want>>| {
             let mut cursors = HashMap::new();
             while let Ok(mut wanted) = inbox.recv() {
                 while let Ok(newer) = inbox.try_recv() {
@@ -66,8 +53,7 @@ impl Grid {
             }
         });
         Self {
-            requests: Some(requests),
-            thread: Some(thread),
+            decoder,
             drawn,
             asked: Vec::new(),
             textures: Vec::new(),
@@ -78,9 +64,7 @@ impl Grid {
         if wanted == self.asked {
             return;
         }
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(wanted.clone());
-        }
+        self.decoder.send(wanted.clone());
         self.asked = wanted;
     }
 
@@ -108,15 +92,7 @@ fn picture(cursors: &mut HashMap<PathBuf, Cursor>, want: &Want) -> Option<egui::
         cursors.insert(want.path.clone(), open(&want.path, want.proxy)?);
     }
     let frame = cursors.get_mut(&want.path)?.frame_at(source).ok()?;
-    let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
-    if frame.turn % 2 == 1 {
-        (w, h) = (h, w);
-    }
-    let (_, _, width, height) = fit((w, h), CELL);
-    let mut canvas = Canvas::new((width, height), frame.bt709, frame.full_range);
-    canvas.draft = true;
-    let small = canvas.compose(&[(&frame, Default::default(), 1.0)]).ok()?;
-    let pixels = rgb(&small, frame.bt709, frame.full_range);
+    let (width, height, pixels) = shrunk(&frame, CELL, true).ok()?;
     Some(egui::ColorImage::from_rgb([width as usize, height as usize], &pixels))
 }
 

@@ -272,6 +272,29 @@ pub enum Item {
     },
 }
 
+/// Matrix (BT.709) and range (full) of what `items` make on a canvas `height` tall: those of the bottom picture.
+pub fn colours(items: &[Item], height: u32) -> (bool, bool) {
+    let bottom = items.iter().find_map(|i| match i {
+        Item::Picture { frame, .. } => Some((frame.bt709, frame.full_range)),
+        Item::Adjust { .. } => None,
+    });
+    bottom.unwrap_or((height >= 720, false))
+}
+
+/// `frame` upright and no larger than `max`, as RGB: its width, height and pixels. `draft` trades some
+/// exactness for time.
+pub fn shrunk(frame: &Frame, max: (u32, u32), draft: bool) -> Result<(u32, u32, Vec<u8>)> {
+    let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
+    if frame.turn % 2 == 1 {
+        (w, h) = (h, w);
+    }
+    let (_, _, width, height) = crate::fit((w, h), max);
+    let mut canvas = Canvas::new((width, height), frame.bt709, frame.full_range);
+    canvas.draft = draft;
+    let small = canvas.compose(&[(frame, Default::default(), 1.0)])?;
+    Ok((width, height, crate::rgb(&small, frame.bt709, frame.full_range)))
+}
+
 /// Pixels of a row mixed in one go: arrays this long are what the compiler turns into vector instructions.
 const LANES: usize = 16;
 

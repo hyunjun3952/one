@@ -1,5 +1,5 @@
-use crate::{Canvas, hdr, rgb};
 use crate::{Demux, is_picture, open, orientation, picture_stream, quarter_turns, square_width};
+use crate::{hdr, shrunk};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -615,14 +615,8 @@ pub fn thumbnails(path: &Path, times: &[Time], mut each: impl FnMut(u32, u32, Ve
     let mut cursor = Cursor::open(path)?;
     for &t in times {
         let frame = cursor.frame_at(t)?;
-        let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
-        if frame.turn % 2 == 1 {
-            (w, h) = (h, w);
-        }
-        let (_, _, tw, th) = fit((w, h), (160, 90));
-        let mut canvas = Canvas::new((tw, th), frame.bt709, frame.full_range);
-        let small = canvas.compose(&[(&frame, Default::default(), 1.0)])?;
-        if !each(tw, th, rgb(&small, frame.bt709, frame.full_range)) {
+        let (width, height, pixels) = shrunk(&frame, (160, 90), false)?;
+        if !each(width, height, pixels) {
             break;
         }
     }

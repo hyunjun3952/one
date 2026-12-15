@@ -111,20 +111,24 @@ impl Project {
         }
     }
 
-    fn whole_frames(&self, length: Time) -> Time {
+    pub(crate) fn whole_frames(&self, length: Time) -> Time {
         self.rate
             .frame_time(self.rate.frame_at(length))
             .max(self.rate.frame_time(1))
     }
 
+    /// A clip of one stream of a file, at the speed a new clip of it has.
+    pub(crate) fn file_clip(&mut self, m: &Media, stream: u32, group: u32, start: Time, duration: Time) -> Clip {
+        let mut c = Clip::new(self.id(), m.id, stream, group, start, duration);
+        c.speed = m.new_clip().1;
+        c
+    }
+
     fn lay(&mut self, m: &Media, start: Time, from: Time, length: Time) -> Option<u32> {
-        let speed = m.new_clip().1;
         let duration = self.whole_frames(length);
-        let media = m.id;
         let group = self.id();
         let clip = |p: &mut Project, stream| {
-            let mut c = Clip::new(p.id(), media, stream, group, start, duration);
-            c.speed = speed;
+            let mut c = p.file_clip(m, stream, group, start, duration);
             c.source_in = from;
             c
         };

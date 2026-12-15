@@ -31,6 +31,7 @@ use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
 use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
+use layout::Kept as _;
 use layout::Layout;
 use media_panel::Job;
 use one_core::{Copied, Edge, Project, Time, TrackKind, load};
