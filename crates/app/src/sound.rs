@@ -2,7 +2,9 @@
 use crate::App;
 use crate::inspector::finished;
 use eframe::egui;
+use one_core::Clip;
 use one_core::{SECOND, Time, TrackKind};
+use one_core::{from_seconds, to_seconds};
 
 /// The revision, track and settings (as bits) a list of silences was made with, and the list.
 pub type Found = ((u64, usize, [u32; 3]), Vec<(Time, Time)>);
@@ -117,17 +119,8 @@ impl App {
         }
         let &track = self.audio_tracks().get(s.track)?;
         let p = &self.editor.project;
-        let ready = p.tracks[track]
-            .clips
-            .iter()
-            // Titles and nested sequences have no waveform of their own, so nothing in them counts as silent.
-            // Nor does a missing file ever get one: waiting for it would never end.
-            .filter(|c| {
-                p.media(c.media)
-                    .is_some_and(|m| m.generated.is_none() && m.path.exists())
-            })
-            .all(|c| self.peaks.contains_key(&(c.media, c.stream)));
-        let ticks = |seconds: f32| (seconds as f64 * SECOND as f64) as Time;
+        let ready = self.waveforms_ready(&p.tracks[track].clips);
+        let ticks = |seconds: f32| from_seconds(seconds as f64);
         let level = (10f32.powf(s.threshold_db / 20.0) * 255.0).round().clamp(1.0, 255.0) as u8;
         let found = ready.then(|| {
             p.silences(
@@ -140,6 +133,20 @@ impl App {
         })?;
         self.silences = Some((key, found.clone()));
         Some(found)
+    }
+
+    /// Whether every one of `clips` that will ever have a waveform has it. Titles and nested sequences have none
+    /// of their own, so nothing in them counts as silent. Nor does a missing file ever get one: waiting for it
+    /// would never end.
+    fn waveforms_ready(&self, clips: &[Clip]) -> bool {
+        let p = &self.editor.project;
+        clips
+            .iter()
+            .filter(|c| {
+                p.media(c.media)
+                    .is_some_and(|m| m.generated.is_none() && m.path.exists())
+            })
+            .all(|c| self.peaks.contains_key(&(c.media, c.stream)))
     }
 
     /// Markers after every long pause, at least a minute apart.
@@ -164,17 +171,8 @@ impl App {
     /// Red markers around the three likeliest highlights, half a minute each: louder reactions and quick talk.
     pub fn suggest_highlights(&mut self) {
         let p = &self.editor.project;
-        let waiting = p
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Audio)
-            .flat_map(|t| &t.clips)
-            .filter(|c| {
-                p.media(c.media)
-                    .is_some_and(|m| m.generated.is_none() && m.path.exists())
-            })
-            .any(|c| !self.peaks.contains_key(&(c.media, c.stream)));
-        if waiting {
+        let mut sounds = p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).map(|t| &t.clips);
+        if !sounds.all(|clips| self.waveforms_ready(clips)) {
             return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
         }
         let found = p.highlights(|m, s| self.peaks.get(&(m, s)).map(Vec::as_slice), 30 * SECOND, 3);
@@ -234,7 +232,7 @@ impl App {
                 }
                 Some(found) => {
                     let total: Time = found.iter().map(|r| r.1 - r.0).sum();
-                    ui.label(format!("{}곳, 모두 {:.1}초", found.len(), total as f64 / SECOND as f64));
+                    ui.label(format!("{}곳, 모두 {:.1}초", found.len(), to_seconds(total)));
                     let button = crate::chrome::primary("모든 트랙에서 잘라내고 당기기");
                     if crate::chrome::footer(ui, |ui| {
                         ui.add_enabled(!found.is_empty(), button)

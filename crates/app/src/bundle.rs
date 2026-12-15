@@ -17,12 +17,9 @@ pub struct Bundling {
 
 /// Copies a file beside its place and renames it when whole, so that no half file is left under the name.
 fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
-    let mut part = to.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let result = (|| {
+    one_core::write_aside(to, |part| {
         let mut input = std::fs::File::open(from)?;
-        let mut output = std::fs::File::create(&part)?;
+        let mut output = std::fs::File::create(part)?;
         let mut block = vec![0u8; 8 << 20];
         loop {
             if cancelled() {
@@ -35,14 +32,7 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
             output.write_all(&block[..n])?;
         }
         output.sync_all()
-    })();
-    match result {
-        Ok(()) => std::fs::rename(&part, to),
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(e)
-        }
-    }
+    })
 }
 
 /// The name of a project without what its file adds to it.

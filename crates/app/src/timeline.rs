@@ -5,6 +5,7 @@ use crate::keys::Action;
 use crate::media_panel::{strip_index, strip_len};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom};
+use one_core::{from_seconds, to_seconds};
 use std::collections::{HashMap, HashSet};
 
 pub const HEADER: f32 = 120.0;
@@ -201,11 +202,11 @@ fn follow(scroll: Time, span: Time, playhead: Time) -> Time {
 
 impl Timeline {
     fn x(&self, area: Rect, t: Time) -> f32 {
-        area.left() + HEADER + ((t - self.scroll) as f64 / SECOND as f64) as f32 * self.zoom
+        area.left() + HEADER + to_seconds(t - self.scroll) as f32 * self.zoom
     }
 
     fn time(&self, area: Rect, x: f32) -> Time {
-        self.scroll + (((x - area.left() - HEADER) / self.zoom) as f64 * SECOND as f64) as Time
+        self.scroll + from_seconds(((x - area.left() - HEADER) / self.zoom) as f64)
     }
 
     /// How far from something an edit sticks to it.
@@ -214,7 +215,7 @@ impl Timeline {
     }
 
     fn span(&self, pixels: f32) -> Time {
-        ((pixels / self.zoom) as f64 * SECOND as f64) as Time
+        from_seconds((pixels / self.zoom) as f64)
     }
 
     /// Zooms and scrolls so that all of `duration` is on screen, with a little room after its end.
@@ -224,7 +225,7 @@ impl Timeline {
             self.zoom = Self::default().zoom;
             return;
         }
-        let seconds = (duration as f64 / SECOND as f64).max(1.0) as f32 * 1.05;
+        let seconds = to_seconds(duration).max(1.0) as f32 * 1.05;
         self.zoom = (self.width / seconds).clamp(0.2, 2000.0);
     }
 
@@ -564,7 +565,7 @@ impl Timeline {
             }
             _ => return None,
         };
-        let seconds = |t: Time| t as f64 / SECOND as f64;
+        let seconds = one_core::to_seconds;
         let mut text = format!(
             "{}  {:+.2}초",
             crate::chrome::timecode(editor.project.rate, now),

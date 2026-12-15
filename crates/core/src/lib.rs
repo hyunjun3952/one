@@ -47,7 +47,7 @@ pub use subtitle::{Cue, SubtitleStyle, srt, whisper};
 pub use zoom::Zoom;
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Per kind: more rows would not fit the timeline anyway.
 pub const MAX_TRACKS: usize = 16;
@@ -79,6 +79,49 @@ impl Rate {
     pub fn snap(self, t: Time) -> Time {
         self.frame_time(self.frame_at(t + self.frame_time(1) / 2))
     }
+}
+
+/// `t` in seconds, for what shows or measures it: positions stay in `Time`.
+pub fn to_seconds(t: Time) -> f64 {
+    t as f64 / SECOND as f64
+}
+
+pub fn from_seconds(seconds: f64) -> Time {
+    (seconds * SECOND as f64) as Time
+}
+
+/// How many ticks of a clock of `rate` a second, such as audio samples, fit in `t`.
+pub fn ticks_in(t: Time, rate: impl Into<i64>) -> i64 {
+    (t as i128 * rate.into() as i128 / SECOND as i128) as i64
+}
+
+/// When tick `n` of a clock of `rate` a second is.
+pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
+    (n as i128 * SECOND as i128 / rate.into() as i128) as Time
+}
+
+/// The name a file is written under until it is whole.
+pub fn part_of(target: &Path) -> PathBuf {
+    let mut part = target.as_os_str().to_owned();
+    part.push(".part");
+    part.into()
+}
+
+/// Has `write` make the file beside `target` and moves it there when whole, so that no half file is left
+/// under the name: a failure leaves what was there.
+pub fn write_aside<E: From<std::io::Error>>(
+    target: &Path,
+    write: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<(), E> {
+    let part = part_of(target);
+    let result = write(&part).and_then(|()| {
+        std::fs::rename(&part, target)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("move the finished file into place: {e}")).into())
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

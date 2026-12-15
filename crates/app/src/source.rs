@@ -5,6 +5,7 @@
 use crate::timeline::Marks;
 use crate::{Action, App, chrome};
 use eframe::egui::{self, vec2};
+use one_core::to_seconds;
 use one_core::{Project, SECOND, Time};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,7 +159,7 @@ impl App {
         let (duration, head, marks) = (s.project.duration().max(1), s.playhead, s.marks);
         let size = vec2(ui.available_width(), 16.0);
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::slider(true, head as f64 / SECOND as f64, "원본 재생 위치"));
+        response.widget_info(|| egui::WidgetInfo::slider(true, to_seconds(head), "원본 재생 위치"));
         let x = |t: Time| rect.left() + rect.width() * (t as f64 / duration as f64) as f32;
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, chrome::WELL);

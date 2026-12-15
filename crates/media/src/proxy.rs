@@ -3,23 +3,16 @@ use crate::{Canvas, Cursor};
 use anyhow::{Context as _, Result, bail};
 use ff::{Dictionary, Packet, Rational, codec, encoder, format, util::format::Pixel};
 use ffmpeg_next as ff;
-use one_core::{SECOND, Time, Transform};
-use std::path::{Path, PathBuf};
+use one_core::{Time, Transform};
+use one_core::{ticks_in, write_aside};
+use std::path::Path;
 
 const HEIGHT: u32 = 720;
 const CLOCK: i64 = 90_000;
 
 /// Picture only, upright, with the source's frame times. `progress(time)` returns false to cancel.
 pub fn make_proxy(source: &Path, target: &Path, mut progress: impl FnMut(Time) -> bool) -> Result<()> {
-    let mut part = target.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let result = write(source, &part, &mut progress)
-        .and_then(|()| std::fs::rename(&part, target).context("move the finished file into place"));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
+    write_aside(target, |part| write(source, part, &mut progress))
 }
 
 fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) -> Result<()> {
@@ -72,7 +65,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) ->
                     bail!("cancelled");
                 }
                 let mut out = canvas.compose(&[(f, Transform::default(), 1.0)])?;
-                last = ((f.pts.max(0) as i128 * CLOCK as i128 / SECOND as i128) as i64).max(last + 1);
+                last = ticks_in(f.pts.max(0), CLOCK).max(last + 1);
                 out.set_pts(Some(last));
                 venc.send_frame(&out)?;
             }

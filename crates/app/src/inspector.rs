@@ -1,6 +1,7 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
+use one_core::from_seconds;
 use one_core::{
     Anim, Blend, Ease, Generated, Look, Project, Rate, SECOND, Time, TrackKind, Transition, TransitionKind,
 };
@@ -486,10 +487,7 @@ impl App {
                 }
                 app.settle(&[drag]);
             }
-            let responses = [
-                labelled(ui, "페이드 인", fade(&mut fade_in, longest)),
-                labelled(ui, "페이드 아웃", fade(&mut fade_out, longest)),
-            ];
+            let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
             if responses.iter().any(|r| r.changed()) {
                 app.adjust(|p| p.set_sound(id, volume, ticks(fade_in), ticks(fade_out)));
             }
@@ -596,11 +594,9 @@ impl App {
             let volume = egui::Slider::new(&mut percent, 0.0..=200.0)
                 .suffix("%")
                 .fixed_decimals(0);
-            let responses = [
-                labelled(ui, "볼륨", volume),
-                labelled(ui, "페이드 인", fade(&mut fade_in, longest)),
-                labelled(ui, "페이드 아웃", fade(&mut fade_out, longest)),
-            ];
+            let volume = labelled(ui, "볼륨", volume);
+            let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
+            let responses = [volume, first, second];
             if responses.iter().any(|r| r.changed()) {
                 app.adjust(|p| p.set_sound(id, percent / 100.0, ticks(fade_in), ticks(fade_out)));
             }
@@ -648,7 +644,15 @@ pub(crate) fn labelled(ui: &mut egui::Ui, name: &str, widget: impl egui::Widget)
 }
 
 fn ticks(seconds: f32) -> Time {
-    (seconds as f64 * SECOND as f64) as Time
+    from_seconds(seconds as f64)
+}
+
+/// The two fades of a clip, in seconds.
+fn fades(ui: &mut egui::Ui, fade_in: &mut f32, fade_out: &mut f32, longest: f32) -> [egui::Response; 2] {
+    [
+        labelled(ui, "페이드 인", fade(fade_in, longest)),
+        labelled(ui, "페이드 아웃", fade(fade_out, longest)),
+    ]
 }
 
 fn fade(value: &mut f32, longest: f32) -> egui::DragValue<'_> {

@@ -8,7 +8,8 @@ use ff::{
     util::channel_layout::ChannelLayout, util::format::Pixel,
 };
 use ffmpeg_next as ff;
-use one_core::{Generated, Project, SECOND, Time};
+use one_core::{Generated, Project, Time};
+use one_core::{ticks_in, write_aside};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 
@@ -140,15 +141,7 @@ pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64
     for path in needed(project, from, to) {
         ensure!(path.exists(), "{} is missing", path.display());
     }
-    let mut part = settings.path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let result = write(project, settings, &part, &mut progress)
-        .and_then(|()| std::fs::rename(&part, &settings.path).context("move the finished file into place"));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
+    write_aside(&settings.path, |part| write(project, settings, part, &mut progress))
 }
 
 /// Writing over a source would destroy the original recording.
@@ -254,10 +247,7 @@ fn levelled(
             bail!("cancelled");
         }
         let count = (total - sample).min(AUDIO_RATE as i64) as usize;
-        meter.add(&mixer.mix(project, first + sample, count)?);
-        if let Some(failure) = mixer.take_failure() {
-            bail!("{failure}");
-        }
+        meter.add(&mixer.whole(project, first + sample, count)?);
         sample += count as i64;
     }
     // Never more than 30 dB up: near silence is meant to stay quiet.
@@ -546,7 +536,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     options.set("movflags", "faststart");
     octx.write_header_with(options)?;
 
-    let sample_at = |t: Time| (t as i128 * AUDIO_RATE as i128 / SECOND as i128) as i64;
+    let sample_at = |t: Time| ticks_in(t, AUDIO_RATE);
     let first_sample = sample_at(from);
     let total_samples = sample_at(to - from);
     // Measuring the level is much quicker than encoding: it gets the first sixth of the bar.
@@ -598,10 +588,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
             if let Some(audio) = &mut audio {
                 while sample < reached.min(total_samples) {
                     let count = audio.block.min((total_samples - sample) as usize);
-                    let mixed = mixer.mix(project, first_sample + sample, count)?;
-                    if let Some(failure) = mixer.take_failure() {
-                        bail!("{failure}");
-                    }
+                    let mixed = mixer.whole(project, first_sample + sample, count)?;
                     let mut f = sound(audio.format, &mixed);
                     f.set_pts(Some(sample));
                     audio.encoder.send_frame(&f)?;
@@ -654,6 +641,7 @@ pub(crate) fn tag_colour(v: &mut ffmpeg_next::encoder::video::Video, bt709: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use one_core::SECOND;
     use one_core::{Transition, TransitionKind, VideoInfo};
 
     #[test]

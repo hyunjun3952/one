@@ -1,5 +1,6 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
+use crate::to_seconds;
 use crate::{Clip, MarkerColor, Project, SECOND, Time, TrackKind};
 
 impl Project {
@@ -272,7 +273,7 @@ impl Project {
         // A pause twice as long is not twice the sign: its length counts by the fourth root.
         let score = |&(a, b): &(Time, Time)| {
             let change = self.change_of_subject(a, b);
-            ((b - a) as f64 / SECOND as f64).powf(0.25) * (0.1 + change * change)
+            to_seconds(b - a).powf(0.25) * (0.1 + change * change)
         };
         let mut likely: Vec<(f64, (Time, Time))> = pauses.iter().map(|p| (score(p), *p)).collect();
         likely.sort_by(|a, b| b.0.total_cmp(&a.0));

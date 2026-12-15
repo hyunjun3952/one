@@ -1,7 +1,8 @@
 //! Speech recognition with the `whisper-cli` program of whisper.cpp, which the user puts next to the editor.
 use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
-use one_core::{Cue, Project, SECOND, TrackMix, srt, whisper};
+use one_core::ticks_in;
+use one_core::{Cue, Project, TrackMix, srt, whisper};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -128,7 +129,7 @@ fn write_wav(project: &Project, path: &Path, cancelled: &impl Fn() -> bool) -> R
             ..Default::default()
         };
     }
-    let total = (voice.duration() as i128 * RATE as i128 / SECOND as i128) as i64;
+    let total = ticks_in(voice.duration(), RATE);
     ensure!(total > 0, "the timeline is empty");
     // A run that crashed may have left one behind.
     let _ = std::fs::remove_file(path);
@@ -140,12 +141,9 @@ fn write_wav(project: &Project, path: &Path, cancelled: &impl Fn() -> bool) -> R
             bail!("cancelled");
         }
         let count = (total - done).min(RATE as i64) as usize;
-        let mixed = mixer.mix(&voice, done, count)?;
+        let mixed = mixer.whole(&voice, done, count)?;
         let mono: Vec<f32> = mixed.as_chunks::<2>().0.iter().map(|p| (p[0] + p[1]) * 0.5).collect();
         wav.push(&mono)?;
-        if let Some(failure) = mixer.take_failure() {
-            bail!("{failure}");
-        }
         done += count as i64;
     }
     wav.finish()

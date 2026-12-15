@@ -319,7 +319,7 @@ impl Project {
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
     pub fn trim(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
-        let Some(target) = self.clip(clip).filter(|_| !self.locked(clip)).cloned() else {
+        let Some(target) = self.unlocked(clip).cloned() else {
             return false;
         };
         let at = |c: &Clip| match edge {

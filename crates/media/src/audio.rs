@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
 use one_core::{Clip, Generated, Project, SECOND, Time, TrackKind};
+use one_core::{tick_time, ticks_in};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -138,8 +139,8 @@ impl Source {
             return (block, pts);
         };
         let rate = self.rate as i64;
-        let due = first + (count as i128 * SECOND as i128 / rate as i128) as Time;
-        let off = stamp.map_or(0, |pts| ((pts - due) as i128 * rate as i128 / SECOND as i128) as i64);
+        let due = first + tick_time(count, rate);
+        let off = stamp.map_or(0, |pts| ticks_in(pts - due, rate));
         // Stamps a little off are rounding or jitter; a jump of over a minute is a broken stamp, not lost sound.
         let block = if off.abs() <= rate / 50 || off > rate * 60 {
             block
@@ -172,8 +173,7 @@ impl Source {
             && graph.get("out").context("filter")?.sink().frame(&mut out).is_ok()
         {
             let at = out.pts().unwrap_or(0);
-            let pts = self.filtered.1.unwrap_or(0) + (at as i128 * SECOND as i128 / self.rate as i128) as Time
-                - DENOISE_DELAY;
+            let pts = self.filtered.1.unwrap_or(0) + tick_time(at, self.rate) - DENOISE_DELAY;
             self.queue(&out, pts);
         }
         Ok(())
@@ -248,17 +248,14 @@ impl Warp {
             let (from, frames) = (self.first - lead, (BLOCK + lead) as usize);
             match &mut self.feed {
                 Feed::Reread(path, stream, rate, denoise) => {
-                    let start = (from as i128 * SECOND as i128 / *rate as i128) as Time;
+                    let start = tick_time(from, *rate);
                     let mut source = Source::open(path, *stream, (*rate, 100), start, *denoise)?;
                     self.held.extend(source.read(frames)?.skip(lead as usize * CHANNELS));
                 }
                 Feed::Nest(mixer) => {
                     let inner = inner.context("nested sequence is gone")?;
-                    let mixed = mixer.mix(inner, from, frames)?;
+                    let mixed = mixer.whole(inner, from, frames)?;
                     self.held.extend(&mixed[lead as usize * CHANNELS..]);
-                    if let Some(failure) = mixer.take_failure() {
-                        anyhow::bail!("{failure}");
-                    }
                 }
                 Feed::File(_) => unreachable!("a file read forwards keeps its place"),
             }
@@ -270,10 +267,7 @@ impl Warp {
                 Feed::Reread(..) => unreachable!("fetched above"),
                 Feed::Nest(mixer) => {
                     let inner = inner.context("nested sequence is gone")?;
-                    self.held.extend(mixer.mix(inner, next, FEED)?);
-                    if let Some(failure) = mixer.take_failure() {
-                        anyhow::bail!("{failure}");
-                    }
+                    self.held.extend(mixer.whole(inner, next, FEED)?);
                 }
             }
         }
@@ -389,7 +383,7 @@ impl Mixer {
             return self.add_warped(project, clip, inner, denoise, (begin, end), out);
         }
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
-            let offset = (begin as i128 * SECOND as i128 / self.rate as i128) as Time - clip.start;
+            let offset = tick_time(begin, self.rate) - clip.start;
             // Resampled for a faster or slower clip and played at the usual rate: the pitch follows the speed.
             self.sources.insert(
                 clip.id,
@@ -408,7 +402,7 @@ impl Mixer {
         let (source, next) = self.sources.get_mut(&clip.id).unwrap();
         for (i, sample) in source.read((end - begin) as usize)?.enumerate() {
             let n = begin + (i / CHANNELS) as i64;
-            let t = (n as i128 * SECOND as i128 / self.rate as i128) as Time;
+            let t = tick_time(n, self.rate);
             out[i] += sample * clip.gain(t);
         }
         *next = end;
@@ -427,7 +421,7 @@ impl Mixer {
         let rate = self.rate;
         // Where output sample `n` comes from, in samples of the source at the output rate.
         let at = |n: i64| {
-            let offset = (n as i128 * SECOND as i128 / rate as i128) as Time - clip.start;
+            let offset = tick_time(n, rate) - clip.start;
             clip.source_at(offset) as f64 * rate as f64 / SECOND as f64
         };
         if self.warps.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
@@ -440,7 +434,7 @@ impl Mixer {
                     if clip.speed < 0 {
                         Feed::Reread(media.path.clone(), clip.stream, rate, denoise)
                     } else {
-                        let from = (first as i128 * SECOND as i128 / rate as i128) as Time;
+                        let from = tick_time(first, rate);
                         let source = Source::open(&media.path, clip.stream, (rate, 100), from, denoise)?;
                         Feed::File(Box::new(source))
                     }
@@ -455,7 +449,7 @@ impl Mixer {
         }
         let (warp, next) = self.warps.get_mut(&clip.id).unwrap();
         for (i, n) in (begin..end).enumerate() {
-            let t = (n as i128 * SECOND as i128 / rate as i128) as Time;
+            let t = tick_time(n, rate);
             let gain = clip.gain(t);
             for (c, sample) in warp.sample(inner, at(n))?.into_iter().enumerate() {
                 out[i * CHANNELS + c] += sample * gain;
@@ -466,12 +460,21 @@ impl Mixer {
     }
 
     /// The first read error since the last call.
+    /// `mix` that fails on what it could not read, for who must not leave anything out.
+    pub(crate) fn whole(&mut self, project: &Project, from: i64, frames: usize) -> Result<Vec<f32>> {
+        let mixed = self.mix(project, from, frames)?;
+        if let Some(failure) = self.take_failure() {
+            anyhow::bail!("{failure}");
+        }
+        Ok(mixed)
+    }
+
     pub fn take_failure(&mut self) -> Option<String> {
         self.failure.take()
     }
 
     fn sample_of(&self, t: Time) -> i64 {
-        (t as i128 * self.rate as i128 / SECOND as i128) as i64
+        ticks_in(t, self.rate)
     }
 
     /// Interleaved stereo for output samples `from .. from + frames`.

@@ -11,14 +11,12 @@ const RECENT: usize = 8;
 
 /// Writes a temporary file first, so a crash leaves either the old file or the new one.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let mut file = std::fs::File::create(&part)?;
-    file.write_all(bytes)?;
-    // On disk before it takes the old file's place, or a power cut could leave it empty.
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(part, path)
+    one_core::write_aside(path, |part| {
+        let mut file = std::fs::File::create(part)?;
+        file.write_all(bytes)?;
+        // On disk before it takes the old file's place, or a power cut could leave it empty.
+        file.sync_all()
+    })
 }
 
 struct Parent {

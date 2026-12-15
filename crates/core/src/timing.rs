@@ -62,7 +62,7 @@ impl Project {
 
     /// Moves the cut at one edge of a clip: one side gets longer as the other gets shorter.
     pub fn roll(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
-        let Some(target) = self.clip(clip).filter(|_| !self.locked(clip)) else {
+        let Some(target) = self.unlocked(clip) else {
             return false;
         };
         let (group, at) = match edge {
@@ -102,9 +102,14 @@ impl Project {
         true
     }
 
+    /// The clip, unless its track is locked.
+    pub(crate) fn unlocked(&self, clip: u32) -> Option<&Clip> {
+        self.clip(clip).filter(|_| !self.locked(clip))
+    }
+
     /// Shows an earlier or later part of the source without moving the clip.
     pub fn slip(&mut self, clip: u32, delta: Time) -> bool {
-        let Some(group) = self.clip(clip).filter(|_| !self.locked(clip)).map(|c| c.group) else {
+        let Some(group) = self.unlocked(clip).map(|c| c.group) else {
             return false;
         };
         let (mut low, mut high) = (Time::MIN, Time::MAX);
@@ -127,7 +132,7 @@ impl Project {
 
     /// Moves a clip along its track; touching neighbours stretch and shrink to make room.
     pub fn slide(&mut self, clip: u32, delta: Time) -> bool {
-        let Some(group) = self.clip(clip).filter(|_| !self.locked(clip)).map(|c| c.group) else {
+        let Some(group) = self.unlocked(clip).map(|c| c.group) else {
             return false;
         };
         let frame = self.rate.frame_time(1);

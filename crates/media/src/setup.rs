@@ -1,5 +1,6 @@
 //! Fetches the speech recognition program and a model into the `whisper` folder, so the user does not have to.
 use anyhow::{Context as _, Result, bail, ensure};
+use one_core::part_of;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -32,7 +33,7 @@ pub fn download(
     progress: &mut Progress,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
-    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let part = part_of(dest);
     let have = std::fs::metadata(&part).map_or(0, |m| m.len());
     // A silent server must not hang the download for ever; the whole body may take as long as it takes.
     let stall = Duration::from_secs(if cfg!(test) { 1 } else { 60 });

@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use eframe::egui;
+use one_core::ticks_in;
 use one_core::{Blend, Media, Project, SECOND, Time, Transform};
 use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, pooled, smaller};
 use ringbuf::{HeapRb, traits::*};
@@ -92,12 +93,9 @@ impl Player {
         let config = device.default_output_config()?;
         let (rate, channels) = (config.sample_rate(), config.channels() as usize);
         let (mut tx, rx) = HeapRb::<f32>::new(rate as usize / 2 * channels).split();
-        let (stop, from) = (
-            self.stop.clone(),
-            (self.start as i128 * rate as i128 / SECOND as i128) as i64,
-        );
+        let (stop, from) = (self.stop.clone(), ticks_in(self.start, rate));
         let speed = self.speed;
-        let to_sample = |t: Time| (t as i128 * rate as i128 / SECOND as i128) as i64;
+        let to_sample = |t: Time| ticks_in(t, rate);
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
         std::thread::spawn(move || {
@@ -198,7 +196,7 @@ impl Player {
         if self.rate == 0 {
             return Vec::new();
         }
-        let heard = (self.now() as i128 * self.rate as i128 / SECOND as i128) as i64;
+        let heard = ticks_in(self.now(), self.rate);
         heard_peaks(&self.blocks.lock().unwrap(), heard)
     }
 
@@ -308,7 +306,7 @@ fn next_block(
 ) -> Option<Result<Vec<f32>>> {
     let rate = mixer.rate() as i64;
     let step = speed.unsigned_abs() as usize;
-    let end = (project.duration() as i128 * rate as i128 / SECOND as i128) as i64;
+    let end = ticks_in(project.duration(), rate);
     // Backwards a second at a time: each block is mixed forwards, and every one is a jump for the files.
     let (from, frames, lead) = if speed > 0 {
         let frames = limit
@@ -509,9 +507,7 @@ impl Worker {
             if now != seen {
                 seen = now;
                 // The one being prepared reads the old file too.
-                if let Some(thread) = self.preparation.take() {
-                    let _ = thread.join();
-                }
+                self.await_preparation();
                 while self.prepared.1.try_recv().is_ok() {}
                 self.preparing = None;
                 self.pool.clear();
@@ -537,6 +533,10 @@ impl Worker {
                 self.pool.remove(0);
             }
         }
+        self.await_preparation();
+    }
+
+    fn await_preparation(&mut self) {
         if let Some(thread) = self.preparation.take() {
             let _ = thread.join();
         }

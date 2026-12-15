@@ -3,6 +3,7 @@ use crate::{hdr, shrunk};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
+use one_core::to_seconds;
 use one_core::{SECOND, Time};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -492,7 +493,7 @@ impl Cursor {
             back = (back * 2).max(SECOND);
         }
         let Some(first) = &self.current else {
-            bail!("no frame at {:.2}s", t as f64 / SECOND as f64)
+            bail!("no frame at {:.2}s", to_seconds(t))
         };
         self.from = first.pts().min(t);
         self.next = self.decode()?;
