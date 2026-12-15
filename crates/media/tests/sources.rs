@@ -91,6 +91,18 @@ fn bt2020_10bit([r, g, b]: [f64; 3]) -> [u32; 3] {
     [64.0 + 876.0 * y, 512.0 + 896.0 * cb, 512.0 + 896.0 * cr].map(|v| v.round() as u32)
 }
 
+/// Encodes 10-bit HEVC that NVDEC reads back.
+const NVDEC_10BIT: &[&str] = &[
+    "-vf",
+    "format=p010le",
+    "-c:v",
+    "hevc_nvenc",
+    "-profile:v",
+    "main10",
+    "-qp",
+    "2",
+];
+
 /// A one second HDR clip of one colour, in 10 bits.
 fn hdr(path: &Path, trc: &str, yuv: [u32; 3], codec: &[&str]) {
     let fill = format!(
@@ -112,18 +124,8 @@ fn an_hdr_recording_is_shown_in_sdr_colours() {
     let white_hlg = [64 + 657, 512, 512];
     // BT.709 red at reference white, in BT.2020 primaries.
     let red_pq = bt2020_10bit([0.6274, 0.0691, 0.0164].map(|c| pq(c * 203.0)));
-    let nvdec = [
-        "-vf",
-        "format=p010le",
-        "-c:v",
-        "hevc_nvenc",
-        "-profile:v",
-        "main10",
-        "-qp",
-        "2",
-    ];
     let software = ["-c:v", "ffv1"];
-    for (name, codec, hardware) in [("gpu.mp4", &nvdec[..], true), ("cpu.mkv", &software[..], false)] {
+    for (name, codec, hardware) in [("gpu.mp4", NVDEC_10BIT, true), ("cpu.mkv", &software[..], false)] {
         for (what, trc, yuv, want) in [
             ("pq white", "smpte2084", white_pq, (235, 128, 128)),
             ("hlg white", "arib-std-b67", white_hlg, (235, 128, 128)),
@@ -153,17 +155,7 @@ fn an_hdr_recording_is_shown_in_sdr_colours() {
 fn hdr_highlights_brighter_than_white_stay_apart() {
     one_media::init().unwrap();
     let d = dir("hdr-highlights");
-    let nvdec = [
-        "-vf",
-        "format=p010le",
-        "-c:v",
-        "hevc_nvenc",
-        "-profile:v",
-        "main10",
-        "-qp",
-        "2",
-    ];
-    for (name, codec) in [("gpu.mp4", &nvdec[..]), ("cpu.mkv", &["-c:v", "ffv1"][..])] {
+    for (name, codec) in [("gpu.mp4", NVDEC_10BIT), ("cpu.mkv", &["-c:v", "ffv1"][..])] {
         let [paper, sky] = [203.0, 500.0].map(|nits| {
             let path = d.join(format!("{nits}-{name}"));
             hdr(&path, "smpte2084", bt2020_10bit([pq(nits); 3]), codec);
