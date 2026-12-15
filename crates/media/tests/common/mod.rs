@@ -1,5 +1,7 @@
 //! What the test programs of this folder share. Each takes what it needs.
 #![allow(dead_code)]
+use one_core::Project;
+use one_media::{Export, export};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -36,5 +38,30 @@ pub fn grey_clip(dir: &Path, more: &[&str]) -> PathBuf {
     let inputs = ["-f", "lavfi", "-i", video, "-f", "lavfi", "-i", tone];
     let codecs = ["-c:v", "h264_nvenc", "-qp", "8", "-c:a", "aac", "-shortest"];
     ffmpeg(&[&inputs[..], &codecs, more, &[out.to_str().unwrap()]].concat());
+    out
+}
+
+/// A project with the whole of `source` on the timeline, and the group of its clips.
+pub fn project_of(source: &Path) -> (Project, u32) {
+    let info = one_media::probe(source).unwrap();
+    let mut p = Project::default();
+    let media = p.add_media(source.into(), info.duration, info.video, info.audio_streams);
+    let group = p.append(media).unwrap();
+    (p, group)
+}
+
+/// A 1080p H.264 test pattern of `seconds` at `rate` frames a second, in `dir`.
+pub fn hd_pattern(dir: &Path, rate: u32, seconds: u32) -> PathBuf {
+    let out = dir.join("hd.mp4");
+    let video = format!("testsrc2=s=1920x1080:r={rate}:d={seconds}");
+    let encode = ["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"];
+    ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &encode, &[out.to_str().unwrap()]].concat());
+    out
+}
+
+/// Writes `p` as for YouTube to out.mp4 in `dir`.
+pub fn exported(p: &Project, dir: &Path) -> PathBuf {
+    let out = dir.join("out.mp4");
+    export(p, &Export::youtube(p, out.clone()), |_, _| true).unwrap();
     out
 }

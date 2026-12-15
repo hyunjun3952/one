@@ -12,6 +12,15 @@ fn videos(p: &Project) -> Vec<&Track> {
     p.tracks.iter().filter(|t| t.kind == TrackKind::Video).collect()
 }
 
+/// The recording made into a sequence: the group of its clips, the sequence and what is inside.
+fn nested_recording() -> (Project, u32, u32, Project) {
+    let (mut p, _, v) = one_recording();
+    let g = p.nest(&[v]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    let inner = p.open_sequence(media).unwrap();
+    (p, g, media, inner)
+}
+
 #[test]
 fn a_speed_ramp_uses_the_same_source_over_the_average_speed() {
     let (mut p, g, v) = one_recording();
@@ -270,10 +279,7 @@ fn the_cuts_and_files_inside_a_nested_sequence_are_seen_from_outside() {
 
 #[test]
 fn a_sequence_edited_inside_goes_back_and_its_clips_fit_the_new_length() {
-    let (mut p, _, v) = one_recording();
-    let g = p.nest(&[v]).unwrap();
-    let media = p.group(g).next().unwrap().media;
-    let mut inner = p.open_sequence(media).unwrap();
+    let (mut p, g, media, mut inner) = nested_recording();
     // Something new inside must not take an id that is used outside.
     let added = inner.add_media("b.mkv".into(), S, None, 1);
     assert!(p.media(added).is_none() && p.clips().all(|c| c.id != added));
@@ -290,10 +296,7 @@ fn a_sequence_edited_inside_goes_back_and_its_clips_fit_the_new_length() {
 
 #[test]
 fn an_emptied_sequence_leaves_with_its_clips() {
-    let (mut p, _, v) = one_recording();
-    let g = p.nest(&[v]).unwrap();
-    let media = p.group(g).next().unwrap().media;
-    let mut inner = p.open_sequence(media).unwrap();
+    let (mut p, _, media, mut inner) = nested_recording();
     inner.tracks.iter_mut().for_each(|t| t.clips.clear());
     assert!(p.set_sequence(media, inner));
     assert_eq!((p.clips().count(), p.media(media)), (0, None));

@@ -21,6 +21,15 @@ fn spans(p: &Project, track: usize) -> Vec<(i64, i64)> {
         .collect()
 }
 
+/// The project cut at 2 s and 6 s, and the picture clip in the middle.
+fn in_three() -> (Project, u32) {
+    let (mut p, ..) = project();
+    p.split(2 * S, None);
+    p.split(6 * S, None);
+    let middle = p.tracks[0].clips[1].id;
+    (p, middle)
+}
+
 #[test]
 fn frames_round_trip_at_ntsc_rate() {
     let r = Rate { num: 60000, den: 1001 };
@@ -241,10 +250,7 @@ fn roll_moves_the_cut_and_keeps_the_length() {
 
 #[test]
 fn slip_changes_what_is_shown_but_not_where() {
-    let (mut p, ..) = project();
-    p.split(2 * S, None);
-    p.split(6 * S, None);
-    let middle = p.tracks[0].clips[1].id;
+    let (mut p, middle) = in_three();
     assert!(p.slip(middle, 100 * S));
     for t in 0..3 {
         assert_eq!(spans(&p, t)[1], (2, 6));
@@ -257,10 +263,7 @@ fn slip_changes_what_is_shown_but_not_where() {
 
 #[test]
 fn slide_moves_a_clip_and_trims_its_neighbours() {
-    let (mut p, ..) = project();
-    p.split(2 * S, None);
-    p.split(6 * S, None);
-    let middle = p.tracks[0].clips[1].id;
+    let (mut p, middle) = in_three();
     assert!(p.slide(middle, S));
     for t in 0..3 {
         assert_eq!(spans(&p, t), [(0, 3), (3, 7), (7, 10), (10, 20)]);

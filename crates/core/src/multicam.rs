@@ -430,12 +430,16 @@ mod tests {
     #[test]
     fn the_angles_are_kept_in_the_file_and_a_wild_one_is_refused() {
         let p = made();
-        let path = std::env::temp_dir().join(format!("one-multicam-{}.json", std::process::id()));
+        reads_back_unless("multicam", p, |p| p.multicams[0][1].lead = Time::MAX);
+    }
+
+    /// `p` comes back from a file as it was, and is refused once `damage` was done to it.
+    fn reads_back_unless(name: &str, mut p: Project, damage: fn(&mut Project)) {
+        let path = std::env::temp_dir().join(format!("one-{name}-{}.json", std::process::id()));
         crate::save(&p, &path).unwrap();
         assert_eq!(crate::load(&path).unwrap().multicams, p.multicams);
-        let mut wild = p;
-        wild.multicams[0][1].lead = Time::MAX;
-        crate::save(&wild, &path).unwrap();
+        damage(&mut p);
+        crate::save(&p, &path).unwrap();
         assert!(crate::load(&path).is_err());
         std::fs::remove_file(path).unwrap();
     }
@@ -489,14 +493,9 @@ mod tests {
         assert_eq!(grade(&p, 3 * SECOND), (0.0, 1.0));
         assert!(p.set_angle(part, 1));
         assert_eq!(grade(&p, 3 * SECOND), (-1.0, 2.0));
-        let path = std::env::temp_dir().join(format!("one-style-{}.json", std::process::id()));
-        crate::save(&p, &path).unwrap();
-        assert_eq!(crate::load(&path).unwrap().multicams, p.multicams);
-        let mut wild = p;
-        wild.multicams[0][0].style.as_mut().unwrap().look.exposure = 1000.0;
-        crate::save(&wild, &path).unwrap();
-        assert!(crate::load(&path).is_err());
-        std::fs::remove_file(path).unwrap();
+        reads_back_unless("style", p, |p| {
+            p.multicams[0][0].style.as_mut().unwrap().look.exposure = 1000.0
+        });
     }
 
     #[test]

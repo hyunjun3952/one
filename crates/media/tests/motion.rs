@@ -105,9 +105,7 @@ fn stabilizing_keeps_the_pan_and_removes_the_shake() {
     let c = p.clip(clip).unwrap();
     let seen: Vec<[f64; 2]> = (0..n)
         .map(|i| {
-            let t = c.transform_at(p.rate.frame_time(i as i64));
-            let at = place((1920, 1080), 0, (1920, 1080), &t);
-            let scale = at.size[0] as f64 / 1920.0;
+            let (at, scale) = placed_at(&p, c, i);
             let w = window(i);
             let first = window(0);
             [
@@ -185,15 +183,21 @@ fn rotated(v: [f64; 2], degrees: f32) -> [f64; 2] {
     [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos]
 }
 
+/// Where the transform of `c` puts the picture at frame `i`, and how large it makes it.
+fn placed_at(p: &Project, c: &one_core::Clip, i: usize) -> (one_media::Placement, f64) {
+    let t = c.transform_at(p.rate.frame_time(i as i64));
+    let at = place((1920, 1080), 0, (1920, 1080), &t);
+    let scale = at.size[0] as f64 / 1920.0;
+    (at, scale)
+}
+
 /// The shake left in the stabilized picture, in canvas pixels a frame.
 fn left_over(p: &Project, clip: u32, speed: i32, degrees: f32) -> f64 {
     let c = p.clip(clip).unwrap();
     let n = frame_count(p, clip);
     let seen: Vec<[f64; 2]> = (0..n)
         .map(|i| {
-            let t = c.transform_at(p.rate.frame_time(i as i64));
-            let at = place((1920, 1080), 0, (1920, 1080), &t);
-            let scale = at.size[0] as f64 / 1920.0;
+            let (at, scale) = placed_at(p, c, i);
             let (w, first) = (window(source_frame(speed, i)), window(source_frame(speed, 0)));
             let moved = rotated([(first[0] - w[0]) * scale, (first[1] - w[1]) * scale], degrees);
             [at.centre[0] as f64 + moved[0], at.centre[1] as f64 + moved[1]]
@@ -244,18 +248,24 @@ fn a_blur_follows_a_reversed_or_turned_picture() {
         let adjust = boxed(&mut p, length);
         let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
         p.set_keys(adjust, keys);
-        let c = p.clip(adjust).unwrap();
-        let mut worst: f64 = 0.0;
-        for i in 0..frame_count(&p, clip) {
-            let t = c.transform_at(p.rate.frame_time(i as i64));
+        let worst = furthest_off(&p, adjust, frame_count(&p, clip), |i| {
             let (w, first) = (window(source_frame(speed, i)), window(source_frame(speed, 0)));
-            let want = rotated([first[0] - w[0], first[1] - w[1]], degrees);
-            worst = worst.max((t.x as f64 * 1920.0 - want[0]).hypot(t.y as f64 * 1080.0 - want[1]));
-        }
+            rotated([first[0] - w[0], first[1] - w[1]], degrees)
+        });
         eprintln!("track at {speed} %, {degrees} degrees: {worst:.3} px at worst");
         assert!(worst < 2.0, "{speed} {degrees}: {worst}");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// How far the keys of `adjust` get from `want` over `frames`, in canvas pixels.
+fn furthest_off(p: &Project, adjust: u32, frames: usize, want: impl Fn(usize) -> [f64; 2]) -> f64 {
+    let c = p.clip(adjust).unwrap();
+    (0..frames).fold(0.0, |worst: f64, i| {
+        let t = c.transform_at(p.rate.frame_time(i as i64));
+        let want = want(i);
+        worst.max((t.x as f64 * 1920.0 - want[0]).hypot(t.y as f64 * 1080.0 - want[1]))
+    })
 }
 
 #[test]
@@ -271,14 +281,10 @@ fn a_tracked_blur_follows_on_into_the_next_clip() {
     let adjust = boxed(&mut p, length);
     let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();
     p.set_keys(adjust, keys);
-    let c = p.clip(adjust).unwrap();
-    let mut worst: f64 = 0.0;
-    for i in 0..(length / p.rate.frame_time(1)) as usize {
-        let t = c.transform_at(p.rate.frame_time(i as i64));
+    let worst = furthest_off(&p, adjust, (length / p.rate.frame_time(1)) as usize, |i| {
         let source = if i < 30 { i } else { i + 15 };
-        let want = [window(0)[0] - window(source)[0], window(0)[1] - window(source)[1]];
-        worst = worst.max((t.x as f64 * 1920.0 - want[0]).hypot(t.y as f64 * 1080.0 - want[1]));
-    }
+        [window(0)[0] - window(source)[0], window(0)[1] - window(source)[1]]
+    });
     eprintln!("track across a cut: {worst:.3} px at worst");
     assert!(worst < 2.0, "{worst}");
     std::fs::remove_dir_all(dir).unwrap();

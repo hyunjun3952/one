@@ -117,20 +117,11 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SECOND, Title, VideoInfo};
+    use crate::{SECOND, Title};
 
     /// One filmed clip of two seconds: picture on V1, sound on A1.
     fn project() -> Project {
-        let mut p = Project::default();
-        let rate = crate::Rate { num: 30, den: 1 };
-        let video = Some(VideoInfo {
-            width: 64,
-            height: 48,
-            rate,
-        });
-        let id = p.add_media("a.mp4".into(), 2 * SECOND, video, 1);
-        p.append(id);
-        p
+        crate::test_support::tiny_recording(2, 1)
     }
 
     fn all(p: &Project) -> Vec<u32> {

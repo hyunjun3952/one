@@ -20,6 +20,23 @@ fn source(p: &Project, t: Time) -> Time {
     p.layers(t)[0].source - half_frame(p)
 }
 
+/// The recording cut at 4 s, with a transition of 2 s into the second part, which is returned.
+fn cut_with(kind: TransitionKind) -> (Project, u32) {
+    let (mut p, _, _) = one_recording();
+    p.split(4 * S, None);
+    let second = clip(&p, 1).id;
+    p.set_transition(second, Some(Transition { kind, duration: 2 * S }));
+    (p, second)
+}
+
+/// A picture moved `x` to the side.
+fn shifted(x: f32) -> Transform {
+    Transform {
+        x,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn speed_keeps_the_source_range_and_moves_what_follows() {
     let (mut p, g, _) = one_recording();
@@ -142,16 +159,7 @@ fn silences_of_a_fast_clip_land_where_they_are_heard() {
 
 #[test]
 fn a_dissolve_plays_the_previous_clip_past_its_end() {
-    let (mut p, _, _) = one_recording();
-    p.split(4 * S, None);
-    let second = clip(&p, 1).id;
-    p.set_transition(
-        second,
-        Some(Transition {
-            kind: TransitionKind::Dissolve,
-            duration: 2 * S,
-        }),
-    );
+    let (mut p, second) = cut_with(TransitionKind::Dissolve);
     assert_eq!(p.layers(4 * S - p.rate.frame_time(1)).len(), 1);
     let l = p.layers(5 * S);
     assert_eq!(l.len(), 2);
@@ -168,16 +176,7 @@ fn a_dissolve_plays_the_previous_clip_past_its_end() {
 
 #[test]
 fn a_wipe_is_a_crop_of_the_incoming_picture() {
-    let (mut p, _, _) = one_recording();
-    p.split(4 * S, None);
-    let second = clip(&p, 1).id;
-    p.set_transition(
-        second,
-        Some(Transition {
-            kind: TransitionKind::Wipe,
-            duration: 2 * S,
-        }),
-    );
+    let (p, _) = cut_with(TransitionKind::Wipe);
     let l = p.layers(4 * S + S / 2);
     assert_eq!((l[1].opacity, l[1].transform.crop), (1.0, [0.0, 0.0, 0.75, 0.0]));
 }
@@ -194,12 +193,8 @@ fn video_fades_are_opacity() {
 #[test]
 fn keyframes_ease_between_values_and_survive_cuts() {
     let (mut p, _, id) = one_recording();
-    let at = |x: f32| Transform {
-        x,
-        ..Default::default()
-    };
-    p.set_key(id, 2 * S, at(0.0));
-    p.set_key(id, 6 * S, at(1.0));
+    p.set_key(id, 2 * S, shifted(0.0));
+    p.set_key(id, 6 * S, shifted(1.0));
     let x = |p: &Project, t| p.layers(t)[0].transform.x;
     assert_eq!((x(&p, 0), x(&p, 3 * S), x(&p, 9 * S)), (0.0, 0.25, 1.0));
     p.set_ease(id, 3 * S, Ease::Smooth);
@@ -208,9 +203,9 @@ fn keyframes_ease_between_values_and_survive_cuts() {
     assert_eq!(x(&p, 5 * S), 0.0);
     p.set_ease(id, 3 * S, Ease::Linear);
     // Setting a key where one is replaces it.
-    p.set_key(id, 2 * S, at(0.5));
+    p.set_key(id, 2 * S, shifted(0.5));
     assert_eq!(clip(&p, 0).keys.len(), 2);
-    p.set_key(id, 2 * S, at(0.0));
+    p.set_key(id, 2 * S, shifted(0.0));
 
     p.split(4 * S, None);
     assert_eq!((x(&p, 3 * S), x(&p, 5 * S)), (0.25, 0.75));
@@ -269,14 +264,10 @@ fn version_4_round_trips_and_bad_values_are_rejected() {
 #[test]
 fn moving_an_animated_picture_keys_it_at_that_moment() {
     let (mut p, _, id) = one_recording();
-    let at = |x: f32| Transform {
-        x,
-        ..Default::default()
-    };
-    p.place_at(id, 2 * S, at(0.5));
+    p.place_at(id, 2 * S, shifted(0.5));
     assert_eq!((clip(&p, 0).keys.len(), clip(&p, 0).transform.x), (0, 0.5));
-    p.set_key(id, S, at(0.0));
-    p.place_at(id, 3 * S, at(1.0));
+    p.set_key(id, S, shifted(0.0));
+    p.place_at(id, 3 * S, shifted(1.0));
     assert_eq!(clip(&p, 0).keys.len(), 2);
     p.reset_transform(id);
     assert_eq!(

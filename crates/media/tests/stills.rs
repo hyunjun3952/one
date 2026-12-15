@@ -1,9 +1,9 @@
 //! Picture files as clips. Needs the ffmpeg command and an NVIDIA GPU.
 mod common;
 
-use common::{dir, ffmpeg};
+use common::{dir, exported, ffmpeg};
 use one_core::{Project, SECOND};
-use one_media::{Canvas, Cursor, Export, Frame, export, probe, rgb, still};
+use one_media::{Canvas, Cursor, Frame, probe, rgb, still};
 use std::path::{Path, PathBuf};
 
 /// One picture of `filter`, in the format its name asks for.
@@ -93,8 +93,7 @@ fn a_picture_on_the_timeline_is_exported() {
     let id = p.add_media(path, info.duration, info.video, info.audio_streams);
     p.append(id).unwrap();
 
-    let out = d.join("out.mp4");
-    export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
+    let out = exported(&p, &d);
     let made = probe(&out).unwrap();
     assert_eq!(made.duration / (SECOND / 10), 50);
     let middle = Cursor::open(&out).unwrap().frame_at(2 * SECOND).unwrap();

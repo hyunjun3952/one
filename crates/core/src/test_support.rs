@@ -30,3 +30,16 @@ pub(crate) fn noise(mut x: u32, length: usize) -> Vec<u8> {
         })
         .collect()
 }
+
+/// A project with one 64x48 clip of `seconds` at 30 fps and `streams` of sound.
+pub(crate) fn tiny_recording(seconds: i64, streams: u32) -> Project {
+    let mut p = Project::default();
+    let video = VideoInfo {
+        width: 64,
+        height: 48,
+        rate: Rate { num: 30, den: 1 },
+    };
+    let media = p.add_media("a.mp4".into(), seconds * SECOND, Some(video), streams);
+    p.append(media);
+    p
+}

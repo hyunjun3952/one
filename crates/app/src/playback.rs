@@ -719,6 +719,29 @@ mod tests {
     use super::*;
 
     /// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
+    /// Plays `ticks` of the timeline at 60 a second: the worst number of frames the picture was behind the
+    /// source time `want` gives, and how many ticks it was more than one frame behind.
+    fn keeping_up(
+        preview: &Preview,
+        project: &Arc<Project>,
+        ticks: std::ops::Range<i64>,
+        want: impl Fn(i64, Time) -> Time,
+    ) -> (i64, u32) {
+        let frame = project.rate.frame_time(1);
+        let (mut worst, mut late) = (0, 0);
+        let mut tick = Instant::now();
+        for n in ticks {
+            let t = project.rate.frame_time(n);
+            preview.request(project.clone(), Default::default(), t, true);
+            tick += Duration::from_micros(16_667);
+            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+            let behind = (want(n, t) - preview.layers().first().expect("a picture").0.pts) / frame;
+            worst = worst.max(behind.abs());
+            late += (behind.abs() > 1) as u32;
+        }
+        (worst, late)
+    }
+
     fn test_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
         let source = format!("testsrc2=s=1920x1080:r=60:d={seconds}");
@@ -755,33 +778,14 @@ mod tests {
         preview.request(project.clone(), Default::default(), 0, false);
         std::thread::sleep(Duration::from_millis(500));
 
-        let frame = project.rate.frame_time(1);
-        let (mut worst, mut late) = (0, 0);
-        let mut tick = Instant::now();
-        for n in 0..360 {
-            let t = project.rate.frame_time(n);
-            preview.request(project.clone(), Default::default(), t, true);
-            tick += Duration::from_micros(16_667);
-            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-            let want = if n < 180 { t } else { t + 8 * SECOND };
-            let behind = (want - preview.layers().first().expect("a picture").0.pts) / frame;
-            worst = worst.max(behind.abs());
-            late += (behind.abs() > 1) as u32;
-        }
+        // Past 3 s the cut has taken 8 s out of the file.
+        let source = |n: i64, t: Time| if n < 180 { t } else { t + 8 * SECOND };
+        let (worst, late) = keeping_up(&preview, &project, 0..360, source);
         println!("worst {worst} frames off, {late} of 360 ticks more than one frame off");
         // Back to the start and over the same cut again.
-        let mut again = 0;
         preview.request(project.clone(), Default::default(), 0, false);
         std::thread::sleep(Duration::from_millis(500));
-        for n in 0..240 {
-            let t = project.rate.frame_time(n);
-            preview.request(project.clone(), Default::default(), t, true);
-            tick = Instant::now() + Duration::from_micros(16_667);
-            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-            let want = if n < 180 { t } else { t + 8 * SECOND };
-            let behind = (want - preview.layers().first().expect("a picture").0.pts) / frame;
-            again = again.max(behind.abs());
-        }
+        let (again, _) = keeping_up(&preview, &project, 0..240, source);
         println!("second pass: worst {again} frames off");
         assert!(again <= 3, "the picture stalled the second time");
         drop(preview);
@@ -812,18 +816,7 @@ mod tests {
         while preview.layers().is_empty() && waiting.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let frame = project.rate.frame_time(1);
-        let (mut worst, mut late) = (0, 0);
-        let mut tick = Instant::now();
-        for n in 60..420 {
-            let t = project.rate.frame_time(n);
-            preview.request(project.clone(), Default::default(), t, true);
-            tick += Duration::from_micros(16_667);
-            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-            let behind = (t - preview.layers().first().expect("a picture").0.pts) / frame;
-            worst = worst.max(behind.abs());
-            late += (behind.abs() > 1) as u32;
-        }
+        let (worst, late) = keeping_up(&preview, &project, 60..420, |_, t| t);
         println!("blend: worst {worst} frames off, {late} of 360 ticks more than one frame off");
         drop(preview);
         std::fs::remove_file(path).unwrap();

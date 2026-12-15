@@ -1,9 +1,9 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
 mod common;
 
-use common::{dir, ffmpeg};
+use common::{dir, exported, ffmpeg, hd_pattern, project_of};
 use one_core::{Blend, Look, Project, SECOND, Title};
-use one_media::{Canvas, Cursor, Export, Frame, Mixer, Renderer, export, probe};
+use one_media::{Canvas, Cursor, Frame, Mixer, Renderer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,14 +30,6 @@ fn source(dir: &Path) -> PathBuf {
         out.to_str().unwrap(),
     ]);
     out
-}
-
-fn project(src: &Path) -> (Project, u32) {
-    let info = probe(src).unwrap();
-    let mut p = Project::default();
-    let id = p.add_media(src.into(), info.duration, info.video, info.audio_streams);
-    let group = p.append(id).unwrap();
-    (p, group)
 }
 
 /// Rising zero crossings per second of the left channel.
@@ -68,7 +60,7 @@ fn assert_blocks_join(p: &Project) {
 fn a_ramped_clip_is_heard_with_a_rising_pitch() {
     one_media::init().unwrap();
     let dir = dir("ramp");
-    let (mut p, group) = project(&source(&dir));
+    let (mut p, group) = project_of(&source(&dir));
     p.set_ramp(group, 100, 300);
     assert_eq!(p.duration(), 2 * SECOND);
     // 440 Hz at about 112 % speed at the start, and 880 Hz at about 280 % near the end.
@@ -83,7 +75,7 @@ fn a_ramped_clip_is_heard_with_a_rising_pitch() {
 fn a_nested_sequence_sounds_and_looks_like_what_is_in_it() {
     one_media::init().unwrap();
     let dir = dir("nest");
-    let (mut p, group) = project(&source(&dir));
+    let (mut p, group) = project_of(&source(&dir));
     let direct = Mixer::new(48_000).mix(&p, 0, 48_000).unwrap();
     let clips: Vec<u32> = p.group(group).map(|c| c.id).collect();
     let nest = p.nest(&clips).unwrap();
@@ -113,8 +105,7 @@ fn a_nested_sequence_sounds_and_looks_like_what_is_in_it() {
             ..Look::default()
         },
     );
-    let out = dir.join("out.mp4");
-    export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
+    let out = exported(&p, &dir);
     let mut cursor = Cursor::open(&out).unwrap();
     // The largest code value of the middle rows, where the title is.
     let mut look = |seconds: f64| {
@@ -139,19 +130,8 @@ fn a_nested_sequence_sounds_and_looks_like_what_is_in_it() {
 fn the_cost_of_composing_1080p_on_the_cpu() {
     one_media::init().unwrap();
     let dir = dir("cost");
-    let src = dir.join("hd.mp4");
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc2=s=1920x1080:r=60:d=2",
-        "-c:v",
-        "h264_nvenc",
-        "-pix_fmt",
-        "yuv420p",
-        src.to_str().unwrap(),
-    ]);
-    let (base, _) = project(&src);
+    let src = hd_pattern(&dir, 60, 2);
+    let (base, _) = project_of(&src);
     let frame = Cursor::open(&src).unwrap().frame_at(SECOND).unwrap();
     let run = |name: &str, p: &Project| {
         let mut renderer = Renderer::default();

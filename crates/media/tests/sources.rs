@@ -2,8 +2,8 @@
 //! in its time stamps, files that do not say how long they are. Needs the ffmpeg command and an NVIDIA GPU.
 mod common;
 
-use common::{dir, ffmpeg, level};
-use one_core::{Project, SECOND, Time};
+use common::{dir, ffmpeg, level, project_of};
+use one_core::{SECOND, Time};
 use one_media::{Cursor, Mixer, probe};
 use std::path::Path;
 use std::process::Command;
@@ -272,10 +272,7 @@ fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
         "pcm_s16le",
         src.to_str().unwrap(),
     ]);
-    let info = probe(&src).unwrap();
-    let mut p = Project::default();
-    let id = p.add_media(src, info.duration, info.video, info.audio_streams);
-    p.append(id);
+    let mut p = project_of(&src).0;
     for denoise in [false, true] {
         let audio = p
             .tracks

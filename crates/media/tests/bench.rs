@@ -1,8 +1,11 @@
 //! The targets of PLAN.md section 3 that can be measured without a window. Run with `scripts/bench.sh`.
 //! Needs the ffmpeg command and an NVIDIA GPU. The sources are synthetic, which decodes more easily than a
 //! real recording: compare runs of this with each other, not with other editors.
+mod common;
+
+use common::project_of;
 use one_core::{Blend, Project, SECOND, Time};
-use one_media::{Codec, Cursor, Export, Mixer, export, probe};
+use one_media::{Codec, Cursor, Export, Mixer, export};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -47,6 +50,23 @@ fn reading(src: &Path, frames: impl Iterator<Item = i64>) -> f64 {
     count as f64 / start.elapsed().as_secs_f64()
 }
 
+/// How long fifty jumps take, to the places `at` gives for 1 to 50.
+fn seeks(what: &str, mut cursor: Cursor, at: impl Fn(i64) -> i64) {
+    let mut took: Vec<f64> = (1..=50)
+        .map(|i| {
+            let start = Instant::now();
+            cursor.frame_at(at(i)).unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    println!(
+        "{what}: median {:.0} ms, worst {:.0} ms (target 100)",
+        took[took.len() / 2],
+        took[took.len() - 1]
+    );
+}
+
 #[test]
 #[ignore = "timing; run scripts/bench.sh"]
 fn targets() {
@@ -73,44 +93,16 @@ fn targets() {
     );
 
     // Jumps all over the file, the same ones every run.
-    let mut cursor = Cursor::open(&src).unwrap();
-    let mut took: Vec<f64> = (1..=50)
-        .map(|i| {
-            let start = Instant::now();
-            cursor.frame_at(time(i * 487 % frames)).unwrap();
-            start.elapsed().as_secs_f64() * 1000.0
-        })
-        .collect();
-    took.sort_by(f64::total_cmp);
-    println!(
-        "seek: median {:.0} ms, worst {:.0} ms (target 100)",
-        took[took.len() / 2],
-        took[took.len() - 1]
-    );
+    seeks("seek", Cursor::open(&src).unwrap(), |i| time(i * 487 % frames));
 
     // What a proxy is for: the same jumps in a copy with a keyframe every quarter of a second.
     let proxy = dir.join("proxy.mp4");
     one_media::make_proxy(&src, &proxy, |_| true).unwrap();
-    let mut small = Cursor::open_proxy(&proxy).unwrap();
-    let mut took: Vec<f64> = (1..=50)
-        .map(|i| {
-            let start = Instant::now();
-            small.frame_at(time(i * 487 % frames)).unwrap();
-            start.elapsed().as_secs_f64() * 1000.0
-        })
-        .collect();
-    took.sort_by(f64::total_cmp);
-    println!(
-        "seek in the proxy: median {:.0} ms, worst {:.0} ms (target 100)",
-        took[took.len() / 2],
-        took[took.len() - 1]
-    );
-    drop(small);
+    seeks("seek in the proxy", Cursor::open_proxy(&proxy).unwrap(), |i| {
+        time(i * 487 % frames)
+    });
 
-    let info = probe(&src).unwrap();
-    let mut p = Project::default();
-    let id = p.add_media(src, info.duration, info.video, info.audio_streams);
-    p.append(id);
+    let p = project_of(&src).0;
     let start = Instant::now();
     export(&p, &Export::youtube(&p, dir.join("out.mp4")), |_, _| true).unwrap();
     println!(
@@ -129,7 +121,7 @@ fn targets() {
     );
     assert_eq!(mixer.take_failure(), None);
     // Windows does not delete a file that is still open.
-    drop((mixer, cursor));
+    drop(mixer);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -162,13 +154,7 @@ fn slow_exports() {
         assert!(status.success());
         out
     };
-    let project = |src: &Path| {
-        let info = probe(src).unwrap();
-        let mut p = Project::default();
-        let id = p.add_media(src.into(), info.duration, info.video, info.audio_streams);
-        p.append(id);
-        p
-    };
+    let project = |src: &Path| project_of(src).0;
     let run = |name: &str, p: &Project, codec: Codec| {
         let mut settings = Export::youtube(p, dir.join("out"));
         settings.codec = codec;

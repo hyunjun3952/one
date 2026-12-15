@@ -1,6 +1,9 @@
 //! Every export format, read back with ffprobe. Needs the ffmpeg commands and an NVIDIA GPU.
-use one_core::{Project, SECOND};
-use one_media::{Codec, Export, export, probe};
+mod common;
+
+use common::project_of;
+use one_core::SECOND;
+use one_media::{Codec, Export, export};
 use std::process::Command;
 
 #[test]
@@ -26,10 +29,7 @@ fn each_format_holds_the_streams_it_promises() {
         .status()
         .unwrap();
     assert!(status.success());
-    let info = probe(&src).unwrap();
-    let mut p = Project::default();
-    let id = p.add_media(src, info.duration, info.video, info.audio_streams);
-    p.append(id);
+    let p = project_of(&src).0;
 
     for (codec, name, container, streams) in [
         (Codec::H264, "a.mp4", "mov", &["h264", "aac"][..]),

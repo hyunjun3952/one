@@ -1,7 +1,7 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
 mod common;
 
-use common::{dir, ffmpeg, grey_clip};
+use common::{dir, exported, ffmpeg, grey_clip};
 use one_core::{Project, SECOND, Transform};
 use one_media::{Cursor, Export, Mixer, export, make_proxy, probe, still};
 use std::path::Path;
@@ -64,8 +64,7 @@ fn a_rotated_recording_is_upright_in_probe_and_export() {
     let id = add(&mut p, &phone);
     p.append(id);
     assert_eq!(p.size, (360, 640));
-    let out = dir.join("out.mp4");
-    export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
+    let out = exported(&p, &dir);
     let info = probe(&out).unwrap().video.unwrap();
     assert_eq!((info.width, info.height), (360, 640));
     assert!(
@@ -99,8 +98,7 @@ fn export_and_still_show_the_picture_in_picture() {
             ..Default::default()
         },
     );
-    let out = dir.join("out.mp4");
-    export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
+    let out = exported(&p, &dir);
     let half = SECOND / 2 + SECOND / 60;
     let (below, above) = (luma(&out, half, 40, 40), luma(&out, half, 480, 270));
     assert!(below.abs_diff(73) <= 5 && above.abs_diff(163) <= 5, "{below} {above}");

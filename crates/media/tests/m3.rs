@@ -1,7 +1,7 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
 mod common;
 
-use common::{dir, ffmpeg};
+use common::{dir, ffmpeg, project_of};
 use one_core::{Project, SECOND, TrackMix};
 use one_media::{Cursor, Export, Loudness, Mixer, Whisper, export, probe};
 use std::path::Path;
@@ -16,11 +16,7 @@ fn source(dir: &Path, name: &str, sound: &str, picture: bool) -> Project {
     args.extend(["-f", "lavfi", "-i", sound, "-c:a", "pcm_f32le", "-pix_fmt", "yuv420p"]);
     args.push(out.to_str().unwrap());
     ffmpeg(&args);
-    let info = probe(&out).unwrap();
-    let mut p = Project::default();
-    let id = p.add_media(out, info.duration, info.video, info.audio_streams);
-    p.append(id);
-    p
+    project_of(&out).0
 }
 
 fn mix(project: &Project, from: f32, to: f32) -> Vec<f32> {

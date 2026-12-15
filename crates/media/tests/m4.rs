@@ -1,20 +1,12 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
 mod common;
 
-use common::{dir, ffmpeg, grey_clip};
+use common::{dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};
 use one_core::{Look, Project, SECOND, Transition, TransitionKind};
 use one_media::{Cursor, Export, Grader, Mixer, export, probe, still};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-
-fn project(src: &Path) -> (Project, u32) {
-    let info = probe(src).unwrap();
-    let mut p = Project::default();
-    let id = p.add_media(src.into(), info.duration, info.video, info.audio_streams);
-    let group = p.append(id).unwrap();
-    (p, group)
-}
 
 fn luma(cursor: &mut Cursor, p: &Project, n: i64) -> i64 {
     let f = cursor
@@ -46,7 +38,7 @@ fn assert_frames(path: &Path, p: &Project, want: &[(i64, i64)]) {
 fn speed_changes_the_pitch_reverse_keeps_it_and_freeze_is_silent() {
     one_media::init().unwrap();
     let dir = dir("speed");
-    let (mut p, group) = project(&grey_clip(&dir, &["-g", "20"]));
+    let (mut p, group) = project_of(&grey_clip(&dir, &["-g", "20"]));
     for (speed, hz) in [(100, 440.0), (200, 880.0), (50, 220.0), (-100, 440.0), (0, 0.0)] {
         p.set_speed(group, speed);
         let mix = Mixer::new(48_000).mix(&p, 4800, 24_000).unwrap();
@@ -67,13 +59,13 @@ fn speed_reverse_and_freeze_export_the_right_frames() {
         (200, vec![(0, 28), (10, 88), (29, 202)]),
         (-100, vec![(0, 205), (30, 115), (59, 28)]),
     ] {
-        let (mut p, group) = project(&src);
+        let (mut p, group) = project_of(&src);
         p.set_speed(group, speed);
         let out = dir.join(format!("speed{speed}.mp4"));
         export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
         assert_frames(&out, &p, &want);
     }
-    let (mut p, group) = project(&src);
+    let (mut p, group) = project_of(&src);
     p.split(SECOND, None);
     let right = p.tracks[0].clips[1].group;
     assert_ne!(right, group);
@@ -89,7 +81,7 @@ fn a_dissolve_holds_the_last_frame_and_the_export_matches_the_saved_frame() {
     one_media::init().unwrap();
     let dir = dir("dissolve");
     let src = grey_clip(&dir, &["-g", "20"]);
-    let (mut p, _) = project(&src);
+    let (mut p, _) = project_of(&src);
     let media = p.media[0].id;
     p.append(media);
     // The second recording dissolves in over the first, which has no source left: its last frame holds.
@@ -109,8 +101,7 @@ fn a_dissolve_holds_the_last_frame_and_the_export_matches_the_saved_frame() {
             ..Default::default()
         },
     );
-    let out = dir.join("out.mp4");
-    export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
+    let out = exported(&p, &dir);
 
     // Halfway through: half of the held 205 and half of the graded frame 15 of the new clip.
     let mut cursor = Cursor::open(&src).unwrap();
@@ -173,18 +164,7 @@ fn a_dissolve_holds_the_last_frame_and_the_export_matches_the_saved_frame() {
 fn the_cost_of_a_full_grade_at_1080p() {
     one_media::init().unwrap();
     let dir = dir("cost");
-    let src = dir.join("hd.mp4");
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc2=s=1920x1080:r=30:d=1",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:v",
-        "h264_nvenc",
-        src.to_str().unwrap(),
-    ]);
+    let src = hd_pattern(&dir, 30, 1);
     let lut = dir.join("id.cube");
     let mut text = "LUT_3D_SIZE 33\n".to_owned();
     for i in 0..33 * 33 * 33 {
@@ -251,7 +231,7 @@ fn reading_backwards_does_not_seek_for_every_frame() {
     one_media::init().unwrap();
     let dir = dir("backwards");
     let src = grey_clip(&dir, &["-g", "20"]);
-    let (p, _) = project(&src);
+    let (p, _) = project_of(&src);
     let mut cursor = Cursor::open(&src).unwrap();
     for n in (0..60).rev() {
         let got = luma(&mut cursor, &p, n);

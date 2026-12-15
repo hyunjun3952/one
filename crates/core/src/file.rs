@@ -292,19 +292,11 @@ mod tests {
 #[cfg(test)]
 mod check_tests {
     use super::*;
-    use crate::{SECOND, Time, VideoInfo};
+    use crate::Time;
 
     #[test]
     fn a_file_with_impossible_video_or_fades_is_refused() {
-        let mut p = Project::default();
-        let rate = crate::Rate { num: 30, den: 1 };
-        let video = Some(VideoInfo {
-            width: 64,
-            height: 48,
-            rate,
-        });
-        let id = p.add_media("a.mp4".into(), SECOND, video, 0);
-        p.append(id);
+        let p = crate::test_support::tiny_recording(1, 0);
         assert!(check(&p).is_ok());
         let broken: [fn(&mut Project); 3] = [
             |p| p.media[0].video.as_mut().unwrap().rate.den = 0,
