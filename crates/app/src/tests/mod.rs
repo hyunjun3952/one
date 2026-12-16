@@ -133,6 +133,8 @@ fn with_a_clip(name: &str) -> App {
 #[test]
 fn every_inspector_section_offers_its_defaults() {
     let mut app = with_a_clip("defaults");
+    // Some start folded, and a folded part draws none of its controls.
+    app.view.closed.clear();
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     let offered = drawn.iter().filter(|t| t.0 == "기본값으로").count();
     assert_eq!(offered, 5, "speed, picture, sound, transition, colour: {drawn:?}");

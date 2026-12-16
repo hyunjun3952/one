@@ -2,7 +2,7 @@
 mod menu;
 mod transport;
 
-use crate::editor::Editor;
+use crate::editor::{Editor, SaveState};
 use crate::keys::{self, Action};
 use crate::{App, sound};
 use Action::*;
@@ -47,6 +47,8 @@ pub const PRIMARY: Color32 = Color32::from_rgb(48, 108, 210);
 pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
 /// The record button.
 const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
+/// Text that says something went wrong.
+const DANGER: Color32 = Color32::from_rgb(220, 70, 60);
 pub const PANEL: Color32 = Color32::from_rgb(30, 31, 34);
 /// Behind the picture and the timeline.
 pub const WELL: Color32 = Color32::from_rgb(19, 20, 22);
@@ -316,7 +318,13 @@ impl App {
                         .to_string_lossy()
                         .into_owned();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(name).weak()));
+                        let (state, failed) = match self.editor.save_state() {
+                            SaveState::Saved => ("저장됨", false),
+                            SaveState::Pending => ("저장 중…", false),
+                            SaveState::Failed => ("저장 실패", true),
+                        };
+                        let text = egui::RichText::new(format!("{name} · {state}"));
+                        ui.add(egui::Label::new(if failed { text.color(DANGER) } else { text.weak() }));
                         if self.editor.nested() && ui.button("중첩 편집 중 · 나가기").clicked() {
                             self.run(Action::CloseSequence);
                         }

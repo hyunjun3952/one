@@ -57,3 +57,18 @@ fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
     assert!(Prefs::parse("recent=").recent.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A new user is not shown every part of the inspector at once: the ones that are seldom needed start folded. What a
+/// settings file says is kept, also when it says nothing is folded.
+#[test]
+fn the_seldom_used_inspector_parts_start_folded() {
+    let fresh = Prefs::default().closed;
+    for name in ["속도", "전환", "화질·색", "움직임"] {
+        assert!(fresh.iter().any(|c| c == name), "{name} starts folded");
+    }
+    for name in ["화면", "소리"] {
+        assert!(!fresh.iter().any(|c| c == name), "{name} starts open");
+    }
+    assert!(Prefs::parse("closed=").closed.is_empty());
+    assert_eq!(Prefs::parse("snap=true").closed, fresh);
+}

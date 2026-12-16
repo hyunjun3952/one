@@ -45,6 +45,17 @@ pub struct Editor {
     gesture: Option<Project>,
     pub path: PathBuf,
     dirty_since: Option<Instant>,
+    /// The last save did not work: what is on disk is older than what is on the screen.
+    save_failed: bool,
+}
+
+/// Whether what is on the screen is in the project file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveState {
+    Saved,
+    /// Changed a moment ago; the autosave is about to write it.
+    Pending,
+    Failed,
 }
 
 impl Editor {
@@ -58,6 +69,7 @@ impl Editor {
             gesture: None,
             path,
             dirty_since: None,
+            save_failed: false,
         }
     }
 
@@ -224,6 +236,7 @@ impl Editor {
             .collect();
         replace_file(&data.join("recent.txt"), list.join("\n").as_bytes())?;
         self.dirty_since = None;
+        self.save_failed = false;
         Ok(())
     }
 
@@ -233,10 +246,21 @@ impl Editor {
             let result = self.save_now(data);
             if result.is_err() {
                 self.dirty_since = Some(Instant::now()); // try again, not on every frame
+                self.save_failed = true;
             }
             return result;
         }
         Ok(())
+    }
+
+    pub fn save_state(&self) -> SaveState {
+        if self.save_failed {
+            SaveState::Failed
+        } else if self.dirty_since.is_some() {
+            SaveState::Pending
+        } else {
+            SaveState::Saved
+        }
     }
 
     pub fn pending_save(&self) -> bool {

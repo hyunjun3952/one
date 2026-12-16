@@ -140,3 +140,22 @@ fn a_drag_is_one_undo_step() {
     e.undo();
     assert_eq!(e.project.clips().next().unwrap().start, 0);
 }
+
+#[test]
+fn the_save_state_follows_the_autosave() {
+    let dir = data("state");
+    let mut e = Editor::new(Project::default(), dir.join("a.one.json"));
+    assert_eq!(e.save_state(), SaveState::Saved);
+    add_a_second(&mut e);
+    assert_eq!(e.save_state(), SaveState::Pending);
+    // A folder in the way of the temporary file makes the write fail, and the state says so until it works.
+    std::fs::create_dir_all(dir.join("last.txt.part")).unwrap();
+    e.dirty_since = Some(Instant::now() - Duration::from_secs(2));
+    assert!(e.autosave(&dir).is_err());
+    assert_eq!(e.save_state(), SaveState::Failed);
+    std::fs::remove_dir(dir.join("last.txt.part")).unwrap();
+    e.dirty_since = Some(Instant::now() - Duration::from_secs(2));
+    e.autosave(&dir).unwrap();
+    assert_eq!(e.save_state(), SaveState::Saved);
+    std::fs::remove_dir_all(dir).unwrap();
+}
