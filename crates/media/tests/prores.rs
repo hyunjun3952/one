@@ -3,7 +3,7 @@
 mod common;
 
 use common::{dir, grey_clip, project_of};
-use one_media::{Codec, Export, export};
+use one_media::{Codec, Export, ProresProfile, export};
 use std::process::Command;
 
 /// The GPU makes the file several times as fast as the processor does, which has the decoder and the picture
@@ -12,6 +12,30 @@ use std::process::Command;
 fn prores_is_made_on_the_gpu_when_there_is_one() {
     one_media::init().unwrap();
     assert_eq!(one_media::prores_encoder(), "prores_ks_vulkan");
+}
+
+/// The lighter profiles are there for a machine that has to encode on the processor: the file says which it is.
+#[test]
+fn a_lighter_profile_is_written_as_asked() {
+    one_media::init().unwrap();
+    let dir = dir("prores-profile");
+    let source = grey_clip(&dir, &[]);
+    let p = project_of(&source).0;
+    for (profile, name) in [(ProresProfile::Lt, "LT"), (ProresProfile::Proxy, "Proxy")] {
+        let out = dir.join(format!("{name}.mov"));
+        let mut settings = Export::youtube(&p, out.clone());
+        settings.codec = Codec::ProRes;
+        settings.prores = profile;
+        export(&p, &settings, |_, _| true).unwrap();
+        let info = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "stream=profile", "-of", "default=nw=1"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let info = String::from_utf8(info.stdout).unwrap();
+        assert!(info.contains(&format!("profile={name}")), "{name} in {info}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Frame n of the source has luma 28 + 3n: each frame of the file must still be the one it should be, in the

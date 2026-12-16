@@ -23,7 +23,7 @@ mod wav;
 pub use audio::{MASTER, Mixer, peaks};
 pub use compose::{Canvas, Item, Placement, colours, place, rgb, shrunk};
 pub use dsp::Loudness;
-pub use export::{Codec, Export, YOUTUBE_LOUDNESS, export, prores_encoder};
+pub use export::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS, export, prores_encoder};
 pub use look::{Grader, Lut};
 pub use matte::{Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, Modnet, find_person};
 pub use motion::{stabilize, track};

@@ -26,7 +26,7 @@ const AUDIO_TIME: Rational = Rational(1, AUDIO_RATE as i32);
 pub enum Codec {
     H264,
     Hevc,
-    /// ProRes 422 HQ and PCM, for handing on to another editor.
+    /// ProRes (HQ unless `Export::prores` says otherwise) and PCM, for handing on to another editor.
     ProRes,
     /// VP9 and Opus.
     Vp9,
@@ -94,9 +94,34 @@ impl Codec {
     }
 }
 
+/// How much of the picture a ProRes file keeps. The lighter ones are for a machine without the GPU's encoder:
+/// on the processor, on grainy 1080p60, LT takes 3/4 of the time HQ does and Proxy 2/5.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProresProfile {
+    Proxy,
+    Lt,
+    #[default]
+    Hq,
+}
+
+impl ProresProfile {
+    pub const ALL: [Self; 3] = [Self::Hq, Self::Lt, Self::Proxy];
+
+    /// The encoder's `profile` option.
+    fn option(self) -> &'static str {
+        match self {
+            Self::Proxy => "0",
+            Self::Lt => "1",
+            Self::Hq => "3",
+        }
+    }
+}
+
 pub struct Export {
     pub path: PathBuf,
     pub codec: Codec,
+    /// Only for `Codec::ProRes`.
+    pub prores: ProresProfile,
     /// Bits per second.
     pub bit_rate: usize,
     /// Integrated loudness to reach, in LUFS. None leaves the level as mixed.
@@ -128,6 +153,7 @@ impl Export {
         Self {
             path,
             codec: Codec::H264,
+            prores: ProresProfile::default(),
             bit_rate: (mbps[fast as usize] * 1e6) as usize,
             loudness: Some(YOUTUBE_LOUDNESS),
             range: None,
@@ -388,7 +414,8 @@ fn encoder_of(codec: Codec) -> Result<(&'static str, Pixel)> {
 }
 
 /// What an encoder has to be told beside the picture's size and rate.
-fn tune(v: &mut encoder::video::Video, codec: Codec, on_gpu: bool) -> Dictionary<'static> {
+fn tune(v: &mut encoder::video::Video, settings: &Export, on_gpu: bool) -> Dictionary<'static> {
+    let codec = settings.codec;
     let mut options = Dictionary::new();
     match codec {
         Codec::H264 | Codec::Hevc => {
@@ -396,7 +423,7 @@ fn tune(v: &mut encoder::video::Video, codec: Codec, on_gpu: bool) -> Dictionary
             options.set("preset", "p5");
             options.set("rc", "vbr");
         }
-        Codec::ProRes => options.set("profile", "3"), // HQ
+        Codec::ProRes => options.set("profile", settings.prores.option()),
         Codec::Vp9 => {
             // Five times as quick as "good" at 4, for 0.15 dB at the same size.
             options.set("deadline", "realtime");
@@ -486,7 +513,7 @@ fn open_video(
     if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
     }
-    let options = tune(&mut v, codec, on_gpu);
+    let options = tune(&mut v, settings, on_gpu);
     let opened = v.open_with(options);
     let encoder = match codec {
         Codec::H264 | Codec::Hevc => opened.context("NVENC did not start. Is the NVIDIA driver current?")?,

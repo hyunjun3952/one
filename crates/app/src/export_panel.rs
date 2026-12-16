@@ -4,7 +4,7 @@ use crate::job::caught;
 use crate::sync::Locked;
 use eframe::egui;
 use one_core::{Project, Time};
-use one_media::{Codec, Export, YOUTUBE_LOUDNESS};
+use one_media::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
@@ -21,6 +21,7 @@ pub struct Running {
 #[derive(Clone, Copy)]
 pub struct Form {
     codec: Codec,
+    prores: ProresProfile,
     mbps: f32,
     level: bool,
     pub(crate) marked_only: bool,
@@ -46,12 +47,27 @@ fn format_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264 (MP4, MKV, MOV) · 유튜브",
         Codec::Hevc => "HEVC (MP4, MKV, MOV)",
-        Codec::ProRes => "ProRes 422 HQ (MOV) · 편집용 원본",
+        Codec::ProRes => "ProRes 422 (MOV) · 편집용 원본",
         Codec::Vp9 => "VP9 (WebM) · 느림",
         Codec::Gif => "GIF · 640px, 15fps, 소리 없음",
         Codec::Mp3 => "MP3 · 소리만",
         Codec::Wav => "WAV · 소리만",
     }
+}
+
+fn profile_name(profile: ProresProfile) -> &'static str {
+    match profile {
+        ProresProfile::Hq => "HQ · 최고 화질",
+        ProresProfile::Lt => "LT · 파일이 작고 약 1.3배 빠름",
+        ProresProfile::Proxy => "Proxy · 가장 가볍고 약 2.5배 빠름",
+    }
+}
+
+/// Why a ProRes export is slow on this machine, when it is: the encoder is the processor's, not the GPU's.
+fn slow_note(codec: Codec, encoder: &str) -> Option<&'static str> {
+    (codec == Codec::ProRes && encoder != "prores_ks_vulkan").then_some(
+        "이 PC에서는 GPU 인코더(Vulkan)를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다. 품질을 낮추면 빨라집니다.",
+    )
 }
 
 /// One filter for each extension the format can go in. A name typed without one gets the usual.
@@ -91,10 +107,19 @@ impl App {
         let usual = Export::youtube(&self.editor.project, PathBuf::new());
         self.exporting.window = Some(Form {
             codec: usual.codec,
+            prores: usual.prores,
             mbps: usual.bit_rate as f32 / 1e6,
             level: usual.loudness.is_some(),
             marked_only: self.timeline.marks != (None, None),
         });
+    }
+
+    /// The window with a format already chosen, to take a picture of.
+    pub(crate) fn open_export_as(&mut self, codec: Codec) {
+        self.open_export();
+        if let Some(form) = &mut self.exporting.window {
+            form.codec = codec;
+        }
     }
 
     /// What is exported: the whole project and its marks, also while a sequence in it is open.
@@ -115,6 +140,7 @@ impl App {
             path,
             range,
             codec: form.codec,
+            prores: form.prores,
             bit_rate: (form.mbps * 1e6) as usize,
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
         };
@@ -239,6 +265,21 @@ impl App {
                         }
                     });
             });
+            if form.codec == Codec::ProRes {
+                crate::inspector::row(ui, "품질", |ui| {
+                    egui::ComboBox::from_id_salt("prores")
+                        .selected_text(profile_name(form.prores))
+                        .width(260.0)
+                        .show_ui(ui, |ui| {
+                            for profile in ProresProfile::ALL {
+                                ui.selectable_value(&mut form.prores, profile, profile_name(profile));
+                            }
+                        });
+                });
+            }
+            if let Some(note) = slow_note(form.codec, one_media::prores_encoder()) {
+                ui.weak(note);
+            }
             if form.codec.has_bit_rate() {
                 let slider = egui::Slider::new(&mut form.mbps, 4.0..=80.0).suffix(" Mbps");
                 crate::inspector::labelled(ui, "비트레이트", slider);

@@ -230,6 +230,7 @@ impl App {
             match name {
                 "select" => self.timeline.selected = self.editor.project.clips().map(|c| c.id).take(1).collect(),
                 "export" => self.open_export(),
+                "export-prores" => self.open_export_as(one_media::Codec::ProRes),
                 "mixer" => self.view.mixer = true,
                 "silence" => self.silence_window = Some(sound::Silence::default()),
                 "versions" => self.versions_name = Some(String::new()),

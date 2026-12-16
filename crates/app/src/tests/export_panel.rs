@@ -16,3 +16,10 @@ fn a_dot_in_the_name_is_not_taken_for_the_format() {
     assert_eq!(name("a"), PathBuf::from("a.mp4"));
     assert_eq!(name("a.MKV"), PathBuf::from("a.MKV"));
 }
+
+#[test]
+fn only_a_processor_encoded_prores_gets_the_slow_note() {
+    assert!(slow_note(Codec::ProRes, "prores_aw").is_some());
+    assert!(slow_note(Codec::ProRes, "prores_ks_vulkan").is_none());
+    assert!(slow_note(Codec::H264, "prores_aw").is_none());
+}
