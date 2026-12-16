@@ -407,7 +407,7 @@ impl App {
                 ui.spinner();
             }
         });
-        egui::CollapsingHeader::new("더 보기 (프록시, 폴더)")
+        egui::CollapsingHeader::new("더 보기 (프록시, 폴더, 제거)")
             .id_salt(("more", m.id))
             .show(ui, |ui| self.media_more(ui, m, click));
     }

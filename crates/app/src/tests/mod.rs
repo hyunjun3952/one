@@ -140,6 +140,21 @@ fn every_inspector_section_offers_its_defaults() {
     assert_eq!(offered, 5, "speed, picture, sound, transition, colour: {drawn:?}");
 }
 
+/// The fold under a file lists what is in it, including the one that takes the file off the list.
+#[test]
+fn the_fold_under_a_file_names_what_it_holds() {
+    let mut app = with_a_clip("fold");
+    // A file that is gone gets no fold, only a way to find it again.
+    let file = std::env::temp_dir().join(format!("one-fold-{}.mp4", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    app.editor.project.media[0].path = file.clone();
+    let drawn = texts(&egui::Context::default(), |ui| app.media_list(ui));
+    assert!(
+        drawn.iter().any(|t| t.0.contains("더 보기") && t.0.contains("제거")),
+        "{drawn:?}"
+    );
+    std::fs::remove_file(file).unwrap();
+}
 #[test]
 fn inspector_values_stand_in_one_column_after_their_names() {
     let mut app = with_a_clip("columns");
