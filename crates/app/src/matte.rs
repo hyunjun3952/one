@@ -1,9 +1,11 @@
 //! Background removal: the model is fetched and the person found on a thread of its own; the result is one undo step.
 use crate::App;
 use crate::job::Job;
+use crate::sync::Locked;
 use anyhow::Context as _;
 use eframe::egui;
 use one_core::{Look, Matte};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::RecvTimeoutError;
@@ -78,42 +80,43 @@ impl App {
         // Holds a decoder: waited for on exit, which the cancel makes quick.
         self.workers.decoding.push(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
-            let outcome = (|| {
-                let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());
-                let (stop, quit) = (worker.clone(), quitting.clone());
-                let fetch = move || {
-                    let mut fetching = |label: &str, done: u64, total: Option<u64>| {
-                        let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
-                        *at.lock().unwrap() = (format!("{label}을 받고 있습니다"), part);
-                        repaint.request_repaint();
+            worker.run(|| {
+                let outcome = (|| {
+                    let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());
+                    let (stop, quit) = (worker.clone(), quitting.clone());
+                    let fetch = move || {
+                        let mut fetching = |label: &str, done: u64, total: Option<u64>| {
+                            let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
+                            *at.locked() = (format!("{label}을 받고 있습니다"), part);
+                            repaint.request_repaint();
+                        };
+                        one_media::install_matting(
+                            &from,
+                            (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
+                            &mut fetching,
+                            &|| stop.cancelled() || quit.load(Relaxed),
+                        )
                     };
-                    one_media::install_matting(
-                        &from,
-                        (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
-                        &mut fetching,
-                        &|| stop.cancelled() || quit.load(Relaxed),
+                    let model = unless_cancelled(fetch, &cancelled).context("취소했습니다")??;
+                    *stage.locked() = ("사람을 찾고 있습니다".to_owned(), 0);
+                    let net = one_media::Modnet::load(&model)?;
+                    let mut progress = |part: f32| {
+                        stage.locked().1 = (part * 1000.0) as u32;
+                        !cancelled()
+                    };
+                    one_media::find_person(
+                        &project,
+                        clip,
+                        &data.join("mattes"),
+                        &|i, s| net.run(i, s),
+                        &mut progress,
                     )
-                };
-                let model = unless_cancelled(fetch, &cancelled).context("취소했습니다")??;
-                *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 0);
-                let net = one_media::Modnet::load(&model)?;
-                let mut progress = |part: f32| {
-                    stage.lock().unwrap().1 = (part * 1000.0) as u32;
-                    !cancelled()
-                };
-                one_media::find_person(
-                    &project,
-                    clip,
-                    &data.join("mattes"),
-                    &|i, s| net.run(i, s),
-                    &mut progress,
-                )
-            })();
-            let cancelled = outcome.as_ref().is_err_and(|_| cancelled());
-            worker.finish(if cancelled {
-                Ok(None)
-            } else {
-                outcome.map_err(|e| format!("{e:#}"))
+                })();
+                if outcome.as_ref().is_err_and(|_| cancelled()) {
+                    Ok(None)
+                } else {
+                    outcome.map_err(|e| format!("{e:#}"))
+                }
             });
             ctx.request_repaint();
         }));
@@ -129,7 +132,7 @@ impl App {
             self.matting = None;
             return self.finish_matte(media, &path, outcome);
         }
-        let (text, done) = job.stage.lock().unwrap().clone();
+        let (text, done) = job.stage.locked().clone();
         let cancel = crate::chrome::progress(ctx, "배경 제거", |ui| {
             ui.label(if text.is_empty() {
                 "준비하고 있습니다"
@@ -165,10 +168,12 @@ fn unless_cancelled<T: Send + 'static>(
     cancelled: &impl Fn() -> bool,
 ) -> Option<T> {
     let (send, done) = std::sync::mpsc::channel();
-    std::thread::spawn(move || send.send(work()));
+    std::thread::spawn(move || send.send(catch_unwind(AssertUnwindSafe(work))));
     loop {
         match done.recv_timeout(Duration::from_millis(100)) {
-            Ok(result) => return Some(result),
+            Ok(Ok(result)) => return Some(result),
+            // The panic goes on in the thread that waited, which reports it.
+            Ok(Err(panic)) => resume_unwind(panic),
             Err(RecvTimeoutError::Timeout) if !cancelled() => {}
             Err(_) => return None,
         }

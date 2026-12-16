@@ -104,13 +104,31 @@ pub fn write_aside<E: From<std::io::Error>>(
     target: &Path,
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-    let part = part_path(target);
-    let result = write(&part).and_then(|()| {
-        std::fs::rename(&part, target)
+    write_aside_via(target, &part_path(target), write)
+}
+
+/// A name beside `target` that no other call gets, for work that may run twice at once on the same target:
+/// two writers in one file would break it.
+pub fn unique_part_path(target: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut part = target.as_os_str().to_owned();
+    part.push(format!(".{}-{n}.part", std::process::id()));
+    part.into()
+}
+
+/// `write_aside` through the file `part` instead of the usual name.
+pub fn write_aside_via<E: From<std::io::Error>>(
+    target: &Path,
+    part: &Path,
+    write: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<(), E> {
+    let result = write(part).and_then(|()| {
+        std::fs::rename(part, target)
             .map_err(|e| std::io::Error::new(e.kind(), format!("move the finished file into place: {e}")).into())
     });
     if result.is_err() {
-        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(part);
     }
     result
 }

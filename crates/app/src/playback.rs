@@ -1,5 +1,6 @@
 //! Audio output (the master clock) and the preview decode thread.
-use crate::job::Server;
+use crate::job::{Server, caught};
+use crate::sync::Locked;
 use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -82,7 +83,7 @@ impl Player {
         if speed != 0
             && let Err(e) = player.open_audio(project, errors.clone())
         {
-            *errors.lock().unwrap() = Some(format!("소리를 재생할 수 없습니다: {e:#}"));
+            *errors.locked() = Some(format!("소리를 재생할 수 없습니다: {e:#}"));
         }
         player
     }
@@ -99,54 +100,60 @@ impl Player {
         let to_sample = |t: Time| ticks_in(t, rate);
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
+        let reported = errors.clone();
         std::thread::spawn(move || {
-            let mut mixer = Mixer::new(rate);
-            let mut sample = from;
-            let mut block = Vec::new();
-            while !stop.load(Relaxed) {
-                // Round at the end of the cycle, inside the audio thread, so that the sound has no gap.
-                if let Some((a, b)) = cycle {
-                    if speed > 0 && sample >= b {
-                        sample = a;
-                    } else if speed < 0 && sample <= a {
-                        sample = b;
+            // Without this the sound would stop with nothing said while the picture goes on.
+            if let Err(problem) = caught(move || {
+                let mut mixer = Mixer::new(rate);
+                let mut sample = from;
+                let mut block = Vec::new();
+                while !stop.load(Relaxed) {
+                    // Round at the end of the cycle, inside the audio thread, so that the sound has no gap.
+                    if let Some((a, b)) = cycle {
+                        if speed > 0 && sample >= b {
+                            sample = a;
+                        } else if speed < 0 && sample <= a {
+                            sample = b;
+                        }
+                    }
+                    let first = sample;
+                    let Some(mixed) = next_block(&mut mixer, &project, &mut sample, speed, cycle) else {
+                        break;
+                    };
+                    {
+                        let mut blocks = blocks.locked();
+                        blocks.push_back((first.min(sample), first.max(sample), mixer.levels().to_vec()));
+                        // The ring holds half a second; this is more than that at any speed.
+                        while blocks.len() > 128 {
+                            blocks.pop_front();
+                        }
+                    }
+                    let stereo = mixed.unwrap_or_else(|e| {
+                        *errors.locked() = Some(format!("소리를 읽을 수 없습니다: {e:#}"));
+                        vec![0.0; 2048]
+                    });
+                    if let Some(failure) = mixer.take_failure() {
+                        *errors.locked() = Some(format!("소리를 읽을 수 없습니다: {failure}"));
+                    }
+                    block.clear();
+                    for pair in stereo.chunks(2) {
+                        // Mono devices get the average, surround devices play the first two.
+                        match channels {
+                            1 => block.push((pair[0] + pair[1]) / 2.0),
+                            n => block.extend((0..n).map(|i| if i < 2 { pair[i] } else { 0.0 })),
+                        }
+                    }
+                    let mut rest = &block[..];
+                    while !rest.is_empty() && !stop.load(Relaxed) {
+                        let n = tx.push_slice(rest);
+                        rest = &rest[n..];
+                        if n == 0 {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                     }
                 }
-                let first = sample;
-                let Some(mixed) = next_block(&mut mixer, &project, &mut sample, speed, cycle) else {
-                    break;
-                };
-                {
-                    let mut blocks = blocks.lock().unwrap();
-                    blocks.push_back((first.min(sample), first.max(sample), mixer.levels().to_vec()));
-                    // The ring holds half a second; this is more than that at any speed.
-                    while blocks.len() > 128 {
-                        blocks.pop_front();
-                    }
-                }
-                let stereo = mixed.unwrap_or_else(|e| {
-                    *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {e:#}"));
-                    vec![0.0; 2048]
-                });
-                if let Some(failure) = mixer.take_failure() {
-                    *errors.lock().unwrap() = Some(format!("소리를 읽을 수 없습니다: {failure}"));
-                }
-                block.clear();
-                for pair in stereo.chunks(2) {
-                    // Mono devices get the average, surround devices play the first two.
-                    match channels {
-                        1 => block.push((pair[0] + pair[1]) / 2.0),
-                        n => block.extend((0..n).map(|i| if i < 2 { pair[i] } else { 0.0 })),
-                    }
-                }
-                let mut rest = &block[..];
-                while !rest.is_empty() && !stop.load(Relaxed) {
-                    let n = tx.push_slice(rest);
-                    rest = &rest[n..];
-                    if n == 0 {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                }
+            }) {
+                *reported.locked() = Some(problem);
             }
         });
 
@@ -185,7 +192,7 @@ impl Player {
         if self.rate == 0 {
             return Some(self.started);
         }
-        let p = self.position.lock().unwrap();
+        let p = self.position.locked();
         let at = p.at.filter(|_| p.frames > 0)?;
         let before = Duration::from_secs_f64(p.frames as f64 / self.rate as f64);
         (at + p.latency).checked_sub(before)
@@ -198,7 +205,7 @@ impl Player {
             return Vec::new();
         }
         let heard = ticks_in(self.now(), self.rate);
-        heard_peaks(&self.blocks.lock().unwrap(), heard)
+        heard_peaks(&self.blocks.locked(), heard)
     }
 
     /// The timeline time being heard now.
@@ -206,7 +213,7 @@ impl Player {
         let seconds = if self.rate == 0 {
             self.started.elapsed().as_secs_f64()
         } else {
-            let p = self.position.lock().unwrap();
+            let p = self.position.locked();
             let in_block = p.last as f64 / self.rate as f64;
             let since = p.at.map_or(0.0, |at| {
                 (at.elapsed().as_secs_f64() - p.latency.as_secs_f64()).min(in_block)
@@ -255,7 +262,7 @@ fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {
     if plays_on(e.kind()) {
         return;
     }
-    *errors.lock().unwrap() = Some(format!("소리 장치가 끊겨 재생을 멈췄습니다: {e}"));
+    *errors.locked() = Some(format!("소리 장치가 끊겨 재생을 멈췄습니다: {e}"));
     lost.store(true, Relaxed);
 }
 
@@ -273,7 +280,7 @@ fn output<T: SizedSample + FromSample<f32>>(
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             let n = fill(&mut rx, data);
             let t = info.timestamp();
-            let mut p = position.lock().unwrap();
+            let mut p = position.locked();
             p.latency = t.playback.checked_duration_since(t.callback).unwrap_or_default();
             p.frames += p.last;
             p.last = (n / channels) as u64;
@@ -429,7 +436,7 @@ impl Preview {
 
     /// Empty means black.
     pub fn layers(&self) -> Layers {
-        self.latest.lock().unwrap().clone()
+        self.latest.locked().clone()
     }
 }
 
@@ -522,8 +529,8 @@ impl Worker {
             while let Ok((path, cursor)) = self.prepared.1.try_recv() {
                 self.pool.extend(cursor.map(|c| (path, c)));
             }
-            let layers = self.picture(&request, &errors);
-            *out.lock().unwrap() = layers;
+            let layers = self.survive(&errors, |w| w.picture(&request, &errors));
+            *out.locked() = layers.unwrap_or_default();
             ctx.request_repaint();
             // Going back, or stopping, leaves the prepared decoder behind: the cut needs one again.
             if !request.playing || request.t < self.last {
@@ -531,7 +538,7 @@ impl Worker {
             }
             self.last = request.t;
             if request.playing {
-                self.prepare(&request);
+                self.survive(&errors, |w| w.prepare(&request));
             }
             // Each NVDEC session holds video memory.
             while self.pool.len() > (self.showing + 2).max(4) {
@@ -539,6 +546,23 @@ impl Worker {
             }
         }
         self.await_preparation();
+    }
+
+    /// Does `work`; if it panics, the thread goes on with the next request. What it was in the middle of may be
+    /// half done, so the decoders and pictures kept are let go, and the error is reported.
+    fn survive<T>(&mut self, errors: &Errors, work: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        match caught(|| work(self)) {
+            Ok(done) => Some(done),
+            Err(problem) => {
+                *errors.locked() = Some(problem);
+                self.pool.clear();
+                self.showing = 0;
+                self.preparing = None;
+                self.renderer = Renderer::default();
+                self.canvas = None;
+                None
+            }
+        }
     }
 
     fn await_preparation(&mut self) {
@@ -567,7 +591,7 @@ impl Worker {
                     Some(frame)
                 }
                 Err(e) => {
-                    *errors.lock().unwrap() = Some(format!("영상을 읽을 수 없습니다: {e:#}"));
+                    *errors.locked() = Some(format!("영상을 읽을 수 없습니다: {e:#}"));
                     None
                 }
             })
@@ -575,14 +599,14 @@ impl Worker {
         self.showing = taken;
         if let Some(problem) = self.renderer.problems.pop() {
             self.renderer.problems.clear();
-            *errors.lock().unwrap() = Some(format!("색 보정을 적용할 수 없습니다: {problem}"));
+            *errors.locked() = Some(format!("색 보정을 적용할 수 없습니다: {problem}"));
         }
         let shown = items.and_then(|items| match plain(&items) {
             Some(layers) => Ok(layers),
             None => self.flatten(r, &items),
         });
         shown.unwrap_or_else(|e| {
-            *errors.lock().unwrap() = Some(format!("화면을 그릴 수 없습니다: {e:#}"));
+            *errors.locked() = Some(format!("화면을 그릴 수 없습니다: {e:#}"));
             Layers::new()
         })
     }
@@ -658,11 +682,17 @@ impl Worker {
             .map(|i| self.pool.remove(i).1);
         let done = self.prepared.0.clone();
         self.preparation = Some(std::thread::spawn(move || {
-            let cursor = spare.map_or_else(|| open(&path, proxy), Ok).and_then(|mut c| {
-                c.frame_at(source)?;
-                Ok(c)
+            // A panic is a decoder that could not be made: the cut then seeks, as it does without one.
+            let cursor = caught(|| {
+                spare
+                    .map_or_else(|| open(&path, proxy), Ok)
+                    .and_then(|mut c| {
+                        c.frame_at(source)?;
+                        Ok(c)
+                    })
+                    .ok()
             });
-            let _ = done.send((path, cursor.ok()));
+            let _ = done.send((path, cursor.ok().flatten()));
         }));
     }
 }

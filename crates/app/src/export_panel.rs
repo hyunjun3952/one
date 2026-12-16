@@ -1,5 +1,7 @@
 //! The export window, the queue of exports, and chapter text.
 use crate::App;
+use crate::job::caught;
+use crate::sync::Locked;
 use eframe::egui;
 use one_core::{Project, Time};
 use one_media::{Codec, Export, YOUTUBE_LOUDNESS};
@@ -135,14 +137,18 @@ impl App {
         let result = Arc::new(Mutex::new(None));
         let (d, t, c, r, ctx) = (done.clone(), total.clone(), cancel.clone(), result.clone(), ctx.clone());
         let thread = std::thread::spawn(move || {
-            let outcome = one_media::export(&project, &settings, |n, all| {
-                d.store(n, Relaxed);
-                t.store(all, Relaxed);
-                ctx.request_repaint();
-                !c.load(Relaxed)
-            });
-            let outcome = outcome.map(|()| settings.path).map_err(|e| format!("{e:#}"));
-            *r.lock().unwrap() = Some(outcome);
+            let outcome = caught(|| {
+                one_media::export(&project, &settings, |n, all| {
+                    d.store(n, Relaxed);
+                    t.store(all, Relaxed);
+                    ctx.request_repaint();
+                    !c.load(Relaxed)
+                })
+                .map(|()| settings.path.clone())
+                .map_err(|e| format!("{e:#}"))
+            })
+            .and_then(|outcome| outcome);
+            *r.locked() = Some(outcome);
             ctx.request_repaint();
         });
         self.exporting.running = Some(Running {
@@ -159,7 +165,7 @@ impl App {
             .exporting
             .running
             .as_ref()
-            .and_then(|r| Some((r.result.lock().unwrap().take()?, r.cancel.load(Relaxed))));
+            .and_then(|r| Some((r.result.locked().take()?, r.cancel.load(Relaxed))));
         if let Some((result, cancelled)) = finished {
             match result {
                 Ok(path) => self.message = format!("내보냈습니다: {}", path.display()),

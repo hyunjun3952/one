@@ -2,6 +2,7 @@
 //! decoder per camera draws small pictures, and catches up with playback as fast as it can.
 use crate::App;
 use crate::job::Server;
+use crate::sync::Locked;
 use eframe::egui::{self, Color32, vec2};
 use one_core::{AngleView, Time};
 use one_media::{Cursor, shrunk};
@@ -47,7 +48,7 @@ impl Grid {
                 }
                 cursors.retain(|path: &PathBuf, _| wanted.iter().any(|w| w.path == *path));
                 let pictures = wanted.iter().map(|w| picture(&mut cursors, w)).collect();
-                *out.lock().unwrap() = Some(pictures);
+                *out.locked() = Some(pictures);
                 ctx.request_repaint();
                 std::thread::sleep(ROUND);
             }
@@ -69,7 +70,7 @@ impl Grid {
     }
 
     fn upload(&mut self, ctx: &egui::Context) {
-        let Some(pictures) = self.drawn.lock().unwrap().take() else {
+        let Some(pictures) = self.drawn.locked().take() else {
             return;
         };
         self.textures.resize(pictures.len(), None);

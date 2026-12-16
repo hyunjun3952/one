@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use ff::{Dictionary, Packet, Rational, codec, encoder, format, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{Time, Transform};
-use one_core::{ticks_in, write_aside};
+use one_core::{ticks_in, unique_part_path, write_aside_via};
 use std::path::Path;
 
 const HEIGHT: u32 = 720;
@@ -12,7 +12,10 @@ const CLOCK: i64 = 90_000;
 
 /// Picture only, upright, with the source's frame times. `progress(time)` returns false to cancel.
 pub fn make_proxy(source: &Path, target: &Path, mut progress: impl FnMut(Time) -> bool) -> Result<()> {
-    write_aside(target, |part| write(source, part, &mut progress))
+    // Its own file: the work of an earlier project may still be running on the same target.
+    write_aside_via(target, &unique_part_path(target), |part| {
+        write(source, part, &mut progress)
+    })
 }
 
 fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool) -> Result<()> {

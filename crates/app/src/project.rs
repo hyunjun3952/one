@@ -29,7 +29,7 @@ impl App {
         let (project, jobs, ctx) = (self.editor.snapshot.clone(), self.jobs.0.clone(), self.ctx.clone());
         // It holds video decoders, so it is waited for on exit.
         self.workers.decoding.push(std::thread::spawn(move || {
-            let result = write(&project, &path).map_err(|e| format!("{e:#}"));
+            let result = crate::job::caught(|| write(&project, &path).map_err(|e| format!("{e:#}"))).and_then(|r| r);
             let _ = jobs.send(media_panel::Finished::Saved(path, result));
             ctx.request_repaint();
         }));

@@ -96,11 +96,13 @@ impl App {
                 done.store((part * 1000.0) as u32, Relaxed);
                 !worker.cancelled() && !quitting.load(Relaxed)
             };
-            let outcome = match kind {
-                Kind::Stabilize => one_media::stabilize(&project, clip, &mut progress),
-                Kind::Track => one_media::track(&project, clip, &mut progress),
-            };
-            worker.finish(outcome.map_err(|e| format!("{e:#}")));
+            worker.run(|| {
+                match kind {
+                    Kind::Stabilize => one_media::stabilize(&project, clip, &mut progress),
+                    Kind::Track => one_media::track(&project, clip, &mut progress),
+                }
+                .map_err(|e| format!("{e:#}"))
+            });
             ctx.request_repaint();
         }));
         self.motion = Some(job);

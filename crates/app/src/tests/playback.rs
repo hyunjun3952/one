@@ -296,3 +296,19 @@ fn the_audio_clock_advances_in_real_time() {
     println!("advanced {advanced:.3} s in 3 s");
     assert!((advanced - 3.0).abs() < 0.05);
 }
+
+/// A panic while making one picture must not end the thread: it would answer no request again and the preview
+/// would stay black until the app is restarted.
+#[test]
+fn the_preview_thread_outlives_a_panic_in_one_picture() {
+    let errors = Errors::default();
+    let mut worker = Worker::new(Arc::new(AtomicU8::new(0)));
+    worker.showing = 2;
+    let shown = worker.survive(&errors, |_| -> u8 { panic!("a broken frame") });
+    assert_eq!(shown, None);
+    assert_eq!(worker.showing, 0);
+    assert!(worker.pool.is_empty());
+    let said = errors.lock().unwrap().clone().unwrap();
+    assert!(said.contains("a broken frame"), "{said}");
+    assert_eq!(worker.survive(&errors, |_| 7), Some(7));
+}

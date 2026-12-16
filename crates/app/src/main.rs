@@ -28,12 +28,14 @@ mod startup;
 mod state;
 mod studio;
 mod subtitles;
+mod sync;
 mod thumb;
 mod timeline;
 mod transport;
 mod versions;
 mod view;
 
+use crate::sync::Locked;
 use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
 use export_panel::{Form, Queue, Running};
@@ -183,7 +185,7 @@ impl App {
     }
 
     fn fail(&self, message: String) {
-        *self.errors.lock().unwrap() = Some(message);
+        *self.errors.locked() = Some(message);
     }
 }
 

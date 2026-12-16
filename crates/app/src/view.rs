@@ -1,5 +1,6 @@
 //! The window around the timeline: the panels, the preview and what lies over it.
 use super::*;
+use crate::sync::Locked;
 
 /// What an empty preview asks the user to do.
 #[derive(Debug, PartialEq)]
@@ -226,12 +227,12 @@ impl App {
 
     // Only errors take a row of their own; other notes sit in the menu bar.
     pub(crate) fn error_bar(&mut self, ui: &mut egui::Ui) {
-        let error = self.errors.lock().unwrap().clone();
+        let error = self.errors.locked().clone();
         if let Some(e) = error {
             egui::Panel::bottom("status").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button("닫기").clicked() {
-                        *self.errors.lock().unwrap() = None;
+                        *self.errors.locked() = None;
                     }
                     ui.colored_label(Color32::LIGHT_RED, e);
                 });

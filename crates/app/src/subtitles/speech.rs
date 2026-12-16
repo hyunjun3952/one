@@ -1,5 +1,6 @@
 //! Speech recognition: fetching it, listening to the timeline, and what is made of the words.
 use super::*;
+use crate::sync::Locked;
 
 /// What speech recognition was asked for.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -175,12 +176,14 @@ impl App {
         // Joined on exit, so that the program is not left running.
         self.workers.decoding.push(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
-            let outcome = if purpose != Purpose::Subtitles {
-                whisper.words(&project, &work, cancelled)
-            } else {
-                whisper.transcribe(&project, &work, cancelled)
-            };
-            worker.finish(outcome.map_err(|e| format!("{e:#}")));
+            worker.run(|| {
+                if purpose != Purpose::Subtitles {
+                    whisper.words(&project, &work, cancelled)
+                } else {
+                    whisper.transcribe(&project, &work, cancelled)
+                }
+                .map_err(|e| format!("{e:#}"))
+            });
             ctx.request_repaint();
         }));
         self.speech.listening = Some(job);
@@ -252,11 +255,12 @@ impl App {
         std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             let mut report = |label: &str, done, total| {
-                *progress.lock().unwrap() = (label.to_owned(), done, total);
+                *progress.locked() = (label.to_owned(), done, total);
                 ctx.request_repaint();
             };
-            let outcome = one_media::install_whisper(&data, program, model, &mut report, &cancelled);
-            worker.finish(outcome.map_err(|e| format!("{e:#}")));
+            worker.run(|| {
+                one_media::install_whisper(&data, program, model, &mut report, &cancelled).map_err(|e| format!("{e:#}"))
+            });
             ctx.request_repaint();
         });
         self.speech.fetching = Some(job);
@@ -292,7 +296,7 @@ impl App {
             }
             return;
         }
-        let (label, done, total) = job.progress.lock().unwrap().clone();
+        let (label, done, total) = job.progress.locked().clone();
         let cancel = crate::chrome::progress(ctx, "음성 인식 구성 요소", |ui| {
             let mb = |n: u64| n as f64 / 1e6;
             let (fraction, text) = match total {

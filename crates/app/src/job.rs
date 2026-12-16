@@ -1,4 +1,6 @@
 //! Work on a thread of its own that a window waits for and can give up.
+use crate::sync::Locked;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -38,7 +40,7 @@ impl<T> Job<T> {
 
     /// What the thread came to, once.
     pub fn take(&self) -> Option<T> {
-        self.0.result.lock().unwrap().take()
+        self.0.result.locked().take()
     }
 }
 
@@ -48,7 +50,7 @@ impl<T> Worker<T> {
     }
 
     pub fn finish(&self, outcome: T) {
-        *self.result.lock().unwrap() = Some(outcome);
+        *self.result.locked() = Some(outcome);
     }
 }
 
@@ -56,6 +58,26 @@ impl<T> Drop for Job<T> {
     fn drop(&mut self) {
         self.0.cancel.store(true, Relaxed);
     }
+}
+
+impl<T> Worker<Result<T, String>> {
+    /// Does the work and gives what it came to. A panic is a result too: the window waits for one, and
+    /// without it the progress stays on the screen for good.
+    pub fn run(&self, work: impl FnOnce() -> Result<T, String>) {
+        let outcome = caught(work).and_then(|outcome| outcome);
+        self.finish(outcome);
+    }
+}
+
+/// The result of `work`, or what a panic in it said.
+pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
+        let said = match payload.downcast_ref::<&str>() {
+            Some(text) => (*text).to_owned(),
+            None => payload.downcast_ref::<String>().cloned().unwrap_or_default(),
+        };
+        format!("프로그램 안의 오류로 작업이 멈췄습니다 ({said})")
+    })
 }
 
 /// A thread that serves what is sent to it, and is waited for when dropped: a decoder still being torn down
@@ -91,3 +113,7 @@ impl<T> Drop for Server<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/job.rs"]
+mod tests;

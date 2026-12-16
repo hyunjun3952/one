@@ -1,5 +1,6 @@
 //! Narration: records the default microphone while the timeline plays.
 use crate::App;
+use crate::sync::Locked;
 use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
@@ -29,7 +30,7 @@ pub struct Recording {
 /// What the microphone stream reports while it runs.
 fn failed(errors: &crate::playback::Errors, e: cpal::Error) {
     if !crate::playback::plays_on(e.kind()) {
-        *errors.lock().unwrap() = Some(format!("녹음이 끊겼습니다: {e}"));
+        *errors.locked() = Some(format!("녹음이 끊겼습니다: {e}"));
     }
 }
 

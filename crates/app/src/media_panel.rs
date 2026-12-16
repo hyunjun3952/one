@@ -1,4 +1,5 @@
 //! The media list: import, folders, search, proxies and finding moved files.
+use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
 use one_core::{Media, SECOND, Time};
@@ -218,13 +219,17 @@ impl App {
         let quitting = self.workers.quitting.clone();
         let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
         self.workers.proxying.push(move || {
-            let result = std::fs::create_dir_all(target.parent().unwrap())
-                .map_err(anyhow::Error::from)
-                .and_then(|()| one_media::make_proxy(&source, &target, |_| !quitting.load(Relaxed)));
+            let result = crate::job::caught(|| {
+                std::fs::create_dir_all(target.parent().unwrap())
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| one_media::make_proxy(&source, &target, |_| !quitting.load(Relaxed)))
+                    .map_err(|e| format!("{e:#}"))
+            })
+            .and_then(|result| result);
             if let Err(e) = result
                 && !quitting.load(Relaxed)
             {
-                *errors.lock().unwrap() = Some(format!("프록시를 만들지 못했습니다: {e:#}"));
+                *errors.locked() = Some(format!("프록시를 만들지 못했습니다: {e}"));
             }
             let _ = jobs.send(Finished::Proxy(media));
             ctx.request_repaint();
@@ -276,7 +281,7 @@ impl App {
             new = true;
             let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
             if missing {
-                *errors.lock().unwrap() = Some(format!("파일이 없습니다: {}", m.path.display()));
+                *errors.locked() = Some(format!("파일이 없습니다: {}", m.path.display()));
                 continue;
             }
             if m.video.is_some() {

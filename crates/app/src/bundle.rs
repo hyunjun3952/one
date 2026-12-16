@@ -1,6 +1,6 @@
 //! "Project bundle": the project and every file it reads, copied into one new folder.
 use crate::App;
-use crate::job::Job;
+use crate::job::{Job, caught};
 use eframe::egui;
 use one_core::save;
 use std::io::{Read, Write};
@@ -100,18 +100,21 @@ impl App {
         let thread = std::thread::spawn(move || {
             let folder = folder;
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
-            let outcome = copy_all(&copies, &done, &cancelled)
-                .map_err(|e| e.to_string())
-                .and_then(|missing| {
-                    save(&moved, &project_file).map_err(|e| format!("{e:#}"))?;
-                    Ok(match missing.len() {
-                        0 => format!("묶었습니다: {}", folder.display()),
-                        n => format!(
-                            "묶었습니다. 파일 {n}개는 없어서 복사하지 못했습니다: {}",
-                            folder.display()
-                        ),
+            let outcome = caught(|| {
+                copy_all(&copies, &done, &cancelled)
+                    .map_err(|e| e.to_string())
+                    .and_then(|missing| {
+                        save(&moved, &project_file).map_err(|e| format!("{e:#}"))?;
+                        Ok(match missing.len() {
+                            0 => format!("묶었습니다: {}", folder.display()),
+                            n => format!(
+                                "묶었습니다. 파일 {n}개는 없어서 복사하지 못했습니다: {}",
+                                folder.display()
+                            ),
+                        })
                     })
-                });
+            })
+            .and_then(|outcome| outcome);
             if outcome.is_err() {
                 // The folder is new, made for this: what was half done is of no use.
                 let _ = std::fs::remove_dir_all(&folder);
