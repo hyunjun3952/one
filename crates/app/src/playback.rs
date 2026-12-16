@@ -100,7 +100,7 @@ impl Player {
         let to_sample = |t: Time| ticks_in(t, rate);
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
-        let reported = errors.clone();
+        let (reported, ended) = (errors.clone(), self.lost.clone());
         std::thread::spawn(move || {
             // Without this the sound would stop with nothing said while the picture goes on.
             if let Err(problem) = caught(move || {
@@ -153,7 +153,7 @@ impl Player {
                     }
                 }
             }) {
-                *reported.locked() = Some(problem);
+                sound_died(&reported, &ended, problem);
             }
         });
 
@@ -256,6 +256,13 @@ fn looped(start: Time, (a, b): (Time, Time), played: Time) -> Time {
 pub(crate) fn plays_on(kind: cpal::ErrorKind) -> bool {
     use cpal::ErrorKind as K;
     matches!(kind, K::Xrun | K::DeviceChanged | K::RealtimeDenied)
+}
+
+/// The sound thread stopped: the clock is the count of samples the device took, so it stands still too. Like
+/// a lost device, that pauses playback instead of leaving it frozen as playing.
+fn sound_died(errors: &Errors, lost: &AtomicBool, problem: String) {
+    *errors.locked() = Some(problem);
+    lost.store(true, Relaxed);
 }
 
 fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {

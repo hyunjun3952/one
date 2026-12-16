@@ -312,3 +312,17 @@ fn the_preview_thread_outlives_a_panic_in_one_picture() {
     assert!(said.contains("a broken frame"), "{said}");
     assert_eq!(worker.survive(&errors, |_| 7), Some(7));
 }
+
+/// The clock is what the device took from the sound thread: when that dies it stands still, and the app
+/// must pause as for a lost device.
+#[test]
+fn a_dead_sound_thread_pauses_playback_like_a_lost_device() {
+    let (errors, lost) = (Errors::default(), AtomicBool::new(false));
+    sound_died(&errors, &lost, "the sound stopped".to_owned());
+    assert!(lost.load(Relaxed));
+    assert_eq!(say_of(&errors), "the sound stopped");
+}
+
+fn say_of(errors: &Errors) -> String {
+    errors.lock().unwrap().clone().unwrap_or_default()
+}
