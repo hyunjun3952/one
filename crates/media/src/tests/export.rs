@@ -42,3 +42,35 @@ fn a_dissolve_below_does_not_reopen_the_layer_above() {
     drop(picture);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A quiet fall back to the processor's encoder hides a GPU one that does not work: this opens each by itself.
+#[test]
+fn both_prores_encoders_open_and_write_a_picture() {
+    crate::init().unwrap();
+    let p = Project::default();
+    for on_gpu in [true, false] {
+        let path = std::env::temp_dir().join(format!("one-prores-{on_gpu}-{}.mov", std::process::id()));
+        let mut settings = Export::youtube(&p, path.clone());
+        settings.codec = Codec::ProRes;
+        let mut octx = format::output_as(&path, "mov").unwrap();
+        let mut video = open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), on_gpu)
+            .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
+        let mut prep = video.prep.take().unwrap();
+        assert_eq!(prep.upload.is_some(), on_gpu);
+        octx.write_header().unwrap();
+        let mut picture = frame::Video::new(Pixel::NV12, 1280, 720);
+        picture.data_mut(0).fill(100);
+        picture.data_mut(1).fill(128);
+        let ready = prep
+            .apply(picture, 0)
+            .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
+        video
+            .send(&ready, &mut octx)
+            .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
+        video.finish(&mut octx).unwrap();
+        octx.write_trailer().unwrap();
+        // Windows does not delete a file that is still open.
+        drop((video, prep, ready, octx));
+        std::fs::remove_file(path).unwrap();
+    }
+}

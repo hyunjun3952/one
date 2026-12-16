@@ -1,0 +1,93 @@
+//! Pictures in Vulkan memory: what the GPU's ProRes encoder takes.
+use anyhow::{Result, ensure};
+use ff::{ffi, frame, util::format::Pixel};
+use ffmpeg_next as ff;
+
+/// One Vulkan device for every export: each of its own would cost a context and its memory.
+fn device() -> Option<Device> {
+    static DEVICE: std::sync::OnceLock<Option<Device>> = std::sync::OnceLock::new();
+    *DEVICE.get_or_init(|| {
+        let mut device = std::ptr::null_mut();
+        let made = unsafe {
+            ffi::av_hwdevice_ctx_create(
+                &mut device,
+                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (made >= 0).then_some(Device(device))
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Device(*mut ffi::AVBufferRef);
+// A reference counted FFmpeg buffer, never freed, whose counting is atomic.
+unsafe impl Send for Device {}
+unsafe impl Sync for Device {}
+
+/// Whether there is a Vulkan device to make pictures on.
+pub(crate) fn available() -> bool {
+    device().is_some()
+}
+
+/// The pool of Vulkan pictures of one size that an encoder reads from, and where system memory is copied to.
+pub(crate) struct Frames(*mut ffi::AVBufferRef);
+
+// Owned here alone; the counting of the buffer is atomic.
+unsafe impl Send for Frames {}
+
+impl Frames {
+    /// Pictures of `size` that hold what `sw_format` says.
+    pub fn new(size: (u32, u32), sw_format: Pixel) -> Result<Self> {
+        let device = device().ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
+        unsafe {
+            let mut frames = ffi::av_hwframe_ctx_alloc(device.0);
+            ensure!(!frames.is_null(), "no memory for Vulkan pictures");
+            let context = (*frames).data as *mut ffi::AVHWFramesContext;
+            (*context).format = ffi::AVPixelFormat::AV_PIX_FMT_VULKAN;
+            (*context).sw_format = sw_format.into();
+            (*context).width = size.0 as i32;
+            (*context).height = size.1 as i32;
+            let started = ffi::av_hwframe_ctx_init(frames);
+            if started < 0 {
+                ffi::av_buffer_unref(&mut frames);
+                anyhow::bail!("Vulkan pictures of {}x{} did not start", size.0, size.1);
+            }
+            Ok(Self(frames))
+        }
+    }
+
+    /// A new reference for an encoder to hold.
+    pub fn share(&self) -> *mut ffi::AVBufferRef {
+        unsafe { ffi::av_buffer_ref(self.0) }
+    }
+
+    /// `picture` copied to the GPU, with its time and the rest it carried.
+    pub fn upload(&self, picture: &frame::Video) -> Result<frame::Video> {
+        let mut out = frame::Video::empty();
+        unsafe {
+            let f = out.as_mut_ptr();
+            ensure!(
+                ffi::av_hwframe_get_buffer(self.0, f, 0) >= 0,
+                "no Vulkan picture to copy to"
+            );
+            ensure!(
+                ffi::av_hwframe_transfer_data(f, picture.as_ptr(), 0) >= 0,
+                "the copy to the GPU failed"
+            );
+            ensure!(
+                ffi::av_frame_copy_props(f, picture.as_ptr()) >= 0,
+                "the copy to the GPU failed"
+            );
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        unsafe { ffi::av_buffer_unref(&mut self.0) }
+    }
+}

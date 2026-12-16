@@ -2,6 +2,7 @@
 //! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
 use crate::Colour;
 use crate::compose::Scaler;
+use crate::vulkan;
 use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles, pooled};
 use anyhow::{Context as _, Result, bail, ensure};
 use ff::{
@@ -286,7 +287,30 @@ struct Video {
     stream: usize,
     /// Only every `step`th frame of the timeline is written.
     step: i64,
+    /// Made ready for the encoder on a thread of its own while the file is written; None once it was handed there.
+    prep: Option<Prep>,
+}
+
+/// What a composed picture goes through before the encoder: it takes the processor's cores to change the
+/// pixels, and the GPU's memory to copy them there.
+struct Prep {
     change: Change,
+    /// Where the pictures go before the encoder, if it reads them from the GPU.
+    upload: Option<vulkan::Frames>,
+}
+
+// Moved to the thread that does the work and used by it alone. The palette's filter graph is an FFmpeg object
+// with no one else holding it.
+unsafe impl Send for Prep {}
+
+impl Prep {
+    fn apply(&mut self, picture: frame::Video, pts: i64) -> Result<frame::Video> {
+        let out = self.change.apply(picture, pts)?;
+        match &self.upload {
+            Some(frames) => frames.upload(&out),
+            None => Ok(out),
+        }
+    }
 }
 
 /// How a composed NV12 picture becomes what the encoder takes.
@@ -335,13 +359,27 @@ fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational) -> Result<fil
     Ok(graph)
 }
 
+const PRORES_ON_CPU: &str = "prores_aw";
+const PRORES_ON_GPU: &str = "prores_ks_vulkan";
+
+/// The ProRes encoder an export uses on this machine: the GPU's when it has Vulkan and this FFmpeg the encoder,
+/// several times as quick as the processor's, which has the decoding and the picture composing to share its
+/// cores with. A file of the size Apple's HQ is, where `prores_aw` spends about a third more bits.
+pub fn prores_encoder() -> &'static str {
+    if vulkan::available() && encoder::find_by_name(PRORES_ON_GPU).is_some() {
+        PRORES_ON_GPU
+    } else {
+        PRORES_ON_CPU
+    }
+}
+
 /// The encoder of a picture format and the pixels it takes.
 fn encoder_of(codec: Codec) -> Result<(&'static str, Pixel)> {
     Ok(match codec {
         Codec::H264 => ("h264_nvenc", Pixel::NV12),
         Codec::Hevc => ("hevc_nvenc", Pixel::NV12),
         // Several times as quick as prores_ks, for a file about a third bigger.
-        Codec::ProRes => ("prores_aw", Pixel::YUV422P10LE),
+        Codec::ProRes => (PRORES_ON_CPU, Pixel::YUV422P10LE),
         Codec::Vp9 => ("libvpx-vp9", Pixel::YUV420P),
         Codec::Gif => ("gif", Pixel::PAL8),
         Codec::Mp3 | Codec::Wav => bail!("no picture in this format"),
@@ -349,7 +387,7 @@ fn encoder_of(codec: Codec) -> Result<(&'static str, Pixel)> {
 }
 
 /// What an encoder has to be told beside the picture's size and rate.
-fn tune(v: &mut encoder::video::Video, codec: Codec) -> Dictionary<'static> {
+fn tune(v: &mut encoder::video::Video, codec: Codec, on_gpu: bool) -> Dictionary<'static> {
     let mut options = Dictionary::new();
     match codec {
         Codec::H264 | Codec::Hevc => {
@@ -369,7 +407,7 @@ fn tune(v: &mut encoder::video::Video, codec: Codec) -> Dictionary<'static> {
     }
     // FFmpeg encodes on one thread unless told otherwise, which made ProRes and VP9 take hours.
     // NVENC needs no help.
-    if matches!(codec, Codec::ProRes | Codec::Vp9) {
+    if !on_gpu && matches!(codec, Codec::ProRes | Codec::Vp9) {
         // A count of zero, the default, is one thread a core.
         v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
     }
@@ -383,9 +421,30 @@ fn video_stream(
     size: (u32, u32),
     colour: Colour,
 ) -> Result<Video> {
+    // shortcut: a GPU encoder that will not start, for this size or by its driver, is passed over without a word;
+    // say so in the window if a file ever has to be explained by it.
+    if settings.codec == Codec::ProRes
+        && prores_encoder() == PRORES_ON_GPU
+        && let Ok(video) = open_video(project, settings, octx, size, colour, true)
+    {
+        return Ok(video);
+    }
+    open_video(project, settings, octx, size, colour, false)
+}
+
+/// The picture side of the file, on the GPU's encoder where that is asked for.
+fn open_video(
+    project: &Project,
+    settings: &Export,
+    octx: &mut format::context::Output,
+    size: (u32, u32),
+    colour: Colour,
+    on_gpu: bool,
+) -> Result<Video> {
     let rate = project.rate;
     let codec = settings.codec;
     let (name, pixel) = encoder_of(codec)?;
+    let name = if on_gpu { PRORES_ON_GPU } else { name };
     let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
@@ -402,7 +461,16 @@ fn video_stream(
     let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
     v.set_width(out_size.0);
     v.set_height(out_size.1);
-    v.set_format(pixel);
+    // The pictures the encoder reads are in the GPU's memory; they are copied there from `pixel`.
+    let upload = on_gpu.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
+    match &upload {
+        Some(frames) => unsafe {
+            let context = v.as_mut_ptr();
+            (*context).pix_fmt = ff::ffi::AVPixelFormat::AV_PIX_FMT_VULKAN;
+            (*context).hw_frames_ctx = frames.share();
+        },
+        None => v.set_format(pixel),
+    }
     v.set_time_base(time);
     v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32 * step as i32)));
     if codec.has_bit_rate() {
@@ -417,7 +485,7 @@ fn video_stream(
     if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
     }
-    let options = tune(&mut v, codec);
+    let options = tune(&mut v, codec, on_gpu);
     let opened = v.open_with(options);
     let encoder = match codec {
         Codec::H264 | Codec::Hevc => opened.context("NVENC did not start. Is the NVIDIA driver current?")?,
@@ -439,7 +507,7 @@ fn video_stream(
         stream: stream.index(),
         encoder,
         step,
-        change,
+        prep: Some(Prep { change, upload }),
     })
 }
 
@@ -517,9 +585,8 @@ fn sound(format: ff::format::Sample, mixed: &[f32]) -> frame::Audio {
 }
 
 impl Video {
-    fn encode(&mut self, picture: frame::Video, n: i64, octx: &mut format::context::Output) -> Result<()> {
-        let out = self.change.apply(picture, n)?;
-        self.encoder.send_frame(&out)?;
+    fn send(&mut self, picture: &frame::Video, octx: &mut format::context::Output) -> Result<()> {
+        self.encoder.send_frame(picture)?;
         self.write_out(octx)
     }
 
@@ -589,9 +656,12 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     let mut sample = 0i64;
     let step = video.as_ref().map(|v| v.step);
 
-    // Putting the pictures together and encoding them overlap: the first runs a few ahead on its own thread.
+    // Putting the pictures together, making them ready for the encoder and encoding them overlap: each of the first
+    // two runs a few ahead on a thread of its own.
+    let prep = video.as_mut().and_then(|v| v.prep.take());
     let encoded = std::thread::scope(|scope| -> Result<()> {
         let (composed_to, composed) = sync_channel::<Result<frame::Video>>(AHEAD);
+        let (prepared_to, prepared) = sync_channel::<Result<frame::Video>>(AHEAD);
         if let (Some(step), Some(mut canvas)) = (step, canvas.take()) {
             scope.spawn(move || {
                 for n in (0..total).step_by(step as usize) {
@@ -604,8 +674,19 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
                 }
             });
         }
-        // Owned here, so that leaving early lets the thread go.
-        let composed = composed;
+        if let Some(mut prep) = prep {
+            scope.spawn(move || {
+                for (k, picture) in composed.into_iter().enumerate() {
+                    let ready = picture.and_then(|picture| prep.apply(picture, k as i64));
+                    let failed = ready.is_err();
+                    if prepared_to.send(ready).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+        }
+        // Owned here, so that leaving early lets the threads go.
+        let prepared = prepared;
         for n in 0..total {
             if !progress(lead + n, lead + total) {
                 bail!("cancelled");
@@ -613,8 +694,8 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
             if let Some(video) = &mut video
                 && n % video.step == 0
             {
-                let picture = composed.recv().context("the pictures stopped coming")??;
-                video.encode(picture, n / video.step, &mut octx)?;
+                let picture = prepared.recv().context("the pictures stopped coming")??;
+                video.send(&picture, &mut octx)?;
             }
 
             // Keep audio level with the picture so the muxer does not have to buffer.
