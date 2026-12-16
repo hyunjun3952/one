@@ -106,9 +106,16 @@ pub(crate) fn window_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 600.0])
+            .with_icon(window_icon())
             .with_title(concat!("one ", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
     }
+}
+
+/// The picture in the window's corner and the task switcher: the 256 px one of `assets/icon`.
+pub(crate) fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/one-256.png"))
+        .expect("the icon in the program is a PNG")
 }
 
 /// Saves the window as a PPM once it has settled, and closes it.
@@ -129,3 +136,7 @@ pub(crate) fn save_window_and_close(ctx: egui::Context, file: PathBuf) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "tests/startup.rs"]
+mod tests;
