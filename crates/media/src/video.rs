@@ -577,6 +577,23 @@ impl Cursor {
         self.shown()
     }
 
+    /// `frame_at(t)`, and the time from which the picture after it shows: until then it is the answer for any
+    /// time after its own.
+    pub fn frame_span(&mut self, t: Time) -> Result<(Arc<Frame>, Time)> {
+        let frame = self.frame_at(t)?;
+        let end = if frame.pts >= self.from {
+            self.next.as_ref().map_or(Time::MAX, Picture::pts)
+        } else {
+            // One of those kept for reading backwards: the one after it is in `behind` or is the current.
+            self.behind
+                .iter()
+                .map(|f| f.pts)
+                .find(|&p| p > frame.pts)
+                .unwrap_or(self.from)
+        };
+        Ok((frame, end))
+    }
+
     fn read_to(&mut self, t: Time) -> Result<()> {
         while self.next.as_ref().is_some_and(|n| n.pts() <= t) {
             if self.backwards
@@ -601,13 +618,37 @@ impl Cursor {
     }
 }
 
+/// What `pooled` picks among: something that answers with the picture of a file at a source time.
+pub trait Reader {
+    /// True when `t` is reachable without seeking.
+    fn is_near(&self, t: Time) -> bool;
+    /// Time of the picture it shows.
+    fn position(&self) -> Time;
+    /// The last picture whose time is not after `t`.
+    fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>>;
+}
+
+impl Reader for Cursor {
+    fn is_near(&self, t: Time) -> bool {
+        Cursor::is_near(self, t)
+    }
+
+    fn position(&self) -> Time {
+        Cursor::position(self)
+    }
+
+    fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
+        Cursor::frame_at(self, t)
+    }
+}
+
 /// One picture of a file from the decoders of the last picture, the most recently used last. The last
 /// `taken` already serve other layers of this one. SettingsFile by file, not by layer, so that a layer coming or
 /// going does not reopen the others.
-pub fn pooled(
-    pool: &mut Vec<(PathBuf, Cursor)>,
+pub fn pooled<R: Reader>(
+    pool: &mut Vec<(PathBuf, R)>,
     path: PathBuf,
-    open: impl FnOnce(&Path) -> Result<Cursor>,
+    open: impl FnOnce(&Path) -> Result<R>,
     source: Time,
     taken: usize,
 ) -> Result<Arc<Frame>> {
