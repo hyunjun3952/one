@@ -1,6 +1,7 @@
 //! Writes the timeline to a file: MP4 for YouTube by default, and the other formats of [`Codec`].
 //! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
 use crate::Colour;
+use crate::ahead::Ahead;
 use crate::compose::Scaler;
 use crate::vulkan;
 use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles, pooled};
@@ -163,7 +164,7 @@ pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
 /// The decoders of the timeline's pictures.
 #[derive(Default)]
 pub(crate) struct Picture {
-    cursors: Vec<(PathBuf, Cursor)>,
+    cursors: Vec<(PathBuf, Ahead)>,
     subtitles: Subtitles,
     renderer: Renderer,
     /// Files opened so far.
@@ -181,7 +182,7 @@ impl Picture {
             .items(project, project.rate.frame_time(n), &mut |_, media, source| {
                 let open = |path: &Path| {
                     *opened += 1;
-                    Cursor::open(path)
+                    Cursor::open(path).map(Ahead::new)
                 };
                 let frame = pooled(cursors, media.path.clone(), open, source, taken)?;
                 taken += 1;
