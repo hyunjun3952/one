@@ -11,6 +11,20 @@ fn the_window_icon_is_the_256_picture_with_clear_corners() {
     assert_eq!(alpha(128, 128), 255);
 }
 
+/// The picture is the one `DESIGN.md` describes: the first clip starts at the cyan end of the clip gradient,
+/// and the playhead is the editor's `PLAYHEAD` grey. (The first clip's body is below its darker title strip.)
+#[test]
+fn the_window_icon_has_a_cyan_clip_and_a_playhead_grey_line() {
+    let icon = window_icon();
+    let px = |x: usize, y: usize| &icon.rgba[(y * 256 + x) * 4..(y * 256 + x) * 4 + 3];
+    let clip = px(45, 105);
+    assert!(
+        clip[1] > 190 && clip[2] > 240,
+        "clip is cyan-blue, not the old flat blue: {clip:?}"
+    );
+    assert_eq!(px(128, 150), [226, 228, 232], "the playhead");
+}
+
 /// What the taskbar and the file manager show comes from the .ico: every size is there, and the file is a
 /// whole one (`scripts/make-icon.ps1` makes it).
 #[test]

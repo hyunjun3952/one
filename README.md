@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon/one-256.png" width="128" alt="one의 아이콘">
+</p>
+
 <h1 align="center">one</h1>
 
 <p align="center">유튜브 롱폼 영상을 위한 영상 편집기. Rust로 만들었다.</p>
