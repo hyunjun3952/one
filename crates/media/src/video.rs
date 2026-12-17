@@ -97,7 +97,8 @@ impl Picture {
 
 /// The longest side a picture file is read at, the largest texture the preview can take. A zoom on a 4K
 /// timeline shows more than 4096 pixels of a camera photo, so less would blur it.
-/// shortcut: a bigger one is scaled down; split it into tiles if a zoom past 16384 pixels across must stay sharp.
+/// A bigger one is scaled down for the preview, so a zoom past 16384 pixels across is soft there; the export
+/// composes on the processor and has no such limit.
 static PICTURE_MAX: AtomicU32 = AtomicU32::new(8192);
 
 /// The app says what its GPU takes; every GPU takes the 8192 that holds until then.

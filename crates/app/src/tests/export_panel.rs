@@ -23,3 +23,11 @@ fn only_a_processor_encoded_prores_gets_the_slow_note() {
     assert!(slow_note(Codec::ProRes, "prores_ks_vulkan").is_none());
     assert!(slow_note(Codec::H264, "prores_aw").is_none());
 }
+
+#[test]
+fn a_passed_over_gpu_encoder_is_in_the_message_of_the_finished_export() {
+    let path = Path::new("a.mov");
+    assert_eq!(exported_message(path, None), "내보냈습니다: a.mov");
+    let said = exported_message(path, Some("no memory"));
+    assert!(said.contains("a.mov") && said.contains("no memory") && said.contains("프로세서"));
+}

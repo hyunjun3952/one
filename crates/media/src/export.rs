@@ -162,7 +162,12 @@ impl Export {
 }
 
 /// `progress(done, total)` returns false to cancel. The target file only appears when everything worked.
-pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64, i64) -> bool) -> Result<()> {
+/// What comes back is why the GPU's encoder was passed over for the processor's, if it was.
+pub fn export(
+    project: &Project,
+    settings: &Export,
+    mut progress: impl FnMut(i64, i64) -> bool,
+) -> Result<Option<String>> {
     let (from, to) = settings.span(project);
     ensure!(to > from, "the timeline is empty");
     refuse_source(project, &settings.path)?;
@@ -170,7 +175,12 @@ pub fn export(project: &Project, settings: &Export, mut progress: impl FnMut(i64
     for path in needed(project, from, to) {
         ensure!(path.exists(), "{} is missing", path.display());
     }
-    write_aside(&settings.path, |part| write(project, settings, part, &mut progress))
+    let mut note = None;
+    write_aside(&settings.path, |part| {
+        note = write(project, settings, part, &mut progress)?;
+        Ok::<_, anyhow::Error>(())
+    })?;
+    Ok(note)
 }
 
 /// Writing over a source would destroy the original recording.
@@ -316,6 +326,8 @@ struct Video {
     step: i64,
     /// Made ready for the encoder on a thread of its own while the file is written; None once it was handed there.
     prep: Option<Prep>,
+    /// Why the GPU's encoder was passed over, when it was asked for and did not start.
+    note: Option<String>,
 }
 
 /// What a composed picture goes through before the encoder: it takes the processor's cores to change the
@@ -449,15 +461,24 @@ fn video_stream(
     size: (u32, u32),
     colour: Colour,
 ) -> Result<Video> {
-    // shortcut: a GPU encoder that will not start, for this size or by its driver, is passed over without a word;
-    // say so in the window if a file ever has to be explained by it.
-    if settings.codec == Codec::ProRes
-        && prores_encoder() == PRORES_ON_GPU
-        && let Ok(video) = open_video(project, settings, octx, size, colour, true)
-    {
-        return Ok(video);
+    let wanted = settings.codec == Codec::ProRes && prores_encoder() == PRORES_ON_GPU;
+    let (mut video, note) = open_encoder(wanted, |on_gpu| {
+        open_video(project, settings, octx, size, colour, on_gpu)
+    })?;
+    video.note = note;
+    Ok(video)
+}
+
+/// What `open(on_gpu)` gives, from the GPU's encoder when `wanted`. One that will not start, for this size or by
+/// its driver, leaves the processor's to do it, and the note says why, for the file to be explained by it.
+fn open_encoder<T>(wanted: bool, mut open: impl FnMut(bool) -> Result<T>) -> Result<(T, Option<String>)> {
+    if !wanted {
+        return Ok((open(false)?, None));
     }
-    open_video(project, settings, octx, size, colour, false)
+    match open(true) {
+        Ok(opened) => Ok((opened, None)),
+        Err(e) => Ok((open(false)?, Some(format!("{e:#}")))),
+    }
 }
 
 /// The picture side of the file, on the GPU's encoder where that is asked for.
@@ -536,6 +557,7 @@ fn open_video(
         encoder,
         step,
         prep: Some(Prep { change, upload }),
+        note: None,
     })
 }
 
@@ -643,7 +665,13 @@ impl Audio {
         drain(&mut self.encoder, octx, self.stream, AUDIO_TIME)
     }
 }
-fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl FnMut(i64, i64) -> bool) -> Result<()> {
+/// The note of the picture side, for what the finished file has to be explained by.
+fn write(
+    project: &Project,
+    settings: &Export,
+    part: &Path,
+    progress: &mut impl FnMut(i64, i64) -> bool,
+) -> Result<Option<String>> {
     let size = (project.size.0 & !1, project.size.1 & !1);
     let rate = project.rate;
     let codec = settings.codec;
@@ -687,6 +715,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     // Putting the pictures together, making them ready for the encoder and encoding them overlap: each of the first
     // two runs a few ahead on a thread of its own.
     let prep = video.as_mut().and_then(|v| v.prep.take());
+    let note = video.as_mut().and_then(|v| v.note.take());
     let encoded = std::thread::scope(|scope| -> Result<()> {
         let (composed_to, composed) = sync_channel::<Result<frame::Video>>(AHEAD);
         let (prepared_to, prepared) = sync_channel::<Result<frame::Video>>(AHEAD);
@@ -749,7 +778,7 @@ fn write(project: &Project, settings: &Export, part: &Path, progress: &mut impl 
     }
     octx.write_trailer()?;
     progress(lead + total, lead + total);
-    Ok(())
+    Ok(note)
 }
 
 /// Says in the stream which colour matrix and range its frames are in.

@@ -43,6 +43,23 @@ fn a_dissolve_below_does_not_reopen_the_layer_above() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_gpu_encoder_that_will_not_start_is_reported_with_its_reason() {
+    use anyhow::anyhow;
+    // Wanted and working: nothing to say.
+    let (on_gpu, note) = open_encoder(true, Ok).unwrap();
+    assert!(on_gpu && note.is_none());
+    // Not wanted: the processor, nothing to say.
+    let (on_gpu, note) = open_encoder(false, Ok).unwrap();
+    assert!(!on_gpu && note.is_none());
+    // Wanted and failing: the processor takes over, and the reason reaches the window.
+    let (on_gpu, note) = open_encoder(true, |gpu| if gpu { Err(anyhow!("no memory")) } else { Ok(gpu) }).unwrap();
+    assert!(!on_gpu);
+    assert!(note.unwrap().contains("no memory"));
+    // The processor failing too is an error, not a note.
+    assert!(open_encoder(true, |_| Err::<bool, _>(anyhow!("broken"))).is_err());
+}
+
 /// A quiet fall back to the processor's encoder hides a GPU one that does not work: this opens each by itself.
 #[test]
 fn both_prores_encoders_open_and_write_a_picture() {

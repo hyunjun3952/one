@@ -6,7 +6,7 @@ use eframe::egui;
 use one_core::{Project, Time};
 use one_media::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +14,7 @@ pub struct Running {
     pub done: Arc<AtomicI64>,
     pub total: Arc<AtomicI64>,
     pub cancel: Arc<AtomicBool>,
-    pub result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    pub result: Arc<Mutex<Option<Finished>>>,
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -68,6 +68,18 @@ fn slow_note(codec: Codec, encoder: &str) -> Option<&'static str> {
     (codec == Codec::ProRes && encoder != "prores_ks_vulkan").then_some(
         "이 PC에서는 GPU 인코더(Vulkan)를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다. 품질을 낮추면 빨라집니다.",
     )
+}
+
+/// How an export ended: the file and the encoder note, or what went wrong.
+pub type Finished = Result<(PathBuf, Option<String>), String>;
+
+/// What the status line says of a finished export: where it is, and the encoder that was passed over, if one was.
+fn exported_message(path: &Path, note: Option<&str>) -> String {
+    let done = format!("내보냈습니다: {}", path.display());
+    match note {
+        Some(why) => format!("{done} (GPU 인코더가 시작하지 못해 프로세서로 인코딩했습니다: {why})"),
+        None => done,
+    }
 }
 
 /// One filter for each extension the format can go in. A name typed without one gets the usual.
@@ -170,7 +182,7 @@ impl App {
                     ctx.request_repaint();
                     !c.load(Relaxed)
                 })
-                .map(|()| settings.path.clone())
+                .map(|note| (settings.path.clone(), note))
                 .map_err(|e| format!("{e:#}"))
             })
             .and_then(|outcome| outcome);
@@ -194,7 +206,7 @@ impl App {
             .and_then(|r| Some((r.result.locked().take()?, r.cancel.load(Relaxed))));
         if let Some((result, cancelled)) = finished {
             match result {
-                Ok(path) => self.message = format!("내보냈습니다: {}", path.display()),
+                Ok((path, note)) => self.message = exported_message(&path, note.as_deref()),
                 Err(e) if cancelled => self.message = format!("내보내기를 취소했습니다 ({e})"),
                 Err(e) => self.fail(format!("내보내지 못했습니다: {e}")),
             }
