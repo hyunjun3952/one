@@ -421,6 +421,103 @@ fn the_quick_vignette_gives_the_bytes_of_the_slow_one() {
     }
 }
 
+/// The colour pass a pixel at a time, with nothing remembered between pixels: what the quicker one must equal.
+fn slow_colour(picture: &mut frame::Video, table: &Baked) {
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let (ys, uvs) = (picture.stride(0), picture.stride(1));
+    let mut chroma = picture.data(1)[..uvs * h.div_ceil(2)].to_vec();
+    for cy in 0..h.div_ceil(2) {
+        for cx in 0..w.div_ceil(2) {
+            let ((cb, fb), (cr, fr)) = (cell(chroma[cy * uvs + cx * 2]), cell(chroma[cy * uvs + cx * 2 + 1]));
+            let corner = |cb: usize, cr: usize| (cr * GRID + cb) * GRID;
+            let corners = [
+                (corner(cb, cr), (1.0 - fb) * (1.0 - fr)),
+                (corner(cb + 1, cr), fb * (1.0 - fr)),
+                (corner(cb, cr + 1), (1.0 - fb) * fr),
+                (corner(cb + 1, cr + 1), fb * fr),
+            ];
+            let (mut sum, mut count) = ([0.0f32; 2], 0.0);
+            for y in cy * 2..(cy * 2 + 2).min(h) {
+                for x in cx * 2..(cx * 2 + 2).min(w) {
+                    let (at_y, fy) = cell(picture.data(0)[y * ys + x]);
+                    let (mut low, mut slope) = ([0.0f32; 4], [0.0f32; 4]);
+                    for (at, weight) in corners {
+                        let (a, b) = (table.0[at + at_y], table.0[at + at_y + 1]);
+                        for i in 0..4 {
+                            low[i] += a[i] * weight;
+                            slope[i] += (b[i] - a[i]) * weight;
+                        }
+                    }
+                    let out: [f32; 4] = std::array::from_fn(|i| low[i] + slope[i] * fy);
+                    picture.data_mut(0)[y * ys + x] = byte(out[0]);
+                    sum = [sum[0] + out[1], sum[1] + out[2]];
+                    count += 1.0;
+                }
+            }
+            chroma[cy * uvs + cx * 2] = byte(sum[0] / count);
+            chroma[cy * uvs + cx * 2 + 1] = byte(sum[1] / count);
+        }
+    }
+    picture.data_mut(1)[..chroma.len()].copy_from_slice(&chroma);
+}
+
+#[test]
+fn the_quick_colour_pass_gives_the_bytes_of_the_slow_one() {
+    let look = Look {
+        exposure: 0.3,
+        contrast: 0.2,
+        saturation: 0.3,
+        shadows: 0.2,
+        vibrance: 0.2,
+        hue: 0.05,
+        ..Default::default()
+    };
+    for bt709 in [true, false] {
+        let table = bake(
+            Colour {
+                bt709,
+                full_range: false,
+            },
+            &look,
+            None,
+        );
+        // Odd sizes, a width of one pair, and one row; smooth pictures as well as noise.
+        for (width, height) in [(64, 32), (37, 23), (2, 2), (1, 9), (130, 7), (5, 1)] {
+            for smooth in [false, true] {
+                let mut slow = blank(width, height, false);
+                let (luma_len, chroma_len) = (slow.data(0).len(), slow.data(1).len());
+                let (mut luma, mut chroma) = (noise(luma_len, width * 31 + height), noise(chroma_len, width + 5));
+                if smooth {
+                    luma.iter_mut()
+                        .enumerate()
+                        .for_each(|(i, v)| *v = 60 + (i / 3 % 120) as u8);
+                    chroma
+                        .iter_mut()
+                        .enumerate()
+                        .for_each(|(i, v)| *v = 120 + (i / 8 % 12) as u8);
+                }
+                slow.data_mut(0).copy_from_slice(&luma);
+                slow.data_mut(1).copy_from_slice(&chroma);
+                let mut quick = frame::Video::new(Pixel::NV12, width, height);
+                colour(&slow, &mut quick, &table);
+                slow_colour(&mut slow, &table);
+                for (plane, step, across, down) in [
+                    (0, 1, width as usize, height as usize),
+                    (1, 2, (width as usize).div_ceil(2), (height as usize).div_ceil(2)),
+                ] {
+                    let (a, b) = (slow.stride(plane), quick.stride(plane));
+                    for y in 0..down {
+                        assert!(
+                            slow.data(plane)[y * a..][..across * step] == quick.data(plane)[y * b..][..across * step],
+                            "plane {plane}, row {y} of {width}x{height}, bt709 {bt709}, smooth {smooth}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Bytes that look like noise, the same every run.
 fn noise(len: usize, seed: u32) -> Vec<u8> {
     let mut x = seed;
