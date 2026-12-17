@@ -4,7 +4,7 @@
 mod common;
 
 use common::project_of;
-use one_core::{Blend, Project, SECOND, Time};
+use one_core::{Blend, Look, Project, SECOND, Time};
 use one_media::{Codec, Cursor, Export, Mixer, export};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -175,6 +175,22 @@ fn slow_exports() {
     let id = blended.tracks[0].clips[0].id;
     blended.set_blend(id, Blend::Screen);
     run("1080p60 blended H.264", &blended, Codec::H264);
+    // The colour grade and a vignette, which were most of the time of such an export.
+    let mut graded = project(&made("graded.mp4", "1920x1080", 10));
+    let id = graded.tracks[0].clips[0].id;
+    graded.set_look(
+        id,
+        Look {
+            exposure: 0.3,
+            contrast: 0.2,
+            saturation: 0.2,
+            shadows: 0.2,
+            vibrance: 0.2,
+            vignette: 0.3,
+            ..Look::default()
+        },
+    );
+    run("1080p60 graded H.264", &graded, Codec::H264);
     let mut down = project(&made("uhd.mp4", "3840x2160", 10));
     down.size = (1920, 1080);
     run("4K to 1080p60 H.264", &down, Codec::H264);

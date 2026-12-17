@@ -370,6 +370,57 @@ fn a_vignette_darkens_the_corners_only() {
     assert!(last.abs() < 14.0, "{last}");
 }
 
+/// The vignette as it was first written, one division and one root a sample: what the quicker one must equal.
+fn slow_vignette(picture: &mut frame::Video, full: bool, strength: f32) {
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let black = if full { 0.0 } else { 16.0 };
+    for (plane, step, width, height, zero) in [(0, 1, w, h, black), (1, 2, w.div_ceil(2), h.div_ceil(2), 128.0)] {
+        let stride = picture.stride(plane);
+        for (y, line) in picture.data_mut(plane)[..stride * height]
+            .chunks_mut(stride)
+            .enumerate()
+        {
+            let dy = y as f32 * 2.0 / (height.max(2) - 1) as f32 - 1.0;
+            for (x, sample) in line[..width * step].iter_mut().enumerate() {
+                let dx = (x / step) as f32 * 2.0 / (width.max(2) - 1) as f32 - 1.0;
+                let u = ((((dx * dx + dy * dy) / 2.0).sqrt() - 0.4) / 0.6).clamp(0.0, 1.0);
+                let keep = 1.0 - strength * u * u * (3.0 - 2.0 * u);
+                *sample = byte(zero + (*sample as f32 - zero) * keep);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_quick_vignette_gives_the_bytes_of_the_slow_one() {
+    // Odd sizes, a plane one sample wide, both ranges, and strengths from a hint to all.
+    for (width, height) in [(64, 32), (37, 23), (2, 2), (1, 9), (130, 7)] {
+        for (full, strength) in [(false, 1.0), (true, 0.4), (false, 0.05)] {
+            let mut slow = blank(width, height, full);
+            let (luma_len, chroma_len) = (slow.data(0).len(), slow.data(1).len());
+            slow.data_mut(0).copy_from_slice(&noise(luma_len, width * 31 + height));
+            slow.data_mut(1)
+                .copy_from_slice(&noise(chroma_len, width * 17 + height));
+            let mut quick = copy(&slow);
+            slow_vignette(&mut slow, full, strength);
+            vignette(&mut quick, full, strength);
+            // The picture only: what lies past the end of a row is padding.
+            for (plane, step, across, down) in [
+                (0, 1, width as usize, height as usize),
+                (1, 2, (width as usize).div_ceil(2), (height as usize).div_ceil(2)),
+            ] {
+                let (a, b) = (slow.stride(plane), quick.stride(plane));
+                for y in 0..down {
+                    assert!(
+                        slow.data(plane)[y * a..][..across * step] == quick.data(plane)[y * b..][..across * step],
+                        "plane {plane}, row {y} of {width}x{height}, full {full}, strength {strength}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Bytes that look like noise, the same every run.
 fn noise(len: usize, seed: u32) -> Vec<u8> {
     let mut x = seed;

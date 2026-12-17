@@ -225,18 +225,46 @@ fn vignette(picture: &mut frame::Video, full: bool, strength: f32) {
     let planes = [(0, 1, w, h, black), (1, 2, w.div_ceil(2), h.div_ceil(2), 128.0)];
     for (plane, step, width, height, zero) in planes {
         let stride = picture.stride(plane);
+        // The square of the distance from the middle along a row, for every sample of it: the same for every row.
+        let across: Vec<f32> = (0..width * step)
+            .map(|x| {
+                let dx = (x / step) as f32 * 2.0 / (width.max(2) - 1) as f32 - 1.0;
+                dx * dx
+            })
+            .collect();
+        // Short of the root: how far a sample is from the middle, where 1 is the corners.
+        let reach = |dx2: f32, dy2: f32| (((dx2 + dy2) / 2.0).sqrt() - 0.4) / 0.6;
+        // The nearest to the middle; the samples that need no change lie around it, in one run.
+        let middle = across
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(x, _)| x);
         parallel_rows(
             &mut picture.data_mut(plane)[..stride * height],
             stride,
             |first, rows| {
                 for (j, line) in rows.chunks_mut(stride).enumerate() {
                     let dy = (first + j) as f32 * 2.0 / (height.max(2) - 1) as f32 - 1.0;
-                    for (x, sample) in line[..width * step].iter_mut().enumerate() {
-                        let dx = (x / step) as f32 * 2.0 / (width.max(2) - 1) as f32 - 1.0;
-                        // 1 at the corners.
-                        let u = ((((dx * dx + dy * dy) / 2.0).sqrt() - 0.4) / 0.6).clamp(0.0, 1.0);
-                        let keep = 1.0 - strength * u * u * (3.0 - 2.0 * u);
-                        *sample = byte(zero + (*sample as f32 - zero) * keep);
+                    let dy2 = dy * dy;
+                    let line = &mut line[..width * step];
+                    // Up to 0.4 of the way to the corners nothing is darkened: skip those, whole.
+                    let (left, right) = if reach(across[middle], dy2) <= 0.0 {
+                        (
+                            across[..middle].partition_point(|&dx2| reach(dx2, dy2) > 0.0),
+                            middle + across[middle..].partition_point(|&dx2| reach(dx2, dy2) <= 0.0),
+                        )
+                    } else {
+                        (line.len(), line.len())
+                    };
+                    let (head, rest) = line.split_at_mut(left);
+                    let tail = &mut rest[right - left..];
+                    for (from, part) in [(0, head), (right, tail)] {
+                        for (sample, &dx2) in part.iter_mut().zip(&across[from..]) {
+                            let u = reach(dx2, dy2).clamp(0.0, 1.0);
+                            let keep = 1.0 - strength * u * u * (3.0 - 2.0 * u);
+                            *sample = byte(zero + (*sample as f32 - zero) * keep);
+                        }
                     }
                 }
             },
