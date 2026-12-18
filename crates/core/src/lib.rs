@@ -42,6 +42,9 @@ pub const MAX_TRACKS: usize = 16;
 /// Flicks. One second holds a whole number of 24, 25, 30, 60, 1001-rate frames and 44.1/48 kHz samples.
 pub type Time = i64;
 pub const SECOND: Time = 705_600_000;
+/// No clip, cue or marker of a project reaches this far: a file that has one is refused, and an edit that would
+/// put one there is not made, so that adding two times can never overflow.
+pub(crate) const TIMELINE_LIMIT: Time = Time::MAX / 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rate {

@@ -145,6 +145,7 @@ impl Project {
                 let previous = others().filter(|o| o.end() <= c.start).max_by_key(|o| o.start);
                 let next = others().filter(|o| o.start >= c.end()).min_by_key(|o| o.start);
                 low = low.max(-c.start);
+                high = high.min(crate::TIMELINE_LIMIT - 1 - c.end());
                 let previous = previous.and_then(|o| {
                     if o.end() < c.start {
                         low = low.max(o.end() - c.start);
@@ -258,9 +259,12 @@ impl Project {
     /// Puts the media at `at` over what is there: picture on a free video track above V1.
     pub fn overlay(&mut self, media: u32, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let start = self.rate.snap(at.max(0));
+        let start = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
         let duration = self.whole_frames(m.new_clip().0);
         let end = start + duration;
+        if end >= crate::TIMELINE_LIMIT {
+            return None;
+        }
         let group = self.id();
         let clip = |p: &mut Project, stream| p.file_clip(&m, stream, group, start, duration);
         if m.video.is_some() {

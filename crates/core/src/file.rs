@@ -72,7 +72,7 @@ fn repair_overlaps(p: &mut Project) {
 
 /// The file is outside input: reject anything that breaks what the edits rely on.
 fn check(p: &Project) -> Result<()> {
-    const LIMIT: i64 = i64::MAX / 8;
+    const LIMIT: i64 = crate::TIMELINE_LIMIT;
     // 1 to 1000 fps, both parts small enough for FFmpeg's i32 fractions.
     let (num, den) = (p.rate.num, p.rate.den);
     ensure!(

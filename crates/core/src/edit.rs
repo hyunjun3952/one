@@ -62,8 +62,17 @@ impl Project {
     pub fn insert_range(&mut self, media: u32, from: Time, to: Time, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
         let (from, length) = within(&m, from, to)?;
+        // The gap pushes everything after it back by its length: that must still be a time a project holds.
+        let gap = self.whole_frames(length);
+        if self
+            .duration()
+            .checked_add(gap)
+            .is_none_or(|end| end >= crate::TIMELINE_LIMIT)
+        {
+            return None;
+        }
         self.take_format(&m);
-        let at = self.rate.snap(at.max(0));
+        let at = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
         let start = if at >= self.duration() { self.end_frame() } else { at };
         self.split_at(start, None);
         self.open_gap(start, self.whole_frames(length));
@@ -126,6 +135,13 @@ impl Project {
 
     fn lay(&mut self, m: &Media, start: Time, from: Time, length: Time) -> Option<u32> {
         let duration = self.whole_frames(length);
+        // Nothing is laid where the project could not hold it: its length is a sum of such times.
+        if start
+            .checked_add(duration)
+            .is_none_or(|end| end >= crate::TIMELINE_LIMIT)
+        {
+            return None;
+        }
         let group = self.id();
         let clip = |p: &mut Project, stream| {
             let mut c = p.file_clip(m, stream, group, start, duration);
@@ -171,6 +187,10 @@ impl Project {
 
     /// Like `split`, at exactly `t`.
     pub(crate) fn split_at(&mut self, t: Time, only: Option<u32>) -> bool {
+        // A right half would start where no project can hold a clip.
+        if t >= crate::TIMELINE_LIMIT {
+            return false;
+        }
         let mut new_groups: Vec<(u32, u32)> = Vec::new();
         let mut next_id = self.next_id;
         let mut take = || {
@@ -270,7 +290,7 @@ impl Project {
     }
 
     pub fn toggle_marker(&mut self, t: Time) {
-        let t = self.rate.snap(t.max(0));
+        let t = self.rate.snap(t.clamp(0, crate::TIMELINE_LIMIT / 2));
         match self.markers.binary_search_by_key(&t, |m| m.at) {
             Ok(i) => drop(self.markers.remove(i)),
             Err(i) => self.markers.insert(i, Marker::new(t)),
@@ -280,7 +300,11 @@ impl Project {
     fn fits(&self, group: u32, delta: Time) -> bool {
         self.tracks.iter().filter(|t| !t.locked).all(|track| {
             track.clips.iter().filter(|c| c.group == group).all(|c| {
-                c.start + delta >= 0
+                // `checked_add`: a delta that no timeline could hold is refused, not overflowed.
+                c.start.checked_add(delta).is_some_and(|start| start >= 0)
+                    && c.end()
+                        .checked_add(delta)
+                        .is_some_and(|end| end < crate::TIMELINE_LIMIT)
                     && track
                         .clips
                         .iter()
@@ -359,7 +383,9 @@ impl Project {
                     // The last source frame may be partial: never force a clip shorter than it already is.
                     high = high
                         .min(next.unwrap_or(Time::MAX))
-                        .min(c.end().saturating_add(c.tail_room(source)));
+                        .min(c.end().saturating_add(c.tail_room(source)))
+                        // A frozen clip stretches as far as asked, but not past what a project can hold.
+                        .min(crate::TIMELINE_LIMIT - 1);
                 }
             }
         }

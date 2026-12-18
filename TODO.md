@@ -4,14 +4,16 @@
 
 ## 진행 중 / 방금 한 일
 
-- [x] 2026-12-18: `DESIGN.md`를 `docs/DESIGN.md`로 이동, 프롬프트 감사(`.cargo/config.toml` 주석 수정). 커밋·푸시함.
-- [x] 2026-12-18: `unsafe` 줄이기. `hdr.rs`는 전부 안전한 API로(프레임 태그 getter/setter, 색 평면은 따로 만들어 복사), `blend.rs`의 AVX2 런타임 분기는 빌드가 x86-64-v3라 중복이므로 삭제, `lib.rs`의 duration, rescale, 회전 행렬(`quarter_turns`), 디코더 timebase(`Demux::decoder`)도 안전하게. `hdr.rs`에는 출력 바이트를 고정하는 테스트를 먼저 추가함. `core`와 `app`은 `#![forbid(unsafe_code)]`, `media`는 `clippy::undocumented_unsafe_blocks`를 deny하고 남은 `unsafe`에 `// SAFETY:`를 달았다.
-- [x] 2026-12-18: 1분 넘는 테스트 없애기. `one-media`를 dev 프로필에서 `opt-level = 2`로 빌드(motion 테스트 86초 → 18초). 벤치의 `slow_exports`를 내보내기마다 테스트 하나로 쪼갬(가장 긴 것 12초).
+- [x] 2026-12-18: `DESIGN.md`를 `docs/DESIGN.md`로 이동, 프롬프트 감사, `unsafe` 줄이기(`core`, `app`은 forbid, `media`는 `// SAFETY:` 필수), 1분 넘는 테스트 없애기(`one-media`를 dev에서 `opt-level = 2`, 벤치 쪼개기). 커밋·푸시함.
+- [x] 2026-12-18: 내보내기 병목을 쟀다(임시 타이머, 되돌림). VP9와 ProRes는 인코더가 시간 대부분을 쓰고(CPU 인코더), 색 보정 H.264는 합성 단계가 10ms/프레임으로 가장 길다. 그 안에서 보정이 5~6ms이고, 시험 영상이 노이즈라 표 조회가 캐시를 계속 놓치는 최악의 경우다. 더 짤 안전한 곳은 못 찾았다. 블렌드(CPU 합성)는 프레임당 6.5ms.
+- [x] 2026-12-18: 탐색 최악값 178ms는 키프레임 간격(250프레임, 4초)에서 오는 설계상 한계다. 프록시를 쓰면 중앙값 8ms, 최악 13ms.
+- [x] 2026-12-18: 퍼즈. 손상된 프로젝트 파일(잘라낸 것, 바이트를 바꾼 것)은 패닉 없이 거절되거나 열린다(`tests/damaged.rs`). 무작위 편집 연산 열(`random_edits_keep_every_invariant`)이 한도 밖 시간을 만드는 연산을 잡아서 고침: `TIMELINE_LIMIT`(= `i64::MAX / 8`)를 `lib.rs`에 두고 `move_group`, `slide`, `trim`(끝), `overlay`, `lay`(append, insert_range), `insert_range`, 제목, 마커, 분할, 속도 변경이 그 한도를 넘기지 않게 했다. 사람이 만들 수 없는 값이라 사용자에게 보이는 변화는 없다.
+- [x] 2026-12-18: 벤치 `targets`를 `decoding`, `seeking`, `export_and_sound`로 쪼갬(가장 긴 것 37초, 소스 만드는 시간 포함).
 
 ## 남은 할일
 
 - [ ] 남은 `unsafe`는 FFmpeg에 안전한 래퍼가 없는 것들이다: 하드웨어 장치(CUDA, Vulkan), swscale, `av_frame_make_writable`, 컨테이너 `start_time`, `av_guess_sample_aspect_ratio`, 스트림의 width/height와 extradata, `hw_device_ctx`. 안전한 래퍼가 ffmpeg-next에 생기면 바꾼다.
-- [ ] `bench.rs`의 `targets`가 47초로 1분에 가깝다. 늘어나면 쪼갠다.
+- [ ] (아이디어) 색 보정 표 조회가 노이즈 영상에서 캐시를 놓친다. 표를 u16로 줄이거나 조회를 타일 단위로 묶으면 빨라질 수 있지만, 실제 영상(노이즈가 적은)에서 이득이 있는지 먼저 재야 한다.
 
 ## 다음 할일
 

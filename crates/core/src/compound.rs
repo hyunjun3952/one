@@ -138,8 +138,12 @@ impl Project {
 
     /// A still picture of any length on top of what is there. Returns the clip.
     fn put_on_top(&mut self, generated: Generated, at: Time, duration: Time) -> Option<u32> {
-        let start = self.rate.snap(at.max(0));
-        let duration = self.rate.snap(duration).max(self.rate.frame_time(1));
+        // Within what a project can hold, whatever is asked for.
+        let start = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let duration = self
+            .rate
+            .snap(duration.min(crate::TIMELINE_LIMIT / 4))
+            .max(self.rate.frame_time(1));
         let media = self.add_generated(generated, 0);
         let (id, group) = (self.id(), self.id());
         let mut clip = Clip::new(id, media, 0, group, start, duration);

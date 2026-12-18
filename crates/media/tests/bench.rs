@@ -67,13 +67,19 @@ fn seeks(what: &str, mut cursor: Cursor, at: impl Fn(i64) -> i64) {
     );
 }
 
-#[test]
-#[ignore = "timing; run scripts/dev.sh bench"]
-fn targets() {
+/// A folder and the 1080p60 source in it that the measurements below use.
+fn set_up(tag: &str) -> (PathBuf, PathBuf) {
     one_media::init().unwrap();
-    let dir = std::env::temp_dir().join(format!("one-bench-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("one-bench-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let src = source(&dir);
+    (dir, src)
+}
+
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn decoding() {
+    let (dir, src) = set_up("decode");
     let frames = SECONDS * FPS;
 
     println!("decode forwards: {:.0} fps (needs {FPS})", reading(&src, 0..frames));
@@ -91,6 +97,14 @@ fn targets() {
         "decode backwards: {:.0} fps (needs {FPS})",
         reading(&src, (0..frames).rev())
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn seeking() {
+    let (dir, src) = set_up("seek");
+    let frames = SECONDS * FPS;
 
     // Jumps all over the file, the same ones every run.
     seeks("seek", Cursor::open(&src).unwrap(), |i| time(i * 487 % frames));
@@ -101,7 +115,13 @@ fn targets() {
     seeks("seek in the proxy", Cursor::open_proxy(&proxy).unwrap(), |i| {
         time(i * 487 % frames)
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn export_and_sound() {
+    let (dir, src) = set_up("export");
     let p = project_of(&src).0;
     let start = Instant::now();
     export(&p, &Export::youtube(&p, dir.join("out.mp4")), |_, _| true).unwrap();
@@ -124,7 +144,6 @@ fn targets() {
     drop(mixer);
     std::fs::remove_dir_all(dir).unwrap();
 }
-
 /// A fresh folder for one of the exports below: each is a test of its own, so that none runs for long.
 fn exports_dir(tag: &str) -> PathBuf {
     one_media::init().unwrap();
