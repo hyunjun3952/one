@@ -30,8 +30,6 @@ Windows 배포본(`one-<버전>-windows.zip`)을 전부 풀고 `one.exe`를 실�
 - AVX2를 지원하는 CPU
 - ProRes를 빠르게 내보내려면 Vulkan을 쓸 수 있는 그래픽 드라이버
 
-AV1과 H.264 10bit 원본은 그래픽카드가 디코딩하지 못할 때가 있어 프록시로 바꿔서 편집한다.
-
 </details>
 
 ## 기능
@@ -51,11 +49,9 @@ AV1과 H.264 10bit 원본은 그래픽카드가 디코딩하지 못할 때가 �
 | ProRes | HQ·LT·Proxy. 그래픽카드의 Vulkan 인코더를 쓴다 |
 | WebM, GIF, MP3, WAV 등 | |
 
-Vulkan을 쓸 수 없으면 ProRes는 프로세서가 인코딩한다. 속도는 느려도 결과는 같다. Vulkan을 쓰지 못한 이유는 내보내기 창과 상태 표시줄에 나온다.
-
 ## 성능
 
-개발 PC(i5-8500, RAM 16GB, RTX 3060)에서 2026-12-17에 잰 값이다. 다시 재려면 `sh scripts/dev.sh bench`를 실행한다.
+i5-8500, RAM 16GB, RTX 3060 기준.
 
 | 항목 | 결과 |
 |---|---|
@@ -77,12 +73,6 @@ sh scripts/dev.sh check                  # format, clippy, 테스트
 sh scripts/dev.sh package                # dist/one-<버전>-windows.zip
 ```
 
-## 문서
-
-- [DESIGN.md](docs/DESIGN.md): 화면 규칙
-- [CLAUDE.md](CLAUDE.md): 코드 구조와 개발 규칙
-- [CHANGELOG.md](CHANGELOG.md): 버전별 변화
-
 ## 라이선스
 
-라이선스는 아직 정하지 않았다. 프로그램에 들어 있는 글꼴 Pretendard는 SIL Open Font License를 따른다(배포본의 `PRETENDARD-LICENSE.txt`). FFmpeg의 조건은 배포본의 `FFMPEG-LICENSE.txt`에 있다.
+[MIT](LICENSE). 프로그램에 들어 있는 글꼴 Pretendard는 SIL Open Font License를 따른다(배포본의 `PRETENDARD-LICENSE.txt`). FFmpeg의 조건은 배포본의 `FFMPEG-LICENSE.txt`에 있다.

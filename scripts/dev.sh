@@ -129,6 +129,7 @@ package() {
     cp target/x86_64-pc-windows-msvc/release/one.exe CHANGELOG.md "$out"
     # Only the libraries one.exe links, not the whole FFmpeg build.
     for lib in avcodec avfilter avformat avutil swresample swscale; do cp ffmpeg-win/bin/$lib-*.dll "$out"; done
+    cp LICENSE "$out"/LICENSE.txt
     cp assets/fonts/LICENSE.txt "$out"/PRETENDARD-LICENSE.txt
     cp ffmpeg-win/LICENSE.txt "$out"/FFMPEG-LICENSE.txt
     "$SYSTEMROOT/System32/tar.exe" -a -cf "$out-windows.zip" -C dist "one-$version"
