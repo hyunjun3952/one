@@ -4,7 +4,7 @@
 
 <h1 align="center">one</h1>
 
-<p align="center">유튜브 롱폼 영상을 위한 가볍고 빠른 편집기. Rust로 만들었다.</p>
+<p align="center">긴 녹화를 유튜브 영상 한 편으로. Rust로 만든 빠른 편집기.</p>
 
 <p align="center">
   <img src="docs/screenshot.png" alt="one의 편집 화면: 왼쪽 미디어, 가운데 미리보기, 오른쪽 속성, 아래 타임라인">
