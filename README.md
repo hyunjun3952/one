@@ -101,7 +101,7 @@ sh scripts/dev.sh package                # dist/one-<버전>-windows.zip
 
 ## 문서
 
-- [DESIGN.md](DESIGN.md): 화면 규칙
+- [DESIGN.md](docs/DESIGN.md): 화면 규칙
 - [CLAUDE.md](CLAUDE.md): 코드 구조와 개발 규칙
 - [CHANGELOG.md](CHANGELOG.md): 버전별 변화
 

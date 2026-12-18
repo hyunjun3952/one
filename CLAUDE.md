@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU, and development happens on Windows 11 too (on Linux up to 0.12.0; the Linux code paths stay). UI strings, `CHANGELOG.md` and `DESIGN.md` are in Korean.
+`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU, and development happens on Windows 11 too (on Linux up to 0.12.0; the Linux code paths stay). UI strings, `CHANGELOG.md` and `docs/DESIGN.md` are in Korean.
 
 ## Commands
 
@@ -65,10 +65,12 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 
 ## Rules from the user
 
+- Read `TODO.md` at the start of a session and keep it current: what was done, what remains, what comes next. Update it before every commit.
+
 - Write the failing test before the change (TDD).
 - `scripts/dev.sh check` must pass.
 - Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `scripts/dev.sh package` fails when the changelog has no section for it.
-- UI colours, type, radii and spacing follow `DESIGN.md`. A new colour or a change to one of its values goes into `DESIGN.md` first.
+- UI colours, type, radii and spacing follow `docs/DESIGN.md`. A new colour or a change to one of its values goes into `docs/DESIGN.md` first.
 - Do not leave known limits behind `shortcut:` comments: fix them, or state a hard limit plainly in a doc comment.
 
 ## Testing the UI
