@@ -10,6 +10,7 @@
 - [x] 2026-12-18: 탐색 최악값 178ms는 키프레임 간격(250프레임, 4초)에서 오는 설계상 한계다. 프록시를 쓰면 중앙값 8ms, 최악 13ms.
 - [x] 2026-12-18: 퍼즈. 손상된 프로젝트 파일(잘라낸 것, 바이트를 바꾼 것)은 패닉 없이 거절되거나 열린다(`tests/damaged.rs`). 무작위 편집 연산 열(`random_edits_keep_every_invariant`)이 한도 밖 시간을 만드는 연산을 잡아서 고침: `TIMELINE_LIMIT`(= `i64::MAX / 8`)를 `lib.rs`에 두고 `move_group`, `slide`, `trim`(끝), `overlay`, `lay`(append, insert_range), `insert_range`, 제목, 마커, 분할, 속도 변경이 그 한도를 넘기지 않게 했다. 사람이 만들 수 없는 값이라 사용자에게 보이는 변화는 없다.
 - [x] 2026-12-18: 벤치 `targets`를 `decoding`, `seeking`, `export_and_sound`로 쪼갬(가장 긴 것 37초, 소스 만드는 시간 포함).
+- [x] 2026-12-18: GitHub 릴리스 v0.12.0~v0.16.0 삭제(태그는 남김). `README.md` 문장을 다듬고 겹치는 내용을 뺌.
 
 ## 남은 할일
 

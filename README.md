@@ -7,29 +7,18 @@
 <p align="center">유튜브 롱폼 영상을 위한 가볍고 빠른 편집기. Rust로 만들었다.</p>
 
 <p align="center">
-  <a href="#시작하기">시작하기</a>&nbsp;·&nbsp;
-  <a href="#기능">기능</a>&nbsp;·&nbsp;
-  <a href="#내보내기">내보내기</a>&nbsp;·&nbsp;
-  <a href="#성능">성능</a>&nbsp;·&nbsp;
-  <a href="#빌드">빌드</a>&nbsp;·&nbsp;
-  <a href="#문서">문서</a>
-</p>
-
-<p align="center">
   <img src="docs/screenshot.png" alt="one의 편집 화면: 왼쪽 미디어, 가운데 미리보기, 오른쪽 속성, 아래 타임라인">
 </p>
 
-<p align="center"><sub>Windows 11 · NVIDIA 그래픽카드</sub></p>
-
-긴 녹화 영상을 자르고, 자막을 달고, 소리를 다듬어 내보내는 일에 맞췄다. 디코딩과 인코딩은 그래픽카드(NVDEC, NVENC)가 맡는다. 원본 파일은 수정하지 않고, 작업은 자동 저장되며, 모든 편집은 실행 취소가 된다. 미리보기와 내보내기는 같은 코드로 그려서 보이는 대로 나온다.
+긴 녹화 영상을 잘라 자막을 달고 소리를 다듬어 내보내는 작업에 맞췄다. 디코딩과 인코딩은 그래픽카드(NVDEC, NVENC)가 맡는다. 원본 파일은 건드리지 않는다. 작업은 자동 저장되고 모든 편집은 실행 취소할 수 있다. 미리보기와 내보내기를 같은 코드로 그리므로 화면에서 본 그대로 나온다.
 
 ## 시작하기
 
-Windows 배포본(`one-<버전>-windows.zip`)을 전부 풀고 `one.exe`를 실행한다. 실행이 막히면 "추가 정보" 후 "실행"을 누른다.
+Windows 배포본(`one-<버전>-windows.zip`)을 전부 풀고 `one.exe`를 실행한다. Windows가 실행을 막으면 "추가 정보"를 누른 뒤 "실행"을 누른다.
 
 1. 녹화 파일을 창에 끌어다 놓는다. 첫 영상은 타임라인에 바로 올라간다.
-2. 눈금을 눌러 위치를 옮기고, `S`로 자르고, 필요 없는 조각을 눌러 `Delete`로 지운다.
-3. "내보내기"를 눌러 저장한다. 기본은 MP4이고, 창에서 다른 형식을 고를 수 있다.
+2. 눈금을 눌러 위치를 옮기고 `S`로 자른다. 필요 없는 조각은 눌러서 고른 뒤 `Delete`로 지운다.
+3. "내보내기"를 눌러 저장한다. 기본 형식은 MP4이며 창에서 바꿀 수 있다.
 
 단축키는 앱 안에서 보고 바꿀 수 있다. 작업은 `%APPDATA%\one`에 저장된다.
 
@@ -41,7 +30,7 @@ Windows 배포본(`one-<버전>-windows.zip`)을 전부 풀고 `one.exe`를 실�
 - AVX2를 지원하는 CPU
 - ProRes를 빠르게 내보내려면 Vulkan을 쓸 수 있는 그래픽 드라이버
 
-AV1과 H.264 10bit 원본은 그래픽카드가 디코딩하지 못하는 경우가 있어, 프록시로 바꿔서 편집한다.
+AV1과 H.264 10bit 원본은 그래픽카드가 디코딩하지 못할 때가 있어 프록시로 바꿔서 편집한다.
 
 </details>
 
@@ -62,11 +51,11 @@ AV1과 H.264 10bit 원본은 그래픽카드가 디코딩하지 못하는 경우
 | ProRes | HQ·LT·Proxy. 그래픽카드의 Vulkan 인코더를 쓴다 |
 | WebM, GIF, MP3, WAV 등 | |
 
-Vulkan을 쓸 수 없으면 ProRes는 프로세서가 인코딩한다. 느리지만 결과는 같고, 이유는 내보내기 창과 상태 표시줄이 알려 준다.
+Vulkan을 쓸 수 없으면 ProRes는 프로세서가 인코딩한다. 속도는 느려도 결과는 같다. Vulkan을 쓰지 못한 이유는 내보내기 창과 상태 표시줄에 나온다.
 
 ## 성능
 
-개발 PC(i5-8500, RAM 16GB, RTX 3060)에서 2026-12-17에 쟀다. `sh scripts/dev.sh bench`로 다시 잰다.
+개발 PC(i5-8500, RAM 16GB, RTX 3060)에서 2026-12-17에 잰 값이다. 다시 재려면 `sh scripts/dev.sh bench`를 실행한다.
 
 | 항목 | 결과 |
 |---|---|
@@ -79,22 +68,11 @@ Vulkan을 쓸 수 없으면 ProRes는 프로세서가 인코딩한다. 느리지
 
 ## 빌드
 
-Windows 11에서 빌드한다. 먼저 [Git](https://git-scm.com/)(스크립트용 `sh`가 함께 온다), [Rust](https://rustup.rs/)(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", [LLVM](https://releases.llvm.org/)을 설치한다. 그 뒤 한 번 설정하면 Git hook과 FFmpeg 9.1이 준비되고 `PATH`가 잡힌다. 끝나면 터미널을 새로 연다.
+Windows 11에서 빌드한다. 먼저 [Git](https://git-scm.com/)(스크립트용 `sh`가 함께 온다), [Rust](https://rustup.rs/)(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", [LLVM](https://releases.llvm.org/)을 설치한다. 그다음 아래의 `setup`을 한 번 실행하면 Git hook과 FFmpeg 9.1이 준비되고 `PATH`가 잡힌다. 설정이 끝나면 터미널을 새로 열고 앱을 실행한다.
 
 ```powershell
 sh scripts/dev.sh setup
-cargo run --release -- clip.mkv         # 앱을 열고 파일을 가져온다
-```
-
-시험 삼아 실행할 때는 `ONE_DATA_DIR`를 지정한다. 지정하지 않으면 실제 작업 파일을 열고 자동 저장한다.
-
-```powershell
-$env:ONE_DATA_DIR = "$env:TEMP\one-test"; cargo run --release -- clip.mkv
-```
-
-변경을 올리기 전에는 검사를 돌린다. `one-media` 테스트에는 NVIDIA 그래픽카드가 필요하다.
-
-```powershell
+cargo run --release -- clip.mkv          # 앱을 열고 파일을 가져온다
 sh scripts/dev.sh check                  # format, clippy, 테스트
 sh scripts/dev.sh package                # dist/one-<버전>-windows.zip
 ```
