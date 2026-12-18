@@ -15,6 +15,8 @@
 - [x] 2026-12-19: `README.md`의 "시작하기"를 필요한 내용만 남기고 줄임.
 - [x] 2026-12-19: CI/CD 추가. `ci.yml`은 `dev.sh ci`(포맷, clippy, GPU 없이 도는 테스트)를, `release.yml`은 `v*` 태그에서 배포본과 GitHub 릴리스를 만든다. 로컬에서 `CUDA_VISIBLE_DEVICES=-1`로만 확인했고, GitHub 러너에서는 아직 돌려보지 않았다(push 전).
 
+- [x] 2026-12-19: `pre-push`를 빠르게 함. 타이밍 검사를 증분 프로필 `timing`으로 빌드하고(`core`를 고친 뒤 76초 → 20~30초), 빌드에 코어를 모두 쓴다. 처음 한 번은 `target/timing`(2.4GB)을 새로 만든다. `playing_across_a_cut_keeps_up`은 release와 timing 모두에서 가끔 한 번씩 늦는다(hook이 한 번 더 돌린다).
+
 ## 남은 할일
 
 - [ ] push한 뒤 CI 첫 실행을 확인한다. 러너에는 GPU, Vulkan, 오디오 장치가 없어서 `dev.sh ci`에서 더 빼야 할 테스트가 나올 수 있다. Release는 수동 실행(Run workflow)으로 배포본이 만들어지는지 본다.

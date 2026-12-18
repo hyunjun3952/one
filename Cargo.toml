@@ -7,6 +7,12 @@ version = "0.17.0"
 edition = "2024"
 license = "MIT"
 
+# The timing checks of the pre-push hook: release, but a change rebuilds only what it touched, a third of
+# the time. `package` builds with release.
+[profile.timing]
+inherits = "release"
+incremental = true
+
 [profile.dev.package."*"]
 opt-level = 2
 
