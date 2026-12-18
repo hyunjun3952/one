@@ -10,6 +10,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-18
+
 ### 변경
 - 배포본에서 `READ-ME.txt`가 없어졌다.
 - 자막 글꼴을 내려받지 않는다. Pretendard 4종(Regular, SemiBold, Bold, ExtraBold)은 프로그램 안에 들어 있고, 그 밖의 자막 글꼴은 PC에 설치된 글꼴과 `%APPDATA%\one\fonts`의 글꼴에서 고른다. 배포본에서 `fonts` 폴더가 없어졌다. 전에 쓰던 내려받은 글꼴(G마켓 산스 등)로 만든 프로젝트는 그 글꼴이 없는 PC에서 기본 글꼴로 보이고, 같은 글꼴을 설치하거나 `%APPDATA%\one\fonts`에 넣으면 그대로 돌아온다.
