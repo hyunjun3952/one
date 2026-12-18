@@ -2,4 +2,3 @@ target/
 /ffmpeg-win/
 /dist/
 *.zip
-fonts/

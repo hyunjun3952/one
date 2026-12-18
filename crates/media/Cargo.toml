@@ -9,6 +9,7 @@ ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec"
 anyhow = "1"
 rayon = "1"
 ab_glyph = "0.2"
+ttf-parser = "0.25"
 ureq = "3.6.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha2 = "0.11.3"

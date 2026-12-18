@@ -26,7 +26,7 @@ fn the_window_icon_has_a_cyan_clip_and_a_playhead_grey_line() {
 }
 
 /// What the taskbar and the file manager show comes from the .ico: every size is there, and the file is a
-/// whole one (`scripts/make-icon.ps1` makes it).
+/// whole one.
 #[test]
 fn the_exe_icon_has_every_size() {
     let ico = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icon/one.ico")).unwrap();
@@ -47,5 +47,19 @@ fn the_exe_icon_has_every_size() {
             u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize,
         );
         assert!(ico[at..at + len].starts_with(b"\x89PNG"), "entry {i} is a PNG");
+    }
+}
+
+/// The user's own folder comes first, then the system's; the program's own fonts need no folder, and the
+/// source tree's `fonts/` (which no longer exists) is not looked in.
+#[test]
+fn fonts_are_looked_for_in_the_users_folder_and_then_the_systems() {
+    let data = std::path::Path::new("data");
+    let dirs = font_folders(data);
+    assert_eq!(dirs[0], data.join("fonts"));
+    assert!(dirs.len() > 1, "the system's folders: {dirs:?}");
+    assert!(!dirs.iter().any(|d| d.ends_with("../../fonts")), "{dirs:?}");
+    if cfg!(windows) {
+        assert!(dirs.iter().any(|d| d.ends_with("Fonts")), "{dirs:?}");
     }
 }

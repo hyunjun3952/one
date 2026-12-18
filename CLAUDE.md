@@ -2,30 +2,29 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU, and development happens on Windows 11 too (on Linux up to 0.12.0; the Linux code paths stay). `PLAN.md` (Korean) holds the goals, performance targets, milestones (M0 to M6) and open problems. UI strings, `CHANGELOG.md` and the plan are in Korean.
+`one` is a video editor for YouTube long-form videos, written in Rust. The user who runs it is on Windows 11 with an NVIDIA GPU, and development happens on Windows 11 too (on Linux up to 0.12.0; the Linux code paths stay). UI strings, `CHANGELOG.md` and `DESIGN.md` are in Korean.
 
 ## Commands
 
 ```sh
-powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1   # once per clone: hooks (plain git, no Node), FFmpeg, fonts, PATH
-sh scripts/check.sh                    # fmt check, clippy -D warnings, all tests
+sh scripts/dev.sh setup                # once per clone: hooks (plain git, no Node), FFmpeg, PATH
+sh scripts/dev.sh check                # fmt check, clippy -D warnings, all tests
 cargo fmt --all
 cargo test -p one-core           # one crate (packages: one-core, one-media, one)
 cargo test -p one-core ripple    # tests whose name matches
 cargo test -p one-media --test export
 cargo test --release -p one -- --ignored --nocapture   # timing checks: cut playback, audio clock
-sh scripts/bench.sh                    # every timing measurement in release; compare with an earlier run
+sh scripts/dev.sh bench                # every timing measurement in release; compare with an earlier run
 cargo run --release -- clip.mkv                        # opens the app and imports the files
 $env:ONE_DATA_DIR="$env:TEMP\x"; cargo run --release -- clip.mkv --shot shot.ppm   # save the window as an image, then quit
-sh scripts/fetch-fonts.sh              # fonts into fonts/ (not in git), checked against fonts.sha256
-sh scripts/package-windows.sh          # dist/one-<version>-windows.zip (checks nothing: push first)
+sh scripts/dev.sh package              # dist/one-<version>-windows.zip (checks nothing: push first)
 ```
 
-- The build needs the MSVC toolchain, LLVM (bindgen) and FFmpeg 9. `scripts/fetch-ffmpeg.sh` puts a pinned LGPL build in `ffmpeg-win/`, and `.cargo/config.toml` points `FFMPEG_DIR` there. Its `bin` must be on `PATH` to run the app or tests, and `cli` (a GPL `ffmpeg` command with x264 and x265, for test footage only) ahead of it for tests (the setup script and `check.sh` see to it). The `one-media` tests also need an NVIDIA GPU (they use NVENC).
+- The build needs the MSVC toolchain, LLVM (bindgen) and FFmpeg 9. `scripts/dev.sh ffmpeg` puts a pinned LGPL build in `ffmpeg-win/`, and `.cargo/config.toml` points `FFMPEG_DIR` there. Its `bin` must be on `PATH` to run the app or tests, and `cli` (a GPL `ffmpeg` command with x264 and x265, for test footage only) ahead of it for tests (the setup script and `dev.sh check` see to it). The `one-media` tests also need an NVIDIA GPU (they use NVENC).
 - Always set `ONE_DATA_DIR` when running the app for a check. Without it the app opens and autosaves the real project.
 - Shell scripts and hooks run with Git's `sh` and must stay LF (`.gitattributes`).
 
-Hooks in `.husky/`: `pre-commit` runs `scripts/check.sh quick` (format and clippy, no tests); `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/check.sh` plus the timing checks.
+Hooks in `.husky/`: `pre-commit` runs `scripts/dev.sh quick` (format and clippy, no tests); `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/dev.sh check` plus the timing checks. A commit or push that only changes documentation (`*.md`, `docs/`) skips them: `scripts/dev.sh changed` decides, from the changed file names, and `dev.sh test-changed` tests it (`dev.sh check` runs that). Any other file counts as code.
 
 ## Architecture
 
@@ -67,8 +66,8 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 ## Rules from the user
 
 - Write the failing test before the change (TDD).
-- `scripts/check.sh` must pass.
-- Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `scripts/package-windows.sh` fails when the changelog has no section for it.
+- `scripts/dev.sh check` must pass.
+- Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `scripts/dev.sh package` fails when the changelog has no section for it.
 - UI colours, type, radii and spacing follow `DESIGN.md`. A new colour or a change to one of its values goes into `DESIGN.md` first.
 - Do not leave known limits behind `shortcut:` comments: fix them, or state a hard limit plainly in a doc comment.
 

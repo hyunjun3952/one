@@ -1,4 +1,4 @@
-//! The targets of PLAN.md section 3 that can be measured without a window. Run with `scripts/bench.sh`.
+//! The timing targets that can be measured without a window: decoding, seeking, export speed and mixing. Run with `scripts/dev.sh bench`.
 //! Needs the ffmpeg command and an NVIDIA GPU. The sources are synthetic, which decodes more easily than a
 //! real recording: compare runs of this with each other, not with other editors.
 mod common;
@@ -68,7 +68,7 @@ fn seeks(what: &str, mut cursor: Cursor, at: impl Fn(i64) -> i64) {
 }
 
 #[test]
-#[ignore = "timing; run scripts/bench.sh"]
+#[ignore = "timing; run scripts/dev.sh bench"]
 fn targets() {
     one_media::init().unwrap();
     let dir = std::env::temp_dir().join(format!("one-bench-{}", std::process::id()));
@@ -127,7 +127,7 @@ fn targets() {
 
 /// The exports that the plain one above says nothing about.
 #[test]
-#[ignore = "timing; run scripts/bench.sh"]
+#[ignore = "timing; run scripts/dev.sh bench"]
 fn slow_exports() {
     one_media::init().unwrap();
     let dir = std::env::temp_dir().join(format!("one-bench-exports-{}", std::process::id()));

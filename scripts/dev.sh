@@ -1,0 +1,149 @@
+#!/bin/sh
+# The repository's chores in one place, run with the sh that comes with Git: scripts/dev.sh <command>
+#   setup         once per clone: git hooks, FFmpeg and, on Windows, the PATH. Needs Git, Rust (MSVC
+#                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM.
+#   check         format, lint and all tests. Everything must pass before a version is cut.
+#   quick         format and lint only, for each commit; the tests run once, before a push
+#   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device and the
+#                 ffmpeg command. Compare with an earlier run on the same machine: scripts/dev.sh bench | tee bench.txt
+#   package       dist/one-<version>-windows.zip. Needs Rust with the MSVC toolchain, the Visual Studio C++ build
+#                 tools and LLVM. Checks nothing: release what has been pushed, which the pre-push hook has tested.
+#   ffmpeg        downloads FFmpeg into ffmpeg-win/
+#   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
+#   test-changed  tests `changed`; `check` runs it
+set -eu
+cd "$(dirname "$0")/.."
+
+# The DLLs the tests load, and the ffmpeg command they make their footage with.
+tools_on_path() { PATH="$PWD/ffmpeg-win/cli:$PWD/ffmpeg-win/bin:$PATH"; }
+
+# FFmpeg from github.com/BtbN/FFmpeg-Builds, pinned to one monthly build (those are kept for two years):
+#   the LGPL shared build that one is linked and packaged with (include/, lib/, bin/),
+#   and in cli/ the ffmpeg and ffprobe commands of the static GPL build. The tests make their footage with
+#   them, which needs x264 and x265. They are never packaged.
+get_ffmpeg() {
+    build=ffmpeg-n9.1-7-gb19b76de55-win64
+    version=$build-9.1
+    [ "$(cat ffmpeg-win/VERSION 2>/dev/null)" = "$version" ] && return 0
+    rm -rf ffmpeg-win
+    mkdir -p ffmpeg-win/cli
+    # Windows' own tar reads zip files; the one in Git's sh does not.
+    tar="$SYSTEMROOT/System32/tar.exe"
+    fetch() {
+        curl -fL --progress-bar -o ffmpeg-win/ffmpeg.zip \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$1.zip"
+        echo "$2 *ffmpeg-win/ffmpeg.zip" | sha256sum --quiet -c -
+    }
+    fetch "$build-lgpl-shared-9.1" 6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7
+    "$tar" -xf ffmpeg-win/ffmpeg.zip -C ffmpeg-win --strip-components 1
+    fetch "$build-gpl-9.1" 9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14
+    "$tar" -xf ffmpeg-win/ffmpeg.zip -C ffmpeg-win/cli --strip-components 2 \
+        "$build-gpl-9.1/bin/ffmpeg.exe" "$build-gpl-9.1/bin/ffprobe.exe"
+    rm ffmpeg-win/ffmpeg.zip
+    echo "$version" > ffmpeg-win/VERSION
+}
+
+# Anything that is not listed here counts as code: the tests read the assets and the scripts too.
+changed() {
+    while IFS= read -r f; do
+        case "$f" in
+        '' | *.md | docs/*) ;;
+        *) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+test_changed() {
+    fail=0
+    # expect <code|docs> <file names, one per line>
+    expect() {
+        if printf '%s\n' "$2" | changed; then got=code; else got=docs; fi
+        [ "$got" = "$1" ] || { echo "changed: expected $1, got $got, for: $2" >&2; fail=1; }
+    }
+    expect docs "README.md"
+    expect docs "README.md
+CHANGELOG.md
+docs/screenshot.png"
+    expect docs ""
+    expect code "crates/core/src/lib.rs"
+    expect code "README.md
+crates/app/src/tests/startup.rs"
+    expect code "Cargo.lock"
+    expect code "assets/icon/one.ico"
+    expect code "scripts/dev.sh"
+    expect code ".husky/pre-push"
+    expect code "packaging/one.manifest"
+    return $fail
+}
+
+setup() {
+    git config core.hooksPath .husky
+    get_ffmpeg
+    # So that `cargo run` and `cargo test` find the FFmpeg DLLs, and the tests the ffmpeg command.
+    case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*)
+        ONE_ROOT=$(pwd -W) powershell.exe -NoProfile -Command '
+            $path = [Environment]::GetEnvironmentVariable("Path", "User")
+            $missing = "ffmpeg-win\cli", "ffmpeg-win\bin" | ForEach-Object { Join-Path $env:ONE_ROOT $_ } |
+                Where-Object { ($path -split ";") -notcontains $_ }
+            if ($missing) {
+                [Environment]::SetEnvironmentVariable("Path", (@($missing) + $path) -join ";", "User")
+                Write-Host "Added $($missing -join ", ") to your PATH. Open a new terminal."
+            }'
+        ;;
+    esac
+}
+
+check() {
+    test_changed
+    get_ffmpeg
+    tools_on_path
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    [ "${1:-}" = quick ] && return 0
+    cargo test --workspace
+}
+
+bench() {
+    tools_on_path
+    echo "$(git rev-parse --short HEAD) $(date +%F)"
+    powershell.exe -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
+    nvidia-smi --query-gpu=name --format=csv,noheader
+    run() { cargo test --release -q "$@" -- --ignored --nocapture --test-threads=1 --skip microphone; }
+    run -p one-media --test bench
+    run -p one-media --test m4
+    run -p one-media --test m5
+    run -p one
+}
+
+package() {
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
+    grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
+    # The C runtime goes into the program, so that a PC without the Visual C++ runtime can start it.
+    RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+crt-static" \
+        cargo build --release --target x86_64-pc-windows-msvc -p one
+    out=dist/one-$version
+    rm -rf "$out" "$out-windows.zip"
+    mkdir -p "$out"
+    cp target/x86_64-pc-windows-msvc/release/one.exe CHANGELOG.md "$out"
+    # Only the libraries one.exe links, not the whole FFmpeg build.
+    for lib in avcodec avfilter avformat avutil swresample swscale; do cp ffmpeg-win/bin/$lib-*.dll "$out"; done
+    cp assets/fonts/LICENSE.txt "$out"/PRETENDARD-LICENSE.txt
+    cp ffmpeg-win/LICENSE.txt "$out"/FFMPEG-LICENSE.txt
+    "$SYSTEMROOT/System32/tar.exe" -a -cf "$out-windows.zip" -C dist "one-$version"
+    rm -rf "$out"
+    echo "$out-windows.zip"
+}
+
+case "${1:-}" in
+setup) setup ;;
+check) check ;;
+quick) check quick ;;
+bench) bench ;;
+package) package ;;
+ffmpeg) get_ffmpeg ;;
+changed) changed ;;
+test-changed) test_changed ;;
+*) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
+esac

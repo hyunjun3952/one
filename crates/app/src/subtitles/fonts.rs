@@ -1,85 +1,45 @@
 //! The fonts offered for subtitles, and the list they are picked from.
 use super::*;
 
-/// The downloaded fonts with Korean letters, under their Korean names. Other files go by their own name.
+/// Korean names for the fonts of the program, under the file name without its extension. A font from the
+/// system gives its own name, in Korean when it has a Korean one.
 const KOREAN: &[(&str, &str)] = &[
     ("Pretendard-Regular", "프리텐다드"),
     ("Pretendard-SemiBold", "프리텐다드 SemiBold"),
     ("Pretendard-Bold", "프리텐다드 Bold"),
     ("Pretendard-ExtraBold", "프리텐다드 ExtraBold"),
-    ("SUIT-Bold", "수트 Bold"),
-    ("GmarketSansMedium", "G마켓 산스"),
-    ("GmarketSansBold", "G마켓 산스 Bold"),
-    ("Paperlogy-7Bold", "페이퍼로지 Bold"),
-    ("Paperlogy-9Black", "페이퍼로지 Black"),
-    ("SCDreamMedium", "에스코어 드림"),
-    ("SCDreamExtraBold", "에스코어 드림 ExtraBold"),
-    ("NanumSquareNeoEB", "나눔스퀘어 네오"),
-    ("NanumGothicBold", "나눔고딕 Bold"),
-    ("NanumMyeongjoBold", "나눔명조 Bold"),
-    ("MaruBuri-Bold", "마루 부리"),
-    ("RIDIBatang", "리디바탕"),
-    ("NanumPen", "나눔손글씨 펜"),
-    ("Cafe24Ssurround", "카페24 써라운드"),
-    ("Cafe24SsurroundAir", "카페24 써라운드 에어"),
-    ("BMJUA", "배민 주아"),
-    ("BMDOHYEON", "배민 도현"),
-    ("BMHANNAPro", "배민 한나 Pro"),
-    ("BMEULJIRO", "배민 을지로"),
-    ("BMKIRANGHAERANG", "배민 기랑해랑"),
-    ("Jalnan", "여기어때 잘난체"),
-    ("TmonMonsori", "티몬 몬소리"),
-    ("AggroB", "어그로체"),
-    ("CookieRun-Bold", "쿠키런"),
-    ("Maplestory-Bold", "메이플스토리"),
-    ("DungGeunMo", "둥근모 (도트)"),
-    ("TheJamsilBold", "더잠실"),
-    ("LINESeedKR-Bold", "라인 시드"),
-    ("NEXONLv2Gothic-Bold", "넥슨 Lv.2 고딕"),
-    ("KCC-Ganpan", "KCC 간판체"),
-    ("GyeonggiTitle-Bold", "경기 제목"),
-    ("BlackHanSans-Regular", "검은고딕"),
-    ("Gugi-Regular", "구기"),
-    ("SongMyung-Regular", "송명"),
-    ("EastSeaDokdo-Regular", "동해 독도"),
-    ("Gaegu-Bold", "개구"),
-    ("SingleDay-Regular", "싱글데이"),
-    ("YeonSung-Regular", "연성"),
-    ("PoorStory-Regular", "서툰 이야기"),
-    ("GowunDodum-Regular", "고운돋움"),
 ];
 
-/// The downloaded fonts without Korean letters.
-const LATIN: &[(&str, &str)] = &[
-    ("Anton-Regular", "Anton"),
-    ("BebasNeue-Regular", "Bebas Neue"),
-    ("Poppins-Bold", "Poppins"),
-    ("ArchivoBlack-Regular", "Archivo Black"),
-    ("AlfaSlabOne-Regular", "Alfa Slab One"),
-    ("AbrilFatface-Regular", "Abril Fatface"),
-    ("Bangers-Regular", "Bangers"),
-    ("Lobster-Regular", "Lobster"),
-    ("Pacifico-Regular", "Pacifico"),
-    ("PermanentMarker-Regular", "Permanent Marker"),
-    ("PressStart2P-Regular", "Press Start 2P (도트)"),
-    ("Creepster-Regular", "Creepster"),
-];
-
-pub(super) fn latin_only(font: &str) -> bool {
-    let stem = font.rsplit_once('.').map_or(font, |f| f.0);
-    LATIN.iter().any(|n| n.0 == stem)
+fn korean_name(stem: &str) -> Option<&'static str> {
+    KOREAN.iter().find(|n| n.0.eq_ignore_ascii_case(stem)).map(|n| n.1)
 }
 
-fn font_label(font: &str) -> String {
+/// The name a project's font has on the button: as the list gives it, else the file name.
+pub(super) fn font_label(font: &str) -> String {
     let file = font.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = file.rsplit_once('.').map_or(file, |f| f.0);
-    match KOREAN.iter().chain(LATIN).find(|n| n.0 == stem) {
-        Some(n) => n.1.to_owned(),
-        None if stem.is_empty() => "기본 글꼴".to_owned(),
-        None => stem.to_owned(),
+    if stem.is_empty() {
+        return "기본 글꼴".to_owned();
     }
+    if let Some(name) = korean_name(stem) {
+        return name.to_owned();
+    }
+    let listed = one_media::font_list();
+    let known = listed.iter().find(|i| i.file.eq_ignore_ascii_case(file));
+    known.map_or_else(|| stem.to_owned(), |i| i.label.clone())
 }
 
+/// The name of a font in the list.
+pub(super) fn row_label(info: &one_media::FontInfo) -> String {
+    let stem = info.file.rsplit_once('.').map_or(info.file.as_str(), |f| f.0);
+    korean_name(stem).map_or_else(|| info.label.clone(), str::to_owned)
+}
+
+/// Writing a name in its font loads the whole file into the UI: a big one (a Chinese or Japanese font of
+/// tens of megabytes) is not worth it for a row of a list, which then goes in the UI's font.
+pub(super) fn writes_in_own_face(size: u64) -> bool {
+    size <= 3 << 20
+}
 /// The egui family that draws with a project's font.
 fn face(font: &str) -> egui::FontFamily {
     egui::FontFamily::Name(font.into())
@@ -112,8 +72,8 @@ fn load_faces(ctx: &egui::Context, fonts: &[String]) {
 }
 
 /// A font's name, written in that font once it is loaded.
-fn face_label(ui: &egui::Ui, font: &str) -> egui::RichText {
-    let text = egui::RichText::new(font_label(font)).size(15.0);
+fn face_label(ui: &egui::Ui, font: &str, label: String) -> egui::RichText {
+    let text = egui::RichText::new(label).size(15.0);
     let family = face(font);
     match ui.ctx().fonts(|f| f.definitions().families.contains_key(&family)) {
         true => text.family(family),
@@ -128,25 +88,29 @@ pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<S
         ui.label("글꼴");
         load_faces(ui.ctx(), &[font.to_owned()]);
         egui::ComboBox::from_id_salt(salt)
-            .selected_text(face_label(ui, font))
+            .selected_text(face_label(ui, font, font_label(font)))
             .width(180.0)
             .height(320.0)
             .show_ui(ui, |ui| {
-                let mut names: Vec<String> = std::iter::once(String::new()).chain(one_media::fonts()).collect();
-                load_faces(ui.ctx(), &names);
-                // Korean ones first: the list is long.
-                names.sort_by_key(|n| latin_only(n));
-                let mut heading = true;
-                for name in names {
-                    if heading && latin_only(&name) {
-                        heading = false;
-                        ui.separator();
-                        ui.weak("영문 (한글은 기본 글꼴)");
+                // The rows in view are written in their own font, loaded together once the list is drawn;
+                // the others, and big files, go in the UI's font.
+                let list = one_media::font_list();
+                let default = (String::new(), "기본 글꼴".to_owned(), 0);
+                let rows = std::iter::once(default).chain(list.iter().map(|i| (i.file.clone(), row_label(i), i.size)));
+                let mut in_view = Vec::new();
+                for (name, label, size) in rows {
+                    let row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 22.0));
+                    if !name.is_empty() && writes_in_own_face(size) && ui.is_rect_visible(row) {
+                        in_view.push(name.clone());
                     }
-                    if ui.selectable_label(name == font, face_label(ui, &name)).clicked() {
+                    if ui
+                        .selectable_label(name == font, face_label(ui, &name, label))
+                        .clicked()
+                    {
                         chosen = Some(name);
                     }
                 }
+                load_faces(ui.ctx(), &in_view);
             });
         if ui.button("파일…").on_hover_text("다른 글꼴 파일 고르기").clicked()
             && let Some(file) = rfd::FileDialog::new()
@@ -156,7 +120,7 @@ pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<S
             chosen = Some(file.to_string_lossy().into_owned());
         }
     });
-    if !font.is_empty() && one_media::font_file(font).is_none() {
+    if !font.is_empty() && !one_media::font_available(font) {
         ui.colored_label(Color32::LIGHT_RED, "글꼴 파일이 없어 기본 글꼴로 보입니다");
     }
     chosen.filter(|c| c != font)

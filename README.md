@@ -31,7 +31,7 @@ Windows 배포본(`one-<버전>-windows.zip`)을 전부 풀고 `one.exe`를 실�
 2. 눈금을 눌러 위치를 옮기고, `S`로 자르고, 필요 없는 조각을 눌러 `Delete`로 지운다.
 3. "내보내기"를 눌러 저장한다. 기본은 MP4이고, 창에서 다른 형식을 고를 수 있다.
 
-단축키는 배포본의 [READ-ME.txt](packaging/READ-ME.txt)에 있고, 앱 안에서 바꿀 수 있다. 작업은 `%APPDATA%\one`에 저장된다.
+단축키는 앱 안에서 보고 바꿀 수 있다. 작업은 `%APPDATA%\one`에 저장된다.
 
 <details>
 <summary>요구 사항</summary>
@@ -50,7 +50,7 @@ AV1과 H.264 10bit 원본은 그래픽카드가 디코딩하지 못하는 경우
 | | |
 |---|---|
 | **컷 편집** | 다중 트랙, 트랙 잠금, 리플 삭제, 롤·슬립·슬라이드, 마커, 원본에서 구간 넣기, 멀티캠 |
-| **자막과 제목** | SRT 가져오기와 내보내기, 음성 인식 자동 자막(whisper.cpp), 대본으로 편집, 하이라이트 추천 |
+| **자막과 제목** | SRT 가져오기와 내보내기, 음성 인식 자동 자막(whisper.cpp), 대본으로 편집, 하이라이트 추천, PC에 설치된 글꼴 사용 |
 | **소리** | 믹서, 노이즈 제거, 덕킹, 무음 삭제, -14 LUFS 맞춤, 내레이션 녹음 |
 | **효과와 색** | 전환, 키프레임, 속도 변경, 색보정과 LUT, 크로마키, 마스크, 손떨림 보정, 모자이크 따라가기, 사람 배경 제거 |
 
@@ -66,7 +66,7 @@ Vulkan을 쓸 수 없으면 ProRes는 프로세서가 인코딩한다. 느리지
 
 ## 성능
 
-개발 PC(i5-8500, RAM 16GB, RTX 3060)에서 2026-12-17에 쟀다. 조건은 [PLAN.md](PLAN.md)의 3장에 있고, `sh scripts/bench.sh`로 다시 잰다.
+개발 PC(i5-8500, RAM 16GB, RTX 3060)에서 2026-12-17에 쟀다. `sh scripts/dev.sh bench`로 다시 잰다.
 
 | 항목 | 결과 |
 |---|---|
@@ -79,10 +79,10 @@ Vulkan을 쓸 수 없으면 ProRes는 프로세서가 인코딩한다. 느리지
 
 ## 빌드
 
-Windows 11에서 빌드한다. 먼저 [Git](https://git-scm.com/)(스크립트용 `sh`가 함께 온다), [Rust](https://rustup.rs/)(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", [LLVM](https://releases.llvm.org/)을 설치한다. 그 뒤 한 번 설정하면 Git hook, FFmpeg 9.1, 글꼴이 준비되고 `PATH`가 잡힌다. 끝나면 터미널을 새로 연다.
+Windows 11에서 빌드한다. 먼저 [Git](https://git-scm.com/)(스크립트용 `sh`가 함께 온다), [Rust](https://rustup.rs/)(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", [LLVM](https://releases.llvm.org/)을 설치한다. 그 뒤 한 번 설정하면 Git hook과 FFmpeg 9.1이 준비되고 `PATH`가 잡힌다. 끝나면 터미널을 새로 연다.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
+sh scripts/dev.sh setup
 cargo run --release -- clip.mkv         # 앱을 열고 파일을 가져온다
 ```
 
@@ -95,17 +95,16 @@ $env:ONE_DATA_DIR = "$env:TEMP\one-test"; cargo run --release -- clip.mkv
 변경을 올리기 전에는 검사를 돌린다. `one-media` 테스트에는 NVIDIA 그래픽카드가 필요하다.
 
 ```powershell
-sh scripts/check.sh                     # format, clippy, 테스트
-sh scripts/package-windows.sh           # dist/one-<버전>-windows.zip
+sh scripts/dev.sh check                  # format, clippy, 테스트
+sh scripts/dev.sh package                # dist/one-<버전>-windows.zip
 ```
 
 ## 문서
 
-- [PLAN.md](PLAN.md): 목표, 성능 목표, 단계
 - [DESIGN.md](DESIGN.md): 화면 규칙
 - [CLAUDE.md](CLAUDE.md): 코드 구조와 개발 규칙
 - [CHANGELOG.md](CHANGELOG.md): 버전별 변화
 
 ## 라이선스
 
-라이선스는 아직 정하지 않았다. 배포본에 들어가는 글꼴은 각 제작자의 조건을 따르며, 글꼴 파일을 따로 팔거나 묶음을 남에게 넘기지 않는다. FFmpeg의 조건은 배포본의 `FFMPEG-LICENSE.txt`에 있다.
+라이선스는 아직 정하지 않았다. 프로그램에 들어 있는 글꼴 Pretendard는 SIL Open Font License를 따른다(배포본의 `PRETENDARD-LICENSE.txt`). FFmpeg의 조건은 배포본의 `FFMPEG-LICENSE.txt`에 있다.

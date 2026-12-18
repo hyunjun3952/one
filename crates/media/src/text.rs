@@ -3,75 +3,131 @@ use ab_glyph::{Font, FontArc, FontVec, PxScale, PxScaleFont, ScaleFont, point};
 use anyhow::{Context as _, Result};
 use one_core::SubtitleStyle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The fonts inside the program, so that it has Korean letters on any PC and no download is needed:
+/// Pretendard, under the SIL Open Font License (`assets/fonts/LICENSE.txt`, which goes into the package too).
+pub(crate) const BUNDLED: [(&str, &[u8]); 4] = [
+    (
+        "Pretendard-Regular.otf",
+        include_bytes!("../../../assets/fonts/Pretendard-Regular.otf"),
+    ),
+    (
+        "Pretendard-SemiBold.otf",
+        include_bytes!("../../../assets/fonts/Pretendard-SemiBold.otf"),
+    ),
+    (
+        "Pretendard-Bold.otf",
+        include_bytes!("../../../assets/fonts/Pretendard-Bold.otf"),
+    ),
+    (
+        "Pretendard-ExtraBold.otf",
+        include_bytes!("../../../assets/fonts/Pretendard-ExtraBold.otf"),
+    ),
+];
+
+/// The font of the interface.
+pub fn ui_font() -> &'static [u8] {
+    BUNDLED[0].1
+}
+
+/// The font for subtitles without a chosen one, and the fallback for the letters a chosen one lacks.
+pub fn default_font() -> &'static [u8] {
+    BUNDLED[2].1
+}
 
 static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+type Index = Mutex<Option<(Instant, Arc<Vec<PathBuf>>)>>;
+static FILES: Index = Mutex::new(None);
 
-/// Where the fonts that come with the editor are. Only the first call counts.
+/// How long a reading of the folders is used before they are read again.
+const FRESH: Duration = Duration::from_secs(3);
+
+/// Where fonts are besides the program's own: the user's folder and the system's. Only the first call counts.
 pub fn set_font_dirs(dirs: Vec<PathBuf>) {
     let _ = DIRS.set(dirs);
 }
 
-fn dirs() -> &'static [PathBuf] {
-    DIRS.get().map_or(&[], Vec::as_slice)
+/// The font files in those folders, read again when the last reading is older than `FRESH`: a font
+/// installed while the program runs shows up within seconds, and the folders are not walked on every frame.
+pub(crate) fn files() -> Arc<Vec<PathBuf>> {
+    indexed(&FILES, Instant::now(), DIRS.get().map_or(&[], Vec::as_slice))
 }
 
-/// The file names of the fonts that can be chosen by name.
-pub fn fonts() -> Vec<String> {
-    names(dirs())
+fn indexed(cache: &Index, now: Instant, dirs: &[PathBuf]) -> Arc<Vec<PathBuf>> {
+    let mut slot = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    match &*slot {
+        Some((at, files)) if now.saturating_duration_since(*at) < FRESH => files.clone(),
+        _ => {
+            let files = Arc::new(font_files(dirs));
+            *slot = Some((now, files.clone()));
+            files
+        }
+    }
 }
 
-/// The file a project's font stands for: a path picked by hand, or the name of a font in the folders.
-pub fn font_file(font: &str) -> Option<PathBuf> {
-    resolve(dirs(), font)
+/// Whether a project's font can be used here: one of the program's, or a file the folders have.
+pub fn font_available(font: &str) -> bool {
+    bundled(font).is_some() || resolve(&files(), font).is_some()
 }
 
-fn names(dirs: &[PathBuf]) -> Vec<String> {
-    let mut names: Vec<String> = dirs
-        .iter()
-        .filter_map(|d| std::fs::read_dir(d).ok())
-        .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| {
-            let ext = Path::new(n).extension().and_then(|e| e.to_str()).unwrap_or_default();
-            ["ttf", "otf", "ttc"].iter().any(|f| ext.eq_ignore_ascii_case(f))
-        })
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
+fn is_font(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    ["ttf", "otf", "ttc"].iter().any(|f| ext.eq_ignore_ascii_case(f))
+}
+
+/// The font files in the folders and the ones below them (the system's are in folders by family).
+fn font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: u32, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                if depth > 0 {
+                    walk(&path, depth - 1, found);
+                }
+            } else if is_font(&path) {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for dir in dirs {
+        walk(dir, 4, &mut found);
+    }
+    found
+}
+
+/// The last part of a path a project names, whichever PC it was made on.
+fn file_name(font: &str) -> Option<&str> {
+    font.rsplit(['/', '\\']).next().filter(|n| !n.is_empty())
+}
+
+fn bundled(font: &str) -> Option<&'static [u8]> {
+    let name = file_name(font)?;
+    BUNDLED.iter().find(|b| b.0.eq_ignore_ascii_case(name)).map(|b| b.1)
 }
 
 /// A project made on another PC names paths that are not here: the file name still finds our fonts.
-fn resolve(dirs: &[PathBuf], font: &str) -> Option<PathBuf> {
-    let name = font.rsplit(['/', '\\']).next().filter(|n| !n.is_empty())?;
+fn resolve(files: &[PathBuf], font: &str) -> Option<PathBuf> {
+    let name = file_name(font)?;
     if name != font && Path::new(font).is_file() {
         return Some(font.into());
     }
-    dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
-}
-
-/// The font for subtitles without a chosen one, and the fallback of the UI: Pretendard when it was
-/// downloaded, else a system font with Korean letters.
-pub fn system_font() -> Option<Vec<u8>> {
-    if let Some(bytes) = font_file("Pretendard-Bold.otf").and_then(|p| read_font(&p)) {
-        return Some(bytes);
-    }
-    [
-        "C:/Windows/Fonts/malgunbd.ttf",
-        "C:/Windows/Fonts/malgun.ttf",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    ]
-    .iter()
-    .find_map(|p| std::fs::read(p).ok())
+    files
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .cloned()
 }
 
 /// The bytes of a project's font ("" for the default one), only when they parse as a font.
 pub fn font_bytes(font: &str) -> Option<Vec<u8>> {
     let bytes = match font {
-        "" => system_font()?,
-        _ => read_font(&font_file(font)?)?,
+        "" => default_font().to_vec(),
+        _ => match bundled(font) {
+            Some(bytes) => bytes.to_vec(),
+            None => read_font(&resolve(&files(), font)?)?,
+        },
     };
     FontVec::try_from_vec_and_index(bytes.clone(), 0).ok().map(|_| bytes)
 }
@@ -321,8 +377,8 @@ pub struct Subtitles {
 impl Subtitles {
     fn system(&mut self) -> Result<FontArc> {
         if self.system.is_none() {
-            let bytes = system_font().context("no Korean font found")?;
-            self.system = Some(parse(bytes).context("unusable system font")?.into());
+            let bytes = default_font().to_vec();
+            self.system = Some(parse(bytes).context("unusable built-in font")?.into());
         }
         Ok(self.system.clone().unwrap())
     }
@@ -330,7 +386,7 @@ impl Subtitles {
     /// The chosen font, or the system's when that cannot be used (a project moved to another PC).
     fn font(&mut self, path: &str) -> Result<FontArc> {
         if self.font.as_ref().is_none_or(|(p, _)| p != path) {
-            let font = match font_file(path).and_then(|p| read_font(&p)).and_then(parse) {
+            let font = match font_bytes(path).and_then(parse) {
                 Some(font) => font.into(),
                 None => self.system()?,
             };
@@ -371,29 +427,3 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/font.rs"]
 mod font_tests;
-
-#[cfg(test)]
-mod downloaded_fonts {
-    use super::*;
-
-    /// Only checks something after `scripts/fetch-fonts.sh` has run.
-    #[test]
-    fn every_downloaded_font_draws_korean() {
-        let dirs = [Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fonts")];
-        for name in names(&dirs) {
-            let bytes = read_font(&resolve(&dirs, &name).unwrap()).unwrap();
-            let font = FontVec::try_from_vec_and_index(bytes, 0).unwrap_or_else(|_| panic!("{name}"));
-            for c in "Ab1".chars() {
-                assert!(font.outline(font.glyph_id(c)).is_some(), "{name} {c}");
-            }
-            // Two different syllables look different: neither is the box of a missing letter,
-            // whether the font has Korean or not.
-            let style = SubtitleStyle {
-                font: dirs[0].join(&name).to_string_lossy().into_owned(),
-                ..SubtitleStyle::default()
-            };
-            let draw = |text| Subtitles::default().bitmap(text, &style, (640, 360)).unwrap().unwrap();
-            assert!(draw("글").rgba != draw("뷁").rgba, "{name}");
-        }
-    }
-}

@@ -29,20 +29,12 @@ pub(crate) fn lock_data(data: &std::path::Path) -> Result<Option<std::fs::File>,
     }
 }
 
+/// The interface's font is the one inside the program, so no file has to be found.
 pub(crate) fn korean_font(ctx: &egui::Context) {
-    let regular = one_media::font_file("Pretendard-Regular.otf")
-        .and_then(|p| std::fs::read(p).ok())
-        .ok_or(())
-        .or_else(|()| std::fs::read("C:/Windows/Fonts/malgun.ttf"))
-        .or_else(|_| std::fs::read("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"));
-    let Some(bytes) = regular.ok().or_else(one_media::system_font) else {
-        eprintln!("no Korean font found");
-        return;
-    };
     let mut fonts = egui::FontDefinitions::default();
     fonts
         .font_data
-        .insert("ko".into(), egui::FontData::from_owned(bytes).into());
+        .insert("ko".into(), egui::FontData::from_static(one_media::ui_font()).into());
     // Ahead of the built-in face, so that Korean and Latin text share one baseline.
     for (family, faces) in &mut fonts.families {
         let at = if *family == egui::FontFamily::Proportional {
@@ -71,15 +63,27 @@ pub(crate) fn arguments(mut files: Vec<PathBuf>) -> (Vec<PathBuf>, Option<PathBu
     (files, shot, open)
 }
 
-/// Fonts are beside the program, in the data folder for the user's own, and in the source tree.
-pub(crate) fn use_font_folders() {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| Some(p.parent()?.join("fonts")));
-    let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
-    one_media::set_font_dirs(exe.into_iter().chain([data_dir().join("fonts"), source]).collect());
+/// Where fonts besides the program's own are: the user's folder, then the system's.
+pub(crate) fn font_folders(data: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![data.join("fonts")];
+    if cfg!(windows) {
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        dirs.extend(var("WINDIR").map(|w| w.join("Fonts")));
+        dirs.extend(var("LOCALAPPDATA").map(|l| l.join(r"Microsoft\Windows\Fonts")));
+    } else {
+        dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            dirs.extend([home.join(".local/share/fonts"), home.join(".fonts")]);
+        }
+    }
+    dirs
 }
 
+pub(crate) fn use_font_folders() {
+    one_media::set_font_dirs(font_folders(&data_dir()));
+    // Reading the names of the system's fonts takes about a second the first time: not while the picker opens.
+    std::thread::spawn(|| drop(one_media::font_list()));
+}
 pub(crate) fn window_options() -> eframe::NativeOptions {
     // Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();

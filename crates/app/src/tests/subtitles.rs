@@ -1,6 +1,6 @@
 use super::Purpose;
 use super::Replace;
-use super::fonts::latin_only;
+use super::fonts::{font_label, row_label, writes_in_own_face};
 use super::speech::Recognised;
 use eframe::egui;
 
@@ -10,18 +10,38 @@ fn app(name: &str) -> crate::App {
 }
 
 #[test]
-fn only_the_fonts_without_korean_letters_are_taken_as_latin() {
-    for korean in [
-        "GmarketSansMedium.otf",
-        "GmarketSansBold.otf",
-        "KCC-Ganpan.ttf",
-        "Pretendard-Bold.otf",
+fn the_fonts_of_the_program_have_korean_names_and_the_others_go_by_their_own() {
+    for (file, label) in [
+        ("Pretendard-Bold.otf", "프리텐다드 Bold"),
+        ("C:\\other\\pc\\Pretendard-Regular.otf", "프리텐다드"),
+        ("Somefont-Light.otf", "Somefont-Light"),
+        ("", "기본 글꼴"),
     ] {
-        assert!(!latin_only(korean), "{korean}");
+        assert_eq!(font_label(file), label, "{file}");
     }
-    assert!(latin_only("Anton-Regular.ttf"));
+    let info = |file: &str, label: &str| one_media::FontInfo {
+        file: file.into(),
+        label: label.into(),
+        size: 0,
+    };
+    // A list row: the Korean name of a font of the program, else the name the font gives itself.
+    assert_eq!(
+        row_label(&info("Pretendard-Bold.otf", "Pretendard Bold")),
+        "프리텐다드 Bold"
+    );
+    assert_eq!(row_label(&info("malgun.ttf", "맑은 고딕")), "맑은 고딕");
+    assert_eq!(row_label(&info("arialbd.ttf", "Arial Bold")), "Arial Bold");
 }
 
+/// Writing a name in its font loads the whole file into the UI: a big one (a Chinese or Japanese font
+/// of tens of megabytes) is not worth it for a row of a list.
+#[test]
+fn only_a_font_of_a_few_megabytes_writes_its_name_in_itself() {
+    assert!(writes_in_own_face(200 << 10));
+    assert!(writes_in_own_face(3 << 20));
+    assert!(!writes_in_own_face((3 << 20) + 1));
+    assert!(!writes_in_own_face(35 << 20));
+}
 #[test]
 fn asking_again_while_downloading_only_changes_what_follows() {
     let data = crate::tests::support::data_dir("fetch-again");
