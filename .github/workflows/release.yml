@@ -1,0 +1,54 @@
+# Pushing a tag vX.Y.Z publishes that version: the zip of `dev.sh package` with its CHANGELOG.md section.
+# Started by hand (Actions > Release > Run workflow), it only builds the zip and keeps it with the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      CARGO_BUILD_JOBS: 4
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - name: Version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
+              exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      # No build cache here: what is published is built from nothing.
+      - run: sh scripts/dev.sh ffmpeg
+      - run: sh scripts/dev.sh package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: one-${{ env.VERSION }}-windows
+          path: dist/one-${{ env.VERSION }}-windows.zip
+          compression-level: 0
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/dev.sh notes "$VERSION" > notes.md
+          gh release create "$GITHUB_REF_NAME" "dist/one-$VERSION-windows.zip" \
+              --verify-tag --title "one $VERSION" --notes-file notes.md

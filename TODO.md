@@ -13,8 +13,11 @@
 - [x] 2026-12-18: GitHub 릴리스 v0.12.0~v0.16.0 삭제(태그는 남김). `README.md` 문장을 다듬고 겹치는 내용을 뺌.
 - [x] 2026-12-18: 라이선스를 MIT로 정함(`LICENSE`, `Cargo.toml`, README, 배포본에 `LICENSE.txt`).
 - [x] 2026-12-19: `README.md`의 "시작하기"를 필요한 내용만 남기고 줄임.
+- [x] 2026-12-19: CI/CD 추가. `ci.yml`은 `dev.sh ci`(포맷, clippy, GPU 없이 도는 테스트)를, `release.yml`은 `v*` 태그에서 배포본과 GitHub 릴리스를 만든다. 로컬에서 `CUDA_VISIBLE_DEVICES=-1`로만 확인했고, GitHub 러너에서는 아직 돌려보지 않았다(push 전).
 
 ## 남은 할일
+
+- [ ] push한 뒤 CI 첫 실행을 확인한다. 러너에는 GPU, Vulkan, 오디오 장치가 없어서 `dev.sh ci`에서 더 빼야 할 테스트가 나올 수 있다. Release는 수동 실행(Run workflow)으로 배포본이 만들어지는지 본다.
 
 - [ ] 남은 `unsafe`는 FFmpeg에 안전한 래퍼가 없는 것들이다: 하드웨어 장치(CUDA, Vulkan), swscale, `av_frame_make_writable`, 컨테이너 `start_time`, `av_guess_sample_aspect_ratio`, 스트림의 width/height와 extradata, `hw_device_ctx`. 안전한 래퍼가 ffmpeg-next에 생기면 바꾼다.
 - 색 보정 표 조회 최적화는 하지 않기로 했다: 조회를 빼고 재도 1080p 프레임당 5.4ms에서 약 4.9ms로 1ms 줄 뿐이라, 시간은 표가 아니라 프레임 읽기·쓰기(메모리 대역폭)에 든다.

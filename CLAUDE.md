@@ -26,6 +26,8 @@ sh scripts/dev.sh package              # dist/one-<version>-windows.zip (checks 
 
 Hooks in `.husky/`: `pre-commit` runs `scripts/dev.sh quick` (format and clippy, no tests); `commit-msg` strips Claude attribution lines (the user does not want them); `pre-push` requires a clean tree and runs `scripts/dev.sh check` plus the timing checks. A commit or push that only changes documentation (`*.md`, `docs/`) skips them: `scripts/dev.sh changed` decides, from the changed file names, and `dev.sh test-changed` tests it (`dev.sh check` runs that). Any other file counts as code.
 
+GitHub Actions (`.github/workflows/`): `ci.yml` runs `scripts/dev.sh ci` on pushes to `main` and pull requests. Its runner has no NVIDIA GPU, so it leaves out what needs one; the pre-push hook stays the full check. Pushing a tag `vX.Y.Z` runs `release.yml`, which creates the GitHub release with the zip and the changelog section: do not create it by hand.
+
 ## Architecture
 
 Three crates, with dependencies pointing one way: `app` → `media` → `core`.

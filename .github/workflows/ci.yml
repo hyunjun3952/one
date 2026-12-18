@@ -1,0 +1,32 @@
+# Format, lint and the tests that need no NVIDIA GPU, on a clean machine. The rest runs in the pre-push hook.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  # release.yml runs this before it packages.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      # .cargo/config.toml keeps half of a desktop free; a runner has nobody to keep it for.
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - uses: actions/cache@v6
+        with:
+          path: ffmpeg-win
+          key: ffmpeg-${{ hashFiles('scripts/dev.sh') }}
+      - uses: Swatinem/rust-cache@v2
+      - run: sh scripts/dev.sh ci
+        shell: bash

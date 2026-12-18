@@ -4,11 +4,13 @@
 #                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM.
 #   check         format, lint and all tests. Everything must pass before a version is cut.
 #   quick         format and lint only, for each commit; the tests run once, before a push
+#   ci            format, lint and the tests that run without an NVIDIA GPU (GitHub Actions)
 #   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device and the
 #                 ffmpeg command. Compare with an earlier run on the same machine: scripts/dev.sh bench | tee bench.txt
 #   package       dist/one-<version>-windows.zip. Needs Rust with the MSVC toolchain, the Visual Studio C++ build
 #                 tools and LLVM. Checks nothing: release what has been pushed, which the pre-push hook has tested.
 #   ffmpeg        downloads FFmpeg into ffmpeg-win/
+#   notes <x.y.z> prints that version's section of CHANGELOG.md, the text of its GitHub release
 #   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
 #   test-changed  tests `changed`; `check` runs it
 set -eu
@@ -77,6 +79,36 @@ crates/app/src/tests/startup.rs"
     return $fail
 }
 
+# notes <version> [changelog]: fails when there is no such section or it is empty.
+notes() {
+    awk -v head="## [$1]" '
+        /^## \[/ || /^\[[^]]*\]: / { on = index($0, head) == 1; next }
+        { sub(/\r$/, "") }
+        on && (found || $0 != "") { print; found = 1 }
+        END { exit !found }
+    ' "${2:-CHANGELOG.md}"
+}
+
+test_notes() {
+    log=$(mktemp)
+    printf '%s\r\n' '# log' '' '## [Unreleased]' '' '## [1.2.0] - 2026-01-02' '' '### A' '- new' '' \
+        '## [1.1.0] - 2026-01-01' '- old' >"$log"
+    fail=0
+    # expect <version> <notes>
+    expect() {
+        got=$(notes "$1" "$log") || got="(none)"
+        [ "$got" = "$2" ] || { echo "notes $1: expected '$2', got '$got'" >&2; fail=1; }
+    }
+    expect 1.2.0 "### A
+- new"
+    expect 1.1.0 "- old"
+    expect 1.0.0 "(none)"
+    # A dot in the version is not "any character".
+    expect 1.2x0 "(none)"
+    rm "$log"
+    return $fail
+}
+
 setup() {
     git config core.hooksPath .husky
     get_ffmpeg
@@ -96,6 +128,7 @@ setup() {
 }
 
 check() {
+    test_notes
     test_changed
     get_ffmpeg
     tools_on_path
@@ -103,6 +136,16 @@ check() {
     cargo clippy --workspace --all-targets -- -D warnings
     [ "${1:-}" = quick ] && return 0
     cargo test --workspace
+}
+
+# A hosted runner has no NVIDIA GPU. What makes its footage with NVENC (all of one-media's tests/ but shapes)
+# or crashes without CUDA is left out here; `check`, which the pre-push hook runs, has all of it.
+ci() {
+    check quick
+    cargo test -p one-core
+    cargo test -p one-media --lib -- --skip ahead:: --skip both_prores_encoders
+    cargo test -p one-media --test shapes
+    cargo test -p one -- --skip angles:: --skip a_dialog_opens_in_the_middle
 }
 
 bench() {
@@ -141,6 +184,8 @@ case "${1:-}" in
 setup) setup ;;
 check) check ;;
 quick) check quick ;;
+ci) ci ;;
+notes) notes "${2:?notes <version>}" ;;
 bench) bench ;;
 package) package ;;
 ffmpeg) get_ffmpeg ;;
