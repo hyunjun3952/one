@@ -28,5 +28,8 @@ jobs:
           path: ffmpeg-win
           key: ffmpeg-${{ hashFiles('scripts/dev.sh') }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A cache is saved only under a new key: change this when `dev.sh ci` builds differently.
+          key: unoptimised
       - run: sh scripts/dev.sh ci
         shell: bash

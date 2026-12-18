@@ -140,12 +140,19 @@ check() {
 
 # A hosted runner has no NVIDIA GPU. What makes its footage with NVENC (all of one-media's tests/ but shapes)
 # or crashes without CUDA is left out here; `check`, which the pre-push hook runs, has all of it.
+# A runner also builds from little or nothing to run seconds of tests: dependencies are not optimised and no
+# debug information is made. One `cargo test`, so that each library is built for one set of features.
 ci() {
-    check quick
-    cargo test -p one-core
-    cargo test -p one-media --lib -- --skip ahead:: --skip both_prores_encoders
-    cargo test -p one-media --test shapes
-    cargo test -p one -- --skip angles:: --skip a_dialog_opens_in_the_middle
+    test_notes
+    test_changed
+    get_ffmpeg
+    tools_on_path
+    cargo fmt --all --check
+    export CARGO_PROFILE_DEV_DEBUG=0
+    set -- --config 'profile.dev.package."*".opt-level=0'
+    cargo clippy "$@" --workspace --all-targets -- -D warnings
+    cargo test "$@" --workspace --lib --bins --test fuzz --test shapes -- \
+        --skip ahead:: --skip both_prores_encoders --skip angles:: --skip a_dialog_opens_in_the_middle
 }
 
 bench() {
