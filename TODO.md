@@ -12,6 +12,7 @@
 - [x] 2026-12-18: 벤치 `targets`를 `decoding`, `seeking`, `export_and_sound`로 쪼갬(가장 긴 것 37초, 소스 만드는 시간 포함).
 - [x] 2026-12-18: GitHub 릴리스 v0.12.0~v0.16.0 삭제(태그는 남김). `README.md` 문장을 다듬고 겹치는 내용을 뺌.
 - [x] 2026-12-18: 라이선스를 MIT로 정함(`LICENSE`, `Cargo.toml`, README, 배포본에 `LICENSE.txt`).
+- [x] 2026-12-19: `README.md`의 "시작하기"를 필요한 내용만 남기고 줄임.
 
 ## 남은 할일
 
