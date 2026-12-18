@@ -13,7 +13,7 @@
 ## 남은 할일
 
 - [ ] 남은 `unsafe`는 FFmpeg에 안전한 래퍼가 없는 것들이다: 하드웨어 장치(CUDA, Vulkan), swscale, `av_frame_make_writable`, 컨테이너 `start_time`, `av_guess_sample_aspect_ratio`, 스트림의 width/height와 extradata, `hw_device_ctx`. 안전한 래퍼가 ffmpeg-next에 생기면 바꾼다.
-- [ ] (아이디어) 색 보정 표 조회가 노이즈 영상에서 캐시를 놓친다. 표를 u16로 줄이거나 조회를 타일 단위로 묶으면 빨라질 수 있지만, 실제 영상(노이즈가 적은)에서 이득이 있는지 먼저 재야 한다.
+- 색 보정 표 조회 최적화는 하지 않기로 했다: 조회를 빼고 재도 1080p 프레임당 5.4ms에서 약 4.9ms로 1ms 줄 뿐이라, 시간은 표가 아니라 프레임 읽기·쓰기(메모리 대역폭)에 든다.
 
 ## 다음 할일
 
