@@ -17,7 +17,7 @@
 
 - [x] 2026-12-19: `pre-push`를 빠르게 함. 타이밍 검사를 증분 프로필 `timing`으로 빌드하고(`core`를 고친 뒤 76초 → 20~30초), 빌드에 코어를 모두 쓴다. 처음 한 번은 `target/timing`(2.4GB)을 새로 만든다. `playing_across_a_cut_keeps_up`은 release와 timing 모두에서 가끔 한 번씩 늦는다(hook이 한 번 더 돌린다).
 
-- [x] 2026-12-19: CI 컴파일 줄이기. `dev.sh ci`는 `cargo test` 한 번으로 돌고, 의존성 최적화와 디버그 정보를 끈다. `rust-cache` 키를 `unoptimised`로 바꿈(빌드 방식을 바꾸면 키도 바꿔야 새 캐시가 저장됨).
+- [x] 2026-12-19: CI 컴파일 줄이기. `dev.sh ci`는 `cargo test` 한 번으로 돌고, 의존성 최적화와 디버그 정보를 끈다. `rust-cache` 키를 `unoptimised`로 바꿈(빌드 방식을 바꾸면 키도 바꿔야 새 캐시가 저장됨). 러너에서 캐시 없이 38분 44초 → 6분 38초. 새 방식의 캐시 있는 시간은 아직 안 잼.
 
 ## 남은 할일
 
