@@ -1,4 +1,8 @@
 //! Everything that touches FFmpeg: probing, decoding, mixing, export.
+//!
+//! This is the only crate with `unsafe`: where FFmpeg has no safe wrapper (hardware devices, swscale, a few
+//! fields of its structs). Each use says why it holds.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 mod ahead;
 mod audio;
@@ -40,7 +44,7 @@ pub use video::{Colour, Cursor, Frame, Reader, fit, pooled, set_picture_max, thu
 pub use wav::Wav;
 
 use anyhow::{Context, Result, bail, ensure};
-use ff::{codec, decoder, format, media::Type};
+use ff::{codec, decoder, format, media::Type, util::mathematics::rescale::Rescale as _};
 use ffmpeg_next as ff;
 use one_core::{Rate, SECOND, Time, VideoInfo};
 use std::path::Path;
@@ -59,7 +63,7 @@ pub struct Info {
 
 pub fn probe(path: &Path) -> Result<Info> {
     let input = open(path)?;
-    let duration = unsafe { (*input.as_ptr()).duration };
+    let duration = input.duration();
     // A picture file has no length: zero says so.
     let duration = if is_picture(&input) {
         0
@@ -74,7 +78,7 @@ pub fn probe(path: &Path) -> Result<Info> {
     let video = match picture_stream(&input) {
         Some(s) => {
             let params = s.parameters();
-            let (width, height) = unsafe { ((*params.as_ptr()).width as u32, (*params.as_ptr()).height as u32) };
+            let (width, height) = stored_size(&params);
             let width = square_width(&input, &s, width);
             let average = s.avg_frame_rate();
             let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
@@ -113,8 +117,7 @@ const TAIL: u64 = 32 << 20;
 /// recording took seconds, so of a Matroska file only the header and the end are read.
 fn measure(path: &Path) -> Result<i64> {
     let mut input = open(path)?;
-    let start = unsafe { (*input.as_ptr()).start_time };
-    let start = if start == ff::ffi::AV_NOPTS_VALUE { 0 } else { start };
+    let start = container_start(&input);
     let matroska = input.format().name().starts_with("matroska");
     let tail = if matroska { header_and_tail(path) } else { None };
     let end = tail.and_then(|url| last_packet_end(&mut format::input(&url).ok()?));
@@ -151,7 +154,7 @@ fn last_packet_end(input: &mut format::context::Input) -> Option<i64> {
     for (stream, packet) in input.packets() {
         if let Some(pts) = packet.pts() {
             let last = pts + packet.duration().max(0);
-            let at = unsafe { ff::ffi::av_rescale_q(last, stream.time_base().into(), ff::ffi::AV_TIME_BASE_Q) };
+            let at = last.rescale(stream.time_base(), ff::util::mathematics::rescale::TIME_BASE);
             end = end.max(Some(at));
         }
     }
@@ -183,6 +186,13 @@ fn standard_rate(fps: f64) -> Rate {
     Rate { num, den }
 }
 
+/// Where the container starts, in AV_TIME_BASE units: zero when it does not say.
+fn container_start(input: &format::context::Input) -> i64 {
+    // SAFETY: reads one integer of the open context.
+    let start = unsafe { (*input.as_ptr()).start_time };
+    if start == ff::ffi::AV_NOPTS_VALUE { 0 } else { start }
+}
+
 fn open(path: &Path) -> Result<format::context::Input> {
     format::input(path).with_context(|| format!("open {}", path.display()))
 }
@@ -204,6 +214,8 @@ fn picture_stream(input: &format::context::Input) -> Option<ff::format::stream::
 /// How wide the stream's pictures are once their pixels are square: DVD and some camcorder files store
 /// them narrower or wider than they are shown.
 fn square_width(input: &format::context::Input, stream: &ff::format::stream::Stream, width: u32) -> u32 {
+    // SAFETY: the context and the stream are open and alive; the function only reads them, and the cast to
+    // `mut` is for its C signature. No frame is given.
     let sar = unsafe {
         ff::ffi::av_guess_sample_aspect_ratio(
             input.as_ptr().cast_mut(),
@@ -234,7 +246,7 @@ fn first_picture(path: &Path) -> Result<Option<ff::frame::Video>> {
     let input = open(path)?;
     let index = picture_stream(&input).context("no video stream")?.index();
     let mut demux = Demux::new(input, index);
-    let mut decoder = demux.context()?.decoder().video()?;
+    let mut decoder = demux.decoder()?.video()?;
     let mut raw = ff::frame::Video::empty();
     loop {
         if decoder.receive_frame(&mut raw).is_ok() {
@@ -246,22 +258,36 @@ fn first_picture(path: &Path) -> Result<Option<ff::frame::Video>> {
     }
 }
 
+/// The width and height a stream stores its pictures at, as its parameters say: zero where they do not.
+fn stored_size(params: &codec::Parameters) -> (u32, u32) {
+    // SAFETY: `as_ptr` points at the parameters this reference keeps alive, and two integers are read from it.
+    let (width, height) = unsafe { ((*params.as_ptr()).width, (*params.as_ptr()).height) };
+    (width.max(0) as u32, height.max(0) as u32)
+}
+
 /// Quarter turns clockwise needed to show the stream upright.
 fn quarter_turns(stream: &ff::format::stream::Stream) -> u8 {
-    unsafe {
-        let par = stream.parameters().as_ptr();
-        let data = ff::ffi::av_packet_side_data_get(
-            (*par).coded_side_data,
-            (*par).nb_coded_side_data,
-            ff::ffi::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
-        );
-        if data.is_null() || (*data).size < 36 {
-            return 0;
-        }
-        // Degrees counterclockwise, NaN for a matrix that is not a rotation.
-        let angle = ff::ffi::av_display_rotation_get((*data).data.cast());
-        ((-angle / 90.0).round() as i32).rem_euclid(4) as u8
+    let Some(side) = stream
+        .side_data()
+        .find(|d| matches!(d.kind(), ff::codec::packet::side_data::Type::DisplayMatrix))
+    else {
+        return 0;
+    };
+    let bytes = side.data();
+    if bytes.len() < 36 {
+        return 0;
     }
+    // The 3 x 3 matrix of 16.16 numbers, row by row.
+    let m: [f64; 9] = std::array::from_fn(|i| i32::from_ne_bytes(bytes[i * 4..][..4].try_into().unwrap()) as f64);
+    // As `av_display_rotation_get`: the angle of the first row, in degrees counterclockwise. NaN for a matrix
+    // that is not a rotation, which comes out as no turn.
+    let (across, down) = (m[0].hypot(m[3]), m[1].hypot(m[4]));
+    let angle = if across == 0.0 || down == 0.0 {
+        f64::NAN
+    } else {
+        -(m[1] / down).atan2(m[0] / across).to_degrees()
+    };
+    ((-angle / 90.0).round() as i32).rem_euclid(4) as u8
 }
 
 /// One demuxer for one stream.
@@ -288,8 +314,7 @@ impl Demux {
     fn new(input: format::context::Input, index: usize) -> Self {
         let stream = input.stream(index).unwrap();
         let (time_base, framing) = (stream.time_base(), slice_framing(stream.parameters()));
-        let origin = unsafe { (*input.as_ptr()).start_time };
-        let origin = if origin == ff::ffi::AV_NOPTS_VALUE { 0 } else { origin };
+        let origin = container_start(&input);
         Self {
             input,
             index,
@@ -315,6 +340,7 @@ impl Demux {
         let ts = (to as i128 * ff::ffi::AV_TIME_BASE as i128 / SECOND as i128) as i64 + self.origin;
         if to <= 0 && self.input.format().name() == "mpegts" {
             // Without an index a seek by time is a guess, which can land past the first keyframe even for 0.
+            // SAFETY: the context is open and `&mut self` is the only way to it.
             let done = unsafe { ff::ffi::av_seek_frame(self.input.as_mut_ptr(), -1, 0, ff::ffi::AVSEEK_FLAG_BYTE) };
             ensure!(done >= 0, "seek to the start failed");
         } else {
@@ -326,12 +352,12 @@ impl Demux {
         Ok(())
     }
 
-    /// A decoder context for this stream that knows the packet time base.
-    fn context(&self) -> Result<codec::context::Context> {
+    /// A decoder for this stream, not yet opened, that knows the packet time base.
+    fn decoder(&self) -> Result<decoder::Decoder> {
         let stream = self.input.stream(self.index).unwrap();
-        let mut context = codec::context::Context::from_parameters(stream.parameters())?;
-        unsafe { (*context.as_mut_ptr()).pkt_timebase = self.time_base.into() };
-        Ok(context)
+        let mut decoder = codec::context::Context::from_parameters(stream.parameters())?.decoder();
+        decoder.set_packet_time_base(self.time_base);
+        Ok(decoder)
     }
 
     /// Sends the next packet, or end of stream. False once there is nothing left to send.
@@ -385,6 +411,8 @@ fn slice_framing(stream: codec::Parameters) -> Option<Framing> {
     if !matches!(id, codec::Id::H264 | codec::Id::HEVC) {
         return None;
     }
+    // SAFETY: `stream` keeps its parameters alive; the extradata is `extradata_size` bytes long when it is not
+    // null, which a size of 5 or more shows, and nothing writes to it while it is read.
     let extra = unsafe {
         let p = &*stream.as_ptr();
         // The second field of an interlaced pair may be unreferenced while its first is not.

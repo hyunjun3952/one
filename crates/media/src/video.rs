@@ -177,6 +177,7 @@ fn reorient(rgba: &frame::Video, [a, b, c, d]: [i32; 4]) -> frame::Video {
 fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
     // The decoder may still be predicting other pictures from this one.
     ensure!(
+        // SAFETY: `nv12` is a frame of our own with its buffers.
         unsafe { ff::ffi::av_frame_make_writable(nv12.as_mut_ptr()) } >= 0,
         "out of memory"
     );
@@ -240,6 +241,7 @@ fn cuda() -> Option<Device> {
     static DEVICE: std::sync::OnceLock<Option<Device>> = std::sync::OnceLock::new();
     *DEVICE.get_or_init(|| {
         let mut device = std::ptr::null_mut();
+        // SAFETY: `device` is an out parameter that the call fills, the other arguments are the defaults.
         let made = unsafe {
             ff::ffi::av_hwdevice_ctx_create(
                 &mut device,
@@ -255,8 +257,9 @@ fn cuda() -> Option<Device> {
 
 #[derive(Clone, Copy)]
 struct Device(*mut ff::ffi::AVBufferRef);
-// A reference counted FFmpeg buffer, never freed, whose counting is atomic.
+// SAFETY: a reference counted FFmpeg buffer, never freed, whose counting is atomic.
 unsafe impl Send for Device {}
+// SAFETY: as above.
 unsafe impl Sync for Device {}
 
 /// Memory for pictures copied off the GPU, used again and again like a decoder's own. A fresh buffer
@@ -269,6 +272,7 @@ struct Pool {
 impl Drop for Pool {
     fn drop(&mut self) {
         // Buffers still in use are freed when they come back.
+        // SAFETY: the pool was made by `av_buffer_pool_init` and is uninitialised once, here.
         unsafe { ff::ffi::av_buffer_pool_uninit(&mut self.pool) }
     }
 }
@@ -276,6 +280,9 @@ impl Drop for Pool {
 /// A picture in GPU memory copied into system memory, in the format it was decoded in (NV12 or P010).
 fn download(pool: &mut Option<Pool>, gpu: &frame::Video) -> Result<frame::Video> {
     let mut out = frame::Video::empty();
+    // SAFETY: `gpu` is a decoded picture in GPU memory, so its `hw_frames_ctx` is set and holds an
+    // `AVHWFramesContext`. `out` is empty and owns what is put in it: a buffer from the pool, whose reference
+    // `out` frees, filled with a layout of that size.
     unsafe {
         let frames = (*(*gpu.as_ptr()).hw_frames_ctx).data as *const ff::ffi::AVHWFramesContext;
         let format = (*frames).sw_format;
@@ -316,7 +323,7 @@ fn download(pool: &mut Option<Pool>, gpu: &frame::Video) -> Result<frame::Video>
 /// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
 const BEHIND: usize = 256 << 20;
 
-// The scaler is a raw pointer that this struct alone owns.
+// SAFETY: the scaler is a raw pointer that this struct alone owns.
 unsafe impl Send for Cursor {}
 
 impl Cursor {
@@ -347,7 +354,7 @@ impl Cursor {
         let (index, id) = (stream.index(), stream.parameters().id());
         let turn = quarter_turns(&stream);
         let picture = is_picture(&input);
-        let stored = unsafe { (*stream.parameters().as_ptr()).width as u32 };
+        let stored = crate::stored_size(&stream.parameters()).0;
         let wide = square_width(&input, &stream, stored);
         let demux = Demux::new(input, index);
         let nvdec = matches!(id, codec::Id::H264 | codec::Id::HEVC | codec::Id::VP9 | codec::Id::AV1);
@@ -355,22 +362,23 @@ impl Cursor {
             && nvdec
             && let Some(device) = cuda()
         {
-            let mut context = demux.context()?;
+            let mut context = demux.decoder()?;
+            // SAFETY: `device` is a live buffer that is never freed; the decoder takes a reference of its own.
             unsafe { (*context.as_mut_ptr()).hw_device_ctx = ff::ffi::av_buffer_ref(device.0) };
             // Pictures in flight on the GPU while the last is used. More threads make each jump wait longer.
             context.set_threading(codec::threading::Config {
                 kind: codec::threading::Type::Frame,
                 count: 3,
             });
-            let decoder = context.decoder().video()?;
+            let decoder = context.video()?;
             return Ok(Self::new(demux, decoder, true, turn, picture, wide));
         }
-        let mut context = demux.context()?;
+        let mut context = demux.decoder()?;
         context.set_threading(codec::threading::Config {
             kind: codec::threading::Type::Frame,
             count: 0,
         });
-        let decoder = context.decoder().video()?;
+        let decoder = context.video()?;
         Ok(Self::new(demux, decoder, false, turn, picture, wide))
     }
 

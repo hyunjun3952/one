@@ -1,7 +1,7 @@
 //! HDR pictures (PQ or HLG, BT.2020) shown as BT.709 SDR. Each colour is looked up in a table built once, and
 //! highlights brighter than paper white are rolled off into the room left above it instead of clipping.
 use anyhow::{Result, ensure};
-use ffmpeg_next::{ffi, format::Pixel, frame, software};
+use ffmpeg_next::{color, format::Pixel, frame, software};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
@@ -139,6 +139,10 @@ fn look_up(table: &[[u16; 4]], y: u16, cb: u16, cr: u16) -> [u8; 3] {
     }
     [(sum[0] >> 10) as u8, (sum[1] >> 10) as u8, (sum[2] >> 10) as u8]
 }
+#[cfg(test)]
+#[path = "tests/hdr.rs"]
+mod tests;
+
 /// An HDR picture as BT.709 SDR NV12 in limited range, `width` wide.
 pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     // NVDEC gives P010 and the software decoders planar 4:2:0; anything else is made into that first.
@@ -150,13 +154,13 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
         let (w, h) = (raw.width(), raw.height());
         let mut out = frame::Video::empty();
         software::scaling::Context::get(raw.format(), w, h, Pixel::YUV420P10LE, w, h, flags)?.run(raw, &mut out)?;
-        unsafe { (*out.as_mut_ptr()).color_trc = (*raw.as_ptr()).color_trc };
-        unsafe { (*out.as_mut_ptr()).color_range = (*raw.as_ptr()).color_range };
+        out.set_color_transfer_characteristic(raw.color_transfer_characteristic());
+        out.set_color_range(raw.color_range());
         converted = out;
         &converted
     };
-    let pq = unsafe { (*raw.as_ptr()).color_trc } == ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084;
-    let full_range = unsafe { (*raw.as_ptr()).color_range } == ffi::AVColorRange::AVCOL_RANGE_JPEG;
+    let pq = raw.color_transfer_characteristic() == color::TransferCharacteristic::SMPTE2084;
+    let full_range = raw.color_range() == color::Range::JPEG;
     let table = table(Signal { pq, full_range });
 
     let semi = raw.format() == Pixel::P010LE;
@@ -172,15 +176,11 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     };
     let mut out = frame::Video::new(Pixel::NV12, width as u32, height as u32);
     let (luma_stride, chroma_stride) = (out.stride(0), out.stride(1));
+    // SAFETY: only reads the first plane's pointer, to see that the picture got its memory.
     ensure!(!unsafe { (*out.as_ptr()).data[0] }.is_null(), "out of memory");
-    // Two planes of one frame, which do not overlap.
-    let (luma, chroma) = unsafe {
-        let f = out.as_mut_ptr();
-        (
-            std::slice::from_raw_parts_mut((*f).data[0], luma_stride * height),
-            std::slice::from_raw_parts_mut((*f).data[1], chroma_stride * height.div_ceil(2)),
-        )
-    };
+    // One plane of a frame can be borrowed at a time: the chroma is made apart and copied in after.
+    let mut chroma = vec![0u8; chroma_stride * height.div_ceil(2)];
+    let luma = &mut out.data_mut(0)[..luma_stride * height];
     let half = from.div_ceil(2);
     luma.par_chunks_mut(luma_stride * 2)
         .zip(chroma.par_chunks_mut(chroma_stride))
@@ -210,12 +210,10 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
                 }
             }
         });
-    unsafe {
-        let f = out.as_mut_ptr();
-        (*f).colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
-        (*f).color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
-        (*f).color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
-        (*f).color_range = ffi::AVColorRange::AVCOL_RANGE_MPEG;
-    }
+    out.data_mut(1)[..chroma.len()].copy_from_slice(&chroma);
+    out.set_color_space(color::Space::BT709);
+    out.set_color_primaries(color::Primaries::BT709);
+    out.set_color_transfer_characteristic(color::TransferCharacteristic::BT709);
+    out.set_color_range(color::Range::MPEG);
     Ok(out)
 }

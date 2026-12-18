@@ -338,8 +338,8 @@ struct Prep {
     upload: Option<vulkan::Frames>,
 }
 
-// Moved to the thread that does the work and used by it alone. The palette's filter graph is an FFmpeg object
-// with no one else holding it.
+// SAFETY: moved to the thread that does the work and used by it alone. The palette's filter graph is an FFmpeg
+// object with no one else holding it.
 unsafe impl Send for Prep {}
 
 impl Prep {
@@ -513,6 +513,7 @@ fn open_video(
     // The pictures the encoder reads are in the GPU's memory; they are copied there from `pixel`.
     let upload = on_gpu.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
     match &upload {
+        // SAFETY: the context is ours and not yet opened; `share` gives it a reference to the frames of its own.
         Some(frames) => unsafe {
             let context = v.as_mut_ptr();
             (*context).pix_fmt = ff::ffi::AVPixelFormat::AV_PIX_FMT_VULKAN;

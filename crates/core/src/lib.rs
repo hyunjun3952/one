@@ -2,6 +2,7 @@
 //!
 //! Invariants, kept by every edit and checked on load:
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
+#![forbid(unsafe_code)]
 
 mod bundle;
 mod clipboard;

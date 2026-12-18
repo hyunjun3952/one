@@ -42,7 +42,7 @@ impl Source {
             .context("audio stream is gone")?
             .index();
         let mut demux = Demux::new(input, index);
-        let decoder = demux.context()?.decoder().audio()?;
+        let decoder = demux.decoder()?.audio()?;
         if start > 0 {
             demux.seek(start)?;
         }

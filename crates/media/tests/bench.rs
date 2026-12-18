@@ -125,58 +125,87 @@ fn targets() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The exports that the plain one above says nothing about.
+/// A fresh folder for one of the exports below: each is a test of its own, so that none runs for long.
+fn exports_dir(tag: &str) -> PathBuf {
+    one_media::init().unwrap();
+    let dir = std::env::temp_dir().join(format!("one-bench-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `seconds` of `size` at the bench's rate, with grain so that the encoders have something to do.
+fn made(dir: &Path, name: &str, size: &str, seconds: u32) -> PathBuf {
+    let out = dir.join(name);
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=s={size}:r={FPS}:d={seconds}"))
+        .args([
+            "-vf",
+            "noise=alls=12:allf=t",
+            "-c:v",
+            "h264_nvenc",
+            "-b:v",
+            "40M",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&out)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success());
+    out
+}
+
+/// Exports `p` as `codec` and says how many times faster than real time that went.
+fn run(dir: &Path, name: &str, p: &Project, codec: Codec) {
+    let mut settings = Export::youtube(p, dir.join("out"));
+    settings.codec = codec;
+    settings.path.set_extension(codec.extensions()[0]);
+    let start = Instant::now();
+    export(p, &settings, |_, _| true).unwrap();
+    let took = start.elapsed().as_secs_f64();
+    println!(
+        "export {name}: {:.2}x real time",
+        p.duration() as f64 / SECOND as f64 / took
+    );
+}
+
+/// The exports that the plain one above says nothing about, one test each.
 #[test]
 #[ignore = "timing; run scripts/dev.sh bench"]
-fn slow_exports() {
-    one_media::init().unwrap();
-    let dir = std::env::temp_dir().join(format!("one-bench-exports-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let made = |name: &str, size: &str, seconds: u32| {
-        let out = dir.join(name);
-        let status = Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(format!("testsrc2=s={size}:r={FPS}:d={seconds}"))
-            // Grain, so that the encoders have something to do.
-            .args([
-                "-vf",
-                "noise=alls=12:allf=t",
-                "-c:v",
-                "h264_nvenc",
-                "-b:v",
-                "40M",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&out)
-            .status()
-            .expect("ffmpeg command");
-        assert!(status.success());
-        out
-    };
-    let project = |src: &Path| project_of(src).0;
-    let run = |name: &str, p: &Project, codec: Codec| {
-        let mut settings = Export::youtube(p, dir.join("out"));
-        settings.codec = codec;
-        settings.path.set_extension(codec.extensions()[0]);
-        let start = Instant::now();
-        export(p, &settings, |_, _| true).unwrap();
-        let took = start.elapsed().as_secs_f64();
-        println!(
-            "export {name}: {:.2}x real time",
-            p.duration() as f64 / SECOND as f64 / took
-        );
-    };
+fn slow_export_prores() {
+    let dir = exports_dir("prores");
+    let short = project_of(&made(&dir, "short.mp4", "1920x1080", 3)).0;
+    run(&dir, "1080p60 ProRes", &short, Codec::ProRes);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
-    let short = project(&made("short.mp4", "1920x1080", 3));
-    run("1080p60 ProRes", &short, Codec::ProRes);
-    run("1080p60 VP9", &short, Codec::Vp9);
-    let mut blended = project(&made("hd.mp4", "1920x1080", 10));
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn slow_export_vp9() {
+    let dir = exports_dir("vp9");
+    let short = project_of(&made(&dir, "short.mp4", "1920x1080", 3)).0;
+    run(&dir, "1080p60 VP9", &short, Codec::Vp9);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn slow_export_blended() {
+    let dir = exports_dir("blended");
+    let mut blended = project_of(&made(&dir, "hd.mp4", "1920x1080", 10)).0;
     let id = blended.tracks[0].clips[0].id;
     blended.set_blend(id, Blend::Screen);
-    run("1080p60 blended H.264", &blended, Codec::H264);
-    // The colour grade and a vignette, which were most of the time of such an export.
-    let mut graded = project(&made("graded.mp4", "1920x1080", 10));
+    run(&dir, "1080p60 blended H.264", &blended, Codec::H264);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The colour grade and a vignette, which were most of the time of such an export.
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn slow_export_graded() {
+    let dir = exports_dir("graded");
+    let mut graded = project_of(&made(&dir, "graded.mp4", "1920x1080", 10)).0;
     let id = graded.tracks[0].clips[0].id;
     graded.set_look(
         id,
@@ -190,9 +219,16 @@ fn slow_exports() {
             ..Look::default()
         },
     );
-    run("1080p60 graded H.264", &graded, Codec::H264);
-    let mut down = project(&made("uhd.mp4", "3840x2160", 10));
+    run(&dir, "1080p60 graded H.264", &graded, Codec::H264);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn slow_export_4k_to_1080p() {
+    let dir = exports_dir("uhd");
+    let mut down = project_of(&made(&dir, "uhd.mp4", "3840x2160", 10)).0;
     down.size = (1920, 1080);
-    run("4K to 1080p60 H.264", &down, Codec::H264);
+    run(&dir, "4K to 1080p60 H.264", &down, Codec::H264);
     std::fs::remove_dir_all(dir).unwrap();
 }

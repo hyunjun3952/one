@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
 
 mod actions;
 mod angles;

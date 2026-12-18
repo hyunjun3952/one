@@ -72,6 +72,8 @@ Three crates, with dependencies pointing one way: `app` → `media` → `core`.
 - Record user-visible changes in `CHANGELOG.md` (Keep a Changelog). The version is x.y.z and is set only in `[workspace.package]` of the root `Cargo.toml`. `scripts/dev.sh package` fails when the changelog has no section for it.
 - UI colours, type, radii and spacing follow `docs/DESIGN.md`. A new colour or a change to one of its values goes into `docs/DESIGN.md` first.
 - Do not leave known limits behind `shortcut:` comments: fix them, or state a hard limit plainly in a doc comment.
+- Keep `unsafe` out wherever a safe API exists. `core` and `app` forbid it; in `media` it is only for FFmpeg calls without a safe wrapper, each with a `// SAFETY:` comment (clippy denies one without).
+- No test takes a minute. Split it or make its work smaller, and do not slow `dev.sh check` for it. `one-media` is built with `opt-level = 2` in the dev profile for this.
 
 ## Testing the UI
 

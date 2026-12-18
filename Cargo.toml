@@ -8,3 +8,8 @@ edition = "2024"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# The per-pixel and per-sample code (analysis, colour, compositing, mixing) runs on whole 1080p pictures in
+# tests: unoptimised, a test of 150 frames took 40 s. Debug assertions and overflow checks stay on.
+[profile.dev.package.one-media]
+opt-level = 2

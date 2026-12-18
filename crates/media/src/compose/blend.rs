@@ -81,24 +81,9 @@ struct Mixed {
     y: [[u8; LANES]; 2],
 }
 impl Layer<'_> {
-    pub(super) fn band(&self, first: usize, planes: Bands, mix: impl Fn(f32, f32) -> f32) {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: the processor has just said that it can.
-            return unsafe { self.band_avx2(first, planes, mix) };
-        }
-        self.rows(first, planes, mix)
-    }
-
-    /// The same code, eight values to an instruction instead of four.
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2")]
-    fn band_avx2(&self, first: usize, planes: Bands, mix: impl Fn(f32, f32) -> f32) {
-        self.rows(first, planes, mix)
-    }
-
-    #[inline(always)]
-    fn rows(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
+    /// Eight values to an instruction: `.cargo/config.toml` builds for x86-64-v3, which has AVX2, so the loops
+    /// vectorise as they are and need no second copy picked at run time.
+    pub(super) fn band(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
         for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
             let top = (first + j) * 2;
             for from in (0..self.width / 2).step_by(LANES / 2) {

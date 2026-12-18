@@ -8,6 +8,7 @@ fn device() -> Option<Device> {
     static DEVICE: std::sync::OnceLock<Option<Device>> = std::sync::OnceLock::new();
     *DEVICE.get_or_init(|| {
         let mut device = std::ptr::null_mut();
+        // SAFETY: `device` is an out parameter that the call fills, the other arguments are the defaults.
         let made = unsafe {
             ffi::av_hwdevice_ctx_create(
                 &mut device,
@@ -23,8 +24,9 @@ fn device() -> Option<Device> {
 
 #[derive(Clone, Copy)]
 struct Device(*mut ffi::AVBufferRef);
-// A reference counted FFmpeg buffer, never freed, whose counting is atomic.
+// SAFETY: a reference counted FFmpeg buffer, never freed, whose counting is atomic.
 unsafe impl Send for Device {}
+// SAFETY: as above.
 unsafe impl Sync for Device {}
 
 /// Whether there is a Vulkan device to make pictures on.
@@ -35,13 +37,15 @@ pub(crate) fn available() -> bool {
 /// The pool of Vulkan pictures of one size that an encoder reads from, and where system memory is copied to.
 pub(crate) struct Frames(*mut ffi::AVBufferRef);
 
-// Owned here alone; the counting of the buffer is atomic.
+// SAFETY: owned here alone; the counting of the buffer is atomic.
 unsafe impl Send for Frames {}
 
 impl Frames {
     /// Pictures of `size` that hold what `sw_format` says.
     pub fn new(size: (u32, u32), sw_format: Pixel) -> Result<Self> {
         let device = device().ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
+        // SAFETY: `device.0` lives for the whole run. The frames context is fresh, filled in before it is
+        // initialised, and freed here if that fails or by `Drop` otherwise.
         unsafe {
             let mut frames = ffi::av_hwframe_ctx_alloc(device.0);
             ensure!(!frames.is_null(), "no memory for Vulkan pictures");
@@ -61,12 +65,15 @@ impl Frames {
 
     /// A new reference for an encoder to hold.
     pub fn share(&self) -> *mut ffi::AVBufferRef {
+        // SAFETY: `self.0` is a live buffer; a new reference to it is counted atomically.
         unsafe { ffi::av_buffer_ref(self.0) }
     }
 
     /// `picture` copied to the GPU, with its time and the rest it carried.
     pub fn upload(&self, picture: &frame::Video) -> Result<frame::Video> {
         let mut out = frame::Video::empty();
+        // SAFETY: `out` is an empty frame of our own that gets a buffer of the pool; `picture` is an allocated
+        // frame, which is only read.
         unsafe {
             let f = out.as_mut_ptr();
             ensure!(
@@ -88,6 +95,7 @@ impl Frames {
 
 impl Drop for Frames {
     fn drop(&mut self) {
+        // SAFETY: this reference is dropped once, here.
         unsafe { ffi::av_buffer_unref(&mut self.0) }
     }
 }
