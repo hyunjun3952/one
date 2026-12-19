@@ -495,3 +495,30 @@ fn each_section_goes_back_to_how_a_new_clip_has_it_in_one_step() {
         app.reset(section);
     }
 }
+
+#[test]
+fn a_locked_clip_in_the_selection_does_not_keep_the_others_from_being_deleted() {
+    // Music alone on its own track, which is then locked, beside the film.
+    let mut app = with_a_clip("delete-beside-locked");
+    app.editor.edit(|p| {
+        let music = p.add_media("m.wav".into(), 3 * SECOND, None, 1);
+        p.overlay(music, 4 * SECOND);
+    });
+    let music = app.editor.project.clips().find(|c| c.start == 4 * SECOND).unwrap().id;
+    let film = app.editor.project.tracks[0].clips[0].id;
+    app.editor.edit(|p| {
+        let track = p
+            .tracks
+            .iter()
+            .position(|t| t.clips.iter().any(|c| c.id == music))
+            .unwrap();
+        p.tracks[track].locked = true;
+    });
+    for action in [Action::Delete, Action::RippleDelete] {
+        app.timeline.selected = vec![film, music];
+        app.run(action);
+        assert!(app.editor.project.clip(film).is_none(), "{action:?}");
+        assert!(app.editor.project.clip(music).is_some());
+        app.editor.undo();
+    }
+}

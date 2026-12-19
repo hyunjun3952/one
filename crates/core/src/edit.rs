@@ -293,9 +293,13 @@ impl Project {
 
     pub fn toggle_marker(&mut self, t: Time) {
         let t = self.rate.snap(t.clamp(0, crate::TIMELINE_LIMIT / 2));
-        match self.markers.binary_search_by_key(&t, |m| m.at) {
-            Ok(i) => drop(self.markers.remove(i)),
-            Err(i) => self.markers.insert(i, Marker::new(t)),
+        // A marker need not stand on a frame: speed and rate changes move them.
+        match self.marker_at(t) {
+            Some(i) => drop(self.markers.remove(i)),
+            None => {
+                let i = self.markers.partition_point(|m| m.at < t);
+                self.markers.insert(i, Marker::new(t));
+            }
         }
     }
 

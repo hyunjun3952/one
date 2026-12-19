@@ -477,7 +477,8 @@ impl Project {
             // After the speed scaling, or a fast clip would sample on the boundary between two source frames.
             let source = match clip.speed.signum() {
                 1 => clip.source_at(offset) + half,
-                -1 => (clip.source_at(offset) - half).max(clip.source_in),
+                // Past the end, where a transition plays it, it goes on towards the start of the file.
+                -1 => (clip.source_at(offset) - half).max(if offset < clip.duration { clip.source_in } else { 0 }),
                 _ => clip.source_in + half,
             };
             let (transform, opacity) = enter(clip.enter, offset, clip.transform_at(offset), opacity);
@@ -762,6 +763,9 @@ impl Project {
                 .into_iter()
                 .map(|mut c| {
                     let (from, to) = (place(c.start), place(c.end()));
+                    for w in &mut c.words {
+                        *w = place(c.start + *w) - from;
+                    }
                     (c.start, c.duration) = (from, to - from);
                     c
                 })

@@ -34,6 +34,12 @@ impl Project {
                 *lut = change(lut);
             }
         }
+        // What a multicam camera looked like comes back when it is switched to again.
+        for angle in self.multicams.iter_mut().flatten() {
+            if let Some(lut) = angle.style.as_mut().and_then(|s| s.look.lut.as_mut()) {
+                *lut = change(lut);
+            }
+        }
         map_font(&mut self.style.font, change);
     }
 

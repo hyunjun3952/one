@@ -144,3 +144,17 @@ fn a_lost_sound_device_stops_playback_and_says_so() {
     assert_eq!(app.speed(), 0);
     assert!(app.errors.lock().unwrap().is_some());
 }
+
+/// The picture asked for while playing is a small draft: stopping must ask again, on the same frame too.
+#[test]
+fn stopping_asks_for_the_picture_again_even_on_the_frame_already_asked_for() {
+    let mut app = app("draft");
+    app.play(1);
+    app.request_preview();
+    let while_playing = app.requested;
+    // The clock moved on one frame, to the one that was asked for ahead, and playback stopped there.
+    app.player = None;
+    app.playhead = app.editor.project.rate.frame_time(1);
+    app.request_preview();
+    assert_ne!(app.requested, while_playing);
+}

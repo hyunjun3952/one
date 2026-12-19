@@ -596,7 +596,9 @@ impl App {
             let loudest = decibels(MAX_CLIP_VOLUME);
             let volume = egui::Slider::new(&mut db, SILENT_DB..=loudest)
                 .suffix(" dB")
-                .fixed_decimals(1);
+                .fixed_decimals(1)
+                // Or drawing it would round the volume: see `slider`.
+                .clamping(egui::SliderClamping::Edits);
             let volume = labelled(ui, "볼륨", volume);
             let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
             // The slider's number is rounded: only a change of it moves the volume.
@@ -640,7 +642,12 @@ pub(crate) fn slider(
 ) {
     let mut shown = *value * scale;
     let range = range.start() * scale..=range.end() * scale;
-    let r = labelled(ui, name, egui::Slider::new(&mut shown, range).fixed_decimals(0));
+    // By default a slider writes the rounded number back as soon as it is drawn, which reads as a change:
+    // a value between two steps (from a keyframe, a preset) would be edited by being looked at.
+    let widget = egui::Slider::new(&mut shown, range)
+        .fixed_decimals(0)
+        .clamping(egui::SliderClamping::Edits);
+    let r = labelled(ui, name, widget);
     if r.changed() {
         *value = shown / scale;
     }

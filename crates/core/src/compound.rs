@@ -376,6 +376,13 @@ impl Project {
                     let m = inner.media(c.media).unwrap().clone();
                     if m.generated.is_some() || self.media(m.id).is_none() {
                         c.media = *medias.entry(m.id).or_insert_with(|| {
+                            // A file imported inside may be listed here already.
+                            let same = |o: &&Media| o.generated.is_none() && o.path == m.path;
+                            if m.generated.is_none()
+                                && let Some(known) = self.media.iter().find(same)
+                            {
+                                return known.id;
+                            }
                             let id = self.id();
                             self.media.push(Media { id, ..m.clone() });
                             id

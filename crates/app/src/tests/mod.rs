@@ -777,3 +777,36 @@ fn switches_of_the_view_flip_and_say_so() {
     app.run(Action::Stop);
     assert!(app.player.is_none());
 }
+
+#[test]
+fn looking_at_values_between_the_steps_of_a_slider_changes_nothing() {
+    // A picture between two keyframes, as stabilizing or a zoom leaves it.
+    let mut app = with_a_clip("between-steps");
+    app.view.closed.clear();
+    let video = app.editor.project.tracks[0].clips[0].id;
+    let placed = |scale: f32| one_core::Transform {
+        scale,
+        ..Default::default()
+    };
+    app.editor.edit(|p| {
+        p.set_key(video, 0, placed(1.0));
+        p.set_key(video, 2 * SECOND, placed(1.25));
+    });
+    app.playhead = SECOND;
+    draws_the_inspector_and_changes_nothing(&mut app);
+
+    // The usual subtitle size is 6.5 %, which its slider shows as a whole number.
+    app.editor.edit(|p| {
+        p.add_cue(0, 2 * SECOND, "말");
+    });
+    app.timeline.selected.clear();
+    app.timeline.cue = Some(0);
+    draws_the_inspector_and_changes_nothing(&mut app);
+
+    // A volume set on the timeline or by an older version, between two tenths of a decibel.
+    app.timeline.cue = None;
+    let audio = app.editor.project.tracks[1].clips[0].id;
+    app.timeline.selected = vec![audio];
+    app.editor.edit(|p| p.set_sound(audio, 0.333, 0, 0));
+    draws_the_inspector_and_changes_nothing(&mut app);
+}

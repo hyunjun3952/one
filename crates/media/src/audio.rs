@@ -142,7 +142,7 @@ impl Source {
         let due = first + tick_time(count, rate);
         let off = stamp.map_or(0, |pts| ticks_in(pts - due, rate));
         // Stamps a little off are rounding or jitter; a jump of over a minute is a broken stamp, not lost sound.
-        let block = if off.abs() <= rate / 50 || off > rate * 60 {
+        let block = if off.abs() <= rate / 50 || off.abs() > rate * 60 {
             block
         } else {
             let width = CHANNELS * 4;
@@ -217,6 +217,8 @@ impl Source {
 /// by position, in between the two nearest.
 struct Warp {
     feed: Feed,
+    /// The clip plays in reverse: the positions asked for only go down.
+    backwards: bool,
     /// Stereo samples of the source from sample `first` on.
     held: VecDeque<f32>,
     first: i64,
@@ -240,7 +242,7 @@ impl Warp {
     fn sample(&mut self, inner: Option<&Project>, at: f64) -> Result<[f32; 2]> {
         let low = at as i64;
         // Reading backwards: fetch the block that ends here.
-        let reread = matches!(self.feed, Feed::Reread(..)) || matches!(self.feed, Feed::Nest(_)) && low < self.first;
+        let reread = matches!(self.feed, Feed::Reread(..)) || matches!(self.feed, Feed::Nest(_)) && self.backwards;
         if reread && (low < self.first || self.first + (self.held.len() / CHANNELS) as i64 <= low + 1) {
             self.first = (low + 2 - BLOCK).max(0);
             self.held.clear();
@@ -442,6 +444,7 @@ impl Mixer {
             };
             let warp = Warp {
                 feed,
+                backwards: clip.speed < 0,
                 held: VecDeque::new(),
                 first,
             };

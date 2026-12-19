@@ -29,3 +29,14 @@ fn a_plain_marker_is_still_a_number_in_the_file_and_old_files_open() {
     let old: Vec<Marker> = serde_json::from_str("[705600000, 1411200000]").unwrap();
     assert_eq!(old, [SECOND, 2 * SECOND]);
 }
+
+/// A change of speed can leave a marker between two frames.
+#[test]
+fn the_marker_key_removes_a_marker_that_stands_between_frames() {
+    let mut p = crate::Project::default();
+    p.toggle_marker(crate::SECOND);
+    let off = p.markers[0].at + p.rate.frame_time(1) / 3;
+    p.markers[0].at = off;
+    p.toggle_marker(crate::SECOND);
+    assert!(p.markers.is_empty(), "{:?}", p.markers);
+}

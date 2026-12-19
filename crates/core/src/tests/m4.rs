@@ -315,3 +315,36 @@ fn the_ease_shown_is_the_ease_that_changes() {
     assert_eq!(p.ease_at(video, S), Some(Ease::Hold));
     assert_eq!(p.ease_at(video, S / 2), Some(Ease::Linear));
 }
+
+#[test]
+fn heard_word_times_follow_the_speed_of_the_clip() {
+    let (mut p, g, _) = one_recording();
+    p.set_cues(vec![Cue {
+        start: 2 * S,
+        duration: 4 * S,
+        text: "a b".into(),
+        words: vec![0, 3 * S],
+    }]);
+    p.set_speed(g, 200);
+    let c = &p.subtitles[0];
+    assert_eq!((c.start, c.duration), (S, 2 * S));
+    assert_eq!(c.words, [0, 3 * S / 2]);
+}
+
+#[test]
+fn a_dissolve_plays_a_reversed_clip_on_past_its_end_too() {
+    let (mut p, _, _) = one_recording();
+    p.split(4 * S, None);
+    // The first part shows 2 to 6 s of the file, backwards.
+    let first = clip(&p, 0).id;
+    p.slip(first, 2 * S);
+    let group = clip(&p, 0).group;
+    p.set_speed(group, -100);
+    let second = clip(&p, 1).id;
+    let kind = TransitionKind::Dissolve;
+    p.set_transition(second, Some(Transition { kind, duration: 2 * S }));
+    // Past its end it goes on towards the start of the file.
+    let t = 4 * S + S / 2;
+    assert_eq!(p.layers(t)[0].clip.id, first);
+    assert_eq!(p.layers(t)[0].source, 3 * S / 2 - half_frame(&p));
+}

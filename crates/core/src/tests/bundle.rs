@@ -63,3 +63,32 @@ fn every_file_goes_to_the_folder_and_equal_names_do_not_collide() {
     // The project itself is untouched.
     assert_eq!(p.media[1].path, Path::new("/y/clip.mp4"));
 }
+
+#[test]
+fn a_lut_kept_for_a_multicam_camera_goes_too() {
+    let mut p = Project::default();
+    let look = Look {
+        lut: Some("/luts/camera.cube".into()),
+        ..Look::default()
+    };
+    let style = crate::multicam::Style {
+        look,
+        transform: Default::default(),
+    };
+    let media = p.add_media("/x/a.mp4".into(), SECOND, None, 1);
+    p.multicams.push(vec![crate::multicam::Angle {
+        media,
+        lead: 0,
+        style: Some(Box::new(style)),
+    }]);
+    let (moved, copies) = p.bundle(Path::new("/out"));
+    assert!(
+        copies.iter().any(|c| c.0 == Path::new("/luts/camera.cube")),
+        "{copies:?}"
+    );
+    let kept = &moved.multicams[0][0].style.as_ref().unwrap().look;
+    assert_eq!(
+        kept.lut.as_deref(),
+        Some(Path::new("/out").join("camera.cube").as_path())
+    );
+}

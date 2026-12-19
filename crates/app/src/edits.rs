@@ -137,6 +137,8 @@ impl App {
         let mut groups = self.selected_groups();
         groups.sort_unstable();
         groups.dedup();
+        // A group wholly on locked tracks is not deleted, and does not keep the others from being.
+        groups.retain(|&g| p.open_group(g).next().is_some());
         // Latest first, so that closing one gap does not move the ones still to go.
         groups.sort_by_cached_key(|&g| std::cmp::Reverse(p.open_group(g).map(|c| c.start).min()));
         let Some(start) = groups.last().and_then(|&g| p.open_group(g).map(|c| c.start).min()) else {

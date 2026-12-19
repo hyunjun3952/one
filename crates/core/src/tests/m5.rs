@@ -525,3 +525,23 @@ fn a_nested_clip_pasted_after_its_sequence_got_shorter_fits_it() {
         assert!(c.source_in + c.source_len() <= 4 * S, "{}", c.duration);
     }
 }
+
+/// A file imported again inside a sequence is the same file when it comes out.
+#[test]
+fn unnesting_does_not_list_a_file_twice() {
+    let (mut p, _, v) = one_recording();
+    let b = p.add_media("b.mkv".into(), 5 * S, p.media[0].video.clone(), 0);
+    let nested = p.nest(&[v]).unwrap();
+    let media = p.group(nested).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    let again = inner.add_media("b.mkv".into(), 5 * S, p.media(b).unwrap().video.clone(), 0);
+    inner.append(again).unwrap();
+    p.set_sequence(media, inner);
+    let outer = p.group(nested).next().unwrap().id;
+    // The sequence is longer now, and the clip of it shows all of it.
+    p.trim(outer, Edge::End, 15 * S);
+    assert!(p.unnest(nested));
+    let paths = p.media.iter().filter(|m| m.path.as_os_str() == "b.mkv");
+    assert_eq!(paths.count(), 1, "{:?}", p.media);
+    assert!(p.clips().any(|c| c.media == b));
+}

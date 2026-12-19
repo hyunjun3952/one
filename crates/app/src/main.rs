@@ -73,7 +73,7 @@ struct App {
     resume: Option<i32>,
     preview: Preview,
     /// What the preview was last asked for.
-    requested: Option<(u64, i64)>,
+    requested: Option<(u64, i64, bool)>,
     /// Playing between the in and out points goes round.
     looping: bool,
     quality: Quality,
@@ -185,6 +185,25 @@ impl App {
         app
     }
 
+    /// Asks the preview for the picture at the playhead, unless that is what was asked for last.
+    fn request_preview(&mut self) {
+        // Ask for the picture one frame ahead while playing, it is on screen by then.
+        let rate = self.watched().rate;
+        let wanted = rate.frame_at(self.head()) + self.speed().signum() as i64;
+        let wanted = wanted.clamp(0, rate.frame_at((self.watched().duration() - 1).max(0)));
+        // Playing forwards it is a small draft, so stopping on the same frame asks again.
+        let playing = self.speed() > 0;
+        if self.requested != Some((self.editor.revision, wanted, playing)) {
+            self.requested = Some((self.editor.revision, wanted, playing));
+            self.preview.request(
+                self.watched_snapshot(),
+                self.proxy.ready.clone(),
+                rate.frame_time(wanted),
+                playing,
+            );
+        }
+    }
+
     fn fail(&self, message: String) {
         *self.errors.locked() = Some(message);
     }
@@ -257,19 +276,7 @@ impl eframe::App for App {
 
         self.release_gesture(&ctx);
         self.follow_edits(revision);
-        // Ask for the picture one frame ahead while playing, it is on screen by then.
-        let rate = self.watched().rate;
-        let wanted = rate.frame_at(self.head()) + self.speed().signum() as i64;
-        let wanted = wanted.clamp(0, rate.frame_at((self.watched().duration() - 1).max(0)));
-        if self.requested != Some((self.editor.revision, wanted)) {
-            self.requested = Some((self.editor.revision, wanted));
-            self.preview.request(
-                self.watched_snapshot(),
-                self.proxy.ready.clone(),
-                rate.frame_time(wanted),
-                self.speed() > 0,
-            );
-        }
+        self.request_preview();
 
         if let Err(e) = self.editor.autosave(&self.data) {
             self.fail(format!("자동 저장 실패: {e:#}"));

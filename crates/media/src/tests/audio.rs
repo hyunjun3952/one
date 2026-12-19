@@ -156,3 +156,50 @@ fn a_fast_clip_stays_in_time_over_minutes() {
     drop(mixer);
     std::fs::remove_file(path).unwrap();
 }
+
+/// Reading backwards, the inside of a nest is mixed a block at a time and kept until it is used up.
+#[test]
+fn a_reversed_nest_is_mixed_once_for_each_block_not_once_for_each_sample() {
+    let samples: Vec<f32> = (0..3 * 48_000).map(|i| (i / 48_000 + 1) as f32 * 0.2).collect();
+    let (mut p, _, path) = project("reverse-nest", &samples);
+    let all: Vec<u32> = p.clips().map(|c| c.id).collect();
+    let group = p.nest(&all).unwrap();
+    p.set_speed(group, -100);
+    let mut mixer = Mixer::new(48_000);
+    let mix = mixer.mix(&p, 0, 256).unwrap();
+    // The third second comes first.
+    assert!((mix[200] - 0.6 * 0.707).abs() < 0.02, "{}", mix[200]);
+    // After an odd and an even number of samples.
+    for n in [256, 257] {
+        mixer.mix(&p, n, 1).unwrap();
+        let (warp, _) = mixer
+            .warps
+            .values()
+            .next()
+            .expect("a nest at another speed is read by position");
+        let held = warp.held.len() / CHANNELS;
+        assert!(
+            held > BLOCK as usize / 2,
+            "only {held} samples kept: the next one is mixed all over again"
+        );
+    }
+    drop(mixer);
+    std::fs::remove_file(path).unwrap();
+}
+/// A recording whose clock starts over leaves stamps far behind: what follows is still sound.
+#[test]
+fn a_clock_that_jumps_back_does_not_silence_what_follows() {
+    let (_, _, path) = project("jump-back", &vec![0.5; 4800]);
+    let mut source = Source::open(&path, 0, (48_000, 100), 0, false).unwrap();
+    let block = || {
+        let mut b = frame::Audio::new(sample::Sample::F32(sample::Type::Packed), 1024, ChannelLayout::STEREO);
+        b.set_rate(48_000);
+        b
+    };
+    source.clock = None;
+    source.realign(block(), Some(1000 * SECOND));
+    let (next, _) = source.realign(block(), Some(0));
+    assert_eq!(next.samples(), 1024);
+    drop(source);
+    std::fs::remove_file(path).unwrap();
+}
