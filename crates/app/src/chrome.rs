@@ -48,7 +48,11 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
 /// The record button.
 const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
 /// Text that says something went wrong.
-const DANGER: Color32 = Color32::from_rgb(220, 70, 60);
+const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
+/// The hint colour of the theme: help, units, the name of an off track.
+pub const MEMO: Color32 = Color32::from_rgb(150, 152, 160);
+/// The fill of the switch of an off track.
+pub const OFF_SWITCH: Color32 = Color32::from_rgb(150, 60, 55);
 pub const PANEL: Color32 = Color32::from_rgb(30, 31, 34);
 /// Behind the picture and the timeline.
 pub const WELL: Color32 = Color32::from_rgb(19, 20, 22);
@@ -154,7 +158,7 @@ pub fn theme(ctx: &egui::Context) {
         let v = &mut s.visuals;
         // Text in three steps: controls, labels, notes.
         v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(200, 201, 206);
-        v.weak_text_color = Some(Color32::from_rgb(150, 152, 160));
+        v.weak_text_color = Some(MEMO);
         v.panel_fill = PANEL;
         v.window_fill = PANEL;
         v.extreme_bg_color = WELL;

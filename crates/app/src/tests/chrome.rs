@@ -100,7 +100,7 @@ fn entries_of_the_menu_bar_do_what_they_name() {
     let data = crate::tests::support::data_dir("menu-bar");
     let (mut app, _) = crate::tests::support::app_with_a_file(data);
     let choose = |app: &mut App, menu: &str, entry: &str| {
-        let mut probe = crate::tests::probe::Probe::default();
+        let mut probe = crate::tests::probe::Probe::tall();
         probe.click(menu, |ui| app.menu_bar(ui));
         probe.click(entry, |ui| app.menu_bar(ui));
     };
@@ -166,4 +166,72 @@ fn every_greyed_out_menu_entry_says_what_to_do() {
             );
         }
     }
+}
+
+/// The WCAG contrast of two colours.
+fn contrast(a: Color32, b: Color32) -> f64 {
+    let light = |c: Color32| {
+        let linear = |v: u8| {
+            let v = v as f64 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The text colours read on their grounds, and the design document names the same values.
+#[test]
+fn red_and_dimmed_texts_are_readable_and_written_in_the_design() {
+    let design = include_str!("../../../../docs/DESIGN.md");
+    let rgb = |c: Color32| format!("{},{},{}", c.r(), c.g(), c.b());
+    // The "저장 실패" in the status line, a track name when the track is off, an icon on the off switch.
+    for (ink, ground, name) in [
+        (DANGER, WELL, "DANGER"),
+        (MEMO, PANEL, "MEMO"),
+        (Color32::WHITE, OFF_SWITCH, "OFF_SWITCH"),
+    ] {
+        let ratio = contrast(ink, ground);
+        assert!(ratio >= 4.5, "{name}: {ratio:.2}");
+        let value = if name == "OFF_SWITCH" { rgb(ground) } else { rgb(ink) };
+        assert!(design.contains(&value), "{name} {value} is not in docs/DESIGN.md");
+    }
+}
+
+#[test]
+fn the_automatic_edits_stand_together_under_their_own_heading() {
+    let data = crate::tests::support::data_dir("auto-edits");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    app.open_for_shot("menu-clip");
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.menu_bar(ui));
+    let y = |text: &str| {
+        words
+            .iter()
+            .find(|w| w.0 == text)
+            .unwrap_or_else(|| panic!("no {text:?}"))
+            .1
+            .y
+    };
+    let auto = [
+        "무음 삭제",
+        "군말 삭제 (음, 어)",
+        "대본으로 편집",
+        "챕터 자동 제안 (긴 쉼 뒤)",
+        "하이라이트 추천 (큰 반응, 빠른 말)",
+    ];
+    assert!(y("자동 편집") < y(auto[0]));
+    for pair in auto.windows(2) {
+        assert!(y(pair[0]) < y(pair[1]), "{pair:?}");
+    }
+    assert!(
+        y(auto[4]) < y("소리로 맞추기 (클립 두 개 선택)"),
+        "the heading holds only the automatic ones"
+    );
+    assert!(y("멀티캠") < y("자동 편집"));
 }

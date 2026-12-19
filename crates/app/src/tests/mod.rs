@@ -185,6 +185,26 @@ fn the_two_volumes_and_the_two_cuts_are_told_apart() {
 }
 
 #[test]
+fn a_mixer_row_names_the_file_on_its_track() {
+    let mut app = with_a_clip("mixer-names");
+    app.view.mixer = true;
+    let mut probe = crate::tests::probe::Probe::tall();
+    assert!(probe.shows("A1 · v.mp4", |ui| app.mixer_ui(&ui.ctx().clone())));
+    app.editor.edit(|p| {
+        *p = Project::default();
+        let id = p.add_media("a-very-long-name-of-a-recording.wav".into(), SECOND, None, 1);
+        p.append(id);
+    });
+    let words = probe.words(|ui| app.mixer_ui(&ui.ctx().clone()));
+    assert!(
+        words
+            .iter()
+            .any(|w| w.0.starts_with("A1 · a-very-long") && w.0.ends_with('…')),
+        "{words:?}"
+    );
+}
+
+#[test]
 fn a_dialog_opens_in_the_middle_with_its_labels_in_front() {
     let mut app = with_a_clip("dialog");
     app.open_export();

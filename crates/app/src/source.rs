@@ -149,6 +149,11 @@ impl App {
                 }
             }
             chrome::digits(ui, &range, 13.0, ui.visuals().text_color());
+            let key = |a| self.shortcuts.map.of(a).first().copied().map(crate::keys::shown);
+            // Said only while both have a key: the user can take one away.
+            if let (Some(start), Some(end)) = (key(Action::MarkIn), key(Action::MarkOut)) {
+                ui.weak(format!("{start} 시작 / {end} 끝"));
+            }
             ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate());
         });
     }

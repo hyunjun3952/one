@@ -664,6 +664,29 @@ fn the_menu_of_a_track_head_switches_the_track() {
 }
 
 #[test]
+fn the_menu_of_a_sound_track_head_ducks_it() {
+    let mut project = one_core::Project::default();
+    let id = project.add_media("a.wav".into(), one_core::SECOND, None, 1);
+    project.append(id);
+    let dir = crate::tests::support::data_dir("head-duck");
+    let mut editor = Editor::new(project, dir.join("p.one.json"));
+    let mut timeline = Timeline {
+        menu: Menu::Header(1),
+        ..Timeline::default()
+    };
+    let mut probe = crate::tests::probe::Probe::default();
+    let hovered = probe.hover("덕킹 켜기", |ui| timeline.context_menu(ui, &mut editor));
+    assert!(hovered.iter().any(|w| w.0.contains("말하는 동안")), "{hovered:?}");
+    probe.click("덕킹 켜기", |ui| timeline.context_menu(ui, &mut editor));
+    assert!(editor.project.tracks[1].mix.duck);
+    probe.click("덕킹 끄기", |ui| timeline.context_menu(ui, &mut editor));
+    assert!(!editor.project.tracks[1].mix.duck);
+    // A picture track has nothing to duck.
+    timeline.menu = Menu::Header(0);
+    assert!(!probe.shows("덕킹", |ui| timeline.context_menu(ui, &mut editor)));
+}
+
+#[test]
 fn the_menu_of_a_clip_asks_for_what_was_clicked() {
     let dir = crate::tests::support::data_dir("clip-menu");
     let mut editor = Editor::new(Default::default(), dir.join("p.one.json"));

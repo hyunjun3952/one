@@ -121,12 +121,16 @@ impl Timeline {
 
     /// The name and the buttons of the track in row `row`, and the volume of a sound track.
     fn paint_header(&self, painter: &egui::Painter, area: Rect, row: usize, index: usize, name: &str, track: &Track) {
-        let color = Color32::from_gray(if track.muted { 120 } else { 220 });
+        let color = if track.muted {
+            crate::chrome::MEMO
+        } else {
+            Color32::from_gray(220)
+        };
         let switch = self.switch(area, row);
         label(painter, pos2(area.left() + 8.0, switch.center().y), name, color);
         // An eye for a picture track and a speaker for a sound track, struck through when off.
         let (fill, ink) = if track.muted {
-            (Color32::from_rgb(150, 60, 55), Color32::WHITE)
+            (crate::chrome::OFF_SWITCH, Color32::WHITE)
         } else {
             button_colors(false)
         };

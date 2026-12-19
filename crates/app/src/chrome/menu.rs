@@ -220,6 +220,7 @@ impl App {
         self.actions(ui, CLIP);
         ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
         ui.separator();
+        ui.weak("자동 편집");
         if item(ui, "무음 삭제", None) {
             self.silence_window = match self.silence_window {
                 Some(_) => None,
@@ -229,14 +230,14 @@ impl App {
         if item(ui, "군말 삭제 (음, 어)", blocked(&[empty, listening])) {
             self.find_fillers(ui.ctx());
         }
+        if item(ui, "대본으로 편집", blocked(&[empty, listening])) {
+            self.open_script(ui.ctx());
+        }
         if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", blocked(&[empty])) {
             self.suggest_chapters();
         }
         if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", blocked(&[empty])) {
             self.suggest_highlights();
-        }
-        if item(ui, "대본으로 편집", blocked(&[empty, listening])) {
-            self.open_script(ui.ctx());
         }
         let two = (
             self.timeline.selected.len() != 2,

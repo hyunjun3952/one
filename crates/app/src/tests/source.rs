@@ -152,3 +152,25 @@ fn no_title_or_adjustment_is_added_while_a_source_is_open() {
     app.add_adjustment();
     assert_eq!(app.editor.project, before);
 }
+
+#[test]
+fn the_source_bar_says_once_how_to_pick_the_part() {
+    let (mut app, media) = app("hint");
+    app.open_source(media);
+    let mut probe = crate::tests::probe::Probe::default();
+    let words = probe.words(|ui| app.source_bar(ui));
+    assert_eq!(words.iter().filter(|w| w.0 == "I 시작 / O 끝").count(), 1, "{words:?}");
+}
+
+/// With no key left for marking, the bar does not tell of an empty one.
+#[test]
+fn the_source_bar_names_no_key_that_is_not_there() {
+    let (mut app, media) = app("hint-unbound");
+    app.shortcuts
+        .map
+        .bind(Action::Split, (egui::Modifiers::NONE, egui::Key::I));
+    app.open_source(media);
+    let mut probe = crate::tests::probe::Probe::default();
+    let words = probe.words(|ui| app.source_bar(ui));
+    assert!(!words.iter().any(|w| w.0.contains(" 시작 /")), "{words:?}");
+}

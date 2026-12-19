@@ -1,4 +1,7 @@
 //! The mixer window and removing silent stretches.
+/// What ducking does, in the mixer and in the menu of a track head.
+pub(crate) const DUCKING_HELP: &str = "배경음에 켜세요. 다른 트랙에서 말하는 동안 작아집니다.";
+
 use crate::App;
 use crate::inspector::finished;
 use eframe::egui;
@@ -43,6 +46,20 @@ impl App {
             .collect()
     }
 
+    /// "A1 · interview.mp4": the track and the file at its start, so that the music is found among the rows.
+    fn mixer_name(&self, n: usize, track: usize) -> String {
+        let p = &self.editor.project;
+        let file = p.tracks[track].clips.first().and_then(|c| p.media(c.media));
+        let name = file.map(|m| m.path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        match name.filter(|n| !n.is_empty()) {
+            Some(name) if name.chars().count() > 16 => {
+                format!("A{} · {}…", n + 1, name.chars().take(15).collect::<String>())
+            }
+            Some(name) => format!("A{} · {name}", n + 1),
+            None => format!("A{}", n + 1),
+        }
+    }
+
     pub fn mixer_ui(&mut self, ctx: &egui::Context) {
         if !self.view.mixer {
             return;
@@ -74,7 +91,7 @@ impl App {
                         ("고음 dB", ""),
                         ("압축", "큰 소리는 누르고 작은 소리는 키워 크기를 고르게 합니다"),
                         ("노이즈 제거", "배경의 지속적인 잡음(웅웅거림, 바람 소리)을 줄입니다"),
-                        ("덕킹", "다른 트랙에서 말하는 동안 이 트랙을 줄입니다"),
+                        ("덕킹", DUCKING_HELP),
                     ] {
                         let label = ui.add(egui::Label::new(name).sense(egui::Sense::hover()));
                         if !what.is_empty() {
@@ -85,7 +102,7 @@ impl App {
                     for (n, &track) in tracks.iter().enumerate() {
                         let before = self.editor.project.tracks[track].mix;
                         let mut mix = before;
-                        ui.label(format!("A{}", n + 1));
+                        ui.label(self.mixer_name(n, track));
                         let mut percent = mix.volume * 100.0;
                         let r = ui.add(egui::DragValue::new(&mut percent).range(0.0..=400.0).fixed_decimals(0));
                         if r.changed() {
@@ -98,10 +115,7 @@ impl App {
                         }
                         responses.push(ui.checkbox(&mut mix.compress, ""));
                         responses.push(ui.checkbox(&mut mix.denoise, ""));
-                        responses.push(
-                            ui.checkbox(&mut mix.duck, "")
-                                .on_hover_text("배경음에 켜세요. 다른 트랙에서 말하는 동안 작아집니다."),
-                        );
+                        responses.push(ui.checkbox(&mut mix.duck, "").on_hover_text(DUCKING_HELP));
                         ui.end_row();
                         if mix != before {
                             changes.push((track, mix));
