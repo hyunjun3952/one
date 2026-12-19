@@ -90,10 +90,10 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     app.editor.edit(|p| id = p.add_media(file.clone(), 2 * SECOND, None, 1));
     let mut probe = crate::tests::probe::Probe::default();
     let mut draw = |app: &mut App, label: &str| probe.click(label, |ui| app.media_list(ui));
-    draw(&mut app, "타임라인에 추가");
+    draw(&mut app, "끝에 붙이기");
     assert_eq!(app.editor.project.duration(), 2 * SECOND);
     app.playhead = SECOND;
-    draw(&mut app, "위에 겹치기");
+    draw(&mut app, "재생 위치에 넣기");
     assert_eq!(app.editor.project.duration(), 3 * SECOND);
     draw(&mut app, "원본 보기");
     assert!(app.source.is_some());
@@ -106,6 +106,32 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     assert!(app.editor.project.media.is_empty());
     let mut probe = crate::tests::probe::Probe::default();
     assert!(probe.shows("가져온 파일이 여기에 모입니다", |ui| app.media_list(ui)));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+/// A file with only sound is laid at the playhead or after the end: there is no picture to lay over.
+#[test]
+fn a_sound_file_card_names_what_its_buttons_do_and_a_picture_file_keeps_its_names() {
+    let data = crate::tests::support::data_dir("card-names");
+    std::fs::create_dir_all(&data).unwrap();
+    let (sound, picture) = (data.join("music.wav"), data.join("clip.mp4"));
+    std::fs::write(&sound, b"x").unwrap();
+    std::fs::write(&picture, b"x").unwrap();
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    let info = one_core::VideoInfo {
+        width: 640,
+        height: 360,
+        rate: one_core::Rate { num: 30, den: 1 },
+    };
+    app.editor.edit(|p| {
+        p.add_media(sound.clone(), 2 * SECOND, None, 1);
+        p.add_media(picture.clone(), 2 * SECOND, Some(info), 1);
+    });
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.media_list(ui));
+    let count = |text: &str| words.iter().filter(|w| w.0 == text).count();
+    assert_eq!((count("끝에 붙이기"), count("재생 위치에 넣기")), (1, 1), "{words:?}");
+    assert_eq!((count("타임라인에 추가"), count("위에 겹치기")), (1, 1), "{words:?}");
     std::fs::remove_dir_all(data).unwrap();
 }
 

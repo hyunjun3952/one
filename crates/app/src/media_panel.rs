@@ -386,18 +386,22 @@ impl App {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("타임라인에 추가")
-                .on_hover_text("타임라인 끝에 붙이기")
-                .clicked()
-            {
+            // A file with sound only has no track above to lay over: it goes at the playhead.
+            let (append, overlay) = if m.video.is_some() {
+                (
+                    ("타임라인에 추가", "타임라인 끝에 붙이기"),
+                    ("위에 겹치기", "재생 위치의 위 트랙에 올리기"),
+                )
+            } else {
+                (
+                    ("끝에 붙이기", "소리 트랙의 끝에 붙이기"),
+                    ("재생 위치에 넣기", "재생 위치의 빈 소리 트랙에 놓기"),
+                )
+            };
+            if ui.button(append.0).on_hover_text(append.1).clicked() {
                 *click = Some(Click::Append(m.id));
             }
-            if ui
-                .button("위에 겹치기")
-                .on_hover_text("재생 위치의 위 트랙에 올리기")
-                .clicked()
-            {
+            if ui.button(overlay.0).on_hover_text(overlay.1).clicked() {
                 *click = Some(Click::Overlay(m.id));
             }
             if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked() {

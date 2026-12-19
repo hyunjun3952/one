@@ -44,6 +44,20 @@ fn a_note_in_the_status_line_fades_after_a_few_seconds() {
     assert_eq!(note("저장했습니다", &mut seen, start + NOTE_FOR), "저장했습니다");
 }
 
+/// The end of an export is what the user comes back for: it stays until another note comes.
+#[test]
+fn the_note_of_a_finished_export_does_not_fade() {
+    let start = Instant::now();
+    let mut seen = None;
+    let done = "내보냈습니다: C:\\video.mp4";
+    assert_eq!(note(done, &mut seen, start), done);
+    assert_eq!(note(done, &mut seen, start + NOTE_FOR * 100), done);
+    // Other notes keep their eight seconds.
+    let mut seen = None;
+    assert_eq!(note("저장했습니다", &mut seen, start), "저장했습니다");
+    assert_eq!(note("저장했습니다", &mut seen, start + NOTE_FOR), "준비됨");
+}
+
 #[test]
 fn every_action_is_in_exactly_one_menu() {
     for &action in Action::ALL {

@@ -75,7 +75,7 @@ pub type Finished = Result<(PathBuf, Option<String>), String>;
 
 /// What the status line says of a finished export: where it is, and the encoder that was passed over, if one was.
 fn exported_message(path: &Path, note: Option<&str>) -> String {
-    let done = format!("내보냈습니다: {}", path.display());
+    let done = format!("{}{}", crate::chrome::EXPORTED, path.display());
     match note {
         Some(why) => format!("{done} (GPU 인코더가 시작하지 못해 프로세서로 인코딩했습니다: {why})"),
         None => done,

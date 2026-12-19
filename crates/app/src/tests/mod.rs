@@ -646,7 +646,7 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
         });
         let ctx = egui::Context::default();
         let found = texts(&ctx, |ui| app.media_list(ui));
-        let at = found.iter().find(|t| t.0 == "타임라인에 추가").unwrap().1 + egui::vec2(20.0, 6.0);
+        let at = found.iter().find(|t| t.0 == "끝에 붙이기").unwrap().1 + egui::vec2(20.0, 6.0);
         let button =
             |pressed| crate::tests::support::pointer(at, egui::PointerButton::Primary, pressed, Default::default());
         let mut cursor = egui::CursorIcon::Default;

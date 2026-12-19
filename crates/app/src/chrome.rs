@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 /// How long a note stays in the status line.
 const NOTE_FOR: Duration = Duration::from_secs(8);
+/// How the note of a finished export begins. That note does not fade: see `note`.
+pub const EXPORTED: &str = "내보냈습니다: ";
 
 /// What the status line shows: `message` until it has been there for `NOTE_FOR`, then "준비됨".
 /// `seen` remembers when the message appeared.
@@ -24,7 +26,8 @@ fn note<'a>(message: &'a str, seen: &mut Option<Instant>, now: Instant) -> &'a s
         return "준비됨";
     }
     let since = *seen.get_or_insert(now);
-    if now.duration_since(since) >= NOTE_FOR {
+    // The end of an export is what one comes back for: it stays until another note comes.
+    if now.duration_since(since) >= NOTE_FOR && !message.starts_with(EXPORTED) {
         "준비됨"
     } else {
         message
