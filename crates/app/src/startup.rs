@@ -63,6 +63,11 @@ pub(crate) fn arguments(mut files: Vec<PathBuf>) -> (Vec<PathBuf>, Option<PathBu
     (files, shot, open)
 }
 
+/// The window's size for a picture: `small` in `--open` takes it at the smallest the app allows, 960 x 600.
+pub(crate) fn shot_window_size(open: &str) -> Option<[f32; 2]> {
+    open.split(',').any(|s| s == "small").then_some([960.0, 600.0])
+}
+
 /// Where fonts besides the program's own are: the user's folder, then the system's.
 pub(crate) fn font_folders(data: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![data.join("fonts")];

@@ -239,6 +239,32 @@ impl App {
                 "keys" => self.shortcuts.window = true,
                 "thumbnail" => self.thumbnail_title = Some(String::new()),
                 "scopes" => self.view.scopes = true,
+                "subtitles" => {
+                    // Three cues a second apart, and the first one's panel open.
+                    let mut first = None;
+                    self.editor.edit(|p| {
+                        for (i, text) in ["첫 자막입니다", "둘째 자막", "셋째 자막"].into_iter().enumerate()
+                        {
+                            if let Some(at) = p.add_cue(i as Time * SECOND, SECOND, text) {
+                                first.get_or_insert(p.subtitles[at].start);
+                            }
+                        }
+                    });
+                    self.timeline.cue = first;
+                }
+                "many" => {
+                    // Cut every track at 31 points of the first clip, as the split key does at the playhead.
+                    let first = self.editor.project.clips().next().map(|c| (c.start, c.duration));
+                    if let Some((start, len)) = first {
+                        self.editor.edit(|p| {
+                            for k in 1..=31 {
+                                p.split(start + len * k / 32, None);
+                            }
+                        });
+                    }
+                }
+                name if name.starts_with("menu-") => self.view.open_menu = menu::shot_menu(&name[5..]),
+                "clipmenu" => self.timeline.open_clip_menu(&self.editor),
                 "source" => {
                     if let Some(m) = self.editor.project.media.first().map(|m| m.id) {
                         self.open_source(m);

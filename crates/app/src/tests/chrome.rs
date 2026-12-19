@@ -55,6 +55,37 @@ fn every_action_is_in_exactly_one_menu() {
     }
 }
 
+/// The picture scenes of `--open` each leave the app in the state their name says.
+#[test]
+fn the_picture_scenes_leave_the_state_they_name() {
+    let data = crate::tests::support::data_dir("shot-scenes");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    let mut probe = crate::tests::probe::Probe::default();
+
+    app.open_for_shot("subtitles");
+    assert!(app.editor.project.subtitles.len() >= 3);
+    assert!(app.timeline.cue.is_some());
+    assert!(probe.shows("자막", |ui| app.subtitle_controls(ui)));
+
+    app.open_for_shot("many");
+    assert!(
+        app.editor.project.clips().count() >= 30,
+        "{}",
+        app.editor.project.clips().count()
+    );
+
+    app.open_for_shot("menu-clip");
+    assert!(probe.shows("무음 삭제", |ui| app.menu_bar(ui)), "the 클립 menu is open");
+    assert!(!probe.shows("믹서", |ui| app.menu_bar(ui)), "no other menu is open");
+
+    app.open_for_shot("clipmenu");
+    assert!(
+        app.timeline.open_menu,
+        "the timeline opens its clip menu in the next frame"
+    );
+    assert!(!app.timeline.selected.is_empty());
+}
+
 #[test]
 fn every_greyed_out_action_says_what_to_do() {
     let data = crate::tests::support::data_dir("why");

@@ -114,6 +114,8 @@ pub(crate) struct View {
     /// Thirds and a safe box over the preview.
     pub guides: bool,
     pub scopes: bool,
+    /// A menu of the bar shown open, for a picture of it (`--open menu-clip`).
+    pub open_menu: Option<&'static str>,
     /// The waveform and vectorscope textures.
     pub scope_images: Option<[egui::TextureHandle; 2]>,
     /// The picture and canvas the scopes show.
@@ -141,6 +143,7 @@ impl View {
             fullscreen_sent: false,
             guides: false,
             scopes: false,
+            open_menu: None,
             scope_images: None,
             measured: None,
             closed: Vec::new(),

@@ -46,7 +46,10 @@ use layout::SettingsFile as _;
 use media_panel::Finished;
 use one_core::{Copied, Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies, Quality};
-use startup::{arguments, data_dir, korean_font, lock_data, save_window_and_close, use_font_folders, window_options};
+use startup::{
+    arguments, data_dir, korean_font, lock_data, save_window_and_close, shot_window_size, use_font_folders,
+    window_options,
+};
 use state::{Exporting, Library, ProxyUse, Shortcuts, Speech, View, Workers};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -346,6 +349,10 @@ fn main() -> anyhow::Result<()> {
             let mut app = App::new(&cc.egui_ctx, data_dir());
             app.import(files);
             app.open_for_shot(&open);
+            if let Some([w, h]) = shot_window_size(&open) {
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+            }
             if let Some(file) = shot {
                 save_window_and_close(cc.egui_ctx.clone(), file);
             }

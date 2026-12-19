@@ -93,15 +93,32 @@ pub fn in_source(action: Action) -> bool {
 pub(super) const MENUS: &[Groups] = &[FILE, EDIT, CLIP, MULTICAM, PLAY, VIEW];
 
 /// The menu bar and the menus that drop from it.
-/// A menu of the bar. egui cuts off what does not fit the window, so it scrolls.
-fn menu(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.menu_button(name, |ui| {
+/// The bar's menu that `--open menu-<name>` shows open, for a picture of it.
+pub(super) fn shot_menu(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "file" => "파일",
+        "edit" => "편집",
+        "clip" => "클립",
+        "play" => "재생",
+        "subtitle" => "자막",
+        "view" => "보기",
+        _ => return None,
+    })
+}
+
+/// A menu of the bar. egui cuts off what does not fit the window, so it scrolls. `open` shows it open
+/// from the next frame on, as a click would.
+fn menu(ui: &mut egui::Ui, name: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let button = ui.menu_button(name, |ui| {
         let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
         egui::ScrollArea::vertical()
             .max_height(room)
             .min_scrolled_height(room)
             .show(ui, add);
     });
+    if open {
+        egui::Popup::open_id(ui.ctx(), button.response.id.with("popup"));
+    }
 }
 
 pub(super) fn menus() -> egui::MenuBar {
@@ -124,13 +141,14 @@ fn item(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
 
 impl App {
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let shown = self.view.open_menu;
         menus().ui(ui, |ui| {
-            menu(ui, "파일", |ui| self.file_menu(ui));
-            menu(ui, "편집", |ui| self.actions(ui, EDIT));
-            menu(ui, "클립", |ui| self.clip_menu(ui));
-            menu(ui, "재생", |ui| self.actions(ui, PLAY));
-            menu(ui, "자막", |ui| self.subtitle_menu(ui));
-            menu(ui, "보기", |ui| self.view_menu(ui));
+            menu(ui, "파일", shown == Some("파일"), |ui| self.file_menu(ui));
+            menu(ui, "편집", shown == Some("편집"), |ui| self.actions(ui, EDIT));
+            menu(ui, "클립", shown == Some("클립"), |ui| self.clip_menu(ui));
+            menu(ui, "재생", shown == Some("재생"), |ui| self.actions(ui, PLAY));
+            menu(ui, "자막", shown == Some("자막"), |ui| self.subtitle_menu(ui));
+            menu(ui, "보기", shown == Some("보기"), |ui| self.view_menu(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.menu_buttons(ui)
             });

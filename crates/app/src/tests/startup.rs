@@ -63,3 +63,11 @@ fn fonts_are_looked_for_in_the_users_folder_and_then_the_systems() {
         assert!(dirs.iter().any(|d| d.ends_with("Fonts")), "{dirs:?}");
     }
 }
+
+/// `small` in `--open` takes the picture at the smallest window the app allows, 960 x 600.
+#[test]
+fn a_small_scene_takes_the_picture_at_the_smallest_window() {
+    assert_eq!(shot_window_size("select,small"), Some([960.0, 600.0]));
+    assert_eq!(shot_window_size("select"), None);
+    assert_eq!(shot_window_size(""), None);
+}

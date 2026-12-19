@@ -684,3 +684,20 @@ fn the_menu_of_a_clip_asks_for_what_was_clicked() {
         assert!(timeline.picked.take() == Some(want), "{label}");
     }
 }
+
+/// The `clipmenu` picture scene: the clip menu hangs at the timeline with the first clip selected.
+#[test]
+fn the_clip_menu_scene_opens_the_menu_of_the_selected_clip() {
+    let mut b = Bench::new();
+    b.timeline.open_clip_menu(&b.editor);
+    // A popup is laid out in a first pass that draws nothing: it shows from the second frame.
+    b.frame(vec![]);
+    let texts = b.frame(vec![]);
+    assert!(texts.iter().any(|t| t.contains("재생 위치에서 자르기")), "{texts:?}");
+    assert!(!b.timeline.selected.is_empty());
+    assert!(b.timeline.open_menu);
+    assert!(
+        b.frame(vec![]).iter().any(|t| t.contains("재생 위치에서 자르기")),
+        "it stays open"
+    );
+}

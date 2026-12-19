@@ -137,6 +137,9 @@ pub struct Timeline {
     /// The clip a drag took and where what it changes stood then, to say how far it has gone.
     grabbed: Option<(u32, Time)>,
     menu: Menu,
+    /// The clip menu hangs open in the middle of the tracks, for a picture of it (`--open clipmenu`). It
+    /// stays so until the app closes: only a picture asks for it.
+    pub(crate) open_menu: bool,
     /// Shortcut, availability and reason against of the menus' actions, as the app last gave them.
     pub actions: Vec<(Action, String, bool, Option<&'static str>)>,
     /// Height of a track.
@@ -166,6 +169,7 @@ impl Default for Timeline {
             drag: None,
             grabbed: None,
             menu: Menu::default(),
+            open_menu: false,
             actions: Vec::new(),
             row: ROW,
             marquee: None,
@@ -208,6 +212,16 @@ fn follow(scroll: Time, span: Time, playhead: Time) -> Time {
 }
 
 impl Timeline {
+    /// For a picture: the clip menu opens as after a right click on the first clip, which is selected if
+    /// nothing is.
+    pub(crate) fn open_clip_menu(&mut self, editor: &Editor) {
+        if self.selected.is_empty() {
+            self.selected = editor.project.clips().map(|c| c.id).take(1).collect();
+        }
+        self.menu = Menu::Clip;
+        self.open_menu = true;
+    }
+
     fn x(&self, area: Rect, t: Time) -> f32 {
         area.left() + HEADER + to_seconds(t - self.scroll) as f32 * self.zoom
     }
@@ -318,7 +332,15 @@ impl Timeline {
         {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
-        response.context_menu(|ui| self.context_menu(ui, editor));
+        if self.open_menu {
+            // Pinned for a picture: a click-opened menu is placed at the pointer, which a picture has not got.
+            egui::Popup::context_menu(&response)
+                .at_position(area.center())
+                .open(true)
+                .show(|ui| self.context_menu(ui, editor));
+        } else {
+            response.context_menu(|ui| self.context_menu(ui, editor));
+        }
         self.paint(ui, area, &rows, editor, art, *playhead);
         if let Some(bar) = bar {
             self.paint_bar(ui, bar, editor.project.duration());
