@@ -152,7 +152,8 @@ ci() {
     set -- --config 'profile.dev.package."*".opt-level=0'
     cargo clippy "$@" --workspace --all-targets -- -D warnings
     cargo test "$@" --workspace --lib --bins --test fuzz --test shapes -- \
-        --skip ahead:: --skip both_prores_encoders --skip angles:: --skip a_dialog_opens_in_the_middle
+        --skip ahead:: --skip both_prores_encoders --skip angles:: --skip a_dialog_opens_in_the_middle \
+        --skip the_encoder_of_each_format_on_this_pc --skip each_h26x_encoder_that_starts
 }
 
 bench() {

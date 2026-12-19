@@ -30,7 +30,8 @@
 
 ## 남은 할일
 
-- [ ] AMD·Intel 그래픽카드 PC에서 실제로 내보내 보기(AMF, QSV, MF 경로). 이 PC에서는 시작하지 않아 시험할 수 없다.
+- [ ] AMD·Intel 그래픽카드 PC에서 실제로 내보내 보기(AMF, QSV 경로). 이 PC에서는 시작하지 않아 시험할 수 없다. MF 경로는 GPU 없는 GitHub 러너에서 확인됨(2026-12-20 CI: `encoder_for(H264)`가 `h264_mf`). NVENC를 가정하는 두 테스트는 `dev.sh ci`에서 뺐다.
+- 2026-12-20: Vulkan ProRes가 FFmpeg CLI에서도 "Cannot allocate memory"로 실패하던 것은 6일 켜 둔 PC의 드라이버 상태였다. 재부팅 뒤 통과. `both_prores_encoders`가 갑자기 실패하면 먼저 재부팅.
 - [ ] whisper 설치(`setup.rs`)는 CUDA 빌드를 받는다. NVIDIA가 없는 PC에서 도는지는 확인하지 않았다(근거 없음, 시험할 PC가 없음).
 
 - [ ] 남은 `unsafe`는 FFmpeg에 안전한 래퍼가 없는 것들이다: 하드웨어 장치(CUDA, Vulkan), swscale, `av_frame_make_writable`, 컨테이너 `start_time`, `av_guess_sample_aspect_ratio`, 스트림의 width/height와 extradata, `hw_device_ctx`. 안전한 래퍼가 ffmpeg-next에 생기면 바꾼다.
