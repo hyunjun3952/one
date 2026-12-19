@@ -32,7 +32,7 @@
 
 ## 남은 할일
 
-- [ ] motion 테스트 6개가 같은 시험 영상(2600x1500 noise texture를 `geq`로, 1080p 150프레임 NVENC)을 각각 만든다: 혼자 돌 때 테스트당 3.4초(texture 1.1 + 인코딩 2.3), 분석은 3.1초. 6스레드에서 motion 합 84초로 가장 큼. 공유하면 줄어든다(아직 안 함).
+- [x] 2026-12-20: motion 테스트 6개가 같은 시험 영상을 각각 만들던 것(테스트당 3.4초)을 `%TEMP%\one-test-footage`에 한 번 만들어 같이 쓰게 함. 이름에 만드는 명령의 해시가 들어가 정의가 바뀌면 새로 만든다. motion 바이너리 19.1/19.9초 → 처음 12.6초, 그 뒤 6.2/6.4초. `cargo test --workspace`(3스레드) 65.9/67.7초 → 55.2/53.9초.
 
 - [ ] AMD·Intel 그래픽카드 PC에서 실제로 내보내 보기(AMF, QSV 경로). 이 PC에서는 시작하지 않아 시험할 수 없다. MF 경로는 GPU 없는 GitHub 러너에서 확인됨(2026-12-20 CI: `encoder_for(H264)`가 `h264_mf`). NVENC를 가정하는 두 테스트는 `dev.sh ci`에서 뺐다.
 - 2026-12-20: Vulkan ProRes가 FFmpeg CLI에서도 "Cannot allocate memory"로 실패하던 것은 6일 켜 둔 PC의 드라이버 상태였다. 재부팅 뒤 통과. `both_prores_encoders`가 갑자기 실패하면 먼저 재부팅.

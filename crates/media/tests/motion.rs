@@ -4,7 +4,7 @@ mod common;
 use common::ffmpeg;
 use one_core::{Look, Project, Transform};
 use one_media::{place, probe, stabilize, track};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 const FRAMES: usize = 150;
@@ -34,45 +34,57 @@ fn boxed(p: &mut Project, length: one_core::Time) -> u32 {
 }
 
 /// `frames` at 30 fps of a 1080p window moving over a still noise texture as `window` says.
-fn shaking(dir: &Path, frames: usize) -> PathBuf {
-    let texture = dir.join("texture.png");
+///
+/// Made once and kept in a folder of the temporary directory, for every test and every later run: each of the
+/// six tests making its own took 3.4 s of the test's 6.5. Its name holds a hash of the commands that make it, so
+/// footage made differently is made again, never mistaken for this. It is written under a name of its own and
+/// renamed into place once ffmpeg finished, so a test never reads a half-written file.
+fn shaking(frames: usize) -> PathBuf {
+    let texture_filter = "nullsrc=s=2600x1500,geq=lum='random(1)*255':cb=128:cr=128,gblur=sigma=1.5";
+    let crop = "crop=1920:1080:exact=1:x='160+2*n+24*sin(1.7*n)':y='160+18*cos(2.3*n)'";
+    let encode = ["-c:v", "h264_nvenc", "-qp", "16", "-pix_fmt", "yuv420p"];
+    let made_by = format!("{texture_filter} {crop} {encode:?} {frames}");
+    // FNV-1a: the same on every build, unlike the standard library's hasher.
+    let key = made_by.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    });
+    let shared = std::env::temp_dir().join("one-test-footage");
+    let out = shared.join(format!("shake-{frames}-{key:016x}.mp4"));
+    // One test of this program at a time makes it; the others wait and take it.
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    if out.exists() {
+        return out;
+    }
+    let own = shared.join(format!("making-{}", std::process::id()));
+    std::fs::create_dir_all(&own).unwrap();
+    let texture = own.join("texture.png");
     ffmpeg(&[
         "-f",
         "lavfi",
         "-i",
-        "nullsrc=s=2600x1500,geq=lum='random(1)*255':cb=128:cr=128,gblur=sigma=1.5",
+        texture_filter,
         "-frames:v",
         "1",
         texture.to_str().unwrap(),
     ]);
-    let out = dir.join("shake.mp4");
-    let crop = "crop=1920:1080:exact=1:x='160+2*n+24*sin(1.7*n)':y='160+18*cos(2.3*n)'";
-    ffmpeg(&[
-        "-loop",
-        "1",
-        "-framerate",
-        "30",
-        "-i",
-        texture.to_str().unwrap(),
-        "-frames:v",
-        &frames.to_string(),
-        "-vf",
-        crop,
-        "-c:v",
-        "h264_nvenc",
-        "-qp",
-        "16",
-        "-pix_fmt",
-        "yuv420p",
-        out.to_str().unwrap(),
-    ]);
+    let made = own.join("shake.mp4");
+    let input = ["-loop", "1", "-framerate", "30", "-i", texture.to_str().unwrap()];
+    let frames_arg = frames.to_string();
+    let rest = ["-frames:v", &frames_arg, "-vf", crop];
+    ffmpeg(&[&input[..], &rest, &encode, &[made.to_str().unwrap()]].concat());
+    // Another test program may have put it there meanwhile: either copy is the same footage.
+    if std::fs::rename(&made, &out).is_err() {
+        assert!(out.exists(), "the footage could not be put in {}", shared.display());
+    }
+    let _ = std::fs::remove_dir_all(own);
     out
 }
 
 fn project(dir: &str, frames: usize) -> (Project, u32, PathBuf) {
     let d = std::env::temp_dir().join(format!("one-motion-{dir}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
-    let src = shaking(&d, frames);
+    let src = shaking(frames);
     let info = probe(&src).unwrap();
     let mut p = Project::default();
     p.size = (1920, 1080);
