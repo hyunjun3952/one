@@ -80,6 +80,15 @@ fn can_export(codec: Codec, encoder: Option<&str>) -> bool {
     !codec.has_picture() || encoder.is_some()
 }
 
+/// The note and whether the export can start, from what is known of the encoder (`one_media::encoder_known`).
+/// While it is still being found nothing is said and the export may start: the export tries the encoders itself.
+fn encoder_state(codec: Codec, known: Option<Option<&str>>) -> (Option<&'static str>, bool) {
+    match known {
+        Some(encoder) => (encoder_note(codec, encoder), can_export(codec, encoder)),
+        None => (None, true),
+    }
+}
+
 /// How an export ended: the file and the encoder note, or what went wrong.
 pub type Finished = Result<(PathBuf, Option<String>), String>;
 
@@ -167,6 +176,18 @@ impl App {
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
         };
         self.exporting.queue.push_back(Queued { project, settings });
+    }
+
+    /// Tries the H.264 and HEVC encoders behind the window, about 0.4 s each, so that the export window never
+    /// waits for them. The thread opens a GPU encoder, so it is joined on exit with the decoders.
+    pub(crate) fn find_encoders(&mut self) {
+        let ctx = self.ctx.clone();
+        self.workers.decoding.push(std::thread::spawn(move || {
+            for codec in [Codec::H264, Codec::Hevc] {
+                one_media::encoder_for(codec);
+            }
+            ctx.request_repaint();
+        }));
     }
 
     fn start_next(&mut self, ctx: &egui::Context) {
@@ -299,8 +320,9 @@ impl App {
                         });
                 });
             }
-            let encoder = one_media::encoder_for(form.codec);
-            if let Some(note) = encoder_note(form.codec, encoder) {
+            // Asked without waiting: the trial encodes run on a thread of their own (`App::find_encoders`).
+            let (note, startable) = encoder_state(form.codec, one_media::encoder_known(form.codec));
+            if let Some(note) = note {
                 ui.weak(note);
             }
             if form.codec.has_bit_rate() {
@@ -325,9 +347,7 @@ impl App {
                 ui.weak(problem);
             }
             crate::chrome::footer(ui, |ui| {
-                start = ui
-                    .add_enabled(can_export(form.codec, encoder), crate::chrome::primary(label))
-                    .clicked();
+                start = ui.add_enabled(startable, crate::chrome::primary(label)).clicked();
                 chapters = ui
                     .button("챕터 텍스트 저장")
                     .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")

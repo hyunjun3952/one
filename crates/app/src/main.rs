@@ -354,6 +354,7 @@ fn run() -> anyhow::Result<()> {
                 .callback_resources
                 .insert(gpu::Nv12::new(&rs.device, rs.target_format));
             let mut app = App::new(&cc.egui_ctx, data_dir());
+            app.find_encoders();
             app.import(files);
             app.open_for_shot(&open);
             if let Some([w, h]) = shot_window_size(&open) {

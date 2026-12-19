@@ -43,6 +43,37 @@ fn hevc_without_an_encoder_says_why_and_does_not_start() {
     assert!(can_export(Codec::Wav, None));
 }
 
+/// While the encoders are still being tried behind the window, it says nothing of them and lets the export
+/// start: the export tries them itself.
+#[test]
+fn while_the_encoder_is_still_being_found_the_window_says_nothing_and_starts() {
+    assert_eq!(encoder_state(Codec::Hevc, None), (None, true));
+    assert_eq!(encoder_state(Codec::H264, None), (None, true));
+    // Once known, as before.
+    let (note, start) = encoder_state(Codec::Hevc, Some(None));
+    assert!(note.is_some() && !start);
+    assert_eq!(encoder_state(Codec::H264, Some(Some("h264_nvenc"))), (None, true));
+}
+
+/// The trial encodes run on a thread of their own, which holds a GPU encoder and so is joined on exit.
+#[test]
+fn the_encoders_are_tried_behind_the_window_and_waited_for_on_exit() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("find-encoders");
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    let before = app.workers.decoding.len();
+    app.find_encoders();
+    assert_eq!(app.workers.decoding.len(), before + 1);
+    for thread in app.workers.decoding.drain(..) {
+        thread.join().unwrap();
+    }
+    for codec in [Codec::H264, Codec::Hevc] {
+        assert!(one_media::encoder_known(codec).is_some(), "{codec:?}");
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(data);
+}
+
 #[test]
 fn a_passed_over_gpu_encoder_is_in_the_message_of_the_finished_export() {
     let path = Path::new("a.mov");

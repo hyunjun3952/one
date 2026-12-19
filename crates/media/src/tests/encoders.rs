@@ -64,6 +64,17 @@ fn the_encoder_of_each_format_on_this_pc() {
     assert_eq!(encoder_for(Codec::Wav), None);
 }
 
+/// The export window asks on every frame and must not wait for the trial encodes: a format with nothing to try is
+/// known at once, and H.264 or HEVC once `encoder_for` found it, on whatever thread.
+#[test]
+fn what_is_known_of_an_encoder_is_asked_without_waiting() {
+    crate::init().unwrap();
+    assert_eq!(encoder_known(Codec::Vp9), Some(Some("libvpx-vp9")));
+    assert_eq!(encoder_known(Codec::Wav), Some(None));
+    let found = std::thread::spawn(|| encoder_for(Codec::H264)).join().unwrap();
+    assert_eq!(encoder_known(Codec::H264), Some(found));
+}
+
 #[test]
 fn the_processor_encoders_take_planar_pictures_and_the_cards_nv12() {
     assert_eq!(pixel("libopenh264"), Pixel::YUV420P);

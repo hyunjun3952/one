@@ -98,18 +98,36 @@ pub(crate) fn processor_note(name: &str, passed: Option<String>) -> Option<Strin
 /// The encoder that will write `codec` on this PC, found once by encoding a picture with each in turn; None when
 /// none can (HEVC without a card that encodes it, or a format without pictures). The export tries the list again
 /// at its own size, so this only tells the window what to expect.
+///
+/// The trial encodes take about 0.4 s a format: call it off the UI thread, and let the window ask
+/// [`encoder_known`], which does not wait.
 pub fn encoder_for(codec: Codec) -> Option<&'static str> {
-    static FOUND: [OnceLock<Option<&'static str>>; 2] = [OnceLock::new(), OnceLock::new()];
-    let slot = match codec {
-        Codec::H264 => &FOUND[0],
-        Codec::Hevc => &FOUND[1],
-        _ => return encoders(codec).first().copied(),
+    let Some(slot) = found(codec) else {
+        return encoders(codec).first().copied();
     };
     *slot.get_or_init(|| {
         first_that_opens(encoders(codec), |name| encodes(name, (1280, 720), ff::Rational(30, 1)))
             .ok()
             .map(|opened| opened.name)
     })
+}
+
+/// What [`encoder_for`] would say, without waiting for it: None while H.264 or HEVC has not been found yet.
+pub fn encoder_known(codec: Codec) -> Option<Option<&'static str>> {
+    match found(codec) {
+        Some(slot) => slot.get().copied(),
+        None => Some(encoders(codec).first().copied()),
+    }
+}
+
+/// Where the encoder of a format that has to be tried is kept once found.
+fn found(codec: Codec) -> Option<&'static OnceLock<Option<&'static str>>> {
+    static FOUND: [OnceLock<Option<&'static str>>; 2] = [OnceLock::new(), OnceLock::new()];
+    match codec {
+        Codec::H264 => Some(&FOUND[0]),
+        Codec::Hevc => Some(&FOUND[1]),
+        _ => None,
+    }
 }
 
 /// Whether the encoder writes a picture of `size` at `rate`. Starting is not enough: Windows' HEVC encoder on an

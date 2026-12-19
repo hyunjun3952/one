@@ -29,7 +29,7 @@ mod wav;
 pub use audio::{MASTER, Mixer, peaks};
 pub use compose::{Canvas, Item, Placement, colours, place, rgb, shrunk};
 pub use dsp::Loudness;
-pub use encoders::{encoder_for, on_processor};
+pub use encoders::{encoder_for, encoder_known, on_processor};
 pub use export::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS, export, prores_encoder};
 pub use fontinfo::{FontInfo, font_list};
 pub use look::{Grader, Lut};
