@@ -324,3 +324,96 @@ fn typing_over_a_heard_cue_drops_its_word_times() {
     app.set_cue_text(0, "안녕하세요 여러분");
     assert!(app.editor.project.subtitles[0].words.is_empty());
 }
+
+/// An app with a cue of one second at each of the seconds, all of them on a 100 s timeline.
+fn with_cues(name: &str, cues: &[(i64, &str)]) -> crate::App {
+    let mut app = app(name);
+    app.editor.edit(|p| {
+        let id = p.add_media("v.mp4".into(), 100 * one_core::SECOND, None, 1);
+        p.append(id);
+        for &(at, text) in cues {
+            p.add_cue(at * one_core::SECOND, one_core::SECOND, text);
+        }
+    });
+    app
+}
+
+#[test]
+fn the_cue_list_shows_time_and_words_and_the_find_box_keeps_the_matching_ones() {
+    let mut app = with_cues("cue-list", &[(1, "첫 자막"), (65, "Hello World"), (70, "둘째")]);
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.subtitle_list(ui));
+    let texts: Vec<_> = words.iter().map(|w| w.0.as_str()).collect();
+    assert!(
+        texts.contains(&"0:01  첫 자막") && texts.contains(&"1:05  Hello World"),
+        "{texts:?}"
+    );
+    app.view.cue_find = "hELLO".to_owned();
+    let words = probe.words(|ui| app.subtitle_list(ui));
+    let texts: Vec<_> = words.iter().map(|w| w.0.as_str()).collect();
+    assert!(texts.contains(&"1:05  Hello World"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.contains("첫 자막") || t.contains("둘째")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() {
+    let mut app = with_cues("cue-row", &[(1, "첫 자막"), (4, "넷째")]);
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("0:04  넷째", |ui| app.subtitle_list(ui));
+    assert_eq!(app.playhead, 4 * one_core::SECOND);
+    assert_eq!(app.timeline.cue, Some(4 * one_core::SECOND));
+    assert!(app.timeline.type_cue, "the text box of the inspector takes the typing");
+    // Typing in that box is one undo step, as before.
+    app.set_cue_text(4 * one_core::SECOND, "넷째 고침");
+    app.editor.finish_gesture();
+    app.editor.undo();
+    assert_eq!(app.editor.project.subtitles[1].text, "넷째");
+}
+
+#[test]
+fn a_timeline_without_subtitles_says_how_to_make_them_once() {
+    let mut app = with_cues("cue-none", &[]);
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.subtitle_list(ui));
+    let says: Vec<_> = words.iter().filter(|w| w.0.contains("자동 자막")).collect();
+    assert_eq!(says.len(), 1, "{words:?}");
+}
+
+/// With nothing on the timeline there is nothing to subtitle: the empty project shows only how to start.
+#[test]
+fn an_empty_project_has_no_subtitle_list() {
+    let mut app = app("cue-empty-project");
+    app.editor.edit(|p| *p = one_core::Project::default());
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.inspector(ui));
+    assert!(!words.iter().any(|w| w.0.contains("자막 목록")), "{words:?}");
+}
+
+#[test]
+fn thousands_of_cues_draw_only_the_rows_in_view() {
+    let cues: Vec<(i64, String)> = (0..3000).map(|i| (i, format!("줄 {i}"))).collect();
+    let cues: Vec<(i64, &str)> = cues.iter().map(|c| (c.0, c.1.as_str())).collect();
+    let mut app = with_cues("cue-many", &cues);
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.subtitle_list(ui));
+    assert!(words.len() < 100, "{}", words.len());
+}
+
+#[test]
+fn the_subtitle_menu_brings_the_list_up() {
+    let mut app = with_cues("cue-menu", &[(1, "첫 자막")]);
+    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.view.closed = vec!["자막 목록".to_owned()];
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("자막", |ui| app.menu_bar(ui));
+    probe.click("자막 목록", |ui| app.menu_bar(ui));
+    assert!(
+        app.timeline.selected.is_empty(),
+        "the list shows when no clip is chosen"
+    );
+    assert!(!app.view.closed.contains(&"자막 목록".to_owned()));
+    assert!(app.view.inspector);
+}

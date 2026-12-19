@@ -126,6 +126,8 @@ pub(crate) struct View {
     pub curve: usize,
     /// A colour of the subtitles is being dragged in the picker.
     pub picking: bool,
+    /// What the subtitle list is searched for.
+    pub cue_find: String,
     /// The layout and the preferences as last written to disk.
     pub saved_layout: Layout,
     pub saved_prefs: layout::Prefs,
@@ -149,6 +151,7 @@ impl View {
             closed: Vec::new(),
             curve: 0,
             picking: false,
+            cue_find: String::new(),
             saved_layout: layout,
             saved_prefs: Default::default(),
         }

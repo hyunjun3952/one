@@ -217,10 +217,12 @@ impl App {
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
         let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
         let listening = (self.speech.listening.is_some(), "음성 인식이 끝나면 할 수 있습니다");
-        self.actions(ui, CLIP);
-        ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
-        ui.separator();
-        ui.weak("자동 편집");
+        // The automatic edits come first: the menu is taller than a usual window and scrolls.
+        ui.horizontal(|ui| {
+            // In line with the entries' words, which sit inside the buttons' padding.
+            ui.add_space(ui.spacing().button_padding.x);
+            ui.weak("자동 편집");
+        });
         if item(ui, "무음 삭제", None) {
             self.silence_window = match self.silence_window {
                 Some(_) => None,
@@ -239,6 +241,10 @@ impl App {
         if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", blocked(&[empty])) {
             self.suggest_highlights();
         }
+        ui.separator();
+        self.actions(ui, CLIP);
+        ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
+        ui.separator();
         let two = (
             self.timeline.selected.len() != 2,
             "타임라인에서 클립을 정확히 둘 고르세요",
@@ -268,6 +274,11 @@ impl App {
         );
         if nested.0 {
             ui.disable();
+        }
+        if item(ui, "자막 목록", blocked(&[nested])) {
+            self.timeline.selected.clear();
+            self.view.inspector = true;
+            self.view.closed.retain(|c| c != "자막 목록");
         }
         if item(ui, "자막 가져오기", blocked(&[nested])) {
             self.import_subtitles();

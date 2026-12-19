@@ -208,7 +208,8 @@ fn the_automatic_edits_stand_together_under_their_own_heading() {
     let data = crate::tests::support::data_dir("auto-edits");
     let (mut app, _) = crate::tests::support::app_with_a_file(data);
     app.open_for_shot("menu-clip");
-    let mut probe = crate::tests::probe::Probe::tall();
+    // An ordinary window, not a tall one: they head the menu, so the menu shows them without scrolling.
+    let mut probe = crate::tests::probe::Probe::default();
     let words = probe.words(|ui| app.menu_bar(ui));
     let y = |text: &str| {
         words
@@ -229,9 +230,11 @@ fn the_automatic_edits_stand_together_under_their_own_heading() {
     for pair in auto.windows(2) {
         assert!(y(pair[0]) < y(pair[1]), "{pair:?}");
     }
+    let x = |text: &str| words.iter().find(|w| w.0 == text).unwrap().1.x;
     assert!(
-        y(auto[4]) < y("소리로 맞추기 (클립 두 개 선택)"),
-        "the heading holds only the automatic ones"
+        (x("자동 편집") - x(auto[0])).abs() < 1.0,
+        "the heading lines up with its entries"
     );
-    assert!(y("멀티캠") < y("자동 편집"));
+    // The heading holds only the automatic ones: the clip's own entries follow them.
+    assert!(y(auto[4]) < y("선택한 클립 묶기"), "they come first");
 }

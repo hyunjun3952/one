@@ -68,6 +68,9 @@ impl App {
                 app.delete_cue();
             }
         });
+        if self.selected_group().is_none() {
+            self.subtitle_list(ui);
+        }
         self.section(ui, "자막 모양", "모양 (모든 자막)", |app, ui| {
             app.style_presets(ui);
             let mut style = app.editor.project.style.clone();
@@ -124,6 +127,58 @@ impl App {
             }
             if responses.iter().any(finished) {
                 app.editor.finish_gesture();
+            }
+        });
+    }
+
+    /// Every cue as a row of time and words, found by what is typed above them. A click goes to the cue
+    /// and gives its text box (in the inspector) the keyboard.
+    pub(crate) fn subtitle_list(&mut self, ui: &mut egui::Ui) {
+        let count = self.editor.project.subtitles.len();
+        self.section(ui, "자막 목록", &format!("자막 목록 ({count})"), |app, ui| {
+            if count == 0 {
+                ui.weak("자막이 없습니다. 자막 메뉴의 자동 자막이나 자막 가져오기로 만듭니다.");
+                return;
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut app.view.cue_find)
+                    .hint_text("찾기")
+                    .desired_width(f32::INFINITY),
+            );
+            let find = app.view.cue_find.to_lowercase();
+            let cues = &app.editor.project.subtitles;
+            let shown: Vec<usize> = (0..count)
+                .filter(|&i| find.is_empty() || cues[i].text.to_lowercase().contains(&find))
+                .collect();
+            if shown.is_empty() {
+                ui.weak("찾는 글이 든 자막이 없습니다.");
+                return;
+            }
+            let height = ui.spacing().interact_size.y;
+            let mut go = None;
+            egui::ScrollArea::vertical()
+                .id_salt("cue list")
+                .max_height(240.0)
+                .auto_shrink([false, true])
+                .show_rows(ui, height, shown.len(), |ui, rows| {
+                    for &i in &shown[rows] {
+                        let cue = &app.editor.project.subtitles[i];
+                        let here = (cue.start..cue.end()).contains(&app.playhead);
+                        let line = cue.text.replace(['\n', '\r'], " ");
+                        let text = format!("{}  {line}", crate::chrome::min_sec(cue.start / one_core::SECOND));
+                        let width = ui.available_width();
+                        let row = egui::Button::selectable(here, text)
+                            .truncate()
+                            .min_size(vec2(width, height));
+                        if ui.add(row).clicked() {
+                            go = Some(cue.start);
+                        }
+                    }
+                });
+            if let Some(start) = go {
+                app.seek(start);
+                app.timeline.cue = Some(start);
+                app.timeline.type_cue = true;
             }
         });
     }

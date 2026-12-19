@@ -191,6 +191,9 @@ impl App {
                 if (size, rate) != (p.size, p.rate) {
                     self.editor.edit(|p| p.set_format(size, rate));
                 }
+                if self.editor.project.duration() > 0 {
+                    self.subtitle_list(ui);
+                }
             });
             return;
         }
