@@ -395,7 +395,11 @@ impl App {
             } else {
                 (
                     ("끝에 붙이기", "소리 트랙의 끝에 붙이기"),
-                    ("재생 위치에 넣기", "재생 위치의 빈 소리 트랙에 놓기"),
+                    // Not "넣기": the source view's 넣기 pushes what follows, this lays over it.
+                    (
+                        "재생 위치에 겹치기",
+                        "재생 위치의 빈 소리 트랙에 놓기. 뒤의 클립은 밀리지 않습니다",
+                    ),
                 )
             };
             if ui.button(append.0).on_hover_text(append.1).clicked() {

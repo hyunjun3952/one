@@ -93,7 +93,7 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     draw(&mut app, "끝에 붙이기");
     assert_eq!(app.editor.project.duration(), 2 * SECOND);
     app.playhead = SECOND;
-    draw(&mut app, "재생 위치에 넣기");
+    draw(&mut app, "재생 위치에 겹치기");
     assert_eq!(app.editor.project.duration(), 3 * SECOND);
     draw(&mut app, "원본 보기");
     assert!(app.source.is_some());
@@ -130,7 +130,7 @@ fn a_sound_file_card_names_what_its_buttons_do_and_a_picture_file_keeps_its_name
     let mut probe = crate::tests::probe::Probe::tall();
     let words = probe.words(|ui| app.media_list(ui));
     let count = |text: &str| words.iter().filter(|w| w.0 == text).count();
-    assert_eq!((count("끝에 붙이기"), count("재생 위치에 넣기")), (1, 1), "{words:?}");
+    assert_eq!((count("끝에 붙이기"), count("재생 위치에 겹치기")), (1, 1), "{words:?}");
     assert_eq!((count("타임라인에 추가"), count("위에 겹치기")), (1, 1), "{words:?}");
     std::fs::remove_dir_all(data).unwrap();
 }

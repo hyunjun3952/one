@@ -68,9 +68,6 @@ impl App {
                 app.delete_cue();
             }
         });
-        if self.selected_group().is_none() {
-            self.subtitle_list(ui);
-        }
         self.section(ui, "자막 모양", "모양 (모든 자막)", |app, ui| {
             app.style_presets(ui);
             let mut style = app.editor.project.style.clone();
@@ -129,17 +126,21 @@ impl App {
                 app.editor.finish_gesture();
             }
         });
+        // Under the look: a long list would push it down.
+        if self.selected_group().is_none() {
+            self.subtitle_list(ui);
+        }
     }
 
     /// Every cue as a row of time and words, found by what is typed above them. A click goes to the cue
-    /// and gives its text box (in the inspector) the keyboard.
+    /// and gives its text box (in the inspector) the keyboard. Not there without subtitles: the subtitle
+    /// menu says how to make them.
     pub(crate) fn subtitle_list(&mut self, ui: &mut egui::Ui) {
         let count = self.editor.project.subtitles.len();
+        if count == 0 {
+            return;
+        }
         self.section(ui, "자막 목록", &format!("자막 목록 ({count})"), |app, ui| {
-            if count == 0 {
-                ui.weak("자막이 없습니다. 자막 메뉴의 자동 자막이나 자막 가져오기로 만듭니다.");
-                return;
-            }
             ui.add(
                 egui::TextEdit::singleline(&mut app.view.cue_find)
                     .hint_text("찾기")

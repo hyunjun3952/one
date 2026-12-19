@@ -373,13 +373,31 @@ fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() 
     assert_eq!(app.editor.project.subtitles[1].text, "넷째");
 }
 
+/// With no subtitles there is no list: the subtitle menu's greyed "자막 목록" says how to make them, once.
 #[test]
-fn a_timeline_without_subtitles_says_how_to_make_them_once() {
+fn a_timeline_without_subtitles_shows_no_list() {
     let mut app = with_cues("cue-none", &[]);
     let mut probe = crate::tests::probe::Probe::tall();
     let words = probe.words(|ui| app.subtitle_list(ui));
-    let says: Vec<_> = words.iter().filter(|w| w.0.contains("자동 자막")).collect();
-    assert_eq!(says.len(), 1, "{words:?}");
+    assert!(words.is_empty(), "{words:?}");
+}
+
+/// The list goes under the look of the subtitles, so a long list does not push the look down.
+#[test]
+fn the_cue_list_comes_after_the_look() {
+    let mut app = with_cues("cue-order", &[(1, "첫 자막"), (4, "넷째")]);
+    app.timeline.cue = Some(one_core::SECOND);
+    let mut probe = crate::tests::probe::Probe::tall();
+    let words = probe.words(|ui| app.subtitle_controls(ui));
+    let y = |text: &str| {
+        words
+            .iter()
+            .find(|w| w.0.starts_with(text))
+            .unwrap_or_else(|| panic!("{text} {words:?}"))
+            .1
+            .y
+    };
+    assert!(y("모양 (모든 자막)") < y("자막 목록"));
 }
 
 /// With nothing on the timeline there is nothing to subtitle: the empty project shows only how to start.

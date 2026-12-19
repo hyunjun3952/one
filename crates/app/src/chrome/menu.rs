@@ -275,7 +275,7 @@ impl App {
         if nested.0 {
             ui.disable();
         }
-        if item(ui, "자막 목록", blocked(&[nested])) {
+        if item(ui, "자막 목록", blocked(&[nested, no_subtitles])) {
             self.timeline.selected.clear();
             self.view.inspector = true;
             self.view.closed.retain(|c| c != "자막 목록");
