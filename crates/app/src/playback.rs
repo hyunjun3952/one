@@ -41,6 +41,30 @@ struct Position {
     latency: Duration,
 }
 
+impl Position {
+    /// The device has taken `frames` more at `now`, to be heard `latency` later.
+    fn took(&mut self, frames: u64, latency: Duration, now: Instant) {
+        // Nothing left, as after the end: the clock runs on from when that began, over what was still on its
+        // way. Started again with every empty buffer it would stay that far short of the end for good.
+        if frames == 0 && self.last == 0 {
+            return;
+        }
+        self.latency = latency;
+        self.frames += self.last;
+        self.last = frames;
+        self.at = Some(now);
+    }
+
+    /// How much had been heard at `now`, at `rate` samples a second.
+    fn seconds(&self, rate: u32, now: Instant) -> f64 {
+        let in_block = self.last as f64 / rate as f64;
+        let since = self.at.map_or(0.0, |at| {
+            (now.saturating_duration_since(at).as_secs_f64() - self.latency.as_secs_f64()).min(in_block)
+        });
+        (self.frames as f64 / rate as f64 + since).max(0.0)
+    }
+}
+
 /// Playing from `start` until dropped. `speed` is 1, 2 or 4, negative for backwards.
 pub struct Player {
     _stream: Option<cpal::Stream>,
@@ -213,14 +237,10 @@ impl Player {
         let seconds = if self.rate == 0 {
             self.started.elapsed().as_secs_f64()
         } else {
-            let p = self.position.locked();
-            let in_block = p.last as f64 / self.rate as f64;
-            let since = p.at.map_or(0.0, |at| {
-                (at.elapsed().as_secs_f64() - p.latency.as_secs_f64()).min(in_block)
-            });
-            (p.frames as f64 / self.rate as f64 + since).max(0.0)
+            self.position.locked().seconds(self.rate, Instant::now())
         };
-        let played = (seconds * self.speed as f64 * SECOND as f64) as Time;
+        // Rounded: a sum of samples that comes to the end must not fall a flick short of it.
+        let played = (seconds * self.speed as f64 * SECOND as f64).round() as Time;
         match self.cycle {
             Some(cycle) => looped(self.start, cycle, played),
             None => self.start + played,
@@ -287,11 +307,8 @@ fn output<T: SizedSample + FromSample<f32>>(
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             let n = fill(&mut rx, data);
             let t = info.timestamp();
-            let mut p = position.locked();
-            p.latency = t.playback.checked_duration_since(t.callback).unwrap_or_default();
-            p.frames += p.last;
-            p.last = (n / channels) as u64;
-            p.at = Some(Instant::now());
+            let latency = t.playback.checked_duration_since(t.callback).unwrap_or_default();
+            position.locked().took((n / channels) as u64, latency, Instant::now());
         },
         failed,
         None,

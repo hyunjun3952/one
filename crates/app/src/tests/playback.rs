@@ -326,3 +326,59 @@ fn a_dead_sound_thread_pauses_playback_like_a_lost_device() {
 fn say_of(errors: &Errors) -> String {
     errors.lock().unwrap().clone().unwrap_or_default()
 }
+
+/// The device's clock reaches the end of the timeline, or playback never stops there.
+#[test]
+#[ignore = "timing; needs an audio device"]
+fn the_audio_clock_reaches_the_end() {
+    let mut project = Project::default();
+    let id = project.add_media("silent".into(), SECOND, None, 1);
+    project.append(id);
+    project.tracks[1].muted = true;
+    let project = Arc::new(project);
+    for speed in [1, -1, 2] {
+        let start = if speed > 0 { 0 } else { SECOND };
+        let player = Player::start(project.clone(), start, speed, None, Default::default());
+        std::thread::sleep(Duration::from_secs(2));
+        let at = player.now();
+        println!("speed {speed}: clock at {} ms", at * 1000 / SECOND);
+        assert!(if speed > 0 { at >= SECOND } else { at <= 0 }, "speed {speed}: {at}");
+    }
+}
+/// The device keeps asking after the last sample, while that sample is still on its way to the speaker.
+#[test]
+fn the_clock_runs_on_to_the_end_after_the_last_samples() {
+    let (start, latency) = (Instant::now(), Duration::from_millis(30));
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut p = Position::default();
+    p.took(480, latency, at(0));
+    for ms in (10..200).step_by(10) {
+        p.took(0, latency, at(ms));
+        if ms >= 50 {
+            assert!((p.seconds(48_000, at(ms)) - 0.01).abs() < 1e-9, "at {ms} ms");
+        }
+    }
+}
+
+/// As the window does it, frame by frame: playback ends by itself, and playing again starts over.
+#[test]
+#[ignore = "timing; needs an audio device"]
+fn playback_stops_at_the_end_and_plays_again_from_the_start() {
+    let data = crate::tests::support::data_dir("play-to-end");
+    let mut app = crate::App::new(&egui::Context::default(), data);
+    app.editor.edit(|p| {
+        *p = Project::default();
+        let id = p.add_media("silent".into(), SECOND, None, 1);
+        p.append(id);
+        p.tracks[1].muted = true;
+    });
+    app.run(crate::Action::PlayPause);
+    let waiting = Instant::now();
+    while app.follow_player() && waiting.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert!(app.player.is_none(), "still playing");
+    assert!(app.at_end(), "stopped at {}", app.playhead);
+    app.run(crate::Action::PlayPause);
+    assert!(app.player.is_some() && app.playhead == 0);
+}

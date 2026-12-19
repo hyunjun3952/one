@@ -50,7 +50,7 @@ fn a_second_of_the_microphone_is_a_second_of_sound() {
 /// A take is timed on the timeline it was started on.
 #[test]
 #[ignore = "needs a microphone"]
-fn going_into_a_sequence_or_out_of_it_ends_the_take_where_it_began() {
+fn a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
     one_media::init().unwrap();
     let data = crate::tests::support::data_dir("record-sequence");
     let _ = std::fs::remove_dir_all(&data);
