@@ -43,34 +43,18 @@ fn a_dissolve_below_does_not_reopen_the_layer_above() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn a_gpu_encoder_that_will_not_start_is_reported_with_its_reason() {
-    use anyhow::anyhow;
-    // Wanted and working: nothing to say.
-    let (on_gpu, note) = open_encoder(true, Ok).unwrap();
-    assert!(on_gpu && note.is_none());
-    // Not wanted: the processor, nothing to say.
-    let (on_gpu, note) = open_encoder(false, Ok).unwrap();
-    assert!(!on_gpu && note.is_none());
-    // Wanted and failing: the processor takes over, and the reason reaches the window.
-    let (on_gpu, note) = open_encoder(true, |gpu| if gpu { Err(anyhow!("no memory")) } else { Ok(gpu) }).unwrap();
-    assert!(!on_gpu);
-    assert!(note.unwrap().contains("no memory"));
-    // The processor failing too is an error, not a note.
-    assert!(open_encoder(true, |_| Err::<bool, _>(anyhow!("broken"))).is_err());
-}
-
 /// A quiet fall back to the processor's encoder hides a GPU one that does not work: this opens each by itself.
 #[test]
 fn both_prores_encoders_open_and_write_a_picture() {
     crate::init().unwrap();
     let p = Project::default();
-    for on_gpu in [true, false] {
+    for name in [PRORES_ON_GPU, PRORES_ON_CPU] {
+        let on_gpu = name == PRORES_ON_GPU;
         let path = std::env::temp_dir().join(format!("one-prores-{on_gpu}-{}.mov", std::process::id()));
         let mut settings = Export::youtube(&p, path.clone());
         settings.codec = Codec::ProRes;
         let mut octx = format::output_as(&path, "mov").unwrap();
-        let mut video = open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), on_gpu)
+        let mut video = open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name)
             .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
         let mut prep = video.prep.take().unwrap();
         assert_eq!(prep.upload.is_some(), on_gpu);
@@ -89,6 +73,62 @@ fn both_prores_encoders_open_and_write_a_picture() {
         // Windows does not delete a file that is still open.
         drop((video, prep, ready, octx));
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
+    use crate::encoders::{encoders, on_processor};
+    crate::init().unwrap();
+    let p = Project::default();
+    let mut wrote = vec![];
+    for codec in [Codec::H264, Codec::Hevc] {
+        for &name in encoders(codec) {
+            let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
+            let mut settings = Export::youtube(&p, path.clone());
+            settings.codec = codec;
+            let mut octx = format::output_as(&path, "mp4").unwrap();
+            let mut video = match open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name) {
+                Ok(video) => video,
+                Err(e) => {
+                    assert!(!on_processor(name) && !name.ends_with("_nvenc"), "{name}: {e:#}");
+                    drop(octx);
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+            };
+            let mut prep = video.prep.take().unwrap();
+            octx.write_header().unwrap();
+            for k in 0..30 {
+                let mut picture = frame::Video::new(Pixel::NV12, 1280, 720);
+                picture.data_mut(0).fill(100);
+                // U then V, one pair a sample: blue-ish and red-ish apart, so a swap shows.
+                for uv in picture.data_mut(1).as_chunks_mut::<2>().0 {
+                    *uv = [90, 160];
+                }
+                let ready = prep.apply(picture, k).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+                video
+                    .send(&ready, &mut octx)
+                    .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            }
+            video.finish(&mut octx).unwrap();
+            octx.write_trailer().unwrap();
+            drop((video, prep, octx));
+            let mut cursor = Cursor::open(&path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let got = cursor.frame_at(SECOND / 2).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let (y, uv) = (got.nv12.data(0)[0], &got.nv12.data(1)[..2]);
+            assert!(y.abs_diff(100) <= 4, "{name}: luma {y}");
+            assert!(
+                uv[0].abs_diff(90) <= 4 && uv[1].abs_diff(160) <= 4,
+                "{name}: chroma {uv:?}"
+            );
+            drop((got, cursor));
+            std::fs::remove_file(path).unwrap();
+            wrote.push(name);
+        }
+    }
+    for name in ["h264_nvenc", "libopenh264", "hevc_nvenc"] {
+        assert!(wrote.contains(&name), "{name} wrote nothing: {wrote:?}");
     }
 }
 

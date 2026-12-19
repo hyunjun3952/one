@@ -1,7 +1,7 @@
-# AVX2 and FMA: the per-pixel code (colour, filters, compositing) runs about a tenth faster. Needs a CPU
-# from 2013 or later.
+# SSE4.2 and POPCNT, which every CPU that runs Windows 11 has. Not x86-64-v3 (AVX2): that build stopped at once,
+# without a word, on a CPU without it. `scripts/dev.sh package` builds the same.
 [target.'cfg(target_arch = "x86_64")']
-rustflags = ["-C", "target-cpu=x86-64-v3"]
+rustflags = ["-C", "target-cpu=x86-64-v2"]
 
 # Half of the cores, so that the machine stays usable during a build. `cargo -j6` for the full speed once.
 [build]

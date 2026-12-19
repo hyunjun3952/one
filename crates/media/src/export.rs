@@ -1,8 +1,8 @@
 //! Writes the timeline to a file: MP4 for YouTube by default, and the other formats of [`Codec`].
-//! The Windows FFmpeg is an LGPL build, so there is no x264 or x265: H.264 and HEVC are NVENC's.
 use crate::Colour;
 use crate::ahead::Ahead;
 use crate::compose::Scaler;
+use crate::encoders;
 use crate::vulkan;
 use crate::{Canvas, Cursor, Item, Loudness, Mixer, Renderer, Subtitles, pooled};
 use anyhow::{Context as _, Result, bail, ensure};
@@ -400,8 +400,8 @@ fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational) -> Result<fil
     Ok(graph)
 }
 
-const PRORES_ON_CPU: &str = "prores_aw";
-const PRORES_ON_GPU: &str = "prores_ks_vulkan";
+pub(crate) const PRORES_ON_CPU: &str = "prores_aw";
+pub(crate) const PRORES_ON_GPU: &str = "prores_ks_vulkan";
 
 /// The ProRes encoder an export uses on this machine: the GPU's when it has Vulkan and this FFmpeg the encoder,
 /// several times as quick as the processor's, which has the decoding and the picture composing to share its
@@ -414,29 +414,11 @@ pub fn prores_encoder() -> &'static str {
     }
 }
 
-/// The encoder of a picture format and the pixels it takes.
-fn encoder_of(codec: Codec) -> Result<(&'static str, Pixel)> {
-    Ok(match codec {
-        Codec::H264 => ("h264_nvenc", Pixel::NV12),
-        Codec::Hevc => ("hevc_nvenc", Pixel::NV12),
-        // Several times as quick as prores_ks, for a file about a third bigger.
-        Codec::ProRes => (PRORES_ON_CPU, Pixel::YUV422P10LE),
-        Codec::Vp9 => ("libvpx-vp9", Pixel::YUV420P),
-        Codec::Gif => ("gif", Pixel::PAL8),
-        Codec::Mp3 | Codec::Wav => bail!("no picture in this format"),
-    })
-}
-
-/// What an encoder has to be told beside the picture's size and rate.
-fn tune(v: &mut encoder::video::Video, settings: &Export, on_gpu: bool) -> Dictionary<'static> {
+fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export) -> Dictionary<'static> {
     let codec = settings.codec;
     let mut options = Dictionary::new();
     match codec {
-        Codec::H264 | Codec::Hevc => {
-            v.set_max_b_frames(2);
-            options.set("preset", "p5");
-            options.set("rc", "vbr");
-        }
+        Codec::H264 | Codec::Hevc => return encoders::tune(name, v, encoders::EncoderUse::Export),
         Codec::ProRes => options.set("profile", settings.prores.option()),
         Codec::Vp9 => {
             // Five times as quick as "good" at 4, for 0.15 dB at the same size.
@@ -448,8 +430,7 @@ fn tune(v: &mut encoder::video::Video, settings: &Export, on_gpu: bool) -> Dicti
         _ => {}
     }
     // FFmpeg encodes on one thread unless told otherwise, which made ProRes and VP9 take hours.
-    // NVENC needs no help.
-    if !on_gpu && matches!(codec, Codec::ProRes | Codec::Vp9) {
+    if encoders::on_processor(name) && matches!(codec, Codec::ProRes | Codec::Vp9) {
         // A count of zero, the default, is one thread a core.
         v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
     }
@@ -463,39 +444,25 @@ fn video_stream(
     size: (u32, u32),
     colour: Colour,
 ) -> Result<Video> {
-    let wanted = settings.codec == Codec::ProRes && prores_encoder() == PRORES_ON_GPU;
-    let (mut video, note) = open_encoder(wanted, |on_gpu| {
-        open_video(project, settings, octx, size, colour, on_gpu)
-    })?;
-    video.note = note;
+    let list = encoders::encoders(settings.codec);
+    ensure!(!list.is_empty(), "no picture in this format");
+    let opened = encoders::first_that_opens(list, |name| open_video(project, settings, octx, size, colour, name))?;
+    let mut video = opened.encoder;
+    video.note = encoders::processor_note(opened.name, opened.earlier_failures);
     Ok(video)
 }
 
-/// What `open(on_gpu)` gives, from the GPU's encoder when `wanted`. One that will not start, for this size or by
-/// its driver, leaves the processor's to do it, and the note says why, for the file to be explained by it.
-fn open_encoder<T>(wanted: bool, mut open: impl FnMut(bool) -> Result<T>) -> Result<(T, Option<String>)> {
-    if !wanted {
-        return Ok((open(false)?, None));
-    }
-    match open(true) {
-        Ok(opened) => Ok((opened, None)),
-        Err(e) => Ok((open(false)?, Some(format!("{e:#}")))),
-    }
-}
-
-/// The picture side of the file, on the GPU's encoder where that is asked for.
 fn open_video(
     project: &Project,
     settings: &Export,
     octx: &mut format::context::Output,
     size: (u32, u32),
     colour: Colour,
-    on_gpu: bool,
+    name: &'static str,
 ) -> Result<Video> {
     let rate = project.rate;
     let codec = settings.codec;
-    let (name, pixel) = encoder_of(codec)?;
-    let name = if on_gpu { PRORES_ON_GPU } else { name };
+    let (on_gpu, pixel) = (name == PRORES_ON_GPU, encoders::pixel(name));
     let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
@@ -537,15 +504,14 @@ fn open_video(
     if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
         v.set_flags(codec::Flags::GLOBAL_HEADER);
     }
-    let options = tune(&mut v, settings, on_gpu);
-    let opened = v.open_with(options);
-    let encoder = match codec {
-        Codec::H264 | Codec::Hevc => opened.context("NVENC did not start. Is the NVIDIA driver current?")?,
-        _ => opened.with_context(|| format!("{name} did not start"))?,
-    };
+    if matches!(codec, Codec::H264 | Codec::Hevc) {
+        encoders::encodes(name, out_size, Rational(rate.num as i32, rate.den as i32))?;
+    }
+    let options = tune(name, &mut v, settings);
+    let encoder = v.open_with(options).with_context(|| format!("{name} did not start"))?;
     let change = match codec {
-        Codec::H264 | Codec::Hevc => Change::None,
         Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time)?)),
+        _ if pixel == Pixel::NV12 && out_size == size => Change::None,
         _ => Change::Scale(Scaler::to_format(
             size,
             out_size,

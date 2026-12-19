@@ -81,8 +81,6 @@ struct Mixed {
     y: [[u8; LANES]; 2],
 }
 impl Layer<'_> {
-    /// Eight values to an instruction: `.cargo/config.toml` builds for x86-64-v3, which has AVX2, so the loops
-    /// vectorise as they are and need no second copy picked at run time.
     pub(super) fn band(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
         for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
             let top = (first + j) * 2;

@@ -1,0 +1,73 @@
+use super::*;
+use anyhow::anyhow;
+
+#[test]
+fn the_first_encoder_that_starts_is_used_and_those_passed_over_are_said() {
+    let names = ["a", "b", "c"];
+    let opened = first_that_opens(&names, |n| if n == "a" { Err(anyhow!("no card")) } else { Ok(n) }).unwrap();
+    assert_eq!((opened.encoder, opened.name), ("b", "b"));
+    let passed = opened.earlier_failures.unwrap();
+    assert!(passed.contains("a") && passed.contains("no card"), "{passed}");
+    let opened = first_that_opens(&names, Ok).unwrap();
+    assert_eq!(opened.name, "a");
+    assert!(opened.earlier_failures.is_none());
+    let e = first_that_opens(&names, |_| Err::<(), _>(anyhow!("gone")))
+        .err()
+        .unwrap();
+    let said = format!("{e:#}");
+    assert!(["a", "b", "c", "gone"].iter().all(|w| said.contains(w)), "{said}");
+}
+
+#[test]
+fn h264_and_hevc_try_each_card_and_h264_ends_on_the_processor() {
+    crate::init().unwrap();
+    for codec in [Codec::H264, Codec::Hevc] {
+        let list = encoders(codec);
+        let cards = match codec {
+            Codec::H264 => {
+                let (last, cards) = list.split_last().unwrap();
+                assert!(on_processor(last), "{last}");
+                cards
+            }
+            _ => list,
+        };
+        assert!(cards.iter().all(|n| !on_processor(n)), "{codec:?}: {cards:?}");
+        assert!(cards[0].ends_with("_nvenc"), "{codec:?}: {cards:?}");
+        for vendor in ["_amf", "_qsv", "_mf"] {
+            assert!(cards.iter().any(|n| n.ends_with(vendor)), "{codec:?} has no {vendor}");
+        }
+        for name in list {
+            assert!(
+                ff::encoder::find_by_name(name).is_some(),
+                "{name} is not in this FFmpeg build"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_export_that_fell_to_the_processor_gets_a_note() {
+    let passed = Some("h264_nvenc: no card".to_string());
+    assert_eq!(processor_note("libopenh264", passed.clone()), passed);
+    assert_eq!(processor_note("h264_amf", passed), None);
+    assert_eq!(processor_note("libopenh264", None), None);
+}
+
+#[test]
+fn the_encoder_of_each_format_on_this_pc() {
+    crate::init().unwrap();
+    // The machine the tests run on has an NVIDIA card.
+    assert_eq!(encoder_for(Codec::H264), Some("h264_nvenc"));
+    assert_eq!(encoder_for(Codec::Hevc), Some("hevc_nvenc"));
+    assert_eq!(encoder_for(Codec::Vp9), Some("libvpx-vp9"));
+    assert_eq!(encoder_for(Codec::ProRes), Some(crate::prores_encoder()));
+    assert_eq!(encoder_for(Codec::Wav), None);
+}
+
+#[test]
+fn the_processor_encoders_take_planar_pictures_and_the_cards_nv12() {
+    assert_eq!(pixel("libopenh264"), Pixel::YUV420P);
+    for name in ["h264_nvenc", "hevc_amf", "h264_qsv", "hevc_mf"] {
+        assert_eq!(pixel(name), Pixel::NV12, "{name}");
+    }
+}

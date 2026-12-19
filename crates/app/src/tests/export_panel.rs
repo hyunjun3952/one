@@ -19,9 +19,28 @@ fn a_dot_in_the_name_is_not_taken_for_the_format() {
 
 #[test]
 fn only_a_processor_encoded_prores_gets_the_slow_note() {
-    assert!(slow_note(Codec::ProRes, "prores_aw").is_some());
-    assert!(slow_note(Codec::ProRes, "prores_ks_vulkan").is_none());
-    assert!(slow_note(Codec::H264, "prores_aw").is_none());
+    assert!(encoder_note(Codec::ProRes, Some("prores_aw")).is_some());
+    assert!(encoder_note(Codec::ProRes, Some("prores_ks_vulkan")).is_none());
+    assert!(encoder_note(Codec::Vp9, Some("libvpx-vp9")).is_none());
+}
+
+#[test]
+fn h264_on_the_processor_gets_the_slow_note_and_a_card_none() {
+    let slow = encoder_note(Codec::H264, Some("libopenh264")).unwrap();
+    assert!(slow.contains("프로세서") && slow.contains("느릴"), "{slow}");
+    for card in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"] {
+        assert!(encoder_note(Codec::H264, Some(card)).is_none(), "{card}");
+    }
+    assert!(can_export(Codec::H264, Some("libopenh264")));
+}
+
+#[test]
+fn hevc_without_an_encoder_says_why_and_does_not_start() {
+    let why = encoder_note(Codec::Hevc, None).unwrap();
+    assert!(why.contains("HEVC") && why.contains("H.264"), "{why}");
+    assert!(!can_export(Codec::Hevc, None));
+    assert!(can_export(Codec::Hevc, Some("hevc_amf")));
+    assert!(can_export(Codec::Wav, None));
 }
 
 #[test]

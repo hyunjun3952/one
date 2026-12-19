@@ -171,7 +171,7 @@ package() {
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
     grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
     # The C runtime goes into the program, so that a PC without the Visual C++ runtime can start it.
-    RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+crt-static" \
+    RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=+crt-static" \
         cargo build --release --target x86_64-pc-windows-msvc -p one
     out=dist/one-$version
     rm -rf "$out" "$out-windows.zip"

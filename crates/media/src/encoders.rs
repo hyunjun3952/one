@@ -1,0 +1,146 @@
+//! The Windows FFmpeg is an LGPL build, without x264 or x265.
+//! HEVC requires a GPU encoder. Kvazaar in the bundled FFmpeg crashes after a few frames.
+use crate::export::{Codec, PRORES_ON_CPU, PRORES_ON_GPU, prores_encoder};
+use anyhow::{Result, anyhow};
+use ff::{Dictionary, codec, encoder, util::format::Pixel};
+use ffmpeg_next as ff;
+use std::sync::OnceLock;
+
+const H264: [&str; 5] = ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libopenh264"];
+const HEVC: [&str; 4] = ["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf"];
+
+pub(crate) fn encoders(codec: Codec) -> &'static [&'static str] {
+    match codec {
+        Codec::H264 => &H264,
+        Codec::Hevc => &HEVC,
+        Codec::ProRes if prores_encoder() == PRORES_ON_GPU => &[PRORES_ON_GPU, PRORES_ON_CPU],
+        Codec::ProRes => &[PRORES_ON_CPU],
+        Codec::Vp9 => &["libvpx-vp9"],
+        Codec::Gif => &["gif"],
+        Codec::Mp3 | Codec::Wav => &[],
+    }
+}
+
+/// Whether `name` is a software encoder.
+pub fn on_processor(name: &str) -> bool {
+    matches!(name, "libopenh264" | PRORES_ON_CPU | "libvpx-vp9" | "gif")
+}
+
+pub(crate) fn pixel(name: &str) -> Pixel {
+    match name {
+        "libopenh264" | "libvpx-vp9" => Pixel::YUV420P,
+        PRORES_ON_CPU | PRORES_ON_GPU => Pixel::YUV422P10LE,
+        "gif" => Pixel::PAL8,
+        _ => Pixel::NV12,
+    }
+}
+
+pub(crate) enum EncoderUse {
+    Export,
+    Proxy,
+}
+
+pub(crate) fn tune(name: &str, v: &mut encoder::video::Video, use_for: EncoderUse) -> Dictionary<'static> {
+    let quick = matches!(use_for, EncoderUse::Proxy);
+    let mut options = Dictionary::new();
+    let vendor = name.rsplit('_').next().unwrap_or_default();
+    match (name, vendor) {
+        (_, "nvenc") => {
+            v.set_max_b_frames(if quick { 0 } else { 2 });
+            options.set("preset", if quick { "p4" } else { "p5" });
+            options.set("rc", "vbr");
+        }
+        (_, "amf") => options.set("quality", if quick { "speed" } else { "balanced" }),
+        (_, "qsv") => options.set("preset", if quick { "veryfast" } else { "medium" }),
+        ("libopenh264", _) => {
+            v.set_max_b_frames(0);
+            options.set("rc_mode", "bitrate");
+        }
+        _ => {}
+    }
+    if on_processor(name) {
+        // A zero thread count lets FFmpeg select the count automatically.
+        v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
+    }
+    options
+}
+
+pub(crate) struct OpenedEncoder<T> {
+    pub(crate) encoder: T,
+    pub(crate) name: &'static str,
+    pub(crate) earlier_failures: Option<String>,
+}
+
+pub(crate) fn first_that_opens<T>(
+    names: &[&'static str],
+    mut open: impl FnMut(&'static str) -> Result<T>,
+) -> Result<OpenedEncoder<T>> {
+    let mut passed = Vec::new();
+    for &name in names {
+        match open(name) {
+            Ok(encoder) => {
+                return Ok(OpenedEncoder {
+                    encoder,
+                    name,
+                    earlier_failures: (!passed.is_empty()).then(|| passed.join("; ")),
+                });
+            }
+            Err(e) => passed.push(format!("{name}: {e:#}")),
+        }
+    }
+    Err(anyhow!("no encoder started ({})", passed.join("; ")))
+}
+
+pub(crate) fn processor_note(name: &str, passed: Option<String>) -> Option<String> {
+    passed.filter(|_| on_processor(name))
+}
+
+/// The encoder that will write `codec` on this PC, found once by encoding a picture with each in turn; None when
+/// none can (HEVC without a card that encodes it, or a format without pictures). The export tries the list again
+/// at its own size, so this only tells the window what to expect.
+pub fn encoder_for(codec: Codec) -> Option<&'static str> {
+    static FOUND: [OnceLock<Option<&'static str>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match codec {
+        Codec::H264 => &FOUND[0],
+        Codec::Hevc => &FOUND[1],
+        _ => return encoders(codec).first().copied(),
+    };
+    *slot.get_or_init(|| {
+        first_that_opens(encoders(codec), |name| encodes(name, (1280, 720), ff::Rational(30, 1)))
+            .ok()
+            .map(|opened| opened.name)
+    })
+}
+
+/// Whether the encoder writes a picture of `size` at `rate`. Starting is not enough: Windows' HEVC encoder on an
+/// NVIDIA card starts, then refuses the first picture.
+pub(crate) fn encodes(name: &'static str, size: (u32, u32), rate: ff::Rational) -> Result<()> {
+    let found = encoder::find_by_name(name).ok_or_else(|| anyhow!("not in this FFmpeg build"))?;
+    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
+    v.set_width(size.0);
+    v.set_height(size.1);
+    v.set_format(pixel(name));
+    v.set_time_base(rate.invert());
+    v.set_frame_rate(Some(rate));
+    v.set_bit_rate(8_000_000);
+    let options = tune(name, &mut v, EncoderUse::Export);
+    let mut encoder = v.open_with(options)?;
+    let mut picture = ff::frame::Video::new(pixel(name), size.0, size.1);
+    for plane in 0..picture.planes() {
+        picture.data_mut(plane).fill(128);
+    }
+    picture.set_pts(Some(0));
+    encoder.send_frame(&picture)?;
+    encoder.send_eof()?;
+    let mut packet = ff::Packet::empty();
+    let mut packets = 0;
+    while encoder.receive_packet(&mut packet).is_ok() {
+        packets += 1;
+    }
+    anyhow::ensure!(packets > 0, "wrote nothing");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tests/encoders.rs"]
+mod tests;

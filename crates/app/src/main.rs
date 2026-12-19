@@ -5,6 +5,7 @@ mod actions;
 mod angles;
 mod bundle;
 mod chrome;
+mod crash;
 mod editor;
 mod edits;
 mod export_panel;
@@ -322,6 +323,12 @@ fn stored_path(path: PathBuf) -> PathBuf {
 }
 
 fn main() -> anyhow::Result<()> {
+    let data = data_dir();
+    crash::record_panics(&data);
+    crash::shown(data, run)
+}
+
+fn run() -> anyhow::Result<()> {
     one_media::init()?;
     let (files, shot, open) = arguments(std::env::args_os().skip(1).map(PathBuf::from).collect());
     // Held until the app ends.

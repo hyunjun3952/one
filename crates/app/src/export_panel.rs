@@ -63,11 +63,21 @@ fn profile_name(profile: ProresProfile) -> &'static str {
     }
 }
 
-/// Why a ProRes export is slow on this machine, when it is: the encoder is the processor's, not the GPU's.
-fn slow_note(codec: Codec, encoder: &str) -> Option<&'static str> {
-    (codec == Codec::ProRes && encoder != "prores_ks_vulkan").then_some(
-        "이 PC에서는 GPU 인코더(Vulkan)를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다. 품질을 낮추면 빨라집니다.",
-    )
+fn encoder_note(codec: Codec, encoder: Option<&str>) -> Option<&'static str> {
+    match (codec, encoder) {
+        (Codec::ProRes, Some(name)) if name != "prores_ks_vulkan" => Some(
+            "이 PC에서는 GPU 인코더(Vulkan)를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다. 품질을 낮추면 빨라집니다.",
+        ),
+        (Codec::H264, Some(name)) if one_media::on_processor(name) => {
+            Some("이 PC에서는 그래픽카드 인코더를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다.")
+        }
+        (Codec::Hevc, None) => Some("이 PC의 그래픽카드로는 HEVC를 인코딩할 수 없습니다. H.264를 고르세요."),
+        _ => None,
+    }
+}
+
+fn can_export(codec: Codec, encoder: Option<&str>) -> bool {
+    !codec.has_picture() || encoder.is_some()
 }
 
 /// How an export ended: the file and the encoder note, or what went wrong.
@@ -289,7 +299,8 @@ impl App {
                         });
                 });
             }
-            if let Some(note) = slow_note(form.codec, one_media::prores_encoder()) {
+            let encoder = one_media::encoder_for(form.codec);
+            if let Some(note) = encoder_note(form.codec, encoder) {
                 ui.weak(note);
             }
             if form.codec.has_bit_rate() {
@@ -314,7 +325,9 @@ impl App {
                 ui.weak(problem);
             }
             crate::chrome::footer(ui, |ui| {
-                start = ui.add(crate::chrome::primary(label)).clicked();
+                start = ui
+                    .add_enabled(can_export(form.codec, encoder), crate::chrome::primary(label))
+                    .clicked();
                 chapters = ui
                     .button("챕터 텍스트 저장")
                     .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")
