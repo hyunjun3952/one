@@ -1,4 +1,6 @@
-use crate::{Clip, Generated, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo};
+use crate::{
+    Clip, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
+};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
@@ -410,7 +412,7 @@ impl Project {
 
     pub fn set_sound(&mut self, clip: u32, volume: f32, fade_in: Time, fade_out: Time) {
         if let Some(c) = self.clip_mut(clip) {
-            c.volume = volume.clamp(0.0, 4.0);
+            c.volume = volume.clamp(0.0, MAX_CLIP_VOLUME);
             c.fade_in = fade_in.clamp(0, c.duration);
             c.fade_out = fade_out.clamp(0, c.duration);
         }

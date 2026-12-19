@@ -3,7 +3,8 @@ use crate::App;
 use eframe::egui;
 use one_core::from_seconds;
 use one_core::{
-    Anim, Blend, Ease, Generated, Look, Project, Rate, SECOND, Time, TrackKind, Transition, TransitionKind,
+    Anim, Blend, Ease, Generated, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time, TrackKind, Transition,
+    TransitionKind,
 };
 use one_media::Lut;
 use std::path::PathBuf;
@@ -584,21 +585,25 @@ impl App {
             return;
         };
         let c = self.editor.project.clip(id).unwrap();
-        let (mut percent, mut fade_in, mut fade_out) = (
-            c.volume * 100.0,
+        let before = c.volume;
+        let (mut db, mut fade_in, mut fade_out) = (
+            decibels(before),
             c.fade_in as f32 / SECOND as f32,
             c.fade_out as f32 / SECOND as f32,
         );
         let longest = c.duration as f32 / SECOND as f32;
         self.section(ui, "소리", &format!("소리 (A{number})"), |app, ui| {
-            let volume = egui::Slider::new(&mut percent, 0.0..=200.0)
-                .suffix("%")
-                .fixed_decimals(0);
+            let loudest = decibels(MAX_CLIP_VOLUME);
+            let volume = egui::Slider::new(&mut db, SILENT_DB..=loudest)
+                .suffix(" dB")
+                .fixed_decimals(1);
             let volume = labelled(ui, "볼륨", volume);
             let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
+            // The slider's number is rounded: only a change of it moves the volume.
+            let now = if volume.changed() { level(db) } else { before };
             let responses = [volume, first, second];
             if responses.iter().any(|r| r.changed()) {
-                app.adjust(|p| p.set_sound(id, percent / 100.0, ticks(fade_in), ticks(fade_out)));
+                app.adjust(|p| p.set_sound(id, now, ticks(fade_in), ticks(fade_out)));
             }
             app.settle(&responses);
             app.defaults_button(ui, Section::Sound);
@@ -607,6 +612,22 @@ impl App {
 }
 
 const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
+
+/// The bottom of the volume slider, which stands for silence.
+const SILENT_DB: f32 = -60.0;
+
+/// A volume (1.0 as recorded) as the slider shows it.
+pub(crate) fn decibels(level: f32) -> f32 {
+    (20.0 * level.log10()).max(SILENT_DB)
+}
+
+pub(crate) fn level(decibels: f32) -> f32 {
+    if decibels <= SILENT_DB {
+        0.0
+    } else {
+        10f32.powf(decibels / 20.0)
+    }
+}
 
 /// A slider showing `value` times `scale`.
 pub(crate) fn slider(

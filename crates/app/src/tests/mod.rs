@@ -220,6 +220,26 @@ fn draws_the_inspector_and_changes_nothing(app: &mut App) {
 }
 
 #[test]
+fn the_clip_volume_is_shown_in_db_and_left_alone() {
+    let mut app = with_a_clip("decibels");
+    let audio = app.editor.project.tracks[1].clips[0].id;
+    // Raised past what the slider reached before, silent, and between two of its steps.
+    for (volume, shown) in [(10.0, "20.0"), (0.0, "-60.0"), (0.5, "-6.0")] {
+        app.editor.edit(|p| p.set_sound(audio, volume, 0, 0));
+        let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+        assert!(drawn.iter().any(|t| t.0 == shown), "{shown}: {drawn:?}");
+        draws_the_inspector_and_changes_nothing(&mut app);
+    }
+}
+
+#[test]
+fn a_volume_slider_value_is_a_level() {
+    use inspector::{decibels, level};
+    assert_eq!((level(0.0), level(20.0), level(-60.0)), (1.0, 10.0, 0.0));
+    assert_eq!((decibels(1.0), decibels(10.0), decibels(0.0)), (0.0, 20.0, -60.0));
+}
+
+#[test]
 fn the_inspector_draws_every_section_without_changing_the_project() {
     let mut app = app("inspector");
     app.editor.edit(|p| {

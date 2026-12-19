@@ -159,6 +159,16 @@ fn fades_scale_gain() {
 }
 
 #[test]
+fn a_quiet_clip_is_raised_by_up_to_20_db() {
+    let (mut p, ..) = project();
+    let id = p.tracks[1].clips[0].id;
+    p.set_sound(id, 8.0, 0, 0);
+    assert_eq!(p.clip(id).unwrap().volume, 8.0);
+    p.set_sound(id, 50.0, 0, 0);
+    assert_eq!(p.clip(id).unwrap().volume, 10.0);
+}
+
+#[test]
 fn undo_redo() {
     let (mut p, a, _) = project();
     let mut h = History::default();
