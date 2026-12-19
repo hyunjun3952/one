@@ -27,7 +27,9 @@ if [ -n "$(git status --porcelain)" ]; then
     exit 1
 fi
 # All cores: the push waits for this. .cargo/config.toml leaves half of them free for everyday builds.
+# The tests too: on 6 cores, 60 s with 6 threads against 75 s with 3. The build gains little (0-15%).
 export CARGO_BUILD_JOBS="$(nproc)"
+export RUST_TEST_THREADS="$(nproc)"
 scripts/dev.sh check
 PATH="$PWD/ffmpeg-win/cli:$PWD/ffmpeg-win/bin:$PATH"
 # One at a time, so they do not take each other's decoder time. A single late run is noise from the

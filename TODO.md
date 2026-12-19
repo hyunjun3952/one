@@ -28,7 +28,11 @@
 
 - [x] 2026-12-20: 근거 있는 결함 고치기(사후 분석 가정에서 뽑은 것 중 코드로 확인된 것만, Mac 지원과 영어 UI는 하지 않기로 함). (1) NVIDIA가 아닌 PC에서 내보내기·프록시: `media/src/encoders.rs`가 NVENC → AMF → QSV → MF → OpenH264(H.264만) 순서로 한 장을 실제로 인코딩해 보고 고른다. `hevc_mf`는 이 PC(NVIDIA)에서 열리고는 첫 그림에서 실패해서 "열리는지"만으로는 모자람. 번들 FFmpeg 9.1의 `libkvazaar`는 CLI에서도 몇 프레임 뒤 접근 위반으로 죽어(preset, threads, cpuid=0 모두) HEVC에는 프로세서 인코더가 없다: 그런 PC에서는 내보내기 창이 이유를 말하고 시작 단추를 끈다. AMF·QSV는 이 PC에서 시작하지 않아 실제 인코딩은 확인 못 함(목록 넘김만 확인). (2) 프로세서 인코더 프록시의 마지막 프레임 누락(패킷 길이 0 → MP4 편집 목록이 한 프레임 일찍 끝남) 고침. (3) 시작 실패와 패닉을 창으로 알리고 `panic.log`에 남김(`app/src/crash.rs`). (4) `target-cpu`를 x86-64-v3 → v2. 벤치(같은 PC): 블렌드 2.24→2.19배, 색보정 1.25→1.39배 실시간으로 잡음 안.
 
+- [x] 2026-12-20: `dev.sh`가 느린 곳을 잼(i5-8500 6코어, 다른 빌드 없이). 빌드가 최신일 때 `check` 98초 중 `cargo test --workspace` 75초. 테스트를 하나씩 더하면 100초인데 cargo가 바이너리 18개를 차례로 돌려 코어가 논다. 테스트 스레드 3→6: 75→60초. nextest(6스레드)도 59~60초로 같아 들이지 않음. 빌드 `jobs` 3→6은 고친 뒤 테스트 빌드 core 48→42초, media 38→41초, app 10→8초로 작아 그대로 둠. bench의 `release`→`timing`은 core를 고친 뒤 다시 빌드 124→18초지만, 블렌드 내보내기가 두 번 모두 낮게 나와(2.23/1.92 대 1.84/1.68배) release로 둠. 결정: pre-push만 `RUST_TEST_THREADS=$(nproc)`. `cargo test -p`와 `--workspace`를 번갈아 돌려도 다시 빌드하지 않음(확인함).
+
 ## 남은 할일
+
+- [ ] motion 테스트 6개가 같은 시험 영상(2600x1500 noise texture를 `geq`로, 1080p 150프레임 NVENC)을 각각 만든다: 혼자 돌 때 테스트당 3.4초(texture 1.1 + 인코딩 2.3), 분석은 3.1초. 6스레드에서 motion 합 84초로 가장 큼. 공유하면 줄어든다(아직 안 함).
 
 - [ ] AMD·Intel 그래픽카드 PC에서 실제로 내보내 보기(AMF, QSV 경로). 이 PC에서는 시작하지 않아 시험할 수 없다. MF 경로는 GPU 없는 GitHub 러너에서 확인됨(2026-12-20 CI: `encoder_for(H264)`가 `h264_mf`). NVENC를 가정하는 두 테스트는 `dev.sh ci`에서 뺐다.
 - 2026-12-20: Vulkan ProRes가 FFmpeg CLI에서도 "Cannot allocate memory"로 실패하던 것은 6일 켜 둔 PC의 드라이버 상태였다. 재부팅 뒤 통과. `both_prores_encoders`가 갑자기 실패하면 먼저 재부팅.
