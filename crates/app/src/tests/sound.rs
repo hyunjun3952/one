@@ -48,6 +48,12 @@ fn the_silence_window_cuts_the_quiet_part_out() {
     });
     let left = app.editor.project.duration();
     assert!((7 * SECOND..8 * SECOND).contains(&left), "{left}");
+    assert!(
+        app.message.starts_with("무음 1곳, 2.7초를 잘랐습니다"),
+        "{}",
+        app.message
+    );
+    assert!(app.message.contains("실행 취소"), "{}", app.message);
     app.editor.undo();
     assert_eq!(app.editor.project.duration(), 10 * SECOND);
 }
@@ -66,4 +72,12 @@ fn chapters_are_suggested_after_long_pauses_only() {
     app.silences = None;
     app.suggest_chapters();
     assert!(!app.editor.project.markers.is_empty(), "{}", app.message);
+}
+
+#[test]
+fn cutting_no_silence_says_none_was_found() {
+    let mut app = with_wave("silence-none", 10, vec![200u8; 1000]);
+    app.cut_silences(&[]);
+    assert_eq!(app.message, "잘라낼 무음을 찾지 못했습니다");
+    assert_eq!(app.editor.project.duration(), 10 * SECOND);
 }

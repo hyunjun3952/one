@@ -124,3 +124,46 @@ fn entries_of_the_menu_bar_do_what_they_name() {
     choose(&mut app, "클립", "챕터 자동 제안 (긴 쉼 뒤)");
     assert!(app.message.contains("챕터"), "{}", app.message);
 }
+
+/// Every entry of the menu bar that is greyed out says what to do first, also those the bar draws itself.
+#[test]
+fn every_greyed_out_menu_entry_says_what_to_do() {
+    let data = crate::tests::support::data_dir("why-menu");
+    let mut app = App::new(&egui::Context::default(), data);
+    for (menu, name, entries) in [
+        (
+            "파일",
+            "file",
+            &["프로젝트 파일 모으기", "썸네일 만들기", "내보내기"][..],
+        ),
+        (
+            "클립",
+            "clip",
+            &[
+                "군말 삭제 (음, 어)",
+                "챕터 자동 제안 (긴 쉼 뒤)",
+                "하이라이트 추천 (큰 반응, 빠른 말)",
+                "대본으로 편집",
+                "소리로 맞추기 (클립 두 개 선택)",
+                "천천히 확대",
+            ][..],
+        ),
+        (
+            "자막",
+            "subtitle",
+            &["번역 자막 붙이기 (줄 수가 같은 SRT)", "자막 내보내기", "자동 자막"][..],
+        ),
+    ] {
+        for &entry in entries {
+            app.open_for_shot(&format!("menu-{name}"));
+            let mut probe = crate::tests::probe::Probe::tall();
+            let before = probe.words(|ui| app.menu_bar(ui));
+            assert!(before.iter().any(|w| w.0 == entry), "{menu}: {entry}");
+            let after = probe.hover(entry, |ui| app.menu_bar(ui));
+            assert!(
+                after.iter().any(|w| !before.iter().any(|b| b.0 == w.0)),
+                "{menu} > {entry} is greyed out and says nothing"
+            );
+        }
+    }
+}

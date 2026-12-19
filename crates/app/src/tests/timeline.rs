@@ -561,7 +561,7 @@ fn the_volume_tooltip_says_the_level() {
     for _ in 0..20 {
         texts = b.frame(vec![]);
     }
-    let tips: Vec<_> = texts.iter().filter(|t| t.starts_with("볼륨")).collect();
+    let tips: Vec<_> = texts.iter().filter(|t| t.starts_with("트랙 볼륨")).collect();
     assert!(tips.len() == 1 && tips[0].contains("100%"), "{tips:?}");
 }
 

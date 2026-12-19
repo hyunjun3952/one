@@ -130,9 +130,17 @@ pub(super) fn menus() -> egui::MenuBar {
         })
 }
 
-/// A menu entry that closes the menu when clicked.
-fn item(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
-    let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
+const NOTHING_ON_THE_TIMELINE: &str = "타임라인에 영상을 올리세요";
+
+/// What keeps a menu entry from working: the first of these that holds. None when it works.
+fn blocked(reasons: &[(bool, &'static str)]) -> Option<&'static str> {
+    reasons.iter().find(|r| r.0).map(|r| r.1)
+}
+
+/// A menu entry that closes the menu when clicked. Greyed out with `why` on hover while something blocks it.
+fn item(ui: &mut egui::Ui, text: &str, why: Option<&'static str>) -> bool {
+    let button = ui.add_enabled(why.is_none(), egui::Button::new(text));
+    let clicked = crate::chrome::explain(button, why).clicked();
     if clicked {
         ui.close();
     }
@@ -157,10 +165,10 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         let filled = self.filled();
-        if item(ui, "새 프로젝트", true) {
+        if item(ui, "새 프로젝트", None) {
             self.new_project();
         }
-        if item(ui, "열기", true) {
+        if item(ui, "열기", None) {
             self.open_project();
         }
         let recent: Vec<_> = Editor::recent(&self.data)
@@ -182,52 +190,59 @@ impl App {
         menu.response
             .on_disabled_hover_text("최근에 연 다른 프로젝트가 없습니다");
         self.actions(ui, FILE);
-        if item(ui, "다른 이름으로 저장", true) {
+        if item(ui, "다른 이름으로 저장", None) {
             self.save_as();
         }
-        if item(ui, "버전 (이름 붙여 저장, 되돌리기)", true) {
+        if item(ui, "버전 (이름 붙여 저장, 되돌리기)", None) {
             self.versions_name.get_or_insert_with(String::new);
         }
         ui.separator();
-        if item(ui, "미디어 가져오기", true) {
+        if item(ui, "미디어 가져오기", None) {
             self.import_dialog();
         }
-        if item(ui, "프로젝트 묶기 (파일 모으기)", filled && self.bundling.is_none()) {
+        let empty = (!filled, NOTHING_ON_THE_TIMELINE);
+        let why = blocked(&[empty, (self.bundling.is_some(), "파일을 모으는 중입니다")]);
+        if item(ui, "프로젝트 파일 모으기", why) {
             self.bundle_project();
         }
-        if item(ui, "썸네일 만들기", filled) {
+        if item(ui, "썸네일 만들기", blocked(&[empty])) {
             self.pause();
             self.thumbnail_title.get_or_insert_with(String::new);
         }
-        if item(ui, "내보내기", filled) {
+        if item(ui, "내보내기", blocked(&[empty])) {
             self.open_export();
         }
     }
 
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
-        let filled = self.filled();
+        let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
+        let listening = (self.speech.listening.is_some(), "음성 인식이 끝나면 할 수 있습니다");
         self.actions(ui, CLIP);
         ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
         ui.separator();
-        if item(ui, "무음 삭제", true) {
+        if item(ui, "무음 삭제", None) {
             self.silence_window = match self.silence_window {
                 Some(_) => None,
                 None => Some(sound::Silence::default()),
             };
         }
-        if item(ui, "군말 삭제 (음, 어)", filled && self.speech.listening.is_none()) {
+        if item(ui, "군말 삭제 (음, 어)", blocked(&[empty, listening])) {
             self.find_fillers(ui.ctx());
         }
-        if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", filled) {
+        if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", blocked(&[empty])) {
             self.suggest_chapters();
         }
-        if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", filled) {
+        if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", blocked(&[empty])) {
             self.suggest_highlights();
         }
-        if item(ui, "대본으로 편집", filled && self.speech.listening.is_none()) {
+        if item(ui, "대본으로 편집", blocked(&[empty, listening])) {
             self.open_script(ui.ctx());
         }
-        if item(ui, "소리로 맞추기 (클립 두 개 선택)", self.timeline.selected.len() == 2) {
+        let two = (
+            self.timeline.selected.len() != 2,
+            "타임라인에서 클립을 정확히 둘 고르세요",
+        );
+        if item(ui, "소리로 맞추기 (클립 두 개 선택)", blocked(&[two])) {
             self.sync_sound();
         }
         ui.separator();
@@ -236,31 +251,37 @@ impl App {
             ("천천히 축소", Zoom::SlowOut),
             ("강조 확대 (재생 위치부터)", Zoom::Punch),
         ] {
-            if item(ui, label, filled) {
+            if item(ui, label, blocked(&[empty])) {
                 self.zoom_clip(kind);
             }
         }
     }
 
     fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
-        let filled = self.filled();
-        if self.editor.nested() {
+        let nested = (self.editor.nested(), "자막은 중첩 밖에서 넣습니다");
+        let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
+        let listening = (self.speech.listening.is_some(), "음성 인식이 끝나면 할 수 있습니다");
+        let no_subtitles = (
+            self.editor.project.subtitles.is_empty(),
+            "자막이 없습니다. 자동 자막이나 자막 가져오기로 만드세요",
+        );
+        if nested.0 {
             ui.disable();
         }
-        if item(ui, "자막 가져오기", true) {
+        if item(ui, "자막 가져오기", blocked(&[nested])) {
             self.import_subtitles();
         }
         if item(
             ui,
             "번역 자막 붙이기 (줄 수가 같은 SRT)",
-            !self.editor.project.subtitles.is_empty(),
+            blocked(&[nested, no_subtitles]),
         ) {
             self.import_translation();
         }
-        if item(ui, "자막 내보내기", !self.editor.project.subtitles.is_empty()) {
+        if item(ui, "자막 내보내기", blocked(&[nested, no_subtitles])) {
             self.export_subtitles();
         }
-        if item(ui, "자동 자막", filled && self.speech.listening.is_none()) {
+        if item(ui, "자동 자막", blocked(&[nested, empty, listening])) {
             self.recognise_speech(ui.ctx());
         }
         ui.menu_button("인식 언어", |ui| {
@@ -279,13 +300,13 @@ impl App {
         ui.checkbox(&mut self.view.media, "미디어 패널");
         ui.checkbox(&mut self.view.inspector, "속성 패널");
         ui.separator();
-        if item(ui, "믹서", true) {
+        if item(ui, "믹서", None) {
             self.view.mixer ^= true;
         }
-        if item(ui, "스코프", true) {
+        if item(ui, "스코프", None) {
             self.view.scopes ^= true;
         }
-        if item(ui, "멀티캠 각도", true) {
+        if item(ui, "멀티캠 각도", None) {
             self.angles ^= true;
         }
         if ui

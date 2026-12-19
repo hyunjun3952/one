@@ -397,7 +397,7 @@ impl App {
                 slider(ui, r, &mut t.y, -1.0..=1.0, "세로 %", 100.0);
                 slider(ui, r, &mut t.scale, 0.05..=4.0, "크기 %", 100.0);
                 slider(ui, r, &mut t.rotate, -180.0..=180.0, "회전 °", 1.0);
-                ui.collapsing("자르기", |ui| {
+                ui.collapsing("화면 자르기 (크롭)", |ui| {
                     for (i, name) in SIDES.into_iter().enumerate() {
                         slider(ui, r, &mut t.crop[i], 0.0..=0.9, &format!("{name} %"), 100.0);
                     }
@@ -599,7 +599,8 @@ impl App {
                 .fixed_decimals(1)
                 // Or drawing it would round the volume: see `slider`.
                 .clamping(egui::SliderClamping::Edits);
-            let volume = labelled(ui, "볼륨", volume);
+            let volume = labelled(ui, "클립 볼륨", volume)
+                .on_hover_text("이 클립의 소리 크기(dB). 트랙 전체의 크기(%)는 믹서와 트랙 머리에서 바꿉니다");
             let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
             // The slider's number is rounded: only a change of it moves the volume.
             let now = if volume.changed() { level(db) } else { before };

@@ -110,7 +110,7 @@ impl App {
                     });
                 let count = script.marked.iter().filter(|&&m| m).count();
                 cut = crate::chrome::footer(ui, |ui| {
-                    let text = format!("표시한 {count}개 자르기");
+                    let text = format!("표시한 {count}개 삭제");
                     let button = crate::chrome::primary(&text);
                     ui.add_enabled(count > 0, button)
                         .on_disabled_hover_text("지울 단어를 Ctrl+클릭으로 표시하세요")

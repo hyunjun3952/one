@@ -119,3 +119,31 @@ fn a_key_is_rebound_from_the_shortcut_window_kept_and_put_back() {
     assert_eq!(all(&Keymap::load(&data)), all(&Keymap::default()));
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn the_names_of_the_marks_and_the_fine_edits_say_what_they_do() {
+    use Action::*;
+    // The marks serve export, delete, repeat and the source part: none of those is in their names.
+    assert_eq!(MarkIn.label(), "구간 시작 표시");
+    assert_eq!(MarkOut.label(), "구간 끝 표시");
+    assert_eq!(ClearMarks.label(), "구간 표시 지우기");
+    assert_eq!(RippleMarks.label(), "표시한 구간 삭제하고 당기기");
+    // The editors' words stay, in brackets, after what happens.
+    assert_eq!(Roll.label(), "가까운 편집점을 재생 위치로 옮기기 (롤)");
+    assert_eq!(
+        SlipBack.label(),
+        "클립은 그대로, 보이는 장면을 한 프레임 이전으로 (슬립)"
+    );
+    assert_eq!(
+        SlipForward.label(),
+        "클립은 그대로, 보이는 장면을 한 프레임 이후로 (슬립)"
+    );
+    assert_eq!(
+        SlideBack.label(),
+        "클립을 한 프레임 이전으로 옮기고 이웃을 맞추기 (슬라이드)"
+    );
+    assert_eq!(
+        SlideForward.label(),
+        "클립을 한 프레임 이후로 옮기고 이웃을 맞추기 (슬라이드)"
+    );
+}

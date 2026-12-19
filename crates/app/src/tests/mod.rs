@@ -160,10 +160,28 @@ fn inspector_values_stand_in_one_column_after_their_names() {
     let mut app = with_a_clip("columns");
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     let left = |name: &str| drawn.iter().find(|t| t.0 == name).map(|t| t.1.x);
-    for name in ["속도", "크기 %", "볼륨", "페이드 인", "페이드 아웃"] {
+    for name in ["속도", "크기 %", "클립 볼륨", "페이드 인", "페이드 아웃"] {
         assert!(left(name).is_some(), "no label {name:?} of its own: {drawn:?}");
     }
     assert_eq!(left("페이드 인"), left("크기 %"));
+}
+
+#[test]
+fn the_two_volumes_and_the_two_cuts_are_told_apart() {
+    let mut app = with_a_clip("told-apart");
+    let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    assert!(drawn.iter().any(|t| t.0 == "클립 볼륨"), "{drawn:?}");
+    assert!(!drawn.iter().any(|t| t.0 == "볼륨"), "{drawn:?}");
+    // The picture's crop is not the split of the timeline.
+    assert!(drawn.iter().any(|t| t.0 == "화면 자르기 (크롭)"), "{drawn:?}");
+    assert!(!drawn.iter().any(|t| t.0 == "자르기"), "{drawn:?}");
+    app.view.mixer = true;
+    let mut probe = crate::tests::probe::Probe::tall();
+    assert!(probe.shows("트랙 볼륨 %", |ui| app.mixer_ui(&ui.ctx().clone())));
+    for (name, says) in [("압축", "큰 소리"), ("노이즈 제거", "잡음")] {
+        let hovered = probe.hover(name, |ui| app.mixer_ui(&ui.ctx().clone()));
+        assert!(hovered.iter().any(|w| w.0.contains(says)), "{name}: {hovered:?}");
+    }
 }
 
 #[test]
@@ -190,6 +208,17 @@ fn the_add_buttons_say_that_they_add() {
 }
 
 #[test]
+fn the_delete_button_says_that_it_pulls_the_gap_shut() {
+    let mut app = with_a_clip("strip-delete");
+    let ctx = egui::Context::default();
+    let drawn = texts(&ctx, |ui| app.tool_strip(ui));
+    assert!(drawn.iter().any(|t| t.0 == "삭제하고 당기기"), "{drawn:?}");
+    // The longer name still leaves the strip one row in a window of 1280 pixels.
+    let end = drawn.iter().map(|t| t.1.x).fold(0.0, f32::max);
+    assert!(end < 1000.0, "{end}: {drawn:?}");
+}
+
+#[test]
 fn a_section_is_put_back_and_a_folded_one_stays_folded() {
     let mut app = with_a_clip("reset");
     let audio = app.editor.project.tracks[1].clips[0].id;
@@ -201,12 +230,12 @@ fn a_section_is_put_back_and_a_folded_one_stays_folded() {
     assert_eq!(app.editor.project.clip(audio).unwrap().volume, 0.5);
 
     let ctx = egui::Context::default();
-    let shown = |app: &mut App| texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨");
+    let shown = |app: &mut App| texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "클립 볼륨");
     assert!(shown(&mut app));
     app.view.closed = vec!["소리".to_owned()];
     // A new window, so that the fold is not still on its way.
     let ctx = egui::Context::default();
-    assert!(!texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "볼륨"));
+    assert!(!texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "클립 볼륨"));
 }
 
 /// The inspector only shows: a few frames of it make no edit.

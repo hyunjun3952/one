@@ -10,9 +10,18 @@ pub fn failure(app: &crate::App) -> String {
 pub struct Probe {
     ctx: egui::Context,
     time: f64,
+    tall: bool,
 }
 
 impl Probe {
+    /// A probe whose screen is tall enough for the longest menu.
+    pub fn tall() -> Self {
+        Self {
+            tall: true,
+            ..Default::default()
+        }
+    }
+
     fn frame(
         &mut self,
         modifiers: Modifiers,
@@ -22,7 +31,10 @@ impl Probe {
         // Long enough apart that two clicks are not taken for a double click.
         self.time += 0.5;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(1000.0, if self.tall { 1600.0 } else { 700.0 }),
+            )),
             time: Some(self.time),
             events: std::iter::once(Event::ModifiersChanged(modifiers))
                 .chain(event)
@@ -60,6 +72,18 @@ impl Probe {
             let button = crate::tests::support::pointer(at, PointerButton::Primary, pressed, modifiers);
             self.frame(modifiers, Some(button), &mut draw);
         }
+    }
+
+    /// The words on screen after the pointer rested on the words that are exactly `text`.
+    pub fn hover(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Pos2)> {
+        let found = self.words(&mut draw);
+        let at = found.iter().rfind(|w| w.0 == text);
+        let at = at.unwrap_or_else(|| panic!("no {text:?} in {found:?}")).1;
+        self.frame(Modifiers::NONE, Some(Event::PointerMoved(at)), &mut draw);
+        for _ in 0..4 {
+            self.frame(Modifiers::NONE, None, &mut draw);
+        }
+        self.frame(Modifiers::NONE, None, &mut draw)
     }
 
     pub fn click(&mut self, text: &str, draw: impl FnMut(&mut egui::Ui)) {

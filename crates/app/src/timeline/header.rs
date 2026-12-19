@@ -30,7 +30,7 @@ impl Timeline {
                 };
                 ui.interact(self.solo(area, row), ui.scope_id().with(("solo", row)), Sense::hover())
                     .on_hover_text(solo);
-                let volume = format!("볼륨 {:.0}% (끌어서 조절, 100%에 붙습니다)", t.mix.volume * 100.0);
+                let volume = format!("트랙 볼륨 {:.0}% (끌어서 조절, 100%에 붙습니다)", t.mix.volume * 100.0);
                 ui.interact(
                     self.volume_bar(area, row),
                     ui.scope_id().with(("volume", row)),

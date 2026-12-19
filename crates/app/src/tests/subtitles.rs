@@ -226,7 +226,7 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
     assert_eq!(app.playhead, 6 * one_core::SECOND);
     probe.click_with(egui::Modifiers::COMMAND, "하나", |ui| app.script_ui(ui.ctx()));
     assert_eq!(app.speech.script.as_ref().unwrap().marked, [true, false]);
-    probe.click("표시한 1개 자르기", |ui| app.script_ui(ui.ctx()));
+    probe.click("표시한 1개 삭제", |ui| app.script_ui(ui.ctx()));
     assert_eq!(app.editor.project.duration(), 9 * one_core::SECOND);
     // The script stays, in step with the shorter timeline.
     let script = app.speech.script.as_ref().unwrap();

@@ -35,7 +35,7 @@ impl App {
                 self.tool_icon(ui, "", Redo);
                 ui.separator();
                 self.tool_icon(ui, "자르기", Split);
-                self.tool_icon(ui, "삭제", RippleDelete);
+                self.tool_icon(ui, "삭제하고 당기기", RippleDelete);
                 self.tool_icon(ui, "마커", Marker);
                 ui.separator();
                 let title = icon_button(ui, "제목 추가", AddTitle, self.can(AddTitle), false);

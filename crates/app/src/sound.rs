@@ -63,17 +63,23 @@ impl App {
                 }
                 egui::Grid::new("mixer").striped(true).show(ui, |ui| {
                     ui.label("");
-                    for name in [
-                        "볼륨 %",
-                        "좌우",
-                        "저음 dB",
-                        "중음 dB",
-                        "고음 dB",
-                        "압축",
-                        "노이즈 제거",
-                        "덕킹",
+                    for (name, what) in [
+                        (
+                            "트랙 볼륨 %",
+                            "이 트랙 전체의 소리 크기. 클립 하나의 크기는 속성 패널의 클립 볼륨",
+                        ),
+                        ("좌우", ""),
+                        ("저음 dB", ""),
+                        ("중음 dB", ""),
+                        ("고음 dB", ""),
+                        ("압축", "큰 소리는 누르고 작은 소리는 키워 크기를 고르게 합니다"),
+                        ("노이즈 제거", "배경의 지속적인 잡음(웅웅거림, 바람 소리)을 줄입니다"),
+                        ("덕킹", "다른 트랙에서 말하는 동안 이 트랙을 줄입니다"),
                     ] {
-                        ui.label(name);
+                        let label = ui.add(egui::Label::new(name).sense(egui::Sense::hover()));
+                        if !what.is_empty() {
+                            label.on_hover_text(what);
+                        }
                     }
                     ui.end_row();
                     for (n, &track) in tracks.iter().enumerate() {
@@ -207,6 +213,21 @@ impl App {
         self.playhead = self.editor.clamp(self.playhead);
     }
 
+    /// Cuts the quiet parts out of every track and says how much went.
+    pub(crate) fn cut_silences(&mut self, found: &[(Time, Time)]) {
+        if found.is_empty() {
+            self.message = "잘라낼 무음을 찾지 못했습니다".to_owned();
+            return;
+        }
+        let total: Time = found.iter().map(|r| r.1 - r.0).sum();
+        self.cut_ranges(found);
+        self.message = format!(
+            "무음 {}곳, {:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
+            found.len(),
+            to_seconds(total)
+        );
+    }
+
     pub fn silence_ui(&mut self, ctx: &egui::Context) {
         let Some(mut s) = self.silence_window else { return };
         let count = self.audio_tracks().len();
@@ -256,7 +277,7 @@ impl App {
             }
         });
         if let Some(found) = cut {
-            self.cut_ranges(&found);
+            self.cut_silences(&found);
         }
         self.silence_window = open.then_some(s);
     }
