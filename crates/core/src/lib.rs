@@ -405,6 +405,12 @@ impl Default for Project {
 }
 
 impl Project {
+    /// Takes over the id counter of `other`, another state of this project, where it is further on. Copies and
+    /// selections name things by id, so going back to an earlier state must not hand an id out again.
+    pub fn keep_ids(&mut self, other: &Project) {
+        self.next_id = self.next_id.max(other.next_id);
+    }
+
     pub fn media(&self, id: u32) -> Option<&Media> {
         self.media.iter().find(|m| m.id == id)
     }

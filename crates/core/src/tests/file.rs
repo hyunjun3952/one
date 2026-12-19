@@ -151,3 +151,18 @@ fn random_edits_keep_every_invariant() {
         }
     }
 }
+
+/// What was copied or selected before an undo names things by id, so an id must not come to mean another.
+#[test]
+fn an_undone_id_is_not_given_out_again() {
+    let (mut p, mut h) = (Project::default(), History::default());
+    h.record(p.clone());
+    let first = p.add_media("a".into(), crate::SECOND, None, 1);
+    h.undo(&mut p);
+    let second = p.add_media("b".into(), crate::SECOND, None, 1);
+    assert_ne!(first, second);
+    h.record(p.clone());
+    h.undo(&mut p);
+    h.redo(&mut p);
+    assert_ne!(p.add_media("c".into(), crate::SECOND, None, 1), first);
+}

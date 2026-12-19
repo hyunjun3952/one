@@ -57,3 +57,19 @@ fn a_clip_pasted_elsewhere_brings_its_media() {
     assert_eq!(other.files(), p.files());
     assert!(p.copy_clips(&[9999]).is_empty());
 }
+
+#[test]
+fn a_pasted_title_has_the_text_it_was_copied_with() {
+    let mut p = Project::default();
+    let id = p.add_title(0, SECOND, Title::templates()[0].1.clone()).unwrap();
+    let media = p.clip(id).unwrap().media;
+    let copied = p.copy_clips(&[id]);
+    let copied_text = p.media(media).unwrap().generated.clone();
+    p.media.iter_mut().find(|m| m.id == media).unwrap().generated = Some(crate::Generated::Title(Title {
+        text: "고친 글".into(),
+        ..Title::templates()[0].1.clone()
+    }));
+    let new = p.paste(&copied, 2 * SECOND);
+    let pasted = p.clip(new[0]).unwrap().media;
+    assert_eq!(p.media(pasted).unwrap().generated, copied_text);
+}

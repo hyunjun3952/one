@@ -11,7 +11,7 @@ use ff::{
     util::channel_layout::ChannelLayout, util::format::Pixel,
 };
 use ffmpeg_next as ff;
-use one_core::{Generated, Project, Time};
+use one_core::{Generated, Project, Time, Track, TrackKind};
 use one_core::{ticks_in, write_aside};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
@@ -256,8 +256,10 @@ impl Picture {
 /// The files that `from .. to` of the timeline reads.
 fn needed(project: &Project, from: Time, to: Time) -> Vec<&Path> {
     let mut files = Vec::new();
-    // A muted track is neither seen nor heard.
-    let heard = project.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips);
+    // A muted track is neither seen nor heard, and neither is a sound track that another's solo silences.
+    let solo = project.tracks.iter().any(|t| t.kind == TrackKind::Audio && t.solo);
+    let used = |t: &&Track| !t.muted && (t.kind != TrackKind::Audio || t.solo || !solo);
+    let heard = project.tracks.iter().filter(used).flat_map(|t| &t.clips);
     for c in heard.filter(|c| c.start < to && c.end() > from) {
         match project.media(c.media).map(|m| (&m.generated, &m.path)) {
             Some((None, path)) => files.push(path.as_path()),

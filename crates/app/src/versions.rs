@@ -1,6 +1,7 @@
 //! The versions window: name the project as it is now, or go back to an earlier named state.
 use crate::App;
 use eframe::egui;
+use std::path::Path;
 
 impl App {
     pub fn versions_ui(&mut self, ctx: &egui::Context) {
@@ -38,19 +39,29 @@ impl App {
             name.clear();
         }
         if let Some(path) = restore {
-            self.pause();
-            match self.editor.restore_version(&path) {
-                Ok(()) => {
-                    self.timeline.selected.clear();
-                    self.timeline.cue = None;
-                    self.playhead = self.editor.clamp(self.playhead);
-                    self.message = "버전으로 되돌렸습니다. 실행 취소로 돌아올 수 있습니다".into();
-                }
-                Err(e) => self.fail(format!("버전을 열지 못했습니다: {e:#}")),
-            }
+            self.restore_version(&path);
         }
         if open {
             self.versions_name = Some(name);
         }
     }
+
+    fn restore_version(&mut self, path: &Path) {
+        self.pause();
+        // The version replaces the whole project: out of any sequence first, as its way out would have it.
+        self.leave_sequences();
+        match self.editor.restore_version(path) {
+            Ok(()) => {
+                self.timeline.selected.clear();
+                self.timeline.cue = None;
+                self.playhead = self.editor.clamp(self.playhead);
+                self.message = "버전으로 되돌렸습니다. 실행 취소로 돌아올 수 있습니다".into();
+            }
+            Err(e) => self.fail(format!("버전을 열지 못했습니다: {e:#}")),
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "tests/versions.rs"]
+mod tests;

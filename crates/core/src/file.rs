@@ -220,13 +220,17 @@ impl History {
     }
 
     pub fn undo(&mut self, current: &mut Project) -> bool {
-        let Some(previous) = self.undo.pop() else { return false };
+        let Some(mut previous) = self.undo.pop() else {
+            return false;
+        };
+        previous.keep_ids(current);
         self.redo.push(std::mem::replace(current, previous));
         true
     }
 
     pub fn redo(&mut self, current: &mut Project) -> bool {
-        let Some(next) = self.redo.pop() else { return false };
+        let Some(mut next) = self.redo.pop() else { return false };
+        next.keep_ids(current);
         self.undo.push(std::mem::replace(current, next));
         true
     }

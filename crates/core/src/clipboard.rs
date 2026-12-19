@@ -1,5 +1,5 @@
 //! Copies of clips, to put somewhere else on the timeline.
-use crate::{Clip, Media, Project, Time, TrackKind};
+use crate::{Clip, Generated, Media, Project, Time, TrackKind};
 
 /// Clips taken off a timeline, each with the place of its track among those of its kind, and their media,
 /// for a timeline that lacks them (a nested sequence and the one around it).
@@ -35,7 +35,14 @@ impl Project {
     /// The media a copied clip uses here: its own, the file at the same path, or one added.
     fn paste_media(&mut self, copied: &Copied, id: u32, added: &mut Vec<(u32, u32)>) -> Option<u32> {
         let m = copied.1.iter().find(|m| m.id == id)?;
-        let same = |o: &Media| o.path == m.path && o.generated.is_some() == m.generated.is_some();
+        // A sequence is taken as it is now. A title or an adjustment layer as it was copied.
+        let same = |o: &Media| {
+            o.path == m.path
+                && match (&o.generated, &m.generated) {
+                    (Some(Generated::Sequence(_)), Some(Generated::Sequence(_))) => true,
+                    (here, there) => here == there,
+                }
+        };
         if self.media(id).is_some_and(same) {
             return Some(id);
         }

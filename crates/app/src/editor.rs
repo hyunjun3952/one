@@ -28,6 +28,7 @@ struct Parent {
 
 /// `parent` with what was done inside its sequence, if anything was.
 fn put_back(parent: &mut Project, media: u32, inner: Project) {
+    parent.keep_ids(&inner);
     if parent.open_sequence(media).is_some_and(|was| was != inner) {
         parent.set_sequence(media, inner);
     }
@@ -136,6 +137,8 @@ impl Editor {
         };
         let inner = std::mem::replace(&mut self.project, parent.project);
         self.history = parent.history;
+        // Outside `edit`: ids used up inside are no change of their own, and no undo step.
+        self.project.keep_ids(&inner);
         self.show();
         self.edit(|p| put_back(p, parent.media, inner));
         true
@@ -316,8 +319,9 @@ impl Editor {
 
     /// Makes a saved version the project. It is one undo step, so the work before it is not lost.
     pub fn restore_version(&mut self, path: &Path) -> Result<()> {
-        let version = load(path)?;
+        let mut version = load(path)?;
         while self.close_sequence() {}
+        version.keep_ids(&self.project);
         self.edit(|p| *p = version);
         Ok(())
     }

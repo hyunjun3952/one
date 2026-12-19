@@ -91,3 +91,14 @@ fn both_prores_encoders_open_and_write_a_picture() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+/// A track that another track's solo silences is not read, so its file need not be there.
+#[test]
+fn a_sound_left_out_by_solo_is_not_needed() {
+    let mut p = Project::default();
+    let id = p.add_media("gone.wav".into(), 2 * SECOND, None, 1);
+    p.append(id);
+    let other = p.add_track(one_core::TrackKind::Audio);
+    p.tracks[other].solo = true;
+    assert!(needed(&p, 0, SECOND).is_empty());
+}

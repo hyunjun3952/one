@@ -159,3 +159,40 @@ fn the_save_state_follows_the_autosave() {
     assert_eq!(e.save_state(), SaveState::Saved);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_restored_version_does_not_give_out_ids_again() {
+    let dir = data("version-ids");
+    let mut e = Editor::new(Project::default(), dir.join("p.one.json"));
+    let version = e.save_version("").unwrap();
+    let mut first = 0;
+    e.edit(|p| first = p.add_media("a.mp4".into(), one_core::SECOND, None, 1));
+    e.restore_version(&version).unwrap();
+    let mut second = 0;
+    e.edit(|p| second = p.add_media("b.mp4".into(), one_core::SECOND, None, 1));
+    assert_ne!(first, second);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_edit_undone_inside_a_sequence_is_no_step_outside_and_its_ids_stay_used() {
+    let mut e = Editor::new(Project::default(), "unused".into());
+    e.edit(|p| {
+        let id = p.add_media("a.mp4".into(), 4 * one_core::SECOND, None, 1);
+        p.append(id);
+        let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+        p.nest(&clips);
+    });
+    let media = e.project.clips().next().unwrap().media;
+    e.open_sequence(media);
+    let mut inside = 0;
+    e.edit(|p| inside = p.add_media("b.mp4".into(), one_core::SECOND, None, 1));
+    e.undo();
+    e.close_sequence();
+    let mut outside = 0;
+    e.edit(|p| outside = p.add_media("c.mp4".into(), one_core::SECOND, None, 1));
+    assert_ne!(inside, outside);
+    e.undo();
+    e.undo();
+    assert_eq!(e.project.clips().count(), 0, "the step before is the nesting");
+}
