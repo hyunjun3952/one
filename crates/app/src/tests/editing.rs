@@ -431,3 +431,67 @@ fn trimming_to_the_playhead_pulls_the_rest_in() {
     app.run(Action::TrimEnd);
     assert_eq!(app.editor.project.duration(), 8 * SECOND);
 }
+
+#[test]
+fn each_section_goes_back_to_how_a_new_clip_has_it_in_one_step() {
+    use crate::inspector::Section;
+    use one_core::{Anim, Blend, Look, SECOND, Transition};
+    let data = crate::tests::support::data_dir("reset-sections");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    app.editor.edit(|p| {
+        *p = Default::default();
+        let video = one_core::VideoInfo {
+            width: 640,
+            height: 360,
+            rate: one_core::Rate { num: 30, den: 1 },
+        };
+        let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video), 1);
+        p.append(id);
+    });
+    let clip = app.editor.project.tracks[0].clips[0].id;
+    let group = app.editor.project.tracks[0].clips[0].group;
+    app.timeline.selected = vec![clip];
+    let fresh = app.editor.project.clone();
+    let look = Look {
+        lift: [0.2, 0.0, 0.0],
+        ..Look::default()
+    };
+    type Change = Box<dyn Fn(&mut one_core::Project)>;
+    let changes: [(Section, Change); 4] = [
+        (
+            Section::Speed,
+            Box::new(move |p| {
+                p.set_speed(group, 200);
+            }),
+        ),
+        (
+            Section::Picture,
+            Box::new(move |p| {
+                p.set_enter(clip, Anim::Fade);
+                p.set_blend(clip, Blend::Screen);
+            }),
+        ),
+        (
+            Section::Transition,
+            Box::new(move |p| {
+                let kind = one_core::TransitionKind::Dissolve;
+                p.set_transition(clip, Some(Transition { kind, duration: SECOND }));
+            }),
+        ),
+        (
+            Section::Colour,
+            Box::new(move |p| {
+                p.set_look(clip, look.clone());
+            }),
+        ),
+    ];
+    for (section, change) in changes {
+        app.editor.edit(|p| change(p));
+        assert_ne!(app.editor.project, fresh);
+        app.reset(section);
+        assert_eq!(app.editor.project, fresh);
+        app.editor.undo();
+        assert_ne!(app.editor.project, fresh, "one step");
+        app.reset(section);
+    }
+}

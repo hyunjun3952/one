@@ -28,3 +28,28 @@ fn a_version_restored_inside_a_sequence_leaves_it_with_its_marks() {
     assert_eq!(app.timeline.marks, (Some(SECOND), Some(2 * SECOND)));
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn a_version_is_saved_and_brought_back_from_the_window() {
+    let data = crate::tests::support::data_dir("versions-window");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    app.editor.path = data.join("p.one.json");
+    app.versions_name = Some("first".to_owned());
+    let mut probe = crate::tests::probe::Probe::default();
+    probe.click("지금 상태 저장", |ui| app.versions_ui(&ui.ctx().clone()));
+    let saved = app.editor.versions();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        app.versions_name.as_deref(),
+        Some(""),
+        "the field is cleared for the next one"
+    );
+    let before = app.editor.project.clone();
+    app.editor.edit(|p| p.markers.push(Marker::new(0)));
+    let label = saved[0].file_stem().unwrap().to_string_lossy().into_owned();
+    probe.click(&label, |ui| app.versions_ui(&ui.ctx().clone()));
+    assert_eq!(app.editor.project.markers, before.markers);
+    app.editor.undo();
+    assert_eq!(app.editor.project.markers.len(), 1);
+    std::fs::remove_dir_all(data).unwrap();
+}

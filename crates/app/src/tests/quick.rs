@@ -78,3 +78,56 @@ fn sound_is_only_lined_up_for_two_sound_clips() {
     app.sync_sound();
     assert_eq!(app.editor.project, before);
 }
+
+#[test]
+fn zooming_says_why_nothing_was_done() {
+    let mut app = app("zoom-why");
+    app.editor.edit(|p| p.tracks[0].locked = true);
+    app.zoom_clip(Zoom::Punch);
+    assert!(crate::tests::probe::failure(&app).contains("잠기지 않은"));
+    app.editor.edit(|p| *p = Default::default());
+    app.zoom_clip(Zoom::Punch);
+    assert!(crate::tests::probe::failure(&app).contains("클립이 없습니다"));
+}
+
+#[test]
+fn lining_up_sound_says_how_it_went() {
+    let data = crate::tests::support::data_dir("quick-sync-said");
+    let mut app = App::new(&egui::Context::default(), data);
+    let noise: Vec<u8> = (0..4000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let (mut a, mut b) = (0, 0);
+    app.editor.edit(|p| {
+        a = p.add_media("a.wav".into(), 40 * SECOND, None, 1);
+        b = p.add_media("b.wav".into(), 39 * SECOND, None, 1);
+        p.append(a);
+        p.overlay(b, 0);
+    });
+    let p = &app.editor.project;
+    app.timeline.selected = [a, b].map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();
+    app.sync_sound();
+    assert!(crate::tests::probe::failure(&app).contains("분석하는 중"));
+    app.library.peaks.insert((a, 0), noise.clone());
+    app.library.peaks.insert((b, 0), vec![60; 3900]);
+    app.sync_sound();
+    assert!(crate::tests::probe::failure(&app).contains("닮지 않았습니다"));
+    // `b` was started a second after `a`.
+    app.library.peaks.insert((b, 0), noise[100..].to_vec());
+    app.sync_sound();
+    assert_eq!(app.message, "+1.000초 옮겨 맞췄습니다");
+    app.sync_sound();
+    assert_eq!(app.message, "이미 맞아 있습니다");
+    app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.locked = true));
+    app.sync_sound();
+    assert!(crate::tests::probe::failure(&app).contains("잠긴 트랙"));
+}
+
+#[test]
+fn an_angle_key_away_from_any_multicam_says_so() {
+    let mut app = app("no-multicam");
+    let before = app.editor.project.clone();
+    app.show_angle(1, false);
+    assert!(app.message.contains("멀티캠 클립이 없습니다"), "{}", app.message);
+    assert_eq!(app.editor.project, before);
+}

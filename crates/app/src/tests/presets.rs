@@ -41,3 +41,48 @@ fn a_damaged_file_gives_no_presets_and_stays_until_something_is_saved() {
     assert_eq!(std::fs::read_to_string(d.join(FILE)).unwrap(), "{ half");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
+    let data = dir("rows");
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    app.editor.edit(|p| {
+        let video = one_core::VideoInfo {
+            width: 640,
+            height: 360,
+            rate: one_core::Rate { num: 30, den: 1 },
+        };
+        let id = p.add_media("v.mp4".into(), one_core::SECOND, Some(video), 0);
+        p.append(id);
+    });
+    let clip = app.editor.project.tracks[0].clips[0].id;
+    let look = Look {
+        lift: [0.2, 0.0, 0.0],
+        ..Look::default()
+    };
+    app.preset_name = "  따뜻하게 ".to_owned();
+    let mut probe = crate::tests::probe::Probe::default();
+    probe.click("저장", |ui| app.look_presets(ui, clip, &look));
+    assert_eq!(Presets::load(&data).looks, [("따뜻하게".to_owned(), look.clone())]);
+    probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
+    probe.click("따뜻하게", |ui| app.look_presets(ui, clip, &Look::default()));
+    assert_eq!(app.editor.project.tracks[0].clips[0].look, look);
+    probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
+    probe.click("삭제", |ui| app.look_presets(ui, clip, &Look::default()));
+    assert!(Presets::load(&data).looks.is_empty());
+
+    app.editor.edit(|p| p.style.size = 0.11);
+    app.style_name = "크게".to_owned();
+    let mut probe = crate::tests::probe::Probe::default();
+    probe.click("저장", |ui| app.style_presets(ui));
+    app.editor.edit(|p| p.style.size = 0.05);
+    probe.click("프리셋", |ui| app.style_presets(ui));
+    // The name field shows it too: the list is what was drawn last.
+    app.style_name.clear();
+    probe.click("크게", |ui| app.style_presets(ui));
+    assert_eq!(app.editor.project.style.size, 0.11);
+    probe.click("프리셋", |ui| app.style_presets(ui));
+    probe.click("삭제", |ui| app.style_presets(ui));
+    assert!(Presets::load(&data).styles.is_empty());
+    std::fs::remove_dir_all(data).unwrap();
+}

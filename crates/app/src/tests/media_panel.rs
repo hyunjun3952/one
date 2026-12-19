@@ -78,3 +78,51 @@ fn the_filmstrip_shows_the_frame_nearest_the_source_time() {
         assert_eq!(strip_index(duration, duration, times.len()), times.len() - 1);
     }
 }
+
+#[test]
+fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list() {
+    let data = crate::tests::support::data_dir("card");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("clip.wav");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    let mut id = 0;
+    app.editor.edit(|p| id = p.add_media(file.clone(), 2 * SECOND, None, 1));
+    let mut probe = crate::tests::probe::Probe::default();
+    let mut draw = |app: &mut App, label: &str| probe.click(label, |ui| app.media_list(ui));
+    draw(&mut app, "타임라인에 추가");
+    assert_eq!(app.editor.project.duration(), 2 * SECOND);
+    app.playhead = SECOND;
+    draw(&mut app, "위에 겹치기");
+    assert_eq!(app.editor.project.duration(), 3 * SECOND);
+    draw(&mut app, "원본 보기");
+    assert!(app.source.is_some());
+    app.close_source();
+    draw(&mut app, "더 보기 (프록시, 폴더, 제거)");
+    draw(&mut app, "목록에서 제거");
+    assert_eq!(app.editor.project.media.len(), 1, "clips still use it");
+    app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.clips.clear()));
+    draw(&mut app, "목록에서 제거");
+    assert!(app.editor.project.media.is_empty());
+    let mut probe = crate::tests::probe::Probe::default();
+    assert!(probe.shows("가져온 파일이 여기에 모입니다", |ui| app.media_list(ui)));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() {
+    let data = crate::tests::support::data_dir("card-missing");
+    let mut app = App::new(&egui::Context::default(), data);
+    app.editor.edit(|p| {
+        let id = p.add_media("gone.mp4".into(), SECOND, None, 1);
+        p.set_bin(id, "인터뷰");
+        p.add_media("other.mp4".into(), SECOND, None, 1);
+    });
+    let mut probe = crate::tests::probe::Probe::default();
+    assert!(probe.shows("다시 연결", |ui| app.media_list(ui)));
+    assert!(probe.shows("인터뷰", |ui| app.media_list(ui)));
+    assert!(!probe.shows("타임라인에 추가", |ui| app.media_list(ui)));
+    app.library.search = "other".to_owned();
+    assert!(probe.shows("other.mp4", |ui| app.media_list(ui)));
+    assert!(!probe.shows("gone.mp4", |ui| app.media_list(ui)));
+}

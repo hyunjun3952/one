@@ -1,4 +1,5 @@
 use crate::App;
+use crate::sound::Silence;
 use eframe::egui;
 use one_core::SECOND;
 
@@ -20,4 +21,49 @@ fn highlights_wait_for_the_waveform_and_come_off_in_one_undo() {
     assert_eq!(marked, ["하이라이트 1", "하이라이트 1 끝"]);
     app.editor.undo();
     assert!(app.editor.project.markers.is_empty());
+}
+
+/// A minute-long file that exists, so that its waveform is waited for, with `wave` as that waveform.
+fn with_wave(name: &str, seconds: i64, wave: Vec<u8>) -> App {
+    let data = crate::tests::support::data_dir(name);
+    let mut app = App::new(&egui::Context::default(), data);
+    app.editor.edit(|p| {
+        let id = p.add_media(env!("CARGO_MANIFEST_DIR").into(), seconds * SECOND, None, 1);
+        p.append(id);
+    });
+    app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
+    app
+}
+
+#[test]
+fn the_silence_window_cuts_the_quiet_part_out() {
+    // 100 peaks a second: ten seconds, silent from the fourth to the seventh.
+    let mut wave = vec![200u8; 1000];
+    wave[400..700].fill(0);
+    let mut app = with_wave("silence-window", 10, wave);
+    app.silence_window = Some(Silence::default());
+    let mut probe = crate::tests::probe::Probe::default();
+    probe.click("모든 트랙에서 잘라내고 당기기", |ui| {
+        app.silence_ui(&ui.ctx().clone())
+    });
+    let left = app.editor.project.duration();
+    assert!((7 * SECOND..8 * SECOND).contains(&left), "{left}");
+    app.editor.undo();
+    assert_eq!(app.editor.project.duration(), 10 * SECOND);
+}
+
+#[test]
+fn chapters_are_suggested_after_long_pauses_only() {
+    let mut app = with_wave("chapters", 300, vec![200u8; 30_000]);
+    app.suggest_chapters();
+    assert!(app.editor.project.markers.is_empty());
+    assert!(app.message.contains("찾지 못했습니다"), "{}", app.message);
+    let mut wave = vec![200u8; 30_000];
+    wave[10_000..10_300].fill(0);
+    let id = app.editor.project.media[0].id;
+    app.library.peaks.insert((id, 0), wave);
+    // What was found before was for the old waveform.
+    app.silences = None;
+    app.suggest_chapters();
+    assert!(!app.editor.project.markers.is_empty(), "{}", app.message);
 }

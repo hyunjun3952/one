@@ -85,3 +85,25 @@ fn scopes_are_measured_again_only_for_another_picture() {
     layers[0].2 = 0.5;
     assert!(app.measure(&layers, (640, 360)));
 }
+
+#[test]
+fn keying_and_masking_are_switched_on_with_their_usual_values() {
+    let data = crate::tests::support::data_dir("cut-out");
+    let mut app = App::new(&egui::Context::default(), data);
+    let mut look = Look::default();
+    let mut probe = crate::tests::probe::Probe::default();
+    let mut responses = Vec::new();
+    for label in ["크로마키 (이 색을 투명하게)", "마스크 (일부만 보이기)"] {
+        probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
+    }
+    assert_eq!((&look.key, &look.mask), (&Some(Key::default()), &Some(Mask::default())));
+    for label in ["타원", "반전"] {
+        probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
+    }
+    let mask = look.mask.unwrap();
+    assert!(mask.ellipse && mask.invert);
+    for label in ["크로마키 (이 색을 투명하게)", "마스크 (일부만 보이기)"] {
+        probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
+    }
+    assert_eq!((look.key, look.mask), (None, None));
+}

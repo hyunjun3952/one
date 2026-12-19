@@ -63,3 +63,33 @@ fn every_greyed_out_action_says_what_to_do() {
         assert!(why_not(action).is_some(), "{}", action.label());
     }
 }
+
+#[test]
+fn entries_of_the_menu_bar_do_what_they_name() {
+    let data = crate::tests::support::data_dir("menu-bar");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    let choose = |app: &mut App, menu: &str, entry: &str| {
+        let mut probe = crate::tests::probe::Probe::default();
+        probe.click(menu, |ui| app.menu_bar(ui));
+        probe.click(entry, |ui| app.menu_bar(ui));
+    };
+    for (menu, entry) in [
+        ("보기", "믹서"),
+        ("보기", "스코프"),
+        ("보기", "멀티캠 각도"),
+        ("클립", "무음 삭제"),
+        ("파일", "버전 (이름 붙여 저장, 되돌리기)"),
+        ("파일", "썸네일 만들기"),
+    ] {
+        choose(&mut app, menu, entry);
+    }
+    assert!(app.view.mixer && app.view.scopes && app.angles);
+    assert!(app.silence_window.is_some() && app.versions_name.is_some() && app.thumbnail_title.is_some());
+    choose(&mut app, "클립", "무음 삭제");
+    assert!(app.silence_window.is_none(), "the entry also closes it");
+    let media = app.view.media;
+    choose(&mut app, "보기", "미디어 패널");
+    assert_ne!(app.view.media, media);
+    choose(&mut app, "클립", "챕터 자동 제안 (긴 쉼 뒤)");
+    assert!(app.message.contains("챕터"), "{}", app.message);
+}

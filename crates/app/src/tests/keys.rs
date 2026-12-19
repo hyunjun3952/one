@@ -87,3 +87,35 @@ fn a_write_that_fails_leaves_the_shortcuts_as_they_were() {
     assert_eq!(std::fs::read_to_string(dir.join("keys.txt")).unwrap(), before);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn all(keys: &Keymap) -> Vec<Vec<(Modifiers, Key)>> {
+    Action::ALL.iter().map(|&a| keys.of(a)).collect()
+}
+
+#[test]
+fn a_key_is_rebound_from_the_shortcut_window_kept_and_put_back() {
+    let data = crate::tests::support::data_dir("keys-window");
+    let ctx = eframe::egui::Context::default();
+    let mut app = crate::App::new(&ctx, data.clone());
+    app.shortcuts.window = true;
+    app.shortcuts.search = Action::Split.label().to_owned();
+    let usual = shown(app.shortcuts.map.of(Action::Split)[0]);
+    let mut probe = crate::tests::probe::Probe::default();
+    probe.click(&usual, |ui| app.keys_ui(&ui.ctx().clone()));
+    assert!(app.shortcuts.rebinding == Some(Action::Split));
+    crate::tests::support::press(&mut app, &ctx, Key::Escape);
+    assert!(app.shortcuts.rebinding.is_none());
+    assert_eq!(
+        all(&app.shortcuts.map),
+        all(&Keymap::default()),
+        "Escape changes nothing"
+    );
+    probe.click(&usual, |ui| app.keys_ui(&ui.ctx().clone()));
+    crate::tests::support::press(&mut app, &ctx, Key::Y);
+    assert_eq!(app.shortcuts.map.of(Action::Split), [(Modifiers::NONE, Key::Y)]);
+    assert_eq!(all(&Keymap::load(&data)), all(&app.shortcuts.map));
+    probe.click("처음 값으로", |ui| app.keys_ui(&ui.ctx().clone()));
+    assert_eq!(all(&app.shortcuts.map), all(&Keymap::default()));
+    assert_eq!(all(&Keymap::load(&data)), all(&Keymap::default()));
+    std::fs::remove_dir_all(data).unwrap();
+}

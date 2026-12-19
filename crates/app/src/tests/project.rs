@@ -241,3 +241,15 @@ fn the_test_program_has_a_console_for_what_it_starts() {
     // IMAGE_OPTIONAL_HEADER.Subsystem: 2 is a window program, 3 a console one.
     assert_eq!(u16::from_le_bytes(exe[header + 92..header + 94].try_into().unwrap()), 3);
 }
+
+#[test]
+fn the_question_before_quitting_stays_or_goes() {
+    let mut app = App::new(&egui::Context::default(), crate::tests::support::data_dir("quit-asked"));
+    app.quit_question = Some("내보내는 중입니다".to_owned());
+    let mut probe = crate::tests::probe::Probe::default();
+    probe.click("계속 작업", |ui| app.quit_ui(&ui.ctx().clone()));
+    assert!(app.quit_question.is_none() && !app.quit_confirmed);
+    app.quit_question = Some("내보내는 중입니다".to_owned());
+    probe.click("그래도 끝내기", |ui| app.quit_ui(&ui.ctx().clone()));
+    assert!(app.quit_question.is_none() && app.quit_confirmed);
+}

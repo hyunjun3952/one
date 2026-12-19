@@ -84,3 +84,24 @@ fn a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
     assert_eq!(takes(&app.editor.project), 1, "the second take stayed inside");
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn a_finished_take_is_laid_where_it_was_spoken() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("take-placed");
+    std::fs::create_dir_all(&data).unwrap();
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    let take = data.join("take.wav");
+    let mut wav = Wav::create(&take, 48_000, 1).unwrap();
+    wav.push(&[0.1; 48_000]).unwrap();
+    wav.finish().unwrap();
+    app.place_recording(take, 2 * one_core::SECOND);
+    let id = app.timeline.selected[0];
+    let clip = app.editor.project.clip(id).unwrap();
+    assert_eq!((clip.start, clip.duration), (2 * one_core::SECOND, one_core::SECOND));
+    let before = app.editor.project.clone();
+    app.place_recording(data.join("nothing.wav"), 0);
+    assert!(crate::tests::probe::failure(&app).contains("녹음한 소리가 없습니다"));
+    assert_eq!(app.editor.project, before);
+    std::fs::remove_dir_all(data).unwrap();
+}

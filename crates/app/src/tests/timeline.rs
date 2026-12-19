@@ -633,3 +633,54 @@ fn a_right_click_on_a_gap_offers_to_close_that_gap() {
     button(&mut b, PointerButton::Primary, at(12.0), false);
     assert!(offered(&right_click(&mut b, at(3.0))));
 }
+
+#[test]
+fn the_menu_of_a_track_head_switches_the_track() {
+    let mut project = one_core::Project::default();
+    let id = project.add_media("a.wav".into(), one_core::SECOND, None, 1);
+    project.append(id);
+    project.tracks[1].mix.volume = 2.0;
+    let dir = crate::tests::support::data_dir("head-menu");
+    let mut editor = Editor::new(project, dir.join("p.one.json"));
+    let mut timeline = Timeline {
+        menu: Menu::Header(1),
+        ..Timeline::default()
+    };
+    let mut probe = crate::tests::probe::Probe::default();
+    for label in ["트랙 끄기", "트랙 잠그기", "솔로", "볼륨 100%로"] {
+        probe.click(label, |ui| timeline.context_menu(ui, &mut editor));
+    }
+    let track = &editor.project.tracks[1];
+    assert!(track.muted && track.locked && track.solo);
+    assert_eq!(track.mix.volume, 1.0);
+    for label in ["트랙 켜기", "잠금 풀기", "솔로 끄기"] {
+        probe.click(label, |ui| timeline.context_menu(ui, &mut editor));
+    }
+    let track = &editor.project.tracks[1];
+    assert!(!(track.muted || track.locked || track.solo));
+    // A picture track has no sound to solo.
+    timeline.menu = Menu::Header(0);
+    assert!(!probe.shows("솔로", |ui| timeline.context_menu(ui, &mut editor)));
+}
+
+#[test]
+fn the_menu_of_a_clip_asks_for_what_was_clicked() {
+    let dir = crate::tests::support::data_dir("clip-menu");
+    let mut editor = Editor::new(Default::default(), dir.join("p.one.json"));
+    let mut timeline = Timeline {
+        menu: Menu::Clip,
+        selected: vec![1, 2],
+        ..Timeline::default()
+    };
+    for (label, want) in [
+        ("복사", Pick::Do(Action::Copy)),
+        ("묶기", Pick::Do(Action::Link)),
+        ("소리로 맞추기", Pick::SyncSound),
+        ("천천히 확대", Pick::Zoom(Zoom::SlowIn)),
+        ("중첩", Pick::Do(Action::Nest)),
+    ] {
+        let mut probe = crate::tests::probe::Probe::default();
+        probe.click(label, |ui| timeline.context_menu(ui, &mut editor));
+        assert!(timeline.picked.take() == Some(want), "{label}");
+    }
+}

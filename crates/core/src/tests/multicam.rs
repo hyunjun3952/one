@@ -271,3 +271,33 @@ fn every_angle_of_a_moment_is_listed_with_the_time_in_its_file() {
     );
     assert!(at(&p, 100 * SECOND).is_empty());
 }
+
+#[test]
+fn a_recording_without_sound_or_off_speed_is_refused_with_the_reason() {
+    let (p, picked, heard) = two_cameras();
+    let peaks = |media, _| Some(if media == 1 { &heard[..] } else { &heard[70..] });
+    let mut silent = p.clone();
+    silent.tracks[3].clips.clear();
+    let mut fast = p.clone();
+    let group = fast.tracks[0].clips[0].group;
+    fast.set_speed(group, 200);
+    for (mut p, why) in [
+        (silent, "소리가 없는 녹화는 맞출 수 없습니다"),
+        (fast, "속도가 100%인 녹화만 쓸 수 있습니다"),
+    ] {
+        let before = p.clone();
+        assert_eq!(p.make_multicam(&picked, peaks), Err(why));
+        assert_eq!(p, before);
+    }
+}
+
+#[test]
+fn only_a_multicam_is_switched_graded_or_listed() {
+    let (mut p, picked, _) = two_cameras();
+    let before = p.clone();
+    assert!(!p.switch_angle(SECOND, 1));
+    assert!(!p.set_angle(picked[0], 1));
+    assert_eq!(p.grade_camera(picked[0]), 0);
+    assert!(p.angle_views(SECOND).is_empty());
+    assert_eq!(p, before);
+}
