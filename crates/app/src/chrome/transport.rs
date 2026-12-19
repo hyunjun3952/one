@@ -38,7 +38,8 @@ impl App {
                 self.tool_icon(ui, "삭제", RippleDelete);
                 self.tool_icon(ui, "마커", Marker);
                 ui.separator();
-                let title = icon_button(ui, "제목 추가", AddTitle, true, false);
+                let title = icon_button(ui, "제목 추가", AddTitle, self.can(AddTitle), false);
+                let title = self.with_reason(title, AddTitle);
                 egui::Popup::menu(&title).show(|ui| self.title_templates(ui));
                 self.tool_icon(ui, "자막 추가", AddSubtitle);
                 let record = if self.recording() { "녹음 끝" } else { "녹음" };

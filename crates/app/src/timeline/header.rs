@@ -102,7 +102,7 @@ impl Timeline {
         self.switch(area, row).translate(vec2(56.0, 0.0))
     }
 
-    /// The volume bar under the switches: the left end is silence, the right end 200 %.
+    /// The volume bar under the switches: the left end is silence, the right end 400 %.
     pub(super) fn volume_bar(&self, area: Rect, row: usize) -> Rect {
         let top = area.top() + RULER + row as f32 * self.row;
         Rect::from_min_max(

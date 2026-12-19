@@ -72,3 +72,18 @@ fn every_default_shortcut_is_used_once() {
     }
     assert!(Action::ALL.iter().all(|&a| !keys.of(a).is_empty()));
 }
+
+#[test]
+fn a_write_that_fails_leaves_the_shortcuts_as_they_were() {
+    let dir = crate::tests::support::data_dir("keys-atomic");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut keys = Keymap::default();
+    keys.save(&dir).unwrap();
+    let before = std::fs::read_to_string(dir.join("keys.txt")).unwrap();
+    // A folder in the way of the temporary file makes the write fail.
+    std::fs::create_dir(dir.join("keys.txt.part")).unwrap();
+    keys.bind(Action::Split, (Modifiers::NONE, Key::Y));
+    assert!(keys.save(&dir).is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("keys.txt")).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}

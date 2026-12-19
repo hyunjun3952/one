@@ -1,6 +1,7 @@
 //! Titles, adjustment layers, nesting, grading wheels and curves, keying, masks and scopes.
 use crate::App;
 use crate::inspector::{finished, slider};
+use crate::keys::Action;
 use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
 use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, Title, TrackKind};
@@ -34,6 +35,10 @@ impl App {
     }
 
     pub fn add_title(&mut self, template: usize) {
+        // Its button and menu do not go through `run`: nothing is added to a timeline under a source.
+        if !self.can(Action::AddTitle) {
+            return;
+        }
         let (at, mut clip) = (self.playhead, None);
         let title = Title::templates()[template].1.clone();
         self.editor.edit(|p| clip = p.add_title(at, NEW, title));
@@ -41,6 +46,9 @@ impl App {
     }
 
     pub fn add_adjustment(&mut self) {
+        if !self.can(Action::AddAdjustment) {
+            return;
+        }
         let (at, mut clip) = (self.playhead, None);
         self.editor.edit(|p| clip = p.add_adjustment(at, NEW));
         self.select_new(clip);
@@ -51,6 +59,7 @@ impl App {
         let Some((media, Generated::Sequence(_))) = self.selected_media() else {
             return;
         };
+        self.end_take();
         self.pause();
         let marks = std::mem::take(&mut self.timeline.marks);
         self.returns
@@ -64,6 +73,7 @@ impl App {
         if !self.editor.nested() {
             return;
         }
+        self.end_take();
         self.pause();
         self.editor.close_sequence();
         let (playhead, selected, marks) = self.returns.pop().unwrap_or_default();
@@ -75,6 +85,13 @@ impl App {
             .filter(|&c| self.editor.project.clip(c).is_some())
             .collect();
         self.timeline.cue = None;
+    }
+
+    /// A take is timed on the timeline it was started on: it ends before another one is shown.
+    fn end_take(&mut self) {
+        if self.recording() {
+            self.toggle_recording();
+        }
     }
 
     pub fn leave_sequences(&mut self) {

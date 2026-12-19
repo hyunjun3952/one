@@ -329,7 +329,11 @@ impl App {
 
     /// The entry of the menu bar, which draws its own arrow.
     pub(super) fn title_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("제목 추가", |ui| self.title_templates(ui));
+        let enabled = self.can(AddTitle);
+        let menu = ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button("제목 추가", |ui| self.title_templates(ui))
+        });
+        self.with_reason(menu.response, AddTitle);
     }
 
     pub(super) fn title_templates(&mut self, ui: &mut egui::Ui) {

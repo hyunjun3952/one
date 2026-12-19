@@ -46,3 +46,41 @@ fn a_second_of_the_microphone_is_a_second_of_sound() {
     assert!((seconds - 1.0).abs() < 0.3, "{seconds}");
     std::fs::remove_file(path).unwrap();
 }
+
+/// A take is timed on the timeline it was started on.
+#[test]
+#[ignore = "needs a microphone"]
+fn going_into_a_sequence_or_out_of_it_ends_the_take_where_it_began() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("record-sequence");
+    let _ = std::fs::remove_dir_all(&data);
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    app.editor.path = data.join("p.one.json");
+    app.editor.edit(|p| {
+        let id = p.add_media("a.mp4".into(), 4 * one_core::SECOND, None, 1);
+        p.append(id);
+    });
+    let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
+    app.editor.edit(|p| {
+        p.nest(&clips);
+    });
+    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    let second = || std::thread::sleep(std::time::Duration::from_millis(500));
+    let takes = |p: &one_core::Project| {
+        p.media
+            .iter()
+            .filter(|m| m.path.extension().is_some_and(|e| e == "wav"))
+            .count()
+    };
+    app.toggle_recording();
+    second();
+    app.open_sequence();
+    assert!(app.editor.nested() && !app.recording());
+    assert_eq!((takes(&app.editor.project), takes(&app.editor.root())), (0, 1));
+    app.toggle_recording();
+    second();
+    app.close_sequence();
+    assert!(!app.editor.nested() && !app.recording());
+    assert_eq!(takes(&app.editor.project), 1, "the second take stayed inside");
+    std::fs::remove_dir_all(data).unwrap();
+}

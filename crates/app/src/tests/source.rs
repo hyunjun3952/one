@@ -141,3 +141,14 @@ fn dragging_the_bar_under_a_source_scrubs_it() {
     frame(vec![button(to, false)]);
     assert!((7 * SECOND..8 * SECOND).contains(&at), "{}", at / SECOND);
 }
+
+/// The "제목 추가" button and menu do not go through `run`, which keeps the timeline as it is under a source.
+#[test]
+fn no_title_or_adjustment_is_added_while_a_source_is_open() {
+    let (mut app, media) = app("title");
+    app.open_source(media);
+    let before = app.editor.project.clone();
+    app.add_title(0);
+    app.add_adjustment();
+    assert_eq!(app.editor.project, before);
+}
