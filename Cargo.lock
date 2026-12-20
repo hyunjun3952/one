@@ -2995,7 +2995,6 @@ dependencies = [
  "rayon",
  "sha2",
  "tract-onnx",
- "ttf-parser",
  "ureq",
  "zip",
 ]

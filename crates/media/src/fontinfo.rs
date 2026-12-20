@@ -7,7 +7,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
-use ttf_parser::PlatformId;
 
 /// A font the subtitles can use.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,20 +60,142 @@ fn tables(read: Reader) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((read(name_at, name_len)?, read(cmap_at, cmap_len)?))
 }
 
+/// The big-endian number at `at`, or `None` past the end.
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+const UNICODE: u16 = 0;
+const MACINTOSH: u16 = 1;
+const WINDOWS: u16 = 3;
+
+/// One record of a `name` table.
+struct Name {
+    platform: u16,
+    language: u16,
+    id: u16,
+    text: Option<String>,
+}
+
+/// The records of a `name` table, each with its text when the encoding is one this reads: UTF-16 for
+/// Unicode and Windows, and the ASCII part of Mac Roman.
+fn names(table: &[u8]) -> Option<Vec<Name>> {
+    let count = usize::from(u16_at(table, 2)?);
+    let storage = usize::from(u16_at(table, 4)?);
+    // A table that claims more records than it holds is damaged.
+    table.get(6..6 + 12 * count)?;
+    let names = (0..count).filter_map(|i| {
+        let r = 6 + 12 * i;
+        let [platform, encoding, language, id, len, offset] = [0, 2, 4, 6, 8, 10].map(|f| u16_at(table, r + f));
+        let (platform, encoding, language, id) = (platform?, encoding?, language?, id?);
+        let start = storage + usize::from(offset?);
+        let bytes = table.get(start..start + usize::from(len?));
+        let text = bytes.and_then(|bytes| match (platform, encoding) {
+            (UNICODE, _) | (WINDOWS, 0 | 1 | 10) => {
+                let units = bytes.as_chunks::<2>().0.iter().map(|u| u16::from_be_bytes(*u));
+                char::decode_utf16(units).collect::<Result<String, _>>().ok()
+            }
+            (MACINTOSH, 0) if bytes.is_ascii() => Some(bytes.iter().map(|b| char::from(*b)).collect()),
+            _ => None,
+        });
+        Some(Name {
+            platform,
+            language,
+            id,
+            text,
+        })
+    });
+    Some(names.collect())
+}
+
+/// Whether a `cmap` table maps a Unicode character to a glyph other than the missing-glyph box.
+fn draws(table: &[u8], c: char) -> bool {
+    let count = u16_at(table, 2).unwrap_or(0);
+    (0..usize::from(count)).any(|i| {
+        let r = 4 + 8 * i;
+        let unicode = match (u16_at(table, r), u16_at(table, r + 2)) {
+            (Some(UNICODE), Some(_)) => true,
+            (Some(WINDOWS), Some(encoding)) => matches!(encoding, 1 | 10),
+            _ => false,
+        };
+        unicode
+            && u32_at(table, r + 4)
+                .and_then(|at| table.get(usize::try_from(at).ok()?..))
+                .and_then(|sub| glyph(sub, u32::from(c)))
+                .is_some_and(|g| g != 0)
+    })
+}
+
+/// The glyph of a character in one `cmap` subtable of the formats that map characters one by one.
+fn glyph(sub: &[u8], c: u32) -> Option<u32> {
+    match u16_at(sub, 0)? {
+        0 => sub
+            .get(6 + usize::try_from(c).ok()?)
+            .filter(|_| c < 256)
+            .map(|g| u32::from(*g)),
+        4 => {
+            let c = u16::try_from(c).ok()?;
+            let segments = usize::from(u16_at(sub, 6)? / 2);
+            let ends = 14;
+            let starts = ends + 2 * segments + 2;
+            let deltas = starts + 2 * segments;
+            let ranges = deltas + 2 * segments;
+            let i = (0..segments).find(|i| u16_at(sub, ends + 2 * i).is_some_and(|end| end >= c))?;
+            let start = u16_at(sub, starts + 2 * i)?;
+            if start > c {
+                return None;
+            }
+            let delta = u16_at(sub, deltas + 2 * i)?;
+            let range = u16_at(sub, ranges + 2 * i)?;
+            if range == 0 {
+                return Some(u32::from(c.wrapping_add(delta)));
+            }
+            let at = ranges + 2 * i + usize::from(range) + 2 * usize::from(c - start);
+            let g = u16_at(sub, at)?;
+            Some(if g == 0 { 0 } else { u32::from(g.wrapping_add(delta)) })
+        }
+        6 => {
+            let first = u32::from(u16_at(sub, 6)?);
+            let count = u32::from(u16_at(sub, 8)?);
+            let i = c.checked_sub(first).filter(|i| *i < count)?;
+            u16_at(sub, 10 + 2 * usize::try_from(i).ok()?).map(u32::from)
+        }
+        format @ (12 | 13) => {
+            let groups = usize::try_from(u32_at(sub, 12)?).ok()?;
+            (0..groups).find_map(|i| {
+                let g = 16 + 12 * i;
+                let (start, end, first) = (u32_at(sub, g)?, u32_at(sub, g + 4)?, u32_at(sub, g + 8)?);
+                (start..=end).contains(&c).then(|| {
+                    if format == 12 {
+                        first.wrapping_add(c - start)
+                    } else {
+                        first
+                    }
+                })
+            })
+        }
+        _ => None,
+    }
+}
+
 fn facts(read: Reader) -> Option<Facts> {
     let (name, cmap) = tables(read)?;
-    let names = ttf_parser::name::Table::parse(&name)?.names;
+    let names = names(&name)?;
     // The name in the first of the languages that has one, else any that decodes.
     let pick = |id: u16, languages: [u16; 2]| {
         names
-            .into_iter()
-            .filter(|n| n.name_id == id)
+            .iter()
+            .filter(|n| n.id == id)
             .filter_map(|n| {
-                let rank = match n.platform_id == PlatformId::Windows {
-                    true => languages.iter().position(|l| *l == n.language_id).unwrap_or(2),
+                let rank = match n.platform == WINDOWS {
+                    true => languages.iter().position(|l| *l == n.language).unwrap_or(2),
                     false => 3,
                 };
-                Some((rank, n.to_string().filter(|s| !s.trim().is_empty())?))
+                Some((rank, n.text.clone().filter(|s| !s.trim().is_empty())?))
             })
             .min_by_key(|r| r.0)
             .map(|r| r.1)
@@ -88,11 +209,7 @@ fn facts(read: Reader) -> Option<Facts> {
         Some(style) if !style.eq_ignore_ascii_case("regular") => format!("{family} {style}"),
         _ => family,
     };
-    let table = ttf_parser::cmap::Table::parse(&cmap)?;
-    let letters = table
-        .subtables
-        .into_iter()
-        .any(|s| s.is_unicode() && ['A', '가'].iter().any(|c| s.glyph_index(*c as u32).is_some()));
+    let letters = ['A', '가'].iter().any(|c| draws(&cmap, *c));
     Some(Facts { label, letters })
 }
 
