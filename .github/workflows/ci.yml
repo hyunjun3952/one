@@ -31,7 +31,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # A cache is saved only under a new key: change this when `dev.sh ci` builds differently.
-          key: cpu-workspace
+          key: cpu-workspace-no-matting
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sh scripts/dev.sh ci
         shell: bash
       - uses: actions/upload-artifact@v7

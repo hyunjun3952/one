@@ -9,8 +9,9 @@
 #   audio         microphone checks on a machine with an input device
 #   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device and the
 #                 ffmpeg command. Writes results and a comparison to target/one-benchmarks.
-#   package       dist/one-<version>-windows.zip. Needs Rust with the MSVC toolchain, the Visual Studio C++ build
-#                 tools and LLVM. Checks nothing: release what has been pushed, which the pre-push hook has tested.
+#   package       dist/one-<version>-windows.zip, and with Inno Setup (ISCC.exe) dist/one-<version>-setup.exe from
+#                 the same files. Needs Rust with the MSVC toolchain, the Visual Studio C++ build tools and LLVM.
+#                 Does not run tests.
 #   ffmpeg        downloads FFmpeg into ffmpeg-win/
 #   notes <x.y.z> prints that version's section of CHANGELOG.md, the text of its GitHub release
 #   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
@@ -154,7 +155,7 @@ ci() {
     export CARGO_PROFILE_DEV_DEBUG=0
     set -- --config 'profile.dev.package."*".opt-level=0'
     cargo clippy --locked "$@" --workspace --all-features --all-targets -- -D warnings
-    suite cpu cargo test --locked "$@" --workspace
+    suite cpu cargo test --locked "$@" --workspace --no-default-features
 }
 
 suite() {
@@ -228,8 +229,32 @@ package() {
         cat ffmpeg-win/LICENSE.txt
     } > "$out/LICENSE.txt"
     "$SYSTEMROOT/System32/tar.exe" -a -cf "$out-windows.zip" -C dist "one-$version"
-    rm -rf "$out"
     echo "$out-windows.zip"
+    # The installer, from the very files in the zip: one build for both.
+    iscc=$(find_iscc) || iscc=
+    rm -f "$out-setup.exe"
+    if [ -n "$iscc" ]; then
+        "$iscc" -Q "-DVersion=$version" "-DSource=$(cd "$out" && pwd -W)" "-DOutput=$(cd dist && pwd -W)" installer/one.iss
+        echo "$out-setup.exe"
+    elif [ "${ONE_REQUIRE_INSTALLER:-0}" != 0 ]; then
+        echo "Inno Setup (ISCC.exe) not found: set ISCC or install Inno Setup" >&2
+        rm -rf "$out"
+        exit 1
+    else
+        echo "Inno Setup (ISCC.exe) not found: made the zip only" >&2
+    fi
+    rm -rf "$out"
+}
+
+# Inno Setup's compiler: $ISCC, the PATH, or where its installer puts it.
+find_iscc() {
+    for c in "${ISCC:-}" "$(command -v iscc 2>/dev/null)" \
+        "${LOCALAPPDATA:-}/Programs/Inno Setup 7/ISCC.exe" "${PROGRAMFILES:-}/Inno Setup 7/ISCC.exe" \
+        "${LOCALAPPDATA:-}/Programs/Inno Setup 6/ISCC.exe" "${PROGRAMFILES:-}/Inno Setup 6/ISCC.exe" \
+        "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"; do
+        [ -n "$c" ] && [ -f "$c" ] && { echo "$c"; return 0; }
+    done
+    return 1
 }
 
 case "${1:-}" in

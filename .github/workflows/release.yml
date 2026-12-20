@@ -1,4 +1,5 @@
-# Pushing a tag vX.Y.Z publishes that version: the zip of `dev.sh package` with its CHANGELOG.md section.
+# Pushing a tag vX.Y.Z publishes that version: the installer and the zip of `dev.sh package` with its
+# CHANGELOG.md section.
 # The checks and the zip are made side by side; it is published when both pass.
 # Started by hand (Actions > Release > Run workflow), it checks and builds the zip and keeps it with the run.
 # A push to main that changes what the dependencies are built from only builds the zip, to fill the build
@@ -57,14 +58,26 @@ jobs:
           shared-key: package
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sh scripts/dev.sh ffmpeg
+      # The installer is made from the zip's files by Inno Setup, which the runner image usually has.
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - run: sh scripts/dev.sh package
+        env:
+          ONE_REQUIRE_INSTALLER: 1
       - name: Smoke test packaged executable
         shell: pwsh
         run: ./scripts/smoke-package.ps1 -Zip "dist/one-${{ steps.version.outputs.version }}-windows.zip"
+      - name: Smoke test installer (install, upgrade, start, uninstall)
+        shell: pwsh
+        run: ./scripts/smoke-setup.ps1 -Setup "dist/one-${{ steps.version.outputs.version }}-setup.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: one-${{ steps.version.outputs.version }}-windows
-          path: dist/one-${{ steps.version.outputs.version }}-windows.zip
+          path: |
+            dist/one-${{ steps.version.outputs.version }}-setup.exe
+            dist/one-${{ steps.version.outputs.version }}-windows.zip
           compression-level: 0
 
   publish:
@@ -99,6 +112,10 @@ jobs:
               echo "::error::release tag no longer names the tested commit"
               exit 1
           fi
-          sh scripts/dev.sh notes "$VERSION" > notes.md
-          gh release create "$GITHUB_REF_NAME" "dist/one-$VERSION-windows.zip" \
+          # The installer is the download to take; the zip is for those who want no installation.
+          {
+              printf '%s\n\n' "**설치:** \`one-$VERSION-setup.exe\`를 받아 실행하세요. 관리자 권한 없이 사용자 계정에 설치되고, 새 버전은 그 위에 설치합니다. 설치 없이 쓰려면 \`one-$VERSION-windows.zip\`을 풀어 \`one.exe\`를 실행하세요."
+              sh scripts/dev.sh notes "$VERSION"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "dist/one-$VERSION-setup.exe" "dist/one-$VERSION-windows.zip" \
               --verify-tag --title "one $VERSION" --notes-file notes.md

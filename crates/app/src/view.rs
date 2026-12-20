@@ -30,6 +30,9 @@ impl App {
     pub(crate) fn next_step_ui(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {
         let Some(step) = self.next_step() else { return };
         let (text, note) = match step {
+            NextStep::Import if ui.input(|i| !i.raw.hovered_files.is_empty()) => {
+                ("놓으면 가져옵니다", "첫 파일은 타임라인에도 추가됩니다")
+            }
             NextStep::Import => ("영상 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
             NextStep::Add(_) => ("타임라인에 추가", "가져온 영상을 타임라인에 올리면 편집할 수 있습니다"),
         };

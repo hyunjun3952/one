@@ -476,7 +476,9 @@ impl App {
     }
 
     pub fn media_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading("미디어");
+        let dropping =
+            ui.input(|i| !i.raw.hovered_files.is_empty()) && self.next_step() != Some(crate::view::NextStep::Import);
+        ui.heading(if dropping { "미디어에 놓기" } else { "미디어" });
         // Or the panel shrinks to its heading while there is nothing in it.
         ui.take_available_width();
         if self.editor.project.media.is_empty() {

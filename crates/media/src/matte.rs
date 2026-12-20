@@ -8,8 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use tract_onnx::prelude::*;
+use std::sync::Arc;
 
 /// MODNet, Apache 2.0, as converted to ONNX for transformers.js: 26 MB.
 pub const MATTE_MODEL_URL: &str =
@@ -18,50 +17,6 @@ pub const MATTE_MODEL_SHA256: &str = "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7d
 
 /// Works out a matte: RGB in -1 .. 1, one plane per colour, of the given width and height; opacity 0 .. 1.
 pub type Infer<'a> = dyn Fn(&[f32], (usize, usize)) -> Result<Vec<f32>> + Sync + 'a;
-
-type Plan = TypedRunnableModel;
-type Ready = ((usize, usize), Result<Arc<Plan>, String>);
-
-/// The model, made ready for one picture size at its first use.
-pub struct Modnet {
-    graph: InferenceModel,
-    plan: OnceLock<Ready>,
-}
-
-impl Modnet {
-    pub fn load(path: &Path) -> Result<Self> {
-        let graph = tract_onnx::onnx()
-            .model_for_path(path)
-            .map_err(|e| anyhow::anyhow!("{e:#}"))
-            .context("배경 제거 모델을 읽을 수 없습니다")?;
-        Ok(Self {
-            graph,
-            plan: OnceLock::new(),
-        })
-    }
-
-    pub fn run(&self, input: &[f32], (w, h): (usize, usize)) -> Result<Vec<f32>> {
-        let (size, plan) = self.plan.get_or_init(|| {
-            let plan = (|| {
-                let fact = f32::fact([1, 3, h, w]).into();
-                self.graph
-                    .clone()
-                    .with_input_fact(0, fact)?
-                    .into_optimized()?
-                    .into_runnable()
-            })();
-            ((w, h), plan.map_err(|e| format!("{e:#}")))
-        });
-        ensure!(*size == (w, h), "picture size changed during the analysis");
-        let plan = plan.clone().map_err(anyhow::Error::msg)?;
-        let tensor = Tensor::from_shape(&[1, 3, h, w], input).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let out = plan.run(tvec!(tensor.into())).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let view = out[0]
-            .to_plain_array_view::<f32>()
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        Ok(view.iter().copied().collect())
-    }
-}
 
 /// The model's picture size for a frame: upright, 512 on the long side, both sides a multiple of 32.
 fn model_size(frame: &Frame) -> (usize, usize) {

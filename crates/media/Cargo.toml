@@ -13,7 +13,9 @@ ab_glyph = "0.2"
 ureq = "3.6.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha2 = "0.11.3"
-tract-onnx = "0.23.11"
+tract-onnx = { version = "0.23.11", optional = true }
 
 [features]
 gpu-tests = []
+# Background removal: the ONNX model runner, a third of a clean build.
+matting = ["dep:tract-onnx"]

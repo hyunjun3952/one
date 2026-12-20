@@ -3,10 +3,9 @@ mod common;
 
 use common::{dir, ffmpeg};
 use one_core::{Look, Project, SECOND};
-use one_media::{Item, Modnet, Renderer, find_person, plain, probe};
+use one_media::{Item, Renderer, find_person, plain, probe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::time::Instant;
 
 /// One clip of `source`, with its background removed.
 fn project(source: &Path) -> (Project, u32) {
@@ -195,6 +194,7 @@ fn a_cancelled_analysis_leaves_no_file() {
 /// Writes the matte of the first frame to `matte.pgm` in the temporary folder and prints the time per frame.
 #[test]
 #[ignore]
+#[cfg(feature = "matting")]
 fn the_model_finds_a_person() {
     let (Ok(model), Ok(photo)) = (std::env::var("ONE_MATTE_MODEL"), std::env::var("ONE_MATTE_PHOTO")) else {
         panic!("set ONE_MATTE_MODEL and ONE_MATTE_PHOTO");
@@ -221,8 +221,8 @@ fn the_model_finds_a_person() {
         to,
     ]);
     let (p, clip) = project(&source);
-    let net = Modnet::load(Path::new(&model)).unwrap();
-    let began = Instant::now();
+    let net = one_media::Modnet::load(Path::new(&model)).unwrap();
+    let began = std::time::Instant::now();
     let matte = find_person(&p, clip, &d, &|i, s| net.run(i, s), &mut |_| true)
         .unwrap()
         .unwrap()
