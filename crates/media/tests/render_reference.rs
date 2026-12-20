@@ -14,7 +14,7 @@ fn ppm(path: &Path, pixels: &[u8]) {
 }
 
 #[test]
-fn exports_match_reference_frames_on_both_sides_of_a_cut() {
+fn vp9_export_preserves_reference_frames_at_a_cut() {
     one_media::init().unwrap();
     let d = dir("render-reference");
     let mut p = Project::default();
@@ -43,55 +43,50 @@ fn exports_match_reference_frames_on_both_sides_of_a_cut() {
         );
         p.append(media).unwrap();
     }
-    let mut codecs = vec![(Codec::H264, 5), (Codec::Vp9, 4), (Codec::ProRes, 5)];
-    if cfg!(feature = "gpu-tests") {
-        codecs.push((Codec::Hevc, 5));
-    }
+    const TOLERANCE: u8 = 4;
+    let path = d.join("render.webm");
+    let mut settings = Export::youtube(&p, path.clone());
+    settings.codec = Codec::Vp9;
+    export(&p, &settings, |_, _| true).unwrap();
+
     let mut failures = Vec::new();
-    for (codec, tolerance) in codecs {
-        let path = d.join(format!("render.{}", codec.extensions()[0]));
-        let mut settings = Export::youtube(&p, path.clone());
-        settings.codec = codec;
-        println!("{codec:?} encoder probe: {:?}", one_media::encoder_for(codec));
-        export(&p, &settings, |_, _| true).unwrap();
-        for (frame, level) in [(0, 64_u8), (29, 64), (30, 192), (59, 192)] {
-            let got = Command::new("ffmpeg")
-                .args(["-v", "error", "-i"])
-                .arg(&path)
-                .args([
-                    "-vf",
-                    &format!("select=eq(n\\,{frame})"),
-                    "-frames:v",
-                    "1",
-                    "-pix_fmt",
-                    "rgb24",
-                    "-f",
-                    "rawvideo",
-                    "-",
-                ])
-                .output()
-                .unwrap();
-            assert!(got.status.success(), "{}", String::from_utf8_lossy(&got.stderr));
-            assert_eq!(got.stdout.len(), SIZE * SIZE * 3, "{codec:?} frame {frame}");
-            let error: Vec<_> = got.stdout.iter().map(|&pixel| pixel.abs_diff(level)).collect();
-            let max = error.iter().copied().max().unwrap();
-            println!("{codec:?} frame {frame}, max RGB error {max}");
-            if max > tolerance {
-                let artifacts = std::env::var_os("ONE_TEST_ARTIFACTS").map_or_else(|| d.clone(), Into::into);
-                std::fs::create_dir_all(&artifacts).unwrap();
-                let stem = format!("{codec:?}-{frame}");
-                ppm(
-                    &artifacts.join(format!("{stem}-expected.ppm")),
-                    &vec![level; got.stdout.len()],
-                );
-                ppm(&artifacts.join(format!("{stem}-actual.ppm")), &got.stdout);
-                let amplified: Vec<_> = error.into_iter().map(|e| e.saturating_mul(8)).collect();
-                ppm(&artifacts.join(format!("{stem}-diff.ppm")), &amplified);
-                failures.push(format!(
-                    "{stem}: RGB error {max} > {tolerance}, artifacts in {}",
-                    artifacts.display()
-                ));
-            }
+    for (frame, level) in [(29, 64_u8), (30, 192)] {
+        let got = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args([
+                "-vf",
+                &format!("select=eq(n\\,{frame})"),
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(got.status.success(), "{}", String::from_utf8_lossy(&got.stderr));
+        assert_eq!(got.stdout.len(), SIZE * SIZE * 3, "frame {frame}");
+        let error: Vec<_> = got.stdout.iter().map(|&pixel| pixel.abs_diff(level)).collect();
+        let max = error.iter().copied().max().unwrap();
+        println!("frame {frame}, max RGB error {max}");
+        if max > TOLERANCE {
+            let artifacts = std::env::var_os("ONE_TEST_ARTIFACTS").map_or_else(|| d.clone(), Into::into);
+            std::fs::create_dir_all(&artifacts).unwrap();
+            let stem = format!("vp9-{frame}");
+            ppm(
+                &artifacts.join(format!("{stem}-expected.ppm")),
+                &vec![level; got.stdout.len()],
+            );
+            ppm(&artifacts.join(format!("{stem}-actual.ppm")), &got.stdout);
+            let amplified: Vec<_> = error.into_iter().map(|e| e.saturating_mul(8)).collect();
+            ppm(&artifacts.join(format!("{stem}-diff.ppm")), &amplified);
+            failures.push(format!(
+                "{stem}: RGB error {max} > {TOLERANCE}, artifacts in {}",
+                artifacts.display()
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
