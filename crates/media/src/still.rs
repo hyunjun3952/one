@@ -39,19 +39,8 @@ fn blend_rgb(pixels: &mut [u8], (width, height): (usize, usize), b: &Bitmap) {
 
 fn still_with_text(project: &Project, t: Time, path: &Path, title: Option<(&str, &SubtitleStyle)>) -> Result<()> {
     crate::export::refuse_source(project, path)?;
-    let mut picture = Picture::default();
-    let n = project.rate.frame_at(t);
-    let colour = picture.colour(project, n)?;
-    let mut canvas = Canvas::new(project.size, colour);
-    let nv12 = picture.at(project, n, &mut canvas)?;
-    let mut pixels = rgb(&nv12, colour);
-
+    let pixels = render(project, t, title)?;
     let (w, h) = project.size;
-    if let Some((text, style)) = title
-        && let Some(b) = Subtitles::default().bitmap(text, style, (w, h))?
-    {
-        blend_rgb(&mut pixels, (w as usize, h as usize), &b);
-    }
     let mut image = frame::Video::new(Pixel::RGB24, w, h);
     let stride = image.stride(0);
     for (row, line) in pixels.chunks(w as usize * 3).enumerate() {
@@ -69,6 +58,27 @@ fn still_with_text(project: &Project, t: Time, path: &Path, title: Option<(&str,
     let mut packet = Packet::empty();
     enc.receive_packet(&mut packet)?;
     std::fs::write(path, packet.data().context("empty picture")?).with_context(|| format!("write {}", path.display()))
+}
+
+/// The same composed RGB pixels used when saving a thumbnail.
+pub fn thumbnail_rgb(project: &Project, t: Time, title: &str, style: &SubtitleStyle) -> Result<Vec<u8>> {
+    render(project, t, Some((title, style)))
+}
+
+fn render(project: &Project, t: Time, title: Option<(&str, &SubtitleStyle)>) -> Result<Vec<u8>> {
+    let mut picture = Picture::default();
+    let n = project.rate.frame_at(t);
+    let colour = picture.colour(project, n)?;
+    let mut canvas = Canvas::new(project.size, colour);
+    let nv12 = picture.at(project, n, &mut canvas)?;
+    let mut pixels = rgb(&nv12, colour);
+    let (w, h) = project.size;
+    if let Some((text, style)) = title
+        && let Some(b) = Subtitles::default().bitmap(text, style, (w, h))?
+    {
+        blend_rgb(&mut pixels, (w as usize, h as usize), &b);
+    }
+    Ok(pixels)
 }
 
 #[cfg(test)]

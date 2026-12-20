@@ -1,4 +1,4 @@
-//! Narration: records the default microphone while the timeline plays.
+//! Narration: records the selected microphone while the timeline plays.
 use crate::App;
 use crate::sync::Locked;
 use anyhow::{Context as _, Result};
@@ -25,6 +25,7 @@ pub struct Recording {
     pending: Vec<f32>,
     /// Samples still to drop from the front, or of silence to add (negative). None until known.
     lead: Option<i64>,
+    peak: f32,
 }
 
 /// What the microphone stream reports while it runs.
@@ -53,8 +54,21 @@ fn lined_up(mut block: Vec<f32>, lead: &mut i64) -> Vec<f32> {
 }
 
 impl Recording {
-    fn open(path: PathBuf, start: Time, errors: crate::playback::Errors) -> Result<Self> {
-        let device = cpal::default_host().default_input_device().context("no microphone")?;
+    fn open(
+        path: PathBuf,
+        start: Time,
+        errors: crate::playback::Errors,
+        input: Option<&cpal::DeviceId>,
+    ) -> Result<Self> {
+        let host = cpal::default_host();
+        let device = match input {
+            Some(id) => host
+                .device_by_id(id)
+                .context("선택한 마이크가 연결되어 있지 않습니다")?,
+            None => host
+                .default_input_device()
+                .context("기본 마이크가 연결되어 있지 않습니다")?,
+        };
         let config = device.default_input_config()?;
         let (rate, channels) = (config.sample_rate(), config.channels().max(1) as usize);
         let (tx, sound) = channel();
@@ -123,13 +137,16 @@ impl Recording {
             captured,
             pending: Vec::new(),
             lead: None,
+            peak: 0.0,
         })
     }
 
     /// Writes what has arrived. `heard` is when the timeline began to sound, Some(None) when it
     /// will not sound at all; until it is known the sound is held back.
     fn drain(&mut self, heard: Option<Option<Instant>>) -> Result<()> {
+        self.peak *= 0.7;
         while let Ok(block) = self.sound.try_recv() {
+            self.peak = block.iter().fold(self.peak, |peak, sample| peak.max(sample.abs()));
             self.pending.extend(block);
         }
         if self.lead.is_none() {
@@ -165,6 +182,41 @@ fn take_path(project: &Path) -> PathBuf {
 }
 
 impl App {
+    pub(crate) fn recording_controls(&mut self, ui: &mut egui::Ui) {
+        if let Some(recording) = &self.recording {
+            let db = 20.0 * recording.peak.max(0.001).log10();
+            ui.add(egui::ProgressBar::new((db + 60.0) / 60.0).desired_width(64.0))
+                .on_hover_text(format!("마이크 입력 {db:.0} dBFS"));
+            return;
+        }
+        ui.menu_button("입력", |ui| {
+            if ui
+                .selectable_label(self.recording_input.is_none(), "시스템 기본 마이크")
+                .clicked()
+            {
+                self.recording_input = None;
+                ui.close();
+            }
+            match cpal::default_host().input_devices() {
+                Ok(devices) => {
+                    for device in devices {
+                        let (Ok(id), Ok(description)) = (device.id(), device.description()) else {
+                            continue;
+                        };
+                        let selected = self.recording_input.as_ref() == Some(&id);
+                        if ui.selectable_label(selected, description.name()).clicked() {
+                            self.recording_input = Some(id);
+                            ui.close();
+                        }
+                    }
+                }
+                Err(error) => {
+                    ui.label(format!("입력 장치를 읽을 수 없습니다. {error}"));
+                }
+            }
+        });
+    }
+
     pub fn recording(&self) -> bool {
         self.recording.is_some()
     }
@@ -198,7 +250,7 @@ impl App {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        match Recording::open(path, self.playhead, self.errors.clone()) {
+        match Recording::open(path, self.playhead, self.errors.clone(), self.recording_input.as_ref()) {
             Ok(running) => {
                 self.recording = Some(running);
                 // Playing from the end would jump back to the start.

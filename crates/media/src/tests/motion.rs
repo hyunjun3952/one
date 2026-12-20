@@ -33,7 +33,7 @@ fn a_moved_picture_is_found_to_a_tenth_of_a_pixel() {
     for d in [[3.3, -7.6], [21.5, 12.25], [-40.2, 5.7], [0.0, 0.0]] {
         // The window moving one way moves the content the other way.
         let b = picture(640, 360, [100.0 - d[0], 100.0 - d[1]]);
-        let found = shift(&a, &b, [220, 130, 200, 100], 48).unwrap();
+        let (found, _) = shift(&a, &b, [220, 130, 200, 100], 48).unwrap();
         let error = (found[0] - d[0]).hypot(found[1] - d[1]);
         assert!(error < 0.1, "{d:?} {found:?}");
     }

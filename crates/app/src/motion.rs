@@ -2,7 +2,7 @@
 use crate::App;
 use crate::job::Job;
 use eframe::egui;
-use one_core::{Clip, Keyframe};
+use one_core::{Clip, Keyframe, Project};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -28,6 +28,8 @@ pub struct Analysis {
     kind: Kind,
     /// The clip as it was analysed: a result for a clip changed since then would be wrong.
     before: Clip,
+    /// Tracking also depends on the layers below the adjustment throughout its range.
+    project: Arc<Project>,
     /// Thousandths done.
     done: Arc<AtomicU32>,
     work: Job<Outcome>,
@@ -78,13 +80,14 @@ impl App {
     }
 
     fn analyze_motion(&mut self, clip: u32, kind: Kind) {
-        let project = self.editor.project.clone();
+        let project = self.editor.snapshot.clone();
         let Some(before) = project.clip(clip).cloned() else {
             return;
         };
         let job = Analysis {
             kind,
             before,
+            project: project.clone(),
             done: Default::default(),
             work: Default::default(),
         };
@@ -134,6 +137,9 @@ impl App {
             Err(e) => return self.fail(format!("{name}에 실패했습니다: {e}")),
         };
         let id = job.before.id;
+        if job.kind == Kind::Track && !Arc::ptr_eq(&job.project, &self.editor.snapshot) {
+            return self.fail("분석하는 동안 프로젝트가 바뀌어서 대상 따라가기를 적용하지 않았습니다".to_owned());
+        }
         if !self
             .editor
             .project

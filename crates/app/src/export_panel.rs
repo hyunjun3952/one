@@ -270,6 +270,7 @@ impl App {
         };
         let mut open = true;
         let (mut start, mut chapters, mut copy, mut clear) = (false, false, false, false);
+        let mut remove = None;
         // The window stays open while a sequence is opened and closed.
         let (project, marks) = self.exported();
         crate::chrome::dialog(ctx, "내보내기").open(&mut open).show(ctx, |ui| {
@@ -283,12 +284,26 @@ impl App {
                 if ui.button("취소").clicked() {
                     running.cancel.store(true, Relaxed);
                 }
-                if !self.exporting.queue.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("대기 {}개", self.exporting.queue.len()));
-                        clear = ui.button("대기열 비우기").clicked();
-                    });
-                }
+                ui.separator();
+            }
+            if !self.exporting.queue.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("대기 {}개", self.exporting.queue.len()));
+                    clear = ui.button("대기열 비우기").clicked();
+                });
+                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    for (index, job) in self.exporting.queue.iter().enumerate() {
+                        let path = &job.settings.path;
+                        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("대기 취소").clicked() {
+                                remove = Some(index);
+                            }
+                            ui.label(name).on_hover_text(path.display().to_string());
+                            ui.weak(format_name(job.settings.codec));
+                        });
+                    }
+                });
                 ui.separator();
             }
             let p = &project;
@@ -362,6 +377,8 @@ impl App {
         self.exporting.window = open.then_some(form);
         if clear {
             self.exporting.queue.clear();
+        } else if let Some(index) = remove {
+            self.exporting.queue.remove(index);
         }
         if chapters {
             self.save_chapters();

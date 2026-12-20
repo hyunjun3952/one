@@ -129,7 +129,7 @@ fn entries_of_the_menu_bar_do_what_they_name() {
         choose(&mut app, menu, entry);
     }
     assert!(app.view.mixer && app.view.scopes && app.angles);
-    assert!(app.silence_window.is_some() && app.versions_name.is_some() && app.thumbnail_title.is_some());
+    assert!(app.silence_window.is_some() && app.versions_name.is_some() && app.thumbnail.is_some());
     choose(&mut app, "클립", "무음 삭제");
     assert!(app.silence_window.is_none(), "the entry also closes it");
     let media = app.view.media;

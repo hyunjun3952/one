@@ -66,6 +66,63 @@ fn background_music_and_muted_tracks_are_not_reactions() {
 }
 
 #[test]
+fn audio_excluded_by_solo_does_not_create_highlights() {
+    let (mut p, mut wave) = recording();
+    let quiet = p.add_media("quiet.wav".into(), 600 * S, None, 1);
+    p.append(quiet).unwrap();
+    let track = p.tracks[1].clone();
+    p.tracks[1].clips.retain(|c| c.media != quiet);
+    let mut solo = track;
+    solo.clips.retain(|c| c.media == quiet);
+    solo.clips[0].start = 0;
+    solo.solo = true;
+    p.tracks.push(solo);
+    loud(&mut wave, 200, 210, 230);
+    let even = vec![60; 60_000];
+    assert!(
+        p.highlights(|m, _| Some(if m == quiet { &even } else { &wave }), 30 * S, 1)
+            .is_empty()
+    );
+}
+
+#[test]
+fn reactions_from_two_voice_tracks_rank_above_loud_background_audio() {
+    let (mut p, mut voice) = recording();
+    let speaker = p.media[0].id;
+    let second = p.add_media("second.wav".into(), 600 * S, None, 1);
+    let music = p.add_media("music.wav".into(), 600 * S, None, 1);
+    p.overlay(second, 0).unwrap();
+    p.overlay(music, 0).unwrap();
+    let music_track = p
+        .tracks
+        .iter_mut()
+        .find(|track| track.clips.iter().any(|c| c.media == music))
+        .unwrap();
+    music_track.mix.duck = true;
+    let mut other = vec![50; 60_000];
+    let mut background = vec![80; 60_000];
+    loud(&mut voice, 150, 155, 115);
+    loud(&mut other, 330, 335, 100);
+    loud(&mut background, 480, 490, 255);
+    let found = p.highlights(
+        |id, _| {
+            Some(if id == speaker {
+                &voice
+            } else if id == second {
+                &other
+            } else {
+                &background
+            })
+        },
+        30 * S,
+        3,
+    );
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().any(|&(a, b)| a <= 150 * S && b >= 155 * S));
+    assert!(found.iter().any(|&(a, b)| a <= 330 * S && b >= 335 * S));
+}
+
+#[test]
 fn highlights_are_marked_at_both_ends_and_marking_again_adds_nothing() {
     let (mut p, _) = recording();
     let ranges = [(200 * S, 230 * S), (400 * S, 430 * S)];

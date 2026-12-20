@@ -1,7 +1,7 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
 use crate::to_seconds;
-use crate::{Clip, MarkerColor, Project, SECOND, Time, TrackKind};
+use crate::{Clip, MarkerColor, Project, SECOND, Time, Track, TrackKind};
 
 impl Project {
     /// Takes `from .. to` out of the subtitles and markers; later ones move earlier.
@@ -112,6 +112,13 @@ impl Project {
         found
     }
 
+    /// Tracks whose waveforms contribute to highlight suggestions.
+    pub fn highlight_tracks(&self) -> impl Iterator<Item = &Track> {
+        let audio = self.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
+        let solo = audio.clone().any(|t| t.solo);
+        audio.filter(move |t| !t.muted && !t.mix.duck && (t.solo || !solo))
+    }
+
     /// The `count` stretches of `length` most likely to be highlights, best first and never overlapping: where
     /// the voice is louder than it usually is (laughing, shouting) and, if there are subtitles, where the most
     /// words are said. Background tracks (those that duck) and muted ones are not the voice. A recording that
@@ -130,11 +137,7 @@ impl Project {
         let second = |t: Time| (t / SECOND).clamp(0, seconds - 1) as usize;
         // How loud each second is, the mean of its 10 ms peaks over every voice track.
         let (mut sum, mut bins) = (vec![0.0; seconds as usize], vec![0u32; seconds as usize]);
-        let voices = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Audio && !t.muted && !t.mix.duck);
-        for clip in voices.flat_map(|t| &t.clips) {
+        for clip in self.highlight_tracks().flat_map(|t| &t.clips) {
             let Some(peaks) = peaks(clip.media, clip.stream) else {
                 continue;
             };

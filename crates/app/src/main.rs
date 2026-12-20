@@ -104,6 +104,7 @@ struct App {
     palette_recent: Vec<Action>,
     /// Whether there is a microphone, and when that was last asked.
     microphone: bool,
+    recording_input: Option<cpal::DeviceId>,
     microphone_asked: Option<std::time::Instant>,
     recording: Option<record::Recording>,
     overlay: subtitles::Overlay,
@@ -120,7 +121,7 @@ struct App {
     /// The silences found last.
     silences: Option<sound::Found>,
     /// The text of the thumbnail window, while it is open.
-    thumbnail_title: Option<String>,
+    thumbnail: Option<thumb::Thumbnail>,
     /// The name field of the versions window, while it is open.
     versions_name: Option<String>,
     /// The window of multicam angles, and its decoding thread while it is open.
@@ -167,6 +168,7 @@ impl App {
             palette: None,
             palette_recent: Vec::new(),
             microphone: true,
+            recording_input: None,
             microphone_asked: None,
             recording: None,
             overlay: Default::default(),
@@ -177,7 +179,7 @@ impl App {
             matting: None,
             silence_window: None,
             silences: None,
-            thumbnail_title: None,
+            thumbnail: None,
             versions_name: None,
             angles: false,
             angle_grid: None,

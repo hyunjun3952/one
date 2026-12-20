@@ -198,8 +198,7 @@ impl App {
     /// Red markers around the three likeliest highlights, half a minute each: louder reactions and quick talk.
     pub fn suggest_highlights(&mut self) {
         let p = &self.editor.project;
-        let mut sounds = p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).map(|t| &t.clips);
-        if !sounds.all(|clips| self.waveforms_ready(clips)) {
+        if !p.highlight_tracks().all(|track| self.waveforms_ready(&track.clips)) {
             return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
         }
         let found = p.highlights(
@@ -279,7 +278,15 @@ impl App {
                 Some(found) => {
                     let total: Time = found.iter().map(|r| r.1 - r.0).sum();
                     ui.label(format!("{}곳, 모두 {:.1}초", found.len(), to_seconds(total)));
-                    let button = crate::chrome::primary("모든 트랙에서 잘라내고 당기기");
+                    if count > 1 {
+                        ui.weak("선택한 트랙의 무음을 기준으로 자릅니다. 다른 트랙의 소리도 잘릴 수 있습니다.");
+                    }
+                    let locked = self.editor.project.tracks.iter().any(|t| t.locked);
+                    let button = crate::chrome::primary(if locked {
+                        "잠기지 않은 트랙에서 잘라내고 당기기"
+                    } else {
+                        "모든 트랙에서 잘라내고 당기기"
+                    });
                     if crate::chrome::footer(ui, |ui| {
                         ui.add_enabled(!found.is_empty(), button)
                             .on_disabled_hover_text("잘라낼 무음이 없습니다. 값을 바꿔 보세요")

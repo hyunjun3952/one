@@ -1,6 +1,7 @@
 //! Speech recognition: fetching it, listening to the timeline, and what is made of the words.
 use super::*;
 use crate::sync::Locked;
+use std::sync::atomic::AtomicU8;
 
 /// What speech recognition was asked for.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -21,6 +22,7 @@ pub struct Listening {
     pub(super) heard: Arc<Project>,
     pub(super) work: Job<Recognised>,
     pub(super) purpose: Purpose,
+    pub(super) progress: Arc<AtomicU8>,
 }
 
 /// The speech recognition program and model being downloaded.
@@ -38,6 +40,7 @@ pub struct Script {
     pub(super) heard: Arc<Project>,
     pub(super) words: Vec<Cue>,
     pub(super) marked: Vec<bool>,
+    pub(super) fillers: bool,
 }
 
 impl App {
@@ -78,47 +81,70 @@ impl App {
 
     pub fn script_ui(&mut self, ctx: &egui::Context) {
         let Some(script) = &mut self.speech.script else { return };
+        let fillers = script.fillers;
         let (mut open, mut seek, mut cut) = (true, None, false);
-        crate::chrome::dialog(ctx, "대본으로 편집")
-            .resizable(true)
-            .open(&mut open)
-            .default_size([420.0, 320.0])
-            .show(ctx, |ui| {
-                ui.label("단어를 누르면 그 자리로 가고, 지울 단어는 Ctrl+클릭으로 표시합니다.");
-                egui::ScrollArea::vertical()
-                    // Room for the footer: its gap and line, the button and the spacing between them.
-                    .max_height((ui.available_height() - footer_height(ui)).max(0.0))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, w) in script.words.iter().enumerate() {
-                                let text = egui::RichText::new(w.text.trim());
-                                let text = if script.marked[i] {
-                                    text.strikethrough().color(Color32::LIGHT_RED)
+        crate::chrome::dialog(
+            ctx,
+            if fillers {
+                "군말 후보 확인"
+            } else {
+                "대본으로 편집"
+            },
+        )
+        .resizable(true)
+        .open(&mut open)
+        .default_size([420.0, 320.0])
+        .show(ctx, |ui| {
+            ui.label(if fillers {
+                "후보를 누르면 그 자리에서 재생합니다. Ctrl+클릭으로 삭제할 후보를 고르세요."
+            } else {
+                "단어를 누르면 그 자리로 가고, 지울 단어는 Ctrl+클릭으로 표시합니다."
+            });
+            egui::ScrollArea::vertical()
+                // Room for the footer: its gap and line, the button and the spacing between them.
+                .max_height((ui.available_height() - footer_height(ui)).max(0.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, w) in script.words.iter().enumerate() {
+                            let text = egui::RichText::new(w.text.trim());
+                            let text = if script.marked[i] {
+                                text.strikethrough().color(Color32::LIGHT_RED)
+                            } else {
+                                text
+                            };
+                            let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                            if r.clicked() {
+                                if ui.input(|i| i.modifiers.command) {
+                                    script.marked[i] = !script.marked[i];
                                 } else {
-                                    text
-                                };
-                                let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                                if r.clicked() {
-                                    if ui.input(|i| i.modifiers.command) {
-                                        script.marked[i] = !script.marked[i];
-                                    } else {
-                                        seek = Some(w.start);
-                                    }
+                                    seek = Some(w.start);
                                 }
                             }
-                        });
+                        }
                     });
-                let count = script.marked.iter().filter(|&&m| m).count();
-                cut = crate::chrome::footer(ui, |ui| {
-                    let text = format!("표시한 {count}개 삭제");
-                    let button = crate::chrome::primary(&text);
-                    ui.add_enabled(count > 0, button)
-                        .on_disabled_hover_text("지울 단어를 Ctrl+클릭으로 표시하세요")
-                        .clicked()
                 });
+            let count = script.marked.iter().filter(|&&m| m).count();
+            cut = crate::chrome::footer(ui, |ui| {
+                let text = format!("표시한 {count}개 삭제");
+                let button = crate::chrome::primary(&text);
+                ui.add_enabled(count > 0, button)
+                    .on_disabled_hover_text("지울 단어를 Ctrl+클릭으로 표시하세요")
+                    .clicked()
             });
+        });
         if let Some(t) = seek {
-            self.seek(t);
+            if !same_timing(&script.heard, &self.editor.project) {
+                self.fail("대본을 만든 뒤 타임라인이 바뀌었습니다. 음성 인식을 다시 실행하세요".to_owned());
+            } else {
+                self.close_source();
+                if fillers {
+                    self.pause();
+                }
+                self.seek(t);
+                if fillers {
+                    self.play(1);
+                }
+            }
         }
         if cut {
             self.cut_script();
@@ -133,7 +159,7 @@ impl App {
         let Some(script) = self.speech.script.take() else {
             return;
         };
-        if timing(&script.heard) != timing(&self.editor.project) {
+        if !same_timing(&script.heard, &self.editor.project) {
             return self.fail("대본을 만든 뒤 타임라인이 바뀌어 자르지 않았습니다. 다시 열어 주세요".to_owned());
         }
         let picked: Vec<Cue> = script
@@ -156,11 +182,14 @@ impl App {
             "{:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
             total as f64 / one_core::SECOND as f64
         );
-        self.speech.script = Some(Script {
-            heard: self.editor.snapshot.clone(),
-            marked: vec![false; words.len()],
-            words,
-        });
+        if !words.is_empty() {
+            self.speech.script = Some(Script {
+                heard: self.editor.snapshot.clone(),
+                marked: vec![false; words.len()],
+                words,
+                fillers: script.fillers,
+            });
+        }
     }
 
     pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, purpose: Purpose) {
@@ -169,20 +198,22 @@ impl App {
             heard: self.editor.snapshot.clone(),
             work: Default::default(),
             purpose,
+            progress: Default::default(),
         };
         let worker = job.work.worker();
+        let progress = job.progress.clone();
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
         let (quitting, ctx) = (self.workers.quitting.clone(), ctx.clone());
         // Joined on exit, so that the program is not left running.
         self.workers.decoding.push(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             worker.run(|| {
-                if purpose != Purpose::Subtitles {
-                    whisper.words(&project, &work, cancelled)
-                } else {
-                    whisper.transcribe(&project, &work, cancelled)
-                }
-                .map_err(|e| format!("{e:#}"))
+                whisper
+                    .recognise_with_progress(&project, &work, purpose != Purpose::Subtitles, cancelled, |value| {
+                        progress.store(value, Relaxed);
+                        ctx.request_repaint();
+                    })
+                    .map_err(|e| format!("{e:#}"))
             });
             ctx.request_repaint();
         }));
@@ -192,7 +223,7 @@ impl App {
     /// Puts the recognised cues on the timeline, unless its cuts or places changed meanwhile:
     /// then they are kept in a file, because they would be out of sync.
     pub(crate) fn recognised(&mut self, heard: &Project, cues: Vec<Cue>) {
-        if timing(heard) == timing(&self.editor.project) {
+        if same_timing(heard, &self.editor.project) {
             self.message = format!("자막 {}개를 만들었습니다", cues.len());
             self.timeline.cue = None;
             self.editor.edit(|p| p.set_cues(cues));
@@ -209,9 +240,9 @@ impl App {
         });
     }
 
-    /// Cuts the hesitations out of everything, unless the timeline changed meanwhile: they would be in the wrong place.
-    pub(crate) fn cut_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
-        if timing(heard) != timing(&self.editor.project) {
+    /// Opens the detected hesitations for review before they change the timeline.
+    pub(crate) fn review_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
+        if !same_timing(heard, &self.editor.project) {
             return self.fail("찾는 동안 타임라인이 바뀌어 자르지 않았습니다. 다시 찾아 주세요".to_owned());
         }
         let found = heard.fillers(&words);
@@ -219,18 +250,30 @@ impl App {
             self.message = "군말을 찾지 못했습니다".to_owned();
             return;
         }
-        let total: Time = found.iter().map(|r| r.1 - r.0).sum();
-        self.cut_ranges(&found);
-        self.message = format!(
-            "군말 {}곳, {:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
-            found.len(),
-            total as f64 / one_core::SECOND as f64
-        );
+        self.message = format!("군말 {}곳을 찾았습니다", found.len());
+        self.speech.script = Some(Script {
+            heard: self.editor.snapshot.clone(),
+            marked: vec![true; found.len()],
+            words: found
+                .into_iter()
+                .map(|(start, end)| Cue {
+                    start,
+                    duration: end - start,
+                    text: format!("{:.2}초", one_core::to_seconds(start)),
+                    ..Default::default()
+                })
+                .collect(),
+            fillers: true,
+        });
     }
 
     /// Downloads the speech recognition program and model into the data folder, in the background.
-    pub fn fetch_whisper(&mut self, ctx: &egui::Context, then: Purpose) {
-        let program = (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256);
+    fn fetch_whisper(&mut self, ctx: &egui::Context, then: Purpose, cuda: bool) {
+        let program = if cuda {
+            (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256)
+        } else {
+            (one_media::CPU_PROGRAM_URL, one_media::CPU_PROGRAM_SHA256)
+        };
         let model = (one_media::MODEL_URL, one_media::MODEL_SHA256);
         self.fetch_whisper_from(ctx, then, program, model);
     }
@@ -269,14 +312,28 @@ impl App {
     /// Asks before downloading about 1 GB.
     pub fn ask_fetch_ui(&mut self, ctx: &egui::Context) {
         let Some(request) = self.speech.ask_fetch else { return };
-        let lines = [
-            "자동 자막에 쓸 음성 인식 프로그램과 모델이 없습니다.",
-            "지금 받을까요? (약 1 GB, 처음 한 번만. 끝나면 이어서 실행합니다.)",
-        ];
-        if let Some(yes) = crate::chrome::ask(ctx, "음성 인식 구성 요소", &lines, "받기") {
+        let mut open = true;
+        let mut download = None;
+        crate::chrome::dialog(ctx, "음성 인식 구성 요소")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("음성 인식 프로그램과 모델을 한 번 받으면 작업을 이어서 실행합니다.");
+                crate::chrome::footer(ui, |ui| {
+                    if ui.button("취소").clicked() {
+                        download = Some(None);
+                    }
+                    if ui.add(crate::chrome::primary("CPU로 받기")).clicked() {
+                        download = Some(Some(false));
+                    }
+                    if ui.button("NVIDIA GPU용 받기").clicked() {
+                        download = Some(Some(true));
+                    }
+                });
+            });
+        if !open || download.is_some() {
             self.speech.ask_fetch = None;
-            if yes {
-                self.fetch_whisper(ctx, request);
+            if let Some(Some(cuda)) = download {
+                self.fetch_whisper(ctx, request, cuda);
             }
         }
     }
@@ -326,9 +383,10 @@ impl App {
                         heard,
                         marked: vec![false; words.len()],
                         words,
+                        fillers: false,
                     });
                 }
-                Ok(cues) if purpose == Purpose::Fillers => self.cut_fillers(&heard, cues),
+                Ok(cues) if purpose == Purpose::Fillers => self.review_fillers(&heard, cues),
                 Ok(cues) => self.recognised(&heard, cues),
                 Err(e) => self.fail(format!("자동 자막을 만들지 못했습니다: {e}")),
             }
@@ -341,15 +399,18 @@ impl App {
             ),
             Purpose::Fillers => (
                 "군말 삭제",
-                "군말을 찾는 중입니다. 끝나면 모든 트랙에서 잘라내고 당깁니다.",
+                "군말을 찾는 중입니다. 끝나면 삭제할 후보를 확인할 수 있습니다.",
             ),
             Purpose::Subtitles => ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다."),
         };
         let cancel = crate::chrome::progress(ctx, title, |ui| {
-            ui.horizontal(|ui| {
+            let percent = job.progress.load(Relaxed);
+            ui.label(text);
+            if percent == 0 {
                 ui.spinner();
-                ui.label(text);
-            });
+            } else {
+                ui.add(egui::ProgressBar::new(f32::from(percent) / 100.0).show_percentage());
+            }
         });
         if cancel {
             self.speech.listening = None;

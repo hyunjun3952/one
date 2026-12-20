@@ -207,7 +207,7 @@ impl App {
         }
         if item(ui, "썸네일 만들기", blocked(&[empty])) {
             self.pause();
-            self.thumbnail_title.get_or_insert_with(String::new);
+            self.thumbnail.get_or_insert_with(Default::default);
         }
         if item(ui, "내보내기", blocked(&[empty])) {
             self.open_export();

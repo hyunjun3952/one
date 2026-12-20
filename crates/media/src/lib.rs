@@ -38,9 +38,12 @@ pub use motion::{stabilize, track};
 pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};
 pub use scope::{VECTOR, WAVE, vectorscope, waveform};
-pub use setup::{MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_matting, install_whisper};
+pub use setup::{
+    CPU_PROGRAM_SHA256, CPU_PROGRAM_URL, MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_matting,
+    install_whisper,
+};
 pub use speech::Whisper;
-pub use still::{still, thumbnail};
+pub use still::{still, thumbnail, thumbnail_rgb};
 pub use text::{Bitmap, Subtitles, default_font, font_available, font_bytes, set_font_dirs, ui_font};
 pub use video::{Colour, Cursor, Frame, Reader, fit, pooled, set_picture_max, thumbnails};
 pub use wav::Wav;

@@ -46,6 +46,7 @@ impl App {
         self.close_source();
         self.pause();
         self.angle_grid = None;
+        self.thumbnail = None;
         // The old project is saved before it is let go.
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
@@ -207,9 +208,7 @@ impl App {
             ("내보내기", self.exporting.window.is_some(), |a| {
                 a.exporting.window = None
             }),
-            ("썸네일 만들기", self.thumbnail_title.is_some(), |a| {
-                a.thumbnail_title = None
-            }),
+            ("썸네일 만들기", self.thumbnail.is_some(), |a| a.thumbnail = None),
             ("무음 삭제", self.silence_window.is_some(), |a| {
                 a.silence_window = None
             }),

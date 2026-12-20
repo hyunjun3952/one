@@ -66,14 +66,15 @@ fn difference(a: &Grey, b: &Grey, [x, y, w, h]: Rect, [dx, dy]: [i32; 2]) -> Opt
 
 /// The move within `reach` of `around` that matches best.
 fn best(a: &Grey, b: &Grey, rect: Rect, around: [i32; 2], reach: i32) -> Option<[i32; 2]> {
-    let mut found: Option<(u32, [i32; 2])> = None;
+    let mut found: Option<((u32, i32), [i32; 2])> = None;
     for dy in -reach..=reach {
         for dx in -reach..=reach {
             let by = [around[0] + dx, around[1] + dy];
-            if let Some(s) = difference(a, b, rect, by)
-                && found.is_none_or(|f| s < f.0)
-            {
-                found = Some((s, by));
+            if let Some(error) = difference(a, b, rect, by) {
+                let score = (error, dx * dx + dy * dy);
+                if found.is_none_or(|f| score < f.0) {
+                    found = Some((score, by));
+                }
             }
         }
     }
@@ -82,7 +83,7 @@ fn best(a: &Grey, b: &Grey, rect: Rect, around: [i32; 2], reach: i32) -> Option<
 
 /// How far the content of `rect` (full size pixels, inside the picture) moved from `a` to `b`, within
 /// `radius` pixels, to a fraction of a pixel.
-fn shift(a: &Levels, b: &Levels, rect: Rect, radius: i32) -> Option<[f32; 2]> {
+fn shift(a: &Levels, b: &Levels, rect: Rect, radius: i32) -> Option<([f32; 2], f32)> {
     let mut d = [0, 0];
     for level in (0..3).rev() {
         let s = 1 << level;
@@ -101,10 +102,11 @@ fn shift(a: &Levels, b: &Levels, rect: Rect, radius: i32) -> Option<[f32; 2]> {
         (Some(m), Some(p)) if m.max(p) > centre => ((m - p) / (2.0 * (m.max(p) - centre))).clamp(-0.5, 0.5),
         _ => 0.0,
     };
-    Some([
+    let movement = [
         d[0] as f32 + part(at(-1, 0), at(1, 0)),
         d[1] as f32 + part(at(0, -1), at(0, 1)),
-    ])
+    ];
+    Some((movement, centre / (rect[2] as f32 * rect[3] as f32)))
 }
 
 /// How the whole picture moved: the middle value of a 3 x 3 grid of blocks, so a subject moving across
@@ -117,7 +119,9 @@ fn shake(a: &Levels, b: &Levels) -> [f32; 2] {
         let blocks: Vec<_> = (0..9)
             .map(|i| {
                 let (cx, cy) = (w * (i % 3 + 1) / 4, h * (i / 3 + 1) / 4);
-                scope.spawn(move || shift(a, b, [cx - bw / 2, cy - bh / 2, bw, bh], RADIUS))
+                scope.spawn(move || {
+                    shift(a, b, [cx - bw / 2, cy - bh / 2, bw, bh], RADIUS).map(|(movement, _)| movement)
+                })
             })
             .collect();
         blocks.into_iter().filter_map(|b| b.join().unwrap()).collect()
@@ -204,7 +208,7 @@ fn read(
     from: Time,
     frames: usize,
     progress: &mut dyn FnMut(f32) -> bool,
-    mut each: impl FnMut(Time, &Frame),
+    mut each: impl FnMut(Time, &Frame) -> Result<()>,
 ) -> Result<bool> {
     let media = project.media(clip.media).context("clip without media")?;
     if media.generated.is_some() || media.is_still() {
@@ -228,7 +232,7 @@ fn read(
             (source - frame / 2).max(clip.source_in)
         };
         let picture = cursor.frame_at(source)?;
-        each(offset, &picture);
+        each(offset, &picture)?;
     }
     Ok(true)
 }
@@ -260,6 +264,7 @@ pub fn stabilize(project: &Project, clip: u32, progress: &mut dyn FnMut(f32) -> 
             ));
         }
         previous = Some(now);
+        Ok(())
     })?;
     if !finished {
         return Ok(None);
@@ -375,17 +380,12 @@ impl<'a> Follower<'a> {
 
     /// Looks for the area in `picture`, of the clip `target` shown as `under`, no further than `reach` from
     /// where it was. Returns where the adjustment layer has to be now.
-    fn see(&mut self, target: &Clip, picture: &Frame, under: Transform, reach: i32) -> [f32; 2] {
+    fn see(&mut self, target: &Clip, picture: &Frame, under: Transform, reach: i32) -> Result<[f32; 2]> {
         let now = levels(Grey::luma(picture));
         let (w, h) = (now[0].width, now[0].height);
         let placed = place((w as u32, h as u32), picture.turn, self.size, &under);
         let dims = [w as f32, h as f32];
-        // A jump cut in one recording is followed across; another file is picked up where the area was.
-        let before = self
-            .previous
-            .take()
-            .filter(|(media, turn, p)| (*media, *turn, p[0].width, p[0].height) == (target.media, picture.turn, w, h));
-        match before {
+        match self.previous.take() {
             None => {
                 // The middle of the area, from canvas to picture pixels.
                 let centre = [self.middle[0] + self.here[0], self.middle[1] + self.here[1]];
@@ -410,23 +410,33 @@ impl<'a> Follower<'a> {
                 } else {
                     (side(0, 0), side(1, 1))
                 };
-                self.rect_size = [(sw as i32).clamp(16, w as i32), (sh as i32).clamp(16, h as i32)];
+                self.rect_size = [(sw as i32).max(16).min(w as i32), (sh as i32).max(16).min(h as i32)];
             }
-            Some((_, _, before)) => {
+            Some((media, turn, before)) => {
+                if (media, turn, before[0].width, before[0].height) != (target.media, picture.turn, w, h) {
+                    bail!("영상 원본이나 화면 방향·크기가 바뀌었습니다");
+                }
                 let [rw, rh] = self.rect_size;
                 let x = (self.at[0].round() as i32 - rw / 2).clamp(0, w as i32 - rw);
                 let y = (self.at[1].round() as i32 - rh / 2).clamp(0, h as i32 - rh);
-                if let Some(d) = shift(&before, &now, [x, y, rw, rh], reach) {
-                    self.at = [self.at[0] + d[0], self.at[1] + d[1]];
+                let (d, error) =
+                    shift(&before, &now, [x, y, rw, rh], reach).context("다음 화면에서 대상 영역을 찾지 못했습니다")?;
+                // A large luma difference or a match at the search limit needs manual review.
+                if error > 32.0 || d.iter().any(|offset| offset.abs() >= reach as f32) {
+                    bail!("다음 화면에서 대상 영역을 확인할 수 없습니다");
                 }
+                self.at = [self.at[0] + d[0], self.at[1] + d[1]];
             }
+        }
+        if !(0..2).all(|axis| (0.0..dims[axis]).contains(&self.at[axis])) {
+            bail!("대상 영역의 중심이 화면을 벗어났습니다");
         }
         self.previous = Some((target.media, picture.turn, now));
         // Back from picture pixels to the canvas.
         let u = turned([self.at[0] / dims[0], self.at[1] / dims[1]], (4 - picture.turn % 4) % 4);
         let off = spun([0, 1].map(|a| (u[a] - 0.5) * placed.size[a]), under.rotate);
         self.here = [0, 1].map(|a| (placed.centre[a] + off[a]) / self.canvas[a] - self.middle[a]);
-        self.here
+        Ok(self.here)
     }
 }
 
@@ -442,7 +452,14 @@ pub fn track(
     let adjust = project.clip(adjustment).context("no such clip")?;
     let targets = followed(project, adjust)?;
     let frame = project.rate.frame_time(1);
-    let end = adjust.end().min(targets.last().map_or(0, |c| c.end()));
+    let covered_until = targets.last().context("아래에 따라갈 영상이 없습니다")?.end();
+    let end = adjust.end();
+    if covered_until < end {
+        bail!(
+            "타임라인 {:.2}초에서 아래 영상이 끊깁니다. 조정 레이어를 영상 길이에 맞추거나 구간을 나눠 다시 시도하세요",
+            one_core::to_seconds(covered_until)
+        );
+    }
     let whole = ((end - adjust.start) / frame).max(1) as f32;
     let mut follower = Follower::new(adjust, project.size);
     let mut keys = Vec::new();
@@ -458,7 +475,12 @@ pub fn track(
         // Across a cut the target may have moved much further than from one frame to the next.
         let mut reach = if keys.is_empty() { RADIUS } else { 3 * RADIUS };
         let finished = read(project, target, from, frames, &mut going, |offset, picture| {
-            let [x, y] = follower.see(target, picture, target.transform_at(from + offset), reach);
+            let [x, y] = follower
+                .see(target, picture, target.transform_at(from + offset), reach)
+                .with_context(|| format!(
+                    "타임라인 {:.2}초에서 추적을 멈췄습니다. 그 지점에서 조정 레이어를 나누고 대상을 다시 지정하세요",
+                    one_core::to_seconds(start + offset)
+                ))?;
             reach = RADIUS;
             let after = start - adjust.start + offset;
             keys.push(Keyframe {
@@ -470,6 +492,7 @@ pub fn track(
                 },
                 ease: Ease::Linear,
             });
+            Ok(())
         })?;
         if !finished {
             return Ok(None);

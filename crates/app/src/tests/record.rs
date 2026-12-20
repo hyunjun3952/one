@@ -37,7 +37,7 @@ fn a_second_of_the_microphone_is_a_second_of_sound() {
     let path = std::env::temp_dir().join(format!("one-mic-{}.wav", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let errors = crate::playback::Errors::default();
-    let mut recording = Recording::open(path.clone(), 0, errors.clone()).unwrap();
+    let mut recording = Recording::open(path.clone(), 0, errors.clone(), None).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
     recording.drain(Some(None)).unwrap();
     recording.wav.finish().unwrap();

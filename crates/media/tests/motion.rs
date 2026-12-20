@@ -281,6 +281,62 @@ fn furthest_off(p: &Project, adjust: u32, frames: usize, want: impl Fn(usize) ->
 }
 
 #[test]
+fn tracking_reports_when_the_video_ends_before_the_adjustment() {
+    let (mut p, _, dir) = project("track-gap", SHORT);
+    let length = p.duration();
+    let adjust = boxed(&mut p, length + one_core::SECOND);
+    let result = track(&p, adjust, &mut |_| true);
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("영상이 끊깁니다"), "{error}");
+}
+
+#[test]
+fn tracking_reports_when_the_target_is_occluded_within_one_source() {
+    let dir = common::dir("occluded-mosaic");
+    let file = dir.join("occluded.mkv");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=white:s=640x360:r=30:d=2",
+        "-vf",
+        "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='gte(t,1)'",
+        "-c:v",
+        "ffv1",
+        file.to_str().unwrap(),
+    ]);
+    let info = probe(&file).unwrap();
+    let mut p = Project::default();
+    let id = p.add_media(file, info.duration, info.video, info.audio_streams);
+    p.append(id).unwrap();
+    let duration = p.duration();
+    let adjust = boxed(&mut p, duration);
+    let result = track(&p, adjust, &mut |_| true);
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("1.00초") && error.contains("대상 영역"), "{error}");
+}
+
+#[test]
+fn tracking_asks_for_a_new_target_when_the_source_changes() {
+    let (mut p, clip, dir) = project("track-source", SHORT);
+    let source = p.media(p.clip(clip).unwrap().media).unwrap().clone();
+    let different_path = dir.join("another-source.mkv");
+    std::fs::copy(source.path, &different_path).unwrap();
+    let other = p.add_media(different_path, source.duration, source.video, source.audio_streams);
+    assert_ne!(source.id, other);
+    p.split(one_core::SECOND, None);
+    p.tracks[0].clips[1].media = other;
+    let length = p.duration();
+    let adjust = boxed(&mut p, length);
+    let result = track(&p, adjust, &mut |_| true);
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("1.00초") && error.contains("영상 원본"), "{error}");
+}
+
+#[test]
 fn a_tracked_blur_follows_on_into_the_next_clip() {
     let (mut p, _, dir) = project("track-cut", SHORT);
     // Half a second is cut out after the first second: a jump cut in one recording.

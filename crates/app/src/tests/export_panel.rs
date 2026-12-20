@@ -99,6 +99,32 @@ fn a_name_without_the_format_gets_it_and_takes_no_file_that_is_there() {
 }
 
 #[test]
+fn the_export_queue_shows_destinations_and_can_remove_one_job() {
+    let data = crate::tests::support::data_dir("export-queue");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    app.open_export_as(Codec::Mp3);
+    let form = app.exporting.window.unwrap();
+    let first = data.join("first.mp3");
+    let second = data.join("second.wav");
+    app.queue_export(form, first.clone());
+    app.queue_export(
+        Form {
+            codec: Codec::Wav,
+            ..form
+        },
+        second.clone(),
+    );
+    let show = |ui: &mut egui::Ui, app: &mut App| app.export_ui(&ui.ctx().clone());
+    let mut probe = crate::tests::probe::Probe::default();
+    assert!(probe.shows("first.mp3", |ui| show(ui, &mut app)));
+    assert!(probe.shows("second.wav", |ui| show(ui, &mut app)));
+    probe.click("대기 취소", |ui| show(ui, &mut app));
+    assert_eq!(app.exporting.queue.len(), 1);
+    assert_eq!(app.exporting.queue[0].settings.path, second);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
 fn the_export_window_offers_what_the_format_can_do() {
     let data = crate::tests::support::data_dir("export-window");
     let (mut app, _) = crate::tests::support::app_with_a_file(data);

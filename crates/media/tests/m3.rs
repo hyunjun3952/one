@@ -127,7 +127,13 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
             let args: Vec<String> = std::env::args().collect();
             let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
             assert_eq!(std::fs::metadata(value("-f")).unwrap().len(), 64044);
+            if value("-l") == "fail" {
+                eprintln!("could not load the speech model");
+                std::process::exit(1);
+            }
             let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{}\n", value("-l"));
+            assert!(args.iter().any(|arg| arg == "-pp"));
+            eprintln!("whisper_print_progress_callback: progress =  50%");
             std::fs::write(format!("{}.srt", value("-of")), srt).unwrap();
         }
     "#;
@@ -141,12 +147,19 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
         .unwrap();
     assert!(built.success(), "rustc built the stand-in");
     let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
-    let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
+    let mut progress = Vec::new();
+    let cues = whisper
+        .recognise_with_progress(&p, &d.join("work"), false, || false, |value| progress.push(value))
+        .unwrap();
+    assert_eq!(progress, [50]);
     assert_eq!(cues.len(), 1);
     assert_eq!((cues[0].start, cues[0].text.as_str()), (SECOND / 2, "ko"));
     whisper.language = "en".to_owned();
     let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
     assert_eq!(cues[0].text, "en");
+    whisper.language = "fail".to_owned();
+    let error = whisper.transcribe(&p, &d.join("work"), || false).unwrap_err();
+    assert!(error.to_string().contains("could not load the speech model"), "{error}");
     assert!(whisper.transcribe(&p, &d.join("work"), || true).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }

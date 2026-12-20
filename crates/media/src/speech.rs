@@ -3,6 +3,8 @@ use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
 use one_core::ticks_in;
 use one_core::{Cue, Project, TrackMix, srt, whisper};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -45,25 +47,30 @@ impl Whisper {
     /// Subtitles of what is said on the timeline. Background tracks (those that duck) are left out.
     /// `cancelled` is asked while waiting.
     pub fn transcribe(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        self.run(project, work, &[], cancelled)
+        self.recognise_with_progress(project, work, false, cancelled, |_| {})
     }
 
     /// One cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
     pub fn words(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        let mut extra = vec!["-ml", "1", "-sow"];
-        if self.language == "ko" {
-            extra.extend(["--prompt", "음... 어, 그러니까 음 어... 아 네, 음."]);
-        }
-        self.run(project, work, &extra, cancelled)
+        self.recognise_with_progress(project, work, true, cancelled, |_| {})
     }
 
-    fn run(&self, project: &Project, work: &Path, extra: &[&str], cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
+    /// Reports percent complete once Whisper starts reporting progress.
+    pub fn recognise_with_progress(
+        &self,
+        project: &Project,
+        work: &Path,
+        words: bool,
+        cancelled: impl Fn() -> bool,
+        mut report: impl FnMut(u8),
+    ) -> Result<Vec<Cue>> {
         std::fs::create_dir_all(work)?;
         // Its own files for every run: a cancelled one may still be cleaning up.
         static RUN: AtomicU64 = AtomicU64::new(0);
         let name = format!("speech-{}-{}", std::process::id(), RUN.fetch_add(1, Relaxed));
         let wav = work.join(format!("{name}.wav"));
         let out = work.join(name);
+        let log = out.with_extension("log");
         let result = write_wav(project, &wav, &cancelled).and_then(|()| {
             let srt_file = out.with_extension("srt");
             let _ = std::fs::remove_file(&srt_file);
@@ -75,22 +82,34 @@ impl Whisper {
                 .arg("-f")
                 .arg(&wav)
                 // The full JSON also has when each word begins, from the same run.
-                .args(["-l", &self.language, "-osrt", "-ojf"])
-                .args(extra)
+                .args(["-l", &self.language, "-osrt", "-ojf", "-pp"])
                 .arg("-of")
                 .arg(&out)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stderr(File::create(&log).context("create whisper error log")?);
+            if words {
+                command.args(["-ml", "1", "-sow"]);
+                if self.language == "ko" {
+                    command.args(["--prompt", "음... 어, 그러니까 음 어... 아 네, 음."]);
+                }
+            }
             // A console program started from a window opens a console window of its own on Windows.
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
             let mut child = command
                 .spawn()
                 .with_context(|| format!("run {}", self.program.display()))?;
-            let status = loop {
-                if let Some(status) = child.try_wait()? {
-                    break status;
+            let mut last = 0;
+            let (status, tail) = loop {
+                let status = child.try_wait()?;
+                let tail = log_tail(&log);
+                if let Some(percent) = progress(&tail).filter(|&percent| percent > last) {
+                    last = percent;
+                    report(percent);
+                }
+                if let Some(status) = status {
+                    break (status, tail);
                 }
                 if cancelled() {
                     child.kill()?;
@@ -99,7 +118,13 @@ impl Whisper {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
-            ensure!(status.success(), "whisper failed: {status}");
+            if !status.success() {
+                let details = tail.trim();
+                if details.is_empty() {
+                    bail!("whisper failed: {status}");
+                }
+                bail!("whisper failed: {status}\n{details}");
+            }
             let text = std::fs::read_to_string(&srt_file).context("whisper wrote no subtitles")?;
             // Silence gives an empty file.
             if text.trim().is_empty() {
@@ -115,8 +140,29 @@ impl Whisper {
         let _ = std::fs::remove_file(&wav);
         let _ = std::fs::remove_file(out.with_extension("srt"));
         let _ = std::fs::remove_file(out.with_extension("json"));
+        let _ = std::fs::remove_file(log);
         result
     }
+}
+
+fn log_tail(path: &Path) -> String {
+    const LIMIT: u64 = 4096;
+    let mut tail = Vec::new();
+    if let Ok(mut file) = File::open(path) {
+        let len = file.metadata().map_or(0, |metadata| metadata.len());
+        if file.seek(SeekFrom::Start(len.saturating_sub(LIMIT))).is_ok() {
+            let _ = file.take(LIMIT).read_to_end(&mut tail);
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
+fn progress(tail: &str) -> Option<u8> {
+    tail.lines().rev().find_map(|line| {
+        let value = line.strip_prefix("whisper_print_progress_callback: progress =")?;
+        let percent = value.trim().strip_suffix('%')?.parse::<u8>().ok()?;
+        (percent <= 100).then_some(percent)
+    })
 }
 
 /// The voice of the timeline as 16 kHz mono 16-bit, which is what whisper reads.

@@ -21,6 +21,36 @@ fn picture(dir: &Path, name: &str, filter: &str) -> PathBuf {
 /// Red, opaque on the left half and clear on the right.
 const HALF: &str = "color=red:s=64x48,format=rgba,geq=r=255:g=0:b=0:a='255*lt(X,32)'";
 
+#[test]
+fn thumbnail_preview_pixels_match_the_saved_png_with_multiline_korean() {
+    let d = dir("thumbnail-preview");
+    let source = picture(&d, "source.png", "color=blue:s=320x180");
+    let info = probe(&source).unwrap();
+    let mut project = Project::default();
+    project.size = (320, 180);
+    let media = project.add_media(source, info.duration, info.video, 0);
+    project.append(media).unwrap();
+    let title = "길게 입력한 한글 제목입니다\n두 번째 줄도 같은 위치에 놓입니다";
+    let style = one_core::SubtitleStyle {
+        color: [255, 225, 60],
+        size: 0.16,
+        ..Default::default()
+    };
+    let preview = one_media::thumbnail_rgb(&project, 0, title, &style).unwrap();
+    assert!(preview.as_chunks::<3>().0.contains(&[255, 225, 60]));
+    let png = d.join("thumbnail.png");
+    one_media::thumbnail(&project, 0, &png, title, &style).unwrap();
+    let decoded = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(png)
+        .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    assert!(decoded.stdout == preview);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// The colour at a point of the frame drawn alone on black.
 fn drawn(f: &Frame, x: usize, y: usize) -> [u8; 3] {
     let size = (f.nv12.width() & !1, f.nv12.height() & !1);

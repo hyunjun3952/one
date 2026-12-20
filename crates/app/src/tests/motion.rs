@@ -14,10 +14,35 @@ fn job(app: &App, kind: Kind) -> (Analysis, Vec<Keyframe>) {
     let job = Analysis {
         kind,
         before: clip,
+        project: app.editor.snapshot.clone(),
         done: Default::default(),
         work: Default::default(),
     };
     (job, keys)
+}
+
+#[test]
+fn tracking_keys_are_discarded_if_the_video_under_the_mosaic_changes() {
+    let data = crate::tests::support::data_dir("track-stale");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    let video = app.editor.project.clips().next().unwrap().id;
+    let mut adjustment = None;
+    app.editor.edit(|p| adjustment = p.add_adjustment(0, SECOND));
+    let adjustment = adjustment.unwrap();
+    let (mut analysis, keys) = job(&app, Kind::Track);
+    analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
+    app.editor.edit(|p| {
+        p.set_look(
+            video,
+            one_core::Look {
+                mosaic: 0.5,
+                ..Default::default()
+            },
+        );
+    });
+    app.finish_motion(&analysis, Ok(Some(keys)));
+    assert!(app.editor.project.clip(adjustment).unwrap().keys.is_empty());
+    let _ = std::fs::remove_dir_all(data);
 }
 
 #[test]

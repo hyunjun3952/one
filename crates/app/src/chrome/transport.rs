@@ -44,6 +44,7 @@ impl App {
                 self.tool_icon(ui, "자막 추가", AddSubtitle);
                 let record = if self.recording() { "녹음 끝" } else { "녹음" };
                 self.tool_icon(ui, record, Record);
+                self.recording_controls(ui);
                 ui.separator();
                 // In line with the rest: pinned to the right it would lie over them in a narrow window.
                 magnifier(ui);

@@ -72,6 +72,82 @@ fn a_ramped_clip_is_heard_with_a_rising_pitch() {
 }
 
 #[test]
+fn a_three_camera_edit_with_external_audio_renders_after_moving_its_sources() {
+    let d = dir("three-camera-relink");
+    let mut project = Project::default();
+    let mut picked = Vec::new();
+    for (index, colour) in ["red", "green", "blue"].into_iter().enumerate() {
+        let file = d.join(format!("camera-{index}.mp4"));
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color={colour}:s=160x90:r=15:d=65"),
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=65",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            file.to_str().unwrap(),
+        ]);
+        let info = one_media::probe(&file).unwrap();
+        let id = project.add_media(file, info.duration, info.video, info.audio_streams);
+        let group = project.overlay(id, 0).unwrap();
+        picked.push(project.group(group).next().unwrap().id);
+    }
+    let file = d.join("external.wav");
+    ffmpeg(&["-f", "lavfi", "-i", "sine=f=997:r=48000:d=65", file.to_str().unwrap()]);
+    let info = one_media::probe(&file).unwrap();
+    let external = project.add_media(file, info.duration, info.video, info.audio_streams);
+    let audio = project.overlay(external, 0).unwrap();
+    picked.insert(0, project.group(audio).next().unwrap().id);
+    // A shared, distinctive peak sequence represents the same audio heard by all four recorders.
+    let mut rng = 12345u32;
+    let peaks: Vec<u8> = (0..6500)
+        .map(|_| {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 24) as u8
+        })
+        .collect();
+    project.make_multicam(&picked, |_, _| Some(&peaks)).unwrap();
+    assert!(project.switch_angle(SECOND, 1));
+    assert!(project.switch_angle(2 * SECOND, 2));
+    let clips: Vec<_> = project.clips().map(|clip| clip.id).collect();
+    project.nest(&clips).unwrap();
+    let moved = d.join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    for media in project
+        .media
+        .clone()
+        .into_iter()
+        .filter(|media| media.generated.is_none())
+    {
+        let new_path = moved.join(media.path.file_name().unwrap());
+        std::fs::rename(&media.path, &new_path).unwrap();
+        project
+            .relink(media.id, new_path, media.duration, media.video, media.audio_streams)
+            .unwrap();
+    }
+    let saved = d.join("project.json");
+    one_core::save(&project, &saved).unwrap();
+    let project = one_core::load(&saved).unwrap();
+    let path = d.join("out.mp4");
+    let mut settings = one_media::Export::youtube(&project, path.clone());
+    settings.range = Some((0, 3 * SECOND));
+    one_media::export(&project, &settings, |_, _| true).unwrap();
+    let info = one_media::probe(&path).unwrap();
+    assert_eq!(info.audio_streams, 1);
+    assert!((info.duration - 3 * SECOND).abs() < SECOND / 10);
+    assert!(project.files().iter().all(|path| path.starts_with(&moved)));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn a_nested_sequence_sounds_and_looks_like_what_is_in_it() {
     one_media::init().unwrap();
     let dir = dir("nest");

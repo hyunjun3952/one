@@ -66,6 +66,7 @@ fn scripted(name: &str) -> crate::App {
     let data = crate::tests::support::data_dir(name);
     let mut app = crate::App::new(&egui::Context::default(), data);
     app.speech.script = Some(super::Script {
+        fillers: false,
         heard: app.editor.snapshot.clone(),
         words: Vec::new(),
         marked: Vec::new(),
@@ -150,6 +151,7 @@ fn heard(app: &crate::App, purpose: super::Purpose, result: Option<Recognised>) 
         work.worker().finish(result);
     }
     super::Listening {
+        progress: Default::default(),
         heard: app.editor.snapshot.clone(),
         work,
         purpose,
@@ -173,6 +175,9 @@ fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
         assert!(app.speech.listening.is_none());
         assert!(app.message.contains(said), "{}", app.message);
     }
+    assert_eq!(app.editor.project.duration(), ten);
+    assert!(app.speech.script.as_ref().unwrap().fillers);
+    probe.click("표시한 1개 삭제", |ui| app.script_ui(ui.ctx()));
     assert_eq!(app.editor.project.duration(), ten - one_core::SECOND);
     app.speech.listening = Some(heard(&app, super::Purpose::Script, Some(Ok(vec![cue(1, "하나")]))));
     probe.words(|ui| app.listening_ui(ui.ctx()));
@@ -208,8 +213,24 @@ fn hesitations_are_not_cut_from_a_timeline_that_changed_meanwhile() {
     app.editor.edit(|p| {
         p.split(5 * one_core::SECOND, None);
     });
-    app.cut_fillers(&before, vec![cue(2, "음")]);
+    app.review_fillers(&before, vec![cue(2, "음")]);
     assert_eq!(app.editor.project.duration(), 10 * one_core::SECOND);
+    assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
+}
+
+#[test]
+fn filler_candidates_are_discarded_after_relink_or_speed_ramp_changes() {
+    let mut app = talking("filler-source-change");
+    let before = app.editor.snapshot.clone();
+    app.editor.edit(|p| p.media[0].path = "replacement.wav".into());
+    app.review_fillers(&before, vec![cue(2, "음")]);
+    assert!(app.speech.script.is_none());
+    assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
+
+    let before = app.editor.snapshot.clone();
+    app.editor.edit(|p| p.tracks[1].clips[0].ramp = Some(150));
+    app.review_fillers(&before, vec![cue(2, "음")]);
+    assert!(app.speech.script.is_none());
     assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
 }
 
@@ -217,6 +238,7 @@ fn hesitations_are_not_cut_from_a_timeline_that_changed_meanwhile() {
 fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
     let mut app = talking("script-cut");
     app.speech.script = Some(super::Script {
+        fillers: false,
         heard: app.editor.snapshot.clone(),
         words: vec![cue(2, "하나"), cue(6, "두울")],
         marked: vec![false; 2],
@@ -263,6 +285,8 @@ fn a_download_shows_how_far_it_is_and_ends_in_a_message() {
         assert!(told.contains(said), "{told}");
     }
     app.speech.ask_fetch = Some(Purpose::Subtitles);
+    assert!(probe.shows("CPU로 받기", |ui| app.ask_fetch_ui(ui.ctx())));
+    assert!(probe.shows("NVIDIA GPU용 받기", |ui| app.ask_fetch_ui(ui.ctx())));
     probe.click("취소", |ui| app.ask_fetch_ui(ui.ctx()));
     assert_eq!(app.speech.ask_fetch, None);
 }

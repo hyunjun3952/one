@@ -205,7 +205,7 @@ impl App {
                 self.recording.is_none() && media.is_some_and(|m| m.generated.is_none() && !m.is_still())
             }
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
-            Record => self.recording() || self.microphone,
+            Record => self.recording() || self.microphone || self.recording_input.is_some(),
             RippleDelete | Delete => selected || self.timeline.cue.is_some(),
             Link => self.timeline.selected.len() > 1,
             Copy | Duplicate => selected,
@@ -244,7 +244,7 @@ impl App {
                 "silence" => self.silence_window = Some(sound::Silence::default()),
                 "versions" => self.versions_name = Some(String::new()),
                 "keys" => self.shortcuts.window = true,
-                "thumbnail" => self.thumbnail_title = Some(String::new()),
+                "thumbnail" => self.thumbnail = Some(Default::default()),
                 "scopes" => self.view.scopes = true,
                 "subtitles" => {
                     // Three cues a second apart, and the first one's panel open.

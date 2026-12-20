@@ -1,7 +1,22 @@
 //! The thumbnail window: the frame at the playhead with a title over it, saved as a PNG.
 use crate::App;
+use crate::job::Job;
 use eframe::egui;
 use one_core::SubtitleStyle;
+
+#[derive(Default)]
+pub(crate) struct Thumbnail {
+    title: String,
+    preview: Option<Preview>,
+}
+
+struct Preview {
+    revision: u64,
+    at: one_core::Time,
+    job: Job<Result<egui::ColorImage, String>>,
+    texture: Option<egui::TextureHandle>,
+    error: Option<String>,
+}
 
 /// Big yellow letters with a thick outline, in the middle of the lower half, as thumbnails usually have.
 fn style() -> SubtitleStyle {
@@ -16,47 +31,109 @@ fn style() -> SubtitleStyle {
 
 impl App {
     pub fn thumbnail_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut title) = self.thumbnail_title.take() else {
+        let Some(mut thumbnail) = self.thumbnail.take() else {
             return;
         };
-        let (mut open, mut save) = (true, false);
+        let duration = self.editor.project.duration();
+        let at = self.playhead.min(duration.saturating_sub(1));
+        let revision = self.editor.revision;
+        if thumbnail
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.revision != revision || p.at != at)
+        {
+            thumbnail.preview = None;
+        }
+        let (mut open, mut save, mut preview) = (true, false, false);
         crate::chrome::dialog(ctx, "썸네일 만들기")
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label("재생 위치의 장면 위에 제목을 얹어 PNG로 저장합니다.");
-                ui.add(
-                    egui::TextEdit::multiline(&mut title)
-                        .desired_rows(2)
-                        .hint_text("제목 (줄바꿈 가능)"),
-                );
-                save = crate::chrome::footer(ui, |ui| ui.add(crate::chrome::primary("저장")).clicked());
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut thumbnail.title)
+                            .desired_rows(2)
+                            .hint_text("제목 (줄바꿈 가능)"),
+                    )
+                    .changed()
+                {
+                    thumbnail.preview = None;
+                }
+                if let Some(current) = &mut thumbnail.preview {
+                    if let Some(result) = current.job.take() {
+                        match result {
+                            Ok(image) => {
+                                current.texture = Some(ctx.load_texture("thumbnail-preview", image, Default::default()))
+                            }
+                            Err(error) => current.error = Some(error),
+                        }
+                    }
+                    if let Some(texture) = &current.texture {
+                        ui.add(egui::Image::new(texture).max_size(egui::vec2(360.0, 220.0)));
+                    } else if let Some(error) = &current.error {
+                        ui.label(format!("미리보기를 만들지 못했습니다. {error}"));
+                    } else {
+                        ui.spinner();
+                    }
+                }
+                crate::chrome::footer(ui, |ui| {
+                    preview = ui.add_enabled(duration > 0, egui::Button::new("미리보기")).clicked();
+                    save = ui.add_enabled(duration > 0, crate::chrome::primary("저장")).clicked();
+                });
             });
         if save {
-            self.save_thumbnail(&title);
+            self.pause();
+            if !self.save_thumbnail(&thumbnail.title, at) {
+                self.thumbnail = Some(thumbnail);
+            }
         } else if open {
-            self.thumbnail_title = Some(title);
+            if preview {
+                self.pause();
+                let job: Job<Result<egui::ColorImage, String>> = Job::default();
+                let worker = job.worker();
+                let (project, ctx, title) = (self.editor.snapshot.clone(), ctx.clone(), thumbnail.title.clone());
+                self.workers.decoding.push(std::thread::spawn(move || {
+                    worker.run(|| {
+                        let pixels = one_media::thumbnail_rgb(&project, at, &title, &style())
+                            .map_err(|error| format!("{error:#}"))?;
+                        let (w, h) = (project.size.0 as usize, project.size.1 as usize);
+                        let step = w.div_ceil(480).max(h.div_ceil(300)).max(1);
+                        let size = [w.div_ceil(step), h.div_ceil(step)];
+                        let mut pixels_small = Vec::with_capacity(size[0] * size[1] * 3);
+                        for row in pixels.chunks_exact(w * 3).step_by(step) {
+                            for rgb in row.as_chunks::<3>().0.iter().step_by(step) {
+                                pixels_small.extend_from_slice(rgb);
+                            }
+                        }
+                        Ok(egui::ColorImage::from_rgb(size, &pixels_small))
+                    });
+                    ctx.request_repaint();
+                }));
+                thumbnail.preview = Some(Preview {
+                    revision,
+                    at,
+                    job,
+                    texture: None,
+                    error: None,
+                });
+            }
+            self.thumbnail = Some(thumbnail);
         }
     }
 
-    fn save_thumbnail(&mut self, title: &str) {
-        let duration = self.editor.project.duration();
-        if duration == 0 {
-            return;
-        }
+    fn save_thumbnail(&mut self, title: &str, at: one_core::Time) -> bool {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG", &["png"])
             .set_file_name("thumbnail.png")
             .save_file()
         else {
-            // Keep the window and the text: the name of the file was the only thing missing.
-            self.thumbnail_title = Some(title.to_owned());
-            return;
+            return false;
         };
-        let t = self.playhead.min(duration - 1);
         let title = title.to_owned();
         self.save_picture(path, move |project, path| {
-            one_media::thumbnail(project, t, path, &title, &style())
+            one_media::thumbnail(project, at, path, &title, &style())
         });
+        true
     }
 }
 

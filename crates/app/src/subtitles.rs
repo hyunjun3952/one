@@ -17,11 +17,16 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// What a recognition result depends on: where every clip sits and what part of its file it plays.
-fn timing(p: &Project) -> Vec<(u32, u32, Time, Time, Time, i32)> {
-    let clips = p.tracks.iter().flat_map(|t| &t.clips);
-    clips
-        .map(|c| (c.media, c.stream, c.start, c.source_in, c.duration, c.speed))
-        .collect()
+fn same_timing(before: &Project, now: &Project) -> bool {
+    let timing = |c: &one_core::Clip| (c.media, c.stream, c.start, c.source_in, c.duration, c.speed, c.ramp);
+    before.rate == now.rate
+        && before.clips().map(timing).eq(now.clips().map(timing))
+        && before.clips().all(|clip| {
+            before
+                .media(clip.media)
+                .zip(now.media(clip.media))
+                .is_some_and(|(a, b)| a.path == b.path && a.generated == b.generated)
+        })
 }
 
 /// The preview's copy of the subtitle bitmap on the GPU.
