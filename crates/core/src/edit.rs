@@ -251,12 +251,16 @@ impl Project {
     }
 
     /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for.
+    /// Nothing moves when no clip comes after `to`: the subtitles and markers stay with the pictures under them
+    /// (a title deleted over a longer recording leaves the words on that recording as they were).
     pub(crate) fn close_gap(&mut self, from: Time, to: Time) -> Time {
         let mut shift = to - from;
+        let mut later_any = false;
         for track in self.tracks.iter().filter(|t| !t.locked) {
             let Some(later) = track.clips.iter().find(|c| c.start >= to) else {
                 continue;
             };
+            later_any = true;
             let floor = track
                 .clips
                 .iter()
@@ -266,7 +270,7 @@ impl Project {
                 .unwrap_or(0);
             shift = shift.min(later.start - floor.max(from));
         }
-        let shift = shift.max(0);
+        let shift = if later_any { shift.max(0) } else { 0 };
         self.cut_time(to - shift, to);
         for clip in self.open_clips_where(move |c| c.start >= to) {
             clip.start -= shift;

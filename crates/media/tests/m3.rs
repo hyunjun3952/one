@@ -131,7 +131,10 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
                 eprintln!("could not load the speech model");
                 std::process::exit(1);
             }
-            let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{}\n", value("-l"));
+            // Like large-v3-turbo on some speech: the hesitation prompt leaves it with nothing to write.
+            let prompted = args.iter().any(|arg| arg == "--prompt");
+            let said = if prompted { String::new() } else { value("-l").clone() };
+            let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{said}\n");
             assert!(args.iter().any(|arg| arg == "-pp"));
             eprintln!("whisper_print_progress_callback: progress =  50%");
             std::fs::write(format!("{}.srt", value("-of")), srt).unwrap();
@@ -154,6 +157,9 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     assert_eq!(progress, [50]);
     assert_eq!(cues.len(), 1);
     assert_eq!((cues[0].start, cues[0].text.as_str()), (SECOND / 2, "ko"));
+    // Words with the prompt came back empty: asked again without it.
+    let words = whisper.words(&p, &d.join("work"), || false).unwrap();
+    assert_eq!(words.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["ko"]);
     whisper.language = "en".to_owned();
     let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
     assert_eq!(cues[0].text, "en");

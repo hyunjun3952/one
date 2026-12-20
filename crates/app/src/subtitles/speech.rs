@@ -377,7 +377,13 @@ impl App {
             let (heard, purpose) = (job.heard.clone(), job.purpose);
             self.speech.listening = None;
             match result {
-                Ok(cues) if cues.is_empty() => self.message = "알아들은 말이 없습니다".to_owned(),
+                Ok(cues) if cues.is_empty() => {
+                    let language = crate::layout::LANGUAGES.iter().find(|l| l.0 == self.speech.language);
+                    let language = language.map_or("", |l| l.1);
+                    self.message = format!(
+                        "알아들은 말이 없습니다. 말소리가 있는 트랙이 켜져 있는지, 인식 언어({language})가 맞는지 확인하세요 (자막 > 인식 언어)"
+                    );
+                }
                 Ok(words) if purpose == Purpose::Script => {
                     self.speech.script = Some(Script {
                         heard,

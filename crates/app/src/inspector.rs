@@ -304,7 +304,13 @@ impl App {
                     (false, true) => -percent,
                     (false, false) => percent,
                 };
-                if toggled {
+                if toggled && freeze {
+                    // The picture under the playhead is the one that stays, as the preview shows it now.
+                    let at = app.playhead;
+                    app.editor.edit(|p| {
+                        p.freeze(group, at);
+                    });
+                } else if toggled {
                     app.editor.edit(|p| {
                         p.set_speed(group, wanted);
                     });
@@ -597,12 +603,7 @@ impl App {
         let longest = c.duration as f32 / SECOND as f32;
         self.section(ui, "소리", &format!("소리 (A{number})"), |app, ui| {
             let loudest = decibels(MAX_CLIP_VOLUME);
-            let volume = egui::Slider::new(&mut db, SILENT_DB..=loudest)
-                .suffix(" dB")
-                .fixed_decimals(1)
-                // Or drawing it would round the volume: see `slider`.
-                .clamping(egui::SliderClamping::Edits);
-            let volume = labelled(ui, "클립 볼륨", volume)
+            let volume = number_slider(ui, "클립 볼륨", &mut db, SILENT_DB..=loudest, 1, " dB")
                 .on_hover_text("이 클립의 소리 크기(dB). 트랙 전체의 크기(%)는 믹서와 트랙 머리에서 바꿉니다");
             let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
             // The slider's number is rounded: only a change of it moves the volume.
@@ -646,12 +647,7 @@ pub(crate) fn slider(
 ) {
     let mut shown = *value * scale;
     let range = range.start() * scale..=range.end() * scale;
-    // By default a slider writes the rounded number back as soon as it is drawn, which reads as a change:
-    // a value between two steps (from a keyframe, a preset) would be edited by being looked at.
-    let widget = egui::Slider::new(&mut shown, range)
-        .fixed_decimals(0)
-        .clamping(egui::SliderClamping::Edits);
-    let r = labelled(ui, name, widget);
+    let r = number_slider(ui, name, &mut shown, range, 0, "");
     if r.changed() {
         *value = shown / scale;
     }
@@ -673,6 +669,47 @@ pub(crate) fn row<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::
 
 pub(crate) fn labelled(ui: &mut egui::Ui, name: &str, widget: impl egui::Widget) -> egui::Response {
     row(ui, name, |ui| ui.add(widget))
+}
+
+/// The room kept beside a slider for its number, "-12.0 dB" the longest.
+const NUMBER: f32 = 64.0;
+/// The shortest slider worth drawing: below it the number alone, dragged or typed.
+const SLIDER_LEAST: f32 = 56.0;
+
+/// A named number in `range` with `decimals` places: a slider beside its number where the panel has room for
+/// one, the number alone in a narrow panel.
+pub(crate) fn number_slider(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    decimals: usize,
+    suffix: &str,
+) -> egui::Response {
+    row(ui, name, |ui| {
+        let room = ui.available_width() - NUMBER - ui.spacing().item_spacing.x;
+        if room >= SLIDER_LEAST {
+            // Only what is left beside its number, so that it never pushes the panel wider.
+            ui.spacing_mut().slider_width = room.min(96.0);
+            // By default a slider writes the rounded number back as soon as it is drawn, which reads as a
+            // change: a value between two steps (from a keyframe, a preset) would be edited by being looked at.
+            let slider = egui::Slider::new(value, range)
+                .fixed_decimals(decimals)
+                .suffix(suffix)
+                .clamping(egui::SliderClamping::Edits);
+            ui.add(slider)
+        } else {
+            // A drag across the box covers the range in about 200 points, as a slider's rail would.
+            let speed = (range.end() - range.start()) / 200.0;
+            let number = egui::DragValue::new(value)
+                .range(range)
+                .clamp_existing_to_range(false)
+                .fixed_decimals(decimals)
+                .suffix(suffix)
+                .speed(speed);
+            ui.add_sized(egui::vec2(NUMBER, ui.spacing().interact_size.y), number)
+        }
+    })
 }
 
 fn ticks(seconds: f32) -> Time {

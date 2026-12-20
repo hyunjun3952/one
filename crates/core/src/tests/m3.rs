@@ -47,6 +47,15 @@ fn srt_goes_out_and_comes_back() {
 }
 
 #[test]
+fn word_by_word_srt_with_an_empty_first_line_is_read() {
+    // What whisper-cli writes with -ml 1 -sow: an empty cue at 0 before the words.
+    let text = "1\n00:00:00,000 --> 00:00:00,000\n\n\n2\n00:00:00,000 --> 00:00:00,980\n 스파이크가\n\n3\n00:00:00,980 --> 00:00:01,390\n 중앙에\n\n";
+    let parsed = srt::parse(text).unwrap();
+    let words: Vec<&str> = parsed.iter().map(|c| c.text.trim()).filter(|t| !t.is_empty()).collect();
+    assert_eq!(words, ["스파이크가", "중앙에"]);
+}
+
+#[test]
 fn imported_subtitles_are_put_in_order_without_overlap() {
     let mut p = project();
     let cue = |start, duration, text: &str| Cue {
@@ -85,6 +94,35 @@ fn ripple_edits_take_subtitles_along() {
     p.split(4 * S, None);
     p.ripple_trim(6 * S, Edge::Start);
     assert_eq!(cues(&p), [(10, 11, "later")]);
+}
+
+#[test]
+fn ripple_deleting_a_title_over_one_recording_leaves_its_subtitles() {
+    let mut p = project();
+    let title = p.add_title(0, 3 * S, Title::default()).unwrap();
+    let group = p.clip(title).unwrap().group;
+    p.add_cue(0, 4 * S, "words");
+    p.add_cue(6 * S, S, "later");
+    p.toggle_marker(5 * S);
+    // Nothing comes after the title: there is no gap to close, and nothing to shorten.
+    assert!(p.delete(group, true));
+    assert_eq!(cues(&p), [(0, 4, "words"), (6, 7, "later")]);
+    assert_eq!(p.markers[0].at, 5 * S);
+    assert_eq!(p.duration(), 20 * S);
+}
+
+#[test]
+fn a_freeze_holds_the_picture_under_the_playhead() {
+    let mut p = project();
+    let group = p.tracks[0].clips[0].group;
+    assert!(p.freeze(group, 7 * S));
+    let c = &p.tracks[0].clips[0];
+    assert_eq!((c.speed, c.source_in, c.duration), (0, 7 * S, 20 * S));
+    // Outside the clip it holds the first picture, as before.
+    let mut q = project();
+    let group = q.tracks[0].clips[0].group;
+    assert!(q.freeze(group, 30 * S));
+    assert_eq!(q.tracks[0].clips[0].source_in, 0);
 }
 
 #[test]

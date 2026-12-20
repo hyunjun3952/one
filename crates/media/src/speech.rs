@@ -71,71 +71,15 @@ impl Whisper {
         let wav = work.join(format!("{name}.wav"));
         let out = work.join(name);
         let log = out.with_extension("log");
+        // The hesitations of the prompt keep the "음" and "어" whisper leaves out, but on some speech they make it
+        // write nothing at all (large-v3-turbo, a 12 s Korean sentence): then once more without it.
+        let prompt = (words && self.language == "ko").then_some(HESITATIONS);
         let result = write_wav(project, &wav, &cancelled).and_then(|()| {
-            let srt_file = out.with_extension("srt");
-            let _ = std::fs::remove_file(&srt_file);
-            let _ = std::fs::remove_file(out.with_extension("json"));
-            let mut command = Command::new(&self.program);
-            command
-                .arg("-m")
-                .arg(&self.model)
-                .arg("-f")
-                .arg(&wav)
-                // The full JSON also has when each word begins, from the same run.
-                .args(["-l", &self.language, "-osrt", "-ojf", "-pp"])
-                .arg("-of")
-                .arg(&out)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(File::create(&log).context("create whisper error log")?);
-            if words {
-                command.args(["-ml", "1", "-sow"]);
-                if self.language == "ko" {
-                    command.args(["--prompt", "음... 어, 그러니까 음 어... 아 네, 음."]);
-                }
+            let heard = self.run(&wav, &out, &log, words, prompt, &cancelled, &mut report)?;
+            if heard.is_empty() && prompt.is_some() {
+                return self.run(&wav, &out, &log, words, None, &cancelled, &mut report);
             }
-            // A console program started from a window opens a console window of its own on Windows.
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
-            let mut child = command
-                .spawn()
-                .with_context(|| format!("run {}", self.program.display()))?;
-            let mut last = 0;
-            let (status, tail) = loop {
-                let status = child.try_wait()?;
-                let tail = log_tail(&log);
-                if let Some(percent) = progress(&tail).filter(|&percent| percent > last) {
-                    last = percent;
-                    report(percent);
-                }
-                if let Some(status) = status {
-                    break (status, tail);
-                }
-                if cancelled() {
-                    child.kill()?;
-                    child.wait()?;
-                    bail!("cancelled");
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            };
-            if !status.success() {
-                let details = tail.trim();
-                if details.is_empty() {
-                    bail!("whisper failed: {status}");
-                }
-                bail!("whisper failed: {status}\n{details}");
-            }
-            let text = std::fs::read_to_string(&srt_file).context("whisper wrote no subtitles")?;
-            // Silence gives an empty file.
-            if text.trim().is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut cues = srt::parse(&text)?;
-            // Without it the words are timed by their letters, as typed ones are.
-            if let Ok(json) = std::fs::read(out.with_extension("json")) {
-                whisper::add_word_times(&mut cues, &json);
-            }
-            Ok(cues)
+            Ok(heard)
         });
         let _ = std::fs::remove_file(&wav);
         let _ = std::fs::remove_file(out.with_extension("srt"));
@@ -143,7 +87,90 @@ impl Whisper {
         let _ = std::fs::remove_file(log);
         result
     }
+
+    /// One run of the program on `wav`, writing next to `out`.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        wav: &Path,
+        out: &Path,
+        log: &Path,
+        words: bool,
+        prompt: Option<&str>,
+        cancelled: &impl Fn() -> bool,
+        report: &mut impl FnMut(u8),
+    ) -> Result<Vec<Cue>> {
+        let srt_file = out.with_extension("srt");
+        let _ = std::fs::remove_file(&srt_file);
+        let _ = std::fs::remove_file(out.with_extension("json"));
+        let mut command = Command::new(&self.program);
+        command
+            .arg("-m")
+            .arg(&self.model)
+            .arg("-f")
+            .arg(wav)
+            // The full JSON also has when each word begins, from the same run.
+            .args(["-l", &self.language, "-osrt", "-ojf", "-pp"])
+            .arg("-of")
+            .arg(out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(File::create(log).context("create whisper error log")?);
+        if words {
+            command.args(["-ml", "1", "-sow"]);
+        }
+        if let Some(prompt) = prompt {
+            command.args(["--prompt", prompt]);
+        }
+        // A console program started from a window opens a console window of its own on Windows.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("run {}", self.program.display()))?;
+        let mut last = 0;
+        let (status, tail) = loop {
+            let status = child.try_wait()?;
+            let tail = log_tail(log);
+            if let Some(percent) = progress(&tail).filter(|&percent| percent > last) {
+                last = percent;
+                report(percent);
+            }
+            if let Some(status) = status {
+                break (status, tail);
+            }
+            if cancelled() {
+                child.kill()?;
+                child.wait()?;
+                bail!("cancelled");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if !status.success() {
+            let details = tail.trim();
+            if details.is_empty() {
+                bail!("whisper failed: {status}");
+            }
+            bail!("whisper failed: {status}\n{details}");
+        }
+        let text = std::fs::read_to_string(&srt_file).context("whisper wrote no subtitles")?;
+        // Silence gives an empty file.
+        if text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut cues = srt::parse(&text)?;
+        // Without it the words are timed by their letters, as typed ones are.
+        if let Ok(json) = std::fs::read(out.with_extension("json")) {
+            whisper::add_word_times(&mut cues, &json);
+        }
+        // Split into words, the first is often an empty line at 0.
+        cues.retain(|c| !c.text.trim().is_empty());
+        Ok(cues)
+    }
 }
+
+/// What whisper is told was said before, so that it writes the hesitations it would otherwise leave out.
+const HESITATIONS: &str = "음... 어, 그러니까 음 어... 아 네, 음.";
 
 fn log_tail(path: &Path) -> String {
     const LIMIT: u64 = 4096;

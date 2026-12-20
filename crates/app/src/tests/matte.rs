@@ -109,6 +109,15 @@ fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet(
     let clip = app.editor.project.clips().next().unwrap().id;
     let mut look = Look::default();
     let mut probe = crate::tests::probe::Probe::default();
+    if !one_media::MATTING {
+        // Not offered without the model, but a switch another build turned on can be turned off.
+        assert!(!probe.shows("배경", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
+        look.matte = true;
+        assert!(probe.shows("들어 있지 않습니다", |ui| {
+            app.matte_controls(ui, &mut Vec::new(), &mut look, clip)
+        }));
+        return;
+    }
     assert!(probe.shows("26 MB", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
     look.matte = true;
     assert!(probe.shows("사람 찾기", |ui| {
@@ -134,5 +143,50 @@ fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
     assert_eq!(app.editor.project.media[0].matte, Some(matte));
     app.editor.undo();
     assert!(app.editor.project.media[0].matte.is_none());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// What a build with the model found can be turned off and on again by any build, also one without the model,
+/// and is kept so in the file.
+#[test]
+fn a_found_background_is_turned_off_and_on_again_and_kept() {
+    let data = crate::tests::support::data_dir("matte-again");
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    let mut clip = 0;
+    app.editor.edit(|p| {
+        let video = one_core::VideoInfo {
+            width: 640,
+            height: 360,
+            rate: one_core::Rate { num: 30, den: 1 },
+        };
+        let m = p.add_media("a.mp4".into(), 4 * SECOND, Some(video), 0);
+        p.append(m);
+        clip = p.clips().next().unwrap().id;
+        let matte = Matte {
+            path: "m.zip".into(),
+            ..Matte::default()
+        };
+        p.set_matte(m, matte.with((0, 4 * SECOND)));
+        let look = Look {
+            matte: true,
+            ..Look::default()
+        };
+        p.set_look(clip, look);
+    });
+    let label = "배경 제거 (사람만 남기기)";
+    for on in [false, true] {
+        let mut look = app.editor.project.clip(clip).unwrap().look.clone();
+        let mut probe = crate::tests::probe::Probe::default();
+        probe.click(label, |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip));
+        assert_eq!(look.matte, on);
+        app.editor.edit(|p| p.set_look(clip, look));
+        app.editor.save_now(&app.data).unwrap();
+        let saved = one_core::load(&app.editor.path).unwrap();
+        let c = saved.clips().find(|c| c.id == clip).unwrap();
+        assert_eq!(c.look.matte, on);
+        assert!(saved.matte_analysed(clip), "what was found stays");
+        // Nothing is looked for again: it was all found.
+        assert!(app.matting.is_none());
+    }
     let _ = std::fs::remove_dir_all(data);
 }

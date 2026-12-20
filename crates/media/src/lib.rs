@@ -40,6 +40,7 @@ pub use fontinfo::{FontInfo, font_list};
 pub use look::{Grader, Lut};
 pub use matte::{Found, Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, find_person};
 pub use modnet::Modnet;
+pub const MATTING: bool = cfg!(feature = "matting");
 pub use motion::{stabilize, track};
 pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};

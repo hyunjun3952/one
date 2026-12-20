@@ -274,93 +274,96 @@ impl App {
         // The window stays open while a sequence is opened and closed.
         let (project, marks) = self.exported();
         crate::chrome::dialog(ctx, "내보내기").open(&mut open).show(ctx, |ui| {
-            if let Some(running) = &self.exporting.running {
-                let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
-                ui.add(
-                    egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                        .show_percentage()
-                        .desired_width(320.0),
-                );
-                if ui.button("취소").clicked() {
-                    running.cancel.store(true, Relaxed);
-                }
-                ui.separator();
-            }
-            if !self.exporting.queue.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("대기 {}개", self.exporting.queue.len()));
-                    clear = ui.button("대기열 비우기").clicked();
-                });
-                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                    for (index, job) in self.exporting.queue.iter().enumerate() {
-                        let path = &job.settings.path;
-                        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.small_button("대기 취소").clicked() {
-                                remove = Some(index);
-                            }
-                            ui.label(name).on_hover_text(path.display().to_string());
-                            ui.weak(format_name(job.settings.codec));
-                        });
+            let (label, startable) = crate::chrome::dialog_body(ui, |ui| {
+                if let Some(running) = &self.exporting.running {
+                    let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                            .show_percentage()
+                            .desired_width(320.0),
+                    );
+                    if ui.button("취소").clicked() {
+                        running.cancel.store(true, Relaxed);
                     }
-                });
-                ui.separator();
-            }
-            let p = &project;
-            ui.label(format!(
-                "{}x{}, {:.2}fps",
-                p.size.0,
-                p.size.1,
-                p.rate.num as f64 / p.rate.den as f64
-            ));
-            crate::inspector::row(ui, "형식", |ui| {
-                egui::ComboBox::from_id_salt("format")
-                    .selected_text(format_name(form.codec))
-                    .width(260.0)
-                    .show_ui(ui, |ui| {
-                        for codec in Codec::ALL {
-                            ui.selectable_value(&mut form.codec, codec, format_name(codec));
+                    ui.separator();
+                }
+                if !self.exporting.queue.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("대기 {}개", self.exporting.queue.len()));
+                        clear = ui.button("대기열 비우기").clicked();
+                    });
+                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                        for (index, job) in self.exporting.queue.iter().enumerate() {
+                            let path = &job.settings.path;
+                            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button("대기 취소").clicked() {
+                                    remove = Some(index);
+                                }
+                                ui.label(name).on_hover_text(path.display().to_string());
+                                ui.weak(format_name(job.settings.codec));
+                            });
                         }
                     });
-            });
-            if form.codec == Codec::ProRes {
-                crate::inspector::row(ui, "품질", |ui| {
-                    egui::ComboBox::from_id_salt("prores")
-                        .selected_text(profile_name(form.prores))
+                    ui.separator();
+                }
+                let p = &project;
+                ui.label(format!(
+                    "{}x{}, {:.2}fps",
+                    p.size.0,
+                    p.size.1,
+                    p.rate.num as f64 / p.rate.den as f64
+                ));
+                crate::inspector::row(ui, "형식", |ui| {
+                    egui::ComboBox::from_id_salt("format")
+                        .selected_text(format_name(form.codec))
                         .width(260.0)
                         .show_ui(ui, |ui| {
-                            for profile in ProresProfile::ALL {
-                                ui.selectable_value(&mut form.prores, profile, profile_name(profile));
+                            for codec in Codec::ALL {
+                                ui.selectable_value(&mut form.codec, codec, format_name(codec));
                             }
                         });
                 });
-            }
-            // Asked without waiting: the trial encodes run on a thread of their own (`App::find_encoders`).
-            let (note, startable) = encoder_state(form.codec, one_media::encoder_known(form.codec));
-            if let Some(note) = note {
-                ui.weak(note);
-            }
-            if form.codec.has_bit_rate() {
-                let slider = egui::Slider::new(&mut form.mbps, 4.0..=80.0).suffix(" Mbps");
-                crate::inspector::labelled(ui, "비트레이트", slider);
-            }
-            if form.codec.has_sound() {
-                ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
-            }
-            if marks == (None, None) {
-                form.marked_only = false;
-                ui.weak("구간만 내보내려면 타임라인에서 I, O로 표시하세요.");
-            } else {
-                ui.checkbox(&mut form.marked_only, "표시한 구간만");
-            }
-            let label = if self.exporting.running.is_some() {
-                "저장 위치 고르고 대기열에 추가"
-            } else {
-                "저장 위치 고르고 시작"
-            };
-            if let Some(problem) = project.chapter_problem() {
-                ui.weak(problem);
-            }
+                if form.codec == Codec::ProRes {
+                    crate::inspector::row(ui, "품질", |ui| {
+                        egui::ComboBox::from_id_salt("prores")
+                            .selected_text(profile_name(form.prores))
+                            .width(260.0)
+                            .show_ui(ui, |ui| {
+                                for profile in ProresProfile::ALL {
+                                    ui.selectable_value(&mut form.prores, profile, profile_name(profile));
+                                }
+                            });
+                    });
+                }
+                // Asked without waiting: the trial encodes run on a thread of their own (`App::find_encoders`).
+                let (note, startable) = encoder_state(form.codec, one_media::encoder_known(form.codec));
+                if let Some(note) = note {
+                    ui.weak(note);
+                }
+                if form.codec.has_bit_rate() {
+                    let slider = egui::Slider::new(&mut form.mbps, 4.0..=80.0).suffix(" Mbps");
+                    crate::inspector::labelled(ui, "비트레이트", slider);
+                }
+                if form.codec.has_sound() {
+                    ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
+                }
+                if marks == (None, None) {
+                    form.marked_only = false;
+                    ui.weak("구간만 내보내려면 타임라인에서 I, O로 표시하세요.");
+                } else {
+                    ui.checkbox(&mut form.marked_only, "표시한 구간만");
+                }
+                let label = if self.exporting.running.is_some() {
+                    "저장 위치 고르고 대기열에 추가"
+                } else {
+                    "저장 위치 고르고 시작"
+                };
+                if let Some(problem) = project.chapter_problem() {
+                    ui.weak(problem);
+                }
+                (label, startable)
+            });
             crate::chrome::footer(ui, |ui| {
                 start = ui.add_enabled(startable, crate::chrome::primary(label)).clicked();
                 chapters = ui

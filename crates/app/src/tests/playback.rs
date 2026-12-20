@@ -256,6 +256,15 @@ fn playing_backwards_hears_the_timeline_from_the_end() {
     project.append(id);
 
     let (mut mixer, mut sample) = (Mixer::new(48_000), 3 * 48_000);
+    let mut tail = sample - 10;
+    assert_eq!(
+        next_block(&mut mixer, &project, &mut tail, 1, None)
+            .unwrap()
+            .unwrap()
+            .len(),
+        20
+    );
+    assert_eq!(tail, sample);
     let mut heard = Vec::new();
     while let Some(block) = next_block(&mut mixer, &project, &mut sample, -2, None) {
         heard.extend(block.unwrap());

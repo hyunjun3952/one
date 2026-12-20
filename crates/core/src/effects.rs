@@ -670,6 +670,29 @@ impl Project {
         self.retime(group, clamp_speed(percent), None)
     }
 
+    /// Freezes a group on the picture it shows at timeline time `at`, or on its first one when `at` is outside
+    /// it, as other editors freeze the frame under the playhead.
+    pub fn freeze(&mut self, group: u32, at: Time) -> bool {
+        let frame = self.rate.frame_time(1);
+        let held: Vec<(u32, Time)> = self
+            .open_group(group)
+            .filter(|c| c.speed != 0 && c.contains(at))
+            .map(|c| {
+                let last = (self.source_length(c.media) - frame).max(0);
+                (c.id, c.source_at(at - c.start).min(last))
+            })
+            .collect();
+        if !self.set_speed(group, 0) {
+            return false;
+        }
+        for (id, source) in held {
+            if let Some(c) = self.clip_mut(id) {
+                c.source_in = source;
+            }
+        }
+        true
+    }
+
     /// Like `set_speed`, with the speed changing evenly from `from` percent to `to` percent.
     pub fn set_ramp(&mut self, group: u32, from: i32, to: i32) -> bool {
         let (from, to) = (from.clamp(10, 800), to.clamp(10, 800));

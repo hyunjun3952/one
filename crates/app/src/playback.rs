@@ -401,7 +401,8 @@ fn next_block(
     let (from, frames, lead) = if speed > 0 {
         let frames = limit
             .map_or(i64::MAX, |l| (l.1 - *sample).max(1))
-            .min(1024 * step as i64);
+            .min(1024 * step as i64)
+            .min(end - *sample);
         (*sample < end).then_some((*sample, frames, 0))?
     } else {
         let frames = limit

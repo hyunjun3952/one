@@ -123,11 +123,39 @@ pub fn primary(text: &str) -> egui::Button<'_> {
 
 /// Creates a dialog centered on the screen and sized to its contents.
 pub fn dialog<'a>(ctx: &egui::Context, title: &'static str) -> egui::Window<'a> {
-    egui::Window::new(title)
+    let screen = ctx.content_rect();
+    let seen = egui::Id::unique(("dialog-screen", title));
+    let resized = ctx.data_mut(|d| {
+        let before = d.get_temp::<egui::Rect>(seen);
+        d.insert_temp(seen, screen);
+        before.is_some_and(|before| before != screen)
+    });
+    let window = egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .constrain(true)
+        .max_height(screen.height() - 2.0 * DIALOG_EDGE);
+    if resized {
+        window.current_pos(screen.center())
+    } else {
+        window.default_pos(screen.center())
+    }
+}
+
+/// The least room between a dialog and the edge of the app's window.
+const DIALOG_EDGE: f32 = 16.0;
+
+/// The part of a dialog above its buttons, which scrolls when the app's window is too short for it, so that
+/// the buttons under it are always on screen.
+pub fn dialog_body<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // The title, the margins and a row of buttons with its line.
+    let room = ui.ctx().content_rect().height() - 2.0 * DIALOG_EDGE - 140.0;
+    egui::ScrollArea::vertical()
+        .max_height(room.max(80.0))
+        .auto_shrink([true, true])
+        .show(ui, add)
+        .inner
 }
 
 /// The buttons of a dialog: a line, and under it the one that goes ahead first.

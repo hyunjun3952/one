@@ -16,6 +16,18 @@ pub(crate) const CENTRE_MIN: f32 = 320.0;
 pub(crate) const MEDIA_MIN: f32 = 160.0;
 pub(crate) const INSPECTOR_MIN: f32 = 200.0;
 
+/// The least height the picture and its transport keep above the timeline, and the timeline's own least:
+/// the tool strip, the ruler and one track.
+pub(crate) const STAGE_MIN: f32 = 180.0;
+pub(crate) const TIMELINE_MIN: f32 = 150.0;
+
+/// The heights the timeline may take in a window whose work area is `height` tall: it gives way to the
+/// picture, and in a very short window the two share.
+pub(crate) fn timeline_range(height: f32) -> std::ops::RangeInclusive<f32> {
+    let most = (height - STAGE_MIN).max(TIMELINE_MIN.min(height * 0.5));
+    TIMELINE_MIN.min(most)..=most
+}
+
 impl App {
     pub(crate) fn next_step(&self) -> Option<NextStep> {
         let p = &self.editor.project;
@@ -163,9 +175,11 @@ impl App {
         let settled = ui.ctx().cumulative_frame_nr() > 10;
         let (still, saved) = (settled && !ui.input(|i| i.pointer.any_down()), self.view.sizes);
         let size = |n: usize, fallback: f32| if saved[n] > 0 { saved[n] as f32 } else { fallback };
+        let range = timeline_range(height);
         let timeline = egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)))
+            .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)).clamp(*range.start(), *range.end()))
+            .size_range(range)
             .show(ui, |ui| {
                 self.tool_strip(ui);
                 self.timeline.actions = self.menu_state();
@@ -189,7 +203,8 @@ impl App {
                 }
             });
         // Measured when no button is down, so that a drag does not write the file at every step.
-        if still {
+        let capped = timeline.response.rect.height() >= *timeline_range(height).end() - 1.0;
+        if still && !(capped && f32::from(saved[0]) > timeline.response.rect.height()) {
             self.view.sizes[0] = timeline.response.rect.height().round() as u16;
         }
         // A subtitle asked to be typed: the box for it is in the properties.

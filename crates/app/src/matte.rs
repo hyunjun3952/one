@@ -41,17 +41,25 @@ impl App {
         if media.generated.is_some() || media.is_still() {
             return;
         }
+        let analysed = p.matte_analysed(clip);
+        // A build without the model can still show and turn off what another build found.
+        if !one_media::MATTING && !look.matte && !analysed {
+            return;
+        }
         let fetched = self.data.join("matting/modnet.onnx").is_file();
-        let label = if fetched {
+        let label = if fetched || analysed || !one_media::MATTING {
             "배경 제거 (사람만 남기기)"
         } else {
             "배경 제거 (사람만 남기기, 처음에 모델 26 MB를 받습니다)"
         };
-        let analysed = p.matte_analysed(clip);
         let toggled = ui.checkbox(&mut look.matte, label);
         // The box ticked now is not in the project yet.
         let missing = look.matte && !analysed;
-        if toggled.changed() && missing && self.matting.is_none() {
+        if !one_media::MATTING {
+            if missing {
+                ui.weak("이 빌드에는 배경 제거 분석이 들어 있지 않습니다.");
+            }
+        } else if toggled.changed() && missing && self.matting.is_none() {
             self.remove_background(clip);
         } else if missing {
             ui.weak("찾지 않은 부분은 배경이 그대로 보입니다.");
