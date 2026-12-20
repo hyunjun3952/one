@@ -10,6 +10,17 @@ pub(crate) fn data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Makes a write over `file` fail, or lets it work again: Windows does not move a file onto a read-only one. The
+/// file is written first if it is not there. A read-only file also stops the test folder from being removed.
+pub(crate) fn refuse_writes(file: &std::path::Path, refuse: bool) {
+    if !file.exists() {
+        std::fs::write(file, b"").unwrap();
+    }
+    let mut permissions = std::fs::metadata(file).unwrap().permissions();
+    permissions.set_readonly(refuse);
+    std::fs::set_permissions(file, permissions).unwrap();
+}
+
 pub(crate) fn pointer(
     pos: egui::Pos2,
     button: egui::PointerButton,

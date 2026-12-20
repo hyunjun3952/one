@@ -419,6 +419,23 @@ pub fn prores_encoder() -> &'static str {
     }
 }
 
+/// Why the GPU's ProRes encoder did not start, for the note of an export that fell to the processor.
+///
+/// Out of memory is all FFmpeg says. Its usual cause is the memory the processor and the GPU share (the BAR):
+/// FFmpeg's encoder puts a table of 32 KB there and can put it nowhere else. Without Resizable BAR it is about
+/// 214 MB for the whole PC, and a browser left open takes all of it in time (measured on the development PC). Any
+/// other allocation of the GPU's can fail the same way, so the cause is said as likely, not as known.
+fn gpu_start_failure(e: ff::Error) -> anyhow::Error {
+    match e {
+        ff::Error::Other { errno } if errno == ff::util::error::ENOMEM => anyhow::anyhow!(
+            "GPU 메모리를 할당하지 못했습니다. 흔한 원인은 Resizable BAR가 꺼진 PC에서 프로세서와 GPU가 \
+             함께 쓰는 메모리(BAR)를 브라우저 같은 다른 프로그램이 다 쓴 경우입니다. 그런 프로그램을 \
+             닫거나 BIOS에서 Resizable BAR를 켜 보세요"
+        ),
+        e => anyhow::Error::new(e).context(format!("{PRORES_ON_GPU} did not start")),
+    }
+}
+
 fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export) -> Dictionary<'static> {
     let codec = settings.codec;
     let mut options = Dictionary::new();
@@ -513,7 +530,11 @@ fn open_video(
         encoders::encodes(name, out_size, Rational(rate.num as i32, rate.den as i32))?;
     }
     let options = tune(name, &mut v, settings);
-    let encoder = v.open_with(options).with_context(|| format!("{name} did not start"))?;
+    let encoder = match v.open_with(options) {
+        Ok(encoder) => encoder,
+        Err(e) if on_gpu => return Err(gpu_start_failure(e)),
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("{name} did not start"))),
+    };
     let change = match codec {
         Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time)?)),
         _ if pixel == Pixel::NV12 && out_size == size => Change::None,

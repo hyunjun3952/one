@@ -122,7 +122,7 @@ impl App {
             worker.finish(outcome);
         });
         // Waited for on exit, which the cancel flag makes quick.
-        self.workers.decoding.push(thread);
+        self.workers.keep(thread);
         self.bundling = Some(job);
     }
 

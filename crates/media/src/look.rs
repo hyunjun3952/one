@@ -651,11 +651,18 @@ struct Table {
     baked: Baked,
 }
 
+/// How many LUT files a grader keeps read, the last used. A layer's own grade keeps the one it uses besides.
+pub(crate) const LUT_FILES: usize = 8;
+
+/// A layer's second picture graded (an adjustment with a filter) is kept under its slot plus this, so that the
+/// two do not push each other out.
+pub(crate) const SECOND_SLOT: usize = usize::MAX / 2;
+
 /// Applies looks, remembering the last result per layer so a still picture is computed once.
 #[derive(Default)]
 pub struct Grader {
-    /// By path, with the file time they were read at.
-    luts: HashMap<PathBuf, (Option<SystemTime>, Loaded)>,
+    /// By path, with the file time they were read at; the one used last at the end, at most `LUT_FILES`.
+    luts: Vec<(PathBuf, Option<SystemTime>, Loaded)>,
     done: HashMap<usize, Done>,
     tables: HashMap<usize, Table>,
 }
@@ -663,14 +670,27 @@ pub struct Grader {
 impl Grader {
     fn lut(&mut self, path: &Path) -> Result<Arc<Lut>> {
         let time = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if self.luts.get(path).is_none_or(|(read, _)| *read != time) {
-            let loaded = Lut::load(path).map(Arc::new).map_err(|e| format!("{e:#}"));
-            self.luts.insert(path.to_owned(), (time, loaded));
-        }
-        self.luts[path]
-            .1
-            .clone()
-            .map_err(|e| anyhow::anyhow!("LUT {}: {e}", path.display()))
+        let found = self.luts.iter().position(|(p, ..)| p == path);
+        let entry = match found.map(|i| self.luts.remove(i)) {
+            Some(entry) if entry.1 == time => entry,
+            _ => {
+                let loaded = Lut::load(path).map(Arc::new).map_err(|e| format!("{e:#}"));
+                if self.luts.len() >= LUT_FILES {
+                    // A failed read let go is only read again, and fails again, when it is used.
+                    drop(self.luts.remove(0));
+                }
+                (path.to_owned(), time, loaded)
+            }
+        };
+        let lut = entry.2.clone();
+        self.luts.push(entry);
+        lut.map_err(|e| anyhow::anyhow!("LUT {}: {e}", path.display()))
+    }
+
+    /// Lets go of what was kept for the layers from `count` on: the picture has fewer than before.
+    pub(crate) fn keep_slots(&mut self, count: usize) {
+        self.done.retain(|slot, _| slot % SECOND_SLOT < count);
+        self.tables.retain(|slot, _| slot % SECOND_SLOT < count);
     }
 
     /// `slot` names the layer, so that two layers do not push each other out of the memory.

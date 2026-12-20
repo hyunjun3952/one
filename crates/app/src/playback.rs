@@ -9,7 +9,7 @@ use one_core::ticks_in;
 use one_core::{Blend, Media, Project, SECOND, Time, Transform};
 use one_media::Colour;
 use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, pooled, smaller};
-use ringbuf::{HeapRb, traits::*};
+use ringbuf::{HeapCons, HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
@@ -33,7 +33,7 @@ fn heard_peaks(blocks: &Blocks, heard: i64) -> Vec<(usize, f32)> {
         .unwrap_or_default()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Position {
     frames: u64, // handed to the device before the last callback
     last: u64,
@@ -67,7 +67,10 @@ impl Position {
 
 /// Playing from `start` until dropped. `speed` is 1, 2 or 4, negative for backwards.
 pub struct Player {
-    _stream: Option<cpal::Stream>,
+    /// Plays until dropped.
+    _stream: Option<Box<dyn std::any::Any>>,
+    /// The thread that mixes for the device, once the device has started. It ends with the player.
+    mixing: Option<JoinHandle<()>>,
     position: Arc<Mutex<Position>>,
     start: Time,
     /// Playing forwards between these two times, round and round.
@@ -91,8 +94,26 @@ impl Drop for Player {
 impl Player {
     /// Without a usable audio device the picture still plays, timed by the system clock.
     pub fn start(project: Arc<Project>, start: Time, speed: i32, cycle: Option<(Time, Time)>, errors: Errors) -> Self {
+        let speaker = if speed == 0 {
+            Err(anyhow::anyhow!("silent"))
+        } else {
+            Speaker::default_output()
+        };
+        Self::start_on(project, start, speed, cycle, errors, speaker)
+    }
+
+    /// Playing on `speaker`, or on the system clock without one.
+    fn start_on(
+        project: Arc<Project>,
+        start: Time,
+        speed: i32,
+        cycle: Option<(Time, Time)>,
+        errors: Errors,
+        speaker: Result<Speaker>,
+    ) -> Self {
         let mut player = Self {
             _stream: None,
+            mixing: None,
             position: Default::default(),
             start,
             cycle: cycle.filter(|_| speed != 0),
@@ -105,27 +126,28 @@ impl Player {
             lost: Default::default(),
         };
         if speed != 0
-            && let Err(e) = player.open_audio(project, errors.clone())
+            && let Err(e) = speaker.and_then(|speaker| player.open_audio(project, errors.clone(), speaker))
         {
             *errors.locked() = Some(format!("소리를 재생할 수 없습니다: {e:#}"));
         }
         player
     }
 
-    fn open_audio(&mut self, project: Arc<Project>, errors: Errors) -> Result<()> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .context("no audio device")?;
-        let config = device.default_output_config()?;
-        let (rate, channels) = (config.sample_rate(), config.channels() as usize);
+    /// Starts the device, then the thread that mixes for it: a device that does not start leaves no thread.
+    fn open_audio(&mut self, project: Arc<Project>, errors: Errors, speaker: Speaker) -> Result<()> {
+        let (rate, channels) = (speaker.rate, speaker.channels);
         let (mut tx, rx) = HeapRb::<f32>::new(rate as usize / 2 * channels).split();
+        let (lost_errors, lost) = (self.errors.clone(), self.lost.clone());
+        let failed = Box::new(move |e: cpal::Error| lose_device(&lost_errors, &lost, e));
+        self._stream = Some((speaker.open)(rx, self.position.clone(), failed)?);
+        self.rate = rate;
         let (stop, from) = (self.stop.clone(), ticks_in(self.start, rate));
         let speed = self.speed;
         let to_sample = |t: Time| ticks_in(t, rate);
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
         let (reported, ended) = (errors.clone(), self.lost.clone());
-        std::thread::spawn(move || {
+        self.mixing = Some(std::thread::spawn(move || {
             // Without this the sound would stop with nothing said while the picture goes on.
             if let Err(problem) = caught(move || {
                 let mut mixer = Mixer::new(rate);
@@ -179,25 +201,7 @@ impl Player {
             }) {
                 sound_died(&reported, &ended, problem);
             }
-        });
-
-        let position = self.position.clone();
-        use cpal::SampleFormat as F;
-        let build = match config.sample_format() {
-            F::F32 => output::<f32>,
-            F::F64 => output::<f64>,
-            F::I16 => output::<i16>,
-            F::I32 => output::<i32>,
-            F::U8 => output::<u8>,
-            F::U16 => output::<u16>,
-            other => anyhow::bail!("device format {other}"),
-        };
-        let (errors, lost) = (self.errors.clone(), self.lost.clone());
-        let failed = move |e: cpal::Error| lose_device(&errors, &lost, e);
-        let stream = build(&device, config.config(), rx, position, channels, failed)?;
-        stream.play()?;
-        self._stream = Some(stream);
-        self.rate = rate;
+        }));
         Ok(())
     }
 
@@ -293,6 +297,59 @@ fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {
     lost.store(true, Relaxed);
 }
 
+/// Starts playing a ring of samples and keeping the clock, giving what plays until dropped.
+type Open = Box<
+    dyn FnOnce(
+        HeapCons<f32>,
+        Arc<Mutex<Position>>,
+        Box<dyn FnMut(cpal::Error) + Send>,
+    ) -> Result<Box<dyn std::any::Any>>,
+>;
+
+/// What the sound is played on: its sample rate and channels, and how to start it.
+pub(crate) struct Speaker {
+    rate: u32,
+    channels: usize,
+    open: Open,
+}
+
+impl Speaker {
+    /// The system's default output.
+    fn default_output() -> Result<Self> {
+        let device = cpal::default_host()
+            .default_output_device()
+            .context("no audio device")?;
+        let config = device.default_output_config()?;
+        let (rate, channels) = (config.sample_rate(), config.channels() as usize);
+        use cpal::SampleFormat as F;
+        let build = match config.sample_format() {
+            F::F32 => output::<f32>,
+            F::F64 => output::<f64>,
+            F::I16 => output::<i16>,
+            F::I32 => output::<i32>,
+            F::U8 => output::<u8>,
+            F::U16 => output::<u16>,
+            other => anyhow::bail!("device format {other}"),
+        };
+        let open: Open = Box::new(move |rx, position, failed| {
+            let stream = build(&device, config.config(), rx, position, channels, failed)?;
+            stream.play()?;
+            Ok(Box::new(stream))
+        });
+        Ok(Self { rate, channels, open })
+    }
+}
+
+/// The device took `frames` more at `now`. Counted in `own`, the callback's, and handed to `shared` unless the
+/// window holds it: a callback that waited could miss its deadline and be heard. The window then sees it next
+/// time, a block late at most.
+fn took(own: &mut Position, shared: &Mutex<Position>, frames: u64, latency: Duration, now: Instant) {
+    own.took(frames, latency, now);
+    if let Ok(mut shared) = shared.try_lock() {
+        *shared = own.clone();
+    }
+}
+
 /// A stream in the device's sample format that plays the ring and keeps the clock.
 fn output<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
@@ -302,13 +359,14 @@ fn output<T: SizedSample + FromSample<f32>>(
     channels: usize,
     failed: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
+    let mut own = Position::default();
     Ok(device.build_output_stream(
         config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             let n = fill(&mut rx, data);
             let t = info.timestamp();
             let latency = t.playback.checked_duration_since(t.callback).unwrap_or_default();
-            position.locked().took((n / channels) as u64, latency, Instant::now());
+            took(&mut own, &position, (n / channels) as u64, latency, Instant::now());
         },
         failed,
         None,
@@ -412,6 +470,8 @@ struct Request {
     proxies: Proxies,
     t: Time,
     playing: bool,
+    /// The count of `reopen` calls when it was asked: one from before a reopen is for files or a project gone.
+    generation: u64,
 }
 
 /// Decodes the picture for the newest requested time on its own thread.
@@ -444,6 +504,13 @@ impl Preview {
         self.stale.fetch_add(1, Relaxed);
     }
 
+    /// For another project: the picture shown goes as well as the decoders, and a picture being made for the
+    /// last project is not shown. Black until the first picture of the new one.
+    pub fn clear(&self) {
+        self.reopen();
+        *self.latest.locked() = Layers::new();
+    }
+
     pub fn set_quality(&self, quality: Quality) {
         let n = Quality::ALL.iter().position(|&q| q == quality).unwrap_or(0);
         self.quality.store(n as u8, Relaxed);
@@ -455,6 +522,7 @@ impl Preview {
             proxies,
             t,
             playing,
+            generation: self.stale.load(Relaxed),
         });
     }
 
@@ -540,6 +608,9 @@ impl Worker {
                 request = newer;
             }
             let now = stale.load(Relaxed);
+            if request.generation != now {
+                continue; // Asked before a reopen: the app asks again.
+            }
             if now != seen {
                 seen = now;
                 // The one being prepared reads the old file too.
@@ -554,7 +625,10 @@ impl Worker {
                 self.pool.extend(cursor.map(|c| (path, c)));
             }
             let layers = self.survive(&errors, |w| w.picture(&request, &errors));
-            *out.locked() = layers.unwrap_or_default();
+            // Asked to start over while it was made: it may be from a file or project that is gone.
+            if stale.load(Relaxed) == request.generation {
+                *out.locked() = layers.unwrap_or_default();
+            }
             ctx.request_repaint();
             // Going back, or stopping, leaves the prepared decoder behind: the cut needs one again.
             if !request.playing || request.t < self.last {

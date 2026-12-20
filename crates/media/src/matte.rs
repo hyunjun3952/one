@@ -107,15 +107,54 @@ fn input(frame: &Frame, (mw, mh): (usize, usize)) -> Vec<f32> {
 
 const SIZE: &str = "size";
 
+/// Mattes found and written to a file of their own, not yet part of the project. [`Found::settle`] makes them so;
+/// dropped without that (cancelled after the last check, the project left, the file changed meanwhile), the new
+/// file is deleted and the earlier one was never touched.
+pub struct Found {
+    /// None once settled.
+    matte: Option<Matte>,
+    /// The earlier analysis's file, which the new one holds all of and takes the place of.
+    earlier: Option<PathBuf>,
+}
+
+impl Found {
+    /// For mattes already in `matte.path`, to go in place of `earlier` when settled.
+    pub fn new(matte: Matte, earlier: Option<PathBuf>) -> Self {
+        Self {
+            matte: Some(matte),
+            earlier,
+        }
+    }
+
+    /// The mattes, in the earlier file's place: undo and older versions of the project find what they had under
+    /// the same name. A program holding the earlier file may not let it be replaced, and then both stay.
+    pub fn settle(mut self) -> Matte {
+        let matte = self.matte.take().expect("settled once");
+        match self.earlier.take() {
+            Some(earlier) if std::fs::rename(&matte.path, &earlier).is_ok() => Matte { path: earlier, ..matte },
+            _ => matte,
+        }
+    }
+}
+
+impl Drop for Found {
+    fn drop(&mut self) {
+        if let Some(matte) = self.matte.take() {
+            let _ = std::fs::remove_file(matte.path);
+        }
+    }
+}
+
 /// Finds the person in every source frame `clip` shows and saves the mattes in a new file in `dir`, with
-/// those of the file's earlier analysis, whose frames are not worked out again. None when cancelled.
+/// those of the file's earlier analysis, whose frames are not worked out again. None when cancelled. Nothing
+/// that was there is changed until the result is settled.
 pub fn find_person(
     project: &Project,
     clip: u32,
     dir: &Path,
     infer: &Infer,
     progress: &mut dyn FnMut(f32) -> bool,
-) -> Result<Option<Matte>> {
+) -> Result<Option<Found>> {
     let c = project.clip(clip).context("no such clip")?;
     let media = project.media(c.media).context("clip without media")?;
     if media.generated.is_some() || media.is_still() {
@@ -141,8 +180,7 @@ pub fn find_person(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let fresh = dir.join(format!("{stem}-{nanos}.zip"));
-    // The new file holds all of the earlier one, so it takes its place: undo and older versions of the
-    // project find what they had under the same name.
+    // The new file holds all of the earlier one, so it takes its place once settled.
     let out = old
         .as_ref()
         .map(|(m, _)| m.path.clone())
@@ -197,9 +235,10 @@ pub fn find_person(
     })();
     match written {
         Ok(true) => {
-            let path = keep(&part, out, fresh)?;
+            std::fs::rename(&part, &fresh)?;
             let before = media.matte.clone().filter(|m| m.path.is_file()).unwrap_or_default();
-            Ok(Some(Matte { path, ..before }.with(range)))
+            let matte = Matte { path: fresh, ..before }.with(range);
+            Ok(Some(Found::new(matte, out)))
         }
         other => {
             let _ = std::fs::remove_file(&part);
@@ -219,22 +258,16 @@ fn mattes(batch: &[Arc<Frame>], size: (usize, usize), infer: &Infer) -> Vec<Resu
     })
 }
 
-/// Gives the finished `part` the name `earlier`, or `fresh` when there is none or it cannot be replaced: a
-/// program holding the earlier file may not let it be, and then both stay.
-fn keep(part: &Path, earlier: Option<PathBuf>, fresh: PathBuf) -> Result<PathBuf> {
-    match earlier {
-        Some(earlier) if std::fs::rename(part, &earlier).is_ok() => Ok(earlier),
-        _ => {
-            std::fs::rename(part, &fresh)?;
-            Ok(fresh)
-        }
-    }
-}
+/// The longest side a matte file may say its pictures have. The analysis writes 512 (`model_size`); the rest is
+/// room, and a bound on what a damaged file can make this take.
+const MATTE_SIDE: usize = 4096;
 
 /// An open file of mattes: its picture size and where each frame time is.
 struct Opened {
     archive: zip::ZipArchive<File>,
     size: (usize, usize),
+    /// Bytes of one matte: the two sides multiplied.
+    length: usize,
     times: BTreeMap<Time, usize>,
     /// Of the file as it was opened: a later analysis writes over it.
     stamp: Stamp,
@@ -251,17 +284,27 @@ impl Opened {
     fn open(path: &Path) -> Result<Self> {
         let mut archive = zip::ZipArchive::new(File::open(path)?)?;
         let mut text = String::new();
-        archive.by_name(SIZE)?.read_to_string(&mut text)?;
-        let size = text
+        // Two numbers: a longer line is a damaged file, and is not unpacked further.
+        archive.by_name(SIZE)?.take(65).read_to_string(&mut text)?;
+        ensure!(text.len() <= 64, "damaged matte file: its size line is too long");
+        let size: (usize, usize) = text
             .split_once(' ')
             .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .context("matte file without its size")?;
+        ensure!(
+            [size.0, size.1].iter().all(|side| (1..=MATTE_SIDE).contains(side)),
+            "damaged matte file: size {}x{}",
+            size.0,
+            size.1
+        );
+        let length = size.0.checked_mul(size.1).context("damaged matte file")?;
         let times = (0..archive.len())
             .filter_map(|i| Some((archive.name_for_index(i)?.ok()?.parse().ok()?, i)))
             .collect();
         Ok(Self {
             archive,
             size,
+            length,
             times,
             stamp: stamp(path),
         })
@@ -276,9 +319,12 @@ impl Opened {
         if t - found > SECOND / 20 {
             return Ok(None);
         }
-        let mut bytes = Vec::with_capacity(self.size.0 * self.size.1);
-        self.archive.by_index(i)?.read_to_end(&mut bytes)?;
-        ensure!(bytes.len() == self.size.0 * self.size.1, "damaged matte file");
+        let mut bytes = Vec::with_capacity(self.length);
+        // One byte past the length is enough to tell one that is too long: the rest is never unpacked.
+        (self.archive.by_index(i)?)
+            .take(self.length as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() == self.length, "damaged matte file");
         Ok(Some(bytes))
     }
 }
@@ -306,33 +352,77 @@ fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Frame {
     }
 }
 
+/// How many matte files a renderer keeps open, the last used: more layers with a matte each than this in one
+/// picture would have files opened again on every frame.
+const MATTE_FILES: usize = 16;
+
 /// Reads saved mattes for the renderer, remembering the last result per layer.
 #[derive(Default)]
 pub(crate) struct Mattes {
-    open: HashMap<PathBuf, Opened>,
-    last: HashMap<usize, (Arc<Frame>, Arc<Frame>)>,
+    /// The files open, the one used last at the end; at most `MATTE_FILES`.
+    open: Vec<(PathBuf, Opened)>,
+    /// By slot: the last frame cut there and what it became.
+    last: HashMap<usize, Cut>,
 }
+
+/// A frame cut by a matte file as that file was then.
+struct Cut {
+    source: Arc<Frame>,
+    matte: PathBuf,
+    stamp: Stamp,
+    done: Arc<Frame>,
+}
+
+#[cfg(test)]
+#[path = "tests/matte.rs"]
+mod tests;
 
 impl Mattes {
     /// The frame with the background removed. Unchanged when its frame was not analysed.
     pub fn apply(&mut self, slot: usize, frame: Arc<Frame>, matte: &Path) -> Result<Arc<Frame>> {
-        if self.open.get(matte).is_some_and(|o| o.stamp != stamp(matte)) {
-            self.open.remove(matte);
-            self.last.clear();
+        // A later analysis writes over the file: what was read of it before is not used.
+        let now = stamp(matte);
+        if let Some(cut) = self.last.get(&slot)
+            && Arc::ptr_eq(&cut.source, &frame)
+            && cut.matte == matte
+            && cut.stamp == now
+        {
+            return Ok(cut.done.clone());
         }
-        if let Some((_, done)) = self.last.get(&slot).filter(|(source, _)| Arc::ptr_eq(source, &frame)) {
-            return Ok(done.clone());
-        }
-        if !self.open.contains_key(matte) {
-            let opened = Opened::open(matte).with_context(|| format!("배경 제거 파일 {}", matte.display()))?;
-            self.open.insert(matte.to_owned(), opened);
-        }
-        let opened = self.open.get_mut(matte).unwrap();
+        let opened = self.opened(matte, now)?;
         let Some(bytes) = opened.at(frame.pts)? else {
             return Ok(frame);
         };
         let done = Arc::new(cut(&frame, &bytes, opened.size));
-        self.last.insert(slot, (frame, done.clone()));
+        let cut = Cut {
+            source: frame,
+            matte: matte.to_owned(),
+            stamp: now,
+            done: done.clone(),
+        };
+        self.last.insert(slot, cut);
         Ok(done)
+    }
+
+    /// Lets go of the results kept for the slots `kept` says no to.
+    pub(crate) fn keep(&mut self, kept: impl Fn(usize) -> bool) {
+        self.last.retain(|&slot, _| kept(slot));
+    }
+
+    /// The file `matte` open as it is `now`, made the last used. The one used longest ago is let go for it.
+    fn opened(&mut self, matte: &Path, now: Stamp) -> Result<&mut Opened> {
+        let found = self.open.iter().position(|(path, _)| path == matte);
+        let entry = match found.map(|i| self.open.remove(i)) {
+            Some(entry) if entry.1.stamp == now => entry,
+            _ => {
+                let opened = Opened::open(matte).with_context(|| format!("배경 제거 파일 {}", matte.display()))?;
+                if self.open.len() >= MATTE_FILES {
+                    self.open.remove(0);
+                }
+                (matte.to_owned(), opened)
+            }
+        };
+        self.open.push(entry);
+        Ok(&mut self.open.last_mut().expect("just pushed").1)
     }
 }

@@ -233,6 +233,69 @@ fn a_failed_unpack_leaves_no_program_behind() {
     assert!(!data.join("whisper/whisper-cli.exe").exists());
 }
 
+/// Serves `head` then waits for `go` before the rest: a slow server, held where the test wants.
+fn serve_held(
+    head: &'static [u8],
+    rest: &'static [u8],
+    asked: std::sync::mpsc::Sender<()>,
+) -> (String, std::sync::mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/f", listener.local_addr().unwrap());
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0u8; 2048]);
+        let _ = asked.send(());
+        let _ = stream.write_all(head);
+        let _ = wait.recv();
+        let _ = stream.write_all(rest);
+    });
+    (url, go)
+}
+
+/// A cancelled download whose server answers late, while the next try of the same file is writing, must not touch
+/// that file: it used to open the part and cut it to what it had.
+#[test]
+fn a_cancelled_download_that_answers_late_leaves_the_next_try_alone() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let dir = temp("late");
+    let dest = dir.join("m.bin");
+    let (asked, heard) = std::sync::mpsc::channel();
+    // The first answer is held whole: nothing of it is sent until `old_go`.
+    let (old_url, old_go) = serve_held(
+        b"",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nxxxxx",
+        asked.clone(),
+    );
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let old = {
+        let (stop, dest) = (stop.clone(), dest.clone());
+        std::thread::spawn(move || {
+            download(&old_url, &sha(b"xxxxx"), &dest, "m", &mut |_, _, _| {}, &|| {
+                stop.load(Relaxed)
+            })
+        })
+    };
+    heard.recv().unwrap();
+    stop.store(true, Relaxed);
+    // The next try gets three bytes, then waits while the first answer comes.
+    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhel";
+    let (new_url, new_go) = serve_held(head, b"lo", asked);
+    let new = {
+        let dest = dest.clone();
+        std::thread::spawn(move || download(&new_url, &sha(b"hello"), &dest, "m", &mut |_, _, _| {}, &|| false))
+    };
+    heard.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    old_go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    new_go.send(()).unwrap();
+    new.join().unwrap().unwrap();
+    assert!(old.join().unwrap().is_err(), "the cancelled one gives up");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_download_that_stalls_gives_up() {
     let dir = temp("stall");

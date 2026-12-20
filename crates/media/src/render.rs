@@ -5,7 +5,7 @@ use crate::matte::Mattes;
 use crate::{Canvas, Frame, Grader, Item, Subtitles, compose};
 use anyhow::{Context as _, Result};
 use one_core::{Generated, Look, Media, Project, Time, Title, Transform};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Decodes the picture of a file at a source time. `slot` tells layers apart. None leaves the layer out.
@@ -23,6 +23,8 @@ pub struct Renderer {
     titles: HashMap<usize, Drawn>,
     /// By slot: the canvas of a nested sequence.
     canvases: HashMap<usize, Canvas>,
+    /// The slots of titles, nested sequences and mattes in the call to `items` under way.
+    used: [HashSet<usize>; 3],
     /// Nested sequences are composed at their size divided by this: playback trades detail for speed.
     pub divide: u32,
     /// Looks that could only be applied in part, for instance with a missing LUT.
@@ -54,7 +56,17 @@ pub fn plain(items: &[Item]) -> Option<Vec<(Arc<Frame>, Transform, f32)>> {
 impl Renderer {
     /// What shows at `t`, bottom first, with looks applied.
     pub fn items(&mut self, project: &Project, t: Time, fetch: &mut Fetch) -> Result<Vec<Item>> {
-        self.collect(project, t, fetch, &mut 0)
+        let mut slots = 0;
+        self.used.iter_mut().for_each(HashSet::clear);
+        let items = self.collect(project, t, fetch, &mut slots)?;
+        // The layers gone, or now of another kind, and what was kept for them with them: a 4K layer holds its
+        // source and graded pictures, a nested sequence its canvas. Every layer has a look.
+        let [titles, canvases, mattes] = &self.used;
+        self.titles.retain(|slot, _| titles.contains(slot));
+        self.canvases.retain(|slot, _| canvases.contains(slot));
+        self.mattes.keep(|slot| mattes.contains(&slot));
+        self.grader.keep_slots(slots);
+        Ok(items)
     }
 
     /// Draws the items on the canvas, black behind.
@@ -88,13 +100,17 @@ impl Renderer {
                     });
                     continue;
                 }
-                Some(Generated::Title(title)) => Some(self.title(mine, title, project.size)?),
+                Some(Generated::Title(title)) => {
+                    self.used[0].insert(mine);
+                    Some(self.title(mine, title, project.size)?)
+                }
                 Some(Generated::Sequence(inner)) => {
                     // `source` aims half a frame in, and so does the sequence's own `layers`.
                     let at = (layer.source - project.rate.frame_time(1) / 2).max(0);
                     let below = self.collect(inner, at, fetch, slot)?;
                     let colour = Colour::usual(inner.size.1);
                     let size = smaller(inner.size, self.divide);
+                    self.used[1].insert(mine);
                     let canvas = self.canvases.entry(mine).or_insert_with(|| Canvas::new(size, colour));
                     if canvas.size() != size {
                         *canvas = Canvas::new(size, colour);
@@ -111,10 +127,13 @@ impl Renderer {
             };
             let Some(frame) = frame else { continue };
             let frame = match media.matte.as_ref().filter(|_| layer.look.matte) {
-                Some(matte) => self.mattes.apply(mine, frame.clone(), &matte.path).unwrap_or_else(|e| {
-                    self.problems.push(format!("{e:#}"));
-                    frame
-                }),
+                Some(matte) => {
+                    self.used[2].insert(mine);
+                    self.mattes.apply(mine, frame.clone(), &matte.path).unwrap_or_else(|e| {
+                        self.problems.push(format!("{e:#}"));
+                        frame
+                    })
+                }
                 None => frame,
             };
             let frame = self.look(mine, frame, layer.look)?;

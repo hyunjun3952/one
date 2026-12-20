@@ -125,6 +125,47 @@ fn a_cube_file_is_applied_and_reread_after_it_changes() {
     assert!(grader.apply(0, &f, &look).is_err(), "a missing file is an error");
 }
 
+/// Going through many LUT files keeps only the last used in memory; one let go is read again when it is needed.
+#[test]
+fn only_the_lut_files_used_last_are_kept() {
+    let dir = std::env::temp_dir().join(format!("one-luts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<PathBuf> = (0..LUT_FILES + 4).map(|i| dir.join(format!("{i}.cube"))).collect();
+    for f in &files {
+        std::fs::write(f, cube(2, |v| v)).unwrap();
+    }
+    let (mut grader, f) = (Grader::default(), grey((16, 16), 71));
+    for path in files.iter().chain([&files[0]]) {
+        let look = Look {
+            lut: Some(path.clone()),
+            ..Default::default()
+        };
+        assert!(luma(&grader.apply(0, &f, &look).unwrap(), 3, 3).abs_diff(71) <= 1);
+        assert!(grader.luts.len() <= LUT_FILES);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What was kept for layers past the last one drawn is let go, the second slot of a filtered adjustment with its
+/// layer.
+#[test]
+fn a_grader_keeps_only_the_layers_asked_for() {
+    let (mut grader, f) = (Grader::default(), grey((16, 16), 71));
+    let look = Look {
+        exposure: 1.0,
+        ..Default::default()
+    };
+    for slot in [0, 1, 2, SECOND_SLOT, SECOND_SLOT + 2] {
+        grader.apply(slot, &f, &look).unwrap();
+    }
+    grader.keep_slots(1);
+    let mut kept: Vec<usize> = grader.done.keys().copied().collect();
+    kept.sort();
+    assert_eq!(kept, [0, SECOND_SLOT]);
+    assert_eq!(grader.tables.len(), 2);
+}
+
 #[test]
 fn a_bad_cube_file_is_refused() {
     let good = cube(2, |v| v);

@@ -33,7 +33,7 @@ pub use encoders::{encoder_for, encoder_known, on_processor};
 pub use export::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS, export, prores_encoder};
 pub use fontinfo::{FontInfo, font_list};
 pub use look::{Grader, Lut};
-pub use matte::{Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, Modnet, find_person};
+pub use matte::{Found, Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, Modnet, find_person};
 pub use motion::{stabilize, track};
 pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};

@@ -1,5 +1,10 @@
 use super::*;
-use one_core::SECOND;
+use one_core::{Matte, SECOND};
+
+/// Mattes to settle that have no file: settling keeps them as they are.
+fn found(matte: Matte) -> one_media::Found {
+    one_media::Found::new(matte, None)
+}
 
 #[test]
 fn cancelling_does_not_wait_for_work_that_hangs() {
@@ -28,8 +33,31 @@ fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
     app.editor.edit(|p| {
         p.add_media("b.mp4".into(), 4 * SECOND, None, 1);
     });
-    app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(Matte::default())));
+    app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(found(Matte::default()))));
     assert!(app.editor.project.media[0].matte.is_none());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// A job cancelled after its last check still finishes with mattes: nobody takes them, so their new file goes and
+/// the earlier one is not replaced.
+#[test]
+fn mattes_of_a_cancelled_search_are_thrown_away_with_their_file() {
+    let data = crate::tests::support::data_dir("matte-cancelled");
+    std::fs::create_dir_all(&data).unwrap();
+    let (earlier, fresh) = (data.join("a-1.zip"), data.join("a-2.zip"));
+    std::fs::write(&earlier, b"earlier").unwrap();
+    std::fs::write(&fresh, b"fresh").unwrap();
+    let job: Job<Outcome> = Job::default();
+    let worker = job.worker();
+    drop(job);
+    let matte = Matte {
+        path: fresh.clone(),
+        ..Matte::default()
+    };
+    worker.finish(Ok(Some(one_media::Found::new(matte, Some(earlier.clone())))));
+    drop(worker);
+    assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier");
+    assert!(!fresh.exists());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -57,7 +85,7 @@ fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
     probe.click("취소", |ui| app.matting_ui(ui.ctx()));
     assert!(app.matting.is_none() && worker.cancelled());
     let job = running();
-    job.work.worker().finish(Ok(Some(Matte::default())));
+    job.work.worker().finish(Ok(Some(found(Matte::default()))));
     app.matting = Some(job);
     probe.words(|ui| app.matting_ui(ui.ctx()));
     assert!(app.matting.is_none());
@@ -102,7 +130,7 @@ fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
         ..Matte::default()
     }
     .with((0, 4 * SECOND));
-    app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(matte.clone())));
+    app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(found(matte.clone()))));
     assert_eq!(app.editor.project.media[0].matte, Some(matte));
     app.editor.undo();
     assert!(app.editor.project.media[0].matte.is_none());

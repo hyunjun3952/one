@@ -1,6 +1,7 @@
 use super::*;
 use crate::keys::Action;
 use one_core::{Look, SECOND, VideoInfo};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
 /// Two one colour cameras of 4 s, made one multicam.
@@ -55,7 +56,7 @@ fn every_camera_is_drawn_beside_the_others() {
     grid.request(app.wanted(&views));
     let end = Instant::now() + Duration::from_secs(20);
     let pictures = loop {
-        if let Some(pictures) = grid.drawn.lock().unwrap().take() {
+        if let Some((_, pictures)) = grid.drawn.lock().unwrap().take() {
             break pictures;
         }
         assert!(Instant::now() < end, "the pictures did not arrive");
@@ -83,7 +84,99 @@ fn the_window_shows_a_multicam_and_closing_it_ends_its_thread() {
     let mut output = ctx.run_ui(Default::default(), |ui| app.angles_ui(&ui.ctx().clone()));
     output.textures_delta.clear();
     assert!(app.angle_grid.is_none());
+    // Not waited for on closing: on exit.
+    eframe::App::on_exit(&mut app);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn want(path: &str) -> Want {
+    Want {
+        path: path.into(),
+        proxy: false,
+        source: Some(0),
+    }
+}
+
+/// Waits until the drawing thread has a result.
+fn drawn(grid: &Grid) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while grid.drawn.lock().unwrap().is_none() {
+        assert!(Instant::now() < end, "nothing was drawn");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Pictures drawn for the cameras of a clip left meanwhile, in another order, are not put in the new clip's cells.
+#[test]
+fn a_picture_drawn_for_other_cameras_is_not_shown() {
+    let ctx = egui::Context::default();
+    let (started, began) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let draw = move |wanted: &[Want], _: &AtomicBool| {
+        let _ = started.send(());
+        // Not for ever: a failing test drops the grid, which waits for this.
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+        let colour = |w: &Want| {
+            if w.path == Path::new("a") {
+                [255, 0, 0]
+            } else {
+                [0, 0, 255]
+            }
+        };
+        Some(
+            wanted
+                .iter()
+                .map(|w| Some(egui::ColorImage::from_rgb([1, 1], &colour(w))))
+                .collect(),
+        )
+    };
+    let mut grid = Grid::drawing(ctx.clone(), draw);
+    grid.request(vec![want("a"), want("b")]);
+    began.recv().unwrap();
+    grid.request(vec![want("b"), want("a")]);
+    go.send(()).unwrap();
+    drawn(&grid);
+    grid.upload(&ctx);
+    assert!(grid.textures.iter().all(Option::is_none), "a and b drawn for b and a");
+    began.recv().unwrap();
+    go.send(()).unwrap();
+    drawn(&grid);
+    grid.upload(&ctx);
+    assert_eq!(grid.textures.iter().flatten().count(), 2);
+    // Other cameras: the cells of the last ones go at once.
+    grid.request(vec![want("a")]);
+    assert!(grid.textures.iter().all(Option::is_none));
+    drop(go);
+}
+
+/// Closing the window, or opening another project, does not wait for a camera being read: the thread is waited
+/// for on exit, and stops at the next camera.
+#[test]
+fn closing_the_window_does_not_wait_for_a_slow_camera() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, crate::tests::support::data_dir("angles-close"));
+    let draw = |wanted: &[Want], quit: &AtomicBool| {
+        let mut pictures = Vec::new();
+        for _ in wanted {
+            if quit.load(Relaxed) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            pictures.push(None);
+        }
+        Some(pictures)
+    };
+    let mut grid = Grid::drawing(ctx.clone(), draw);
+    grid.request((0..5).map(|i| want(&i.to_string())).collect());
+    std::thread::sleep(Duration::from_millis(50));
+    app.angle_grid = Some(grid);
+    let began = Instant::now();
+    app.close_angles();
+    assert!(began.elapsed() < Duration::from_millis(100), "{:?}", began.elapsed());
+    assert!(app.angle_grid.is_none());
+    let thread = app.workers.decoding.pop().expect("waited for on exit");
+    thread.join().unwrap();
+    assert!(began.elapsed() < Duration::from_secs(1), "all five cameras were read");
 }
 
 #[test]

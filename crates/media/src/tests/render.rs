@@ -41,6 +41,36 @@ fn a_title_is_drawn_over_black_and_an_adjustment_darkens_it() {
     assert!(brightness(&p, &mut r).0 < 120);
 }
 
+/// Fewer layers than before: the pictures kept for the ones gone are let go.
+#[test]
+fn what_was_kept_for_layers_that_are_gone_is_let_go() {
+    let titles = |n: usize| {
+        let mut p = Project::default();
+        p.size = (320, 180);
+        for _ in 0..n {
+            let id = p.add_title(0, SECOND, Title::default()).unwrap();
+            p.set_look(
+                id,
+                Look {
+                    exposure: -1.0,
+                    ..Look::default()
+                },
+            );
+        }
+        p
+    };
+    let mut r = Renderer::default();
+    r.items(&titles(3), SECOND / 2, &mut nothing()).unwrap();
+    assert_eq!(r.titles.len(), 3);
+    r.items(&titles(1), SECOND / 2, &mut nothing()).unwrap();
+    assert_eq!(r.titles.keys().copied().collect::<Vec<_>>(), [0]);
+    // A layer of another kind in the same place: the title kept there goes too.
+    let mut other = Project::default();
+    other.add_adjustment(0, SECOND).unwrap();
+    r.items(&other, SECOND / 2, &mut nothing()).unwrap();
+    assert!(r.titles.is_empty());
+}
+
 #[test]
 fn moving_an_adjustment_moves_where_its_blur_goes() {
     let mut p = Project::default();

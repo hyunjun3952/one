@@ -27,12 +27,12 @@ fn a_write_that_fails_leaves_the_list_of_projects_as_it_was() {
     let dir = data("atomic");
     let mut e = Editor::new(Project::default(), dir.join("a.one.json"));
     e.save_now(&dir).unwrap();
-    // A folder in the way of the temporary file makes the write fail.
-    std::fs::create_dir(dir.join("last.txt.part")).unwrap();
+    crate::tests::support::refuse_writes(&dir.join("last.txt"), true);
     e.path = dir.join("b.one.json");
     assert!(e.save_now(&dir).is_err());
     let last = std::fs::read_to_string(dir.join("last.txt")).unwrap();
     assert_eq!(PathBuf::from(last), dir.join("a.one.json"));
+    crate::tests::support::refuse_writes(&dir.join("last.txt"), false);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -148,12 +148,13 @@ fn the_save_state_follows_the_autosave() {
     assert_eq!(e.save_state(), SaveState::Saved);
     add_a_second(&mut e);
     assert_eq!(e.save_state(), SaveState::Pending);
-    // A folder in the way of the temporary file makes the write fail, and the state says so until it works.
-    std::fs::create_dir_all(dir.join("last.txt.part")).unwrap();
+    // A write that fails, and the state says so until it works.
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::tests::support::refuse_writes(&dir.join("last.txt"), true);
     e.dirty_since = Some(Instant::now() - Duration::from_secs(2));
     assert!(e.autosave(&dir).is_err());
     assert_eq!(e.save_state(), SaveState::Failed);
-    std::fs::remove_dir(dir.join("last.txt.part")).unwrap();
+    crate::tests::support::refuse_writes(&dir.join("last.txt"), false);
     e.dirty_since = Some(Instant::now() - Duration::from_secs(2));
     e.autosave(&dir).unwrap();
     assert_eq!(e.save_state(), SaveState::Saved);

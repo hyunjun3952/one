@@ -25,6 +25,33 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The downloads writing their part now, by target: one at a time for each.
+static WRITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Holds the part of `dest` for one download until dropped.
+struct Writing(PathBuf);
+
+impl Writing {
+    /// Waits while another download writes the part of `dest`.
+    fn start(dest: &Path) -> Self {
+        let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        while writing.iter().any(|d| d == dest) {
+            writing = WRITTEN.wait(writing).unwrap_or_else(|e| e.into_inner());
+        }
+        writing.push(dest.to_owned());
+        Self(dest.to_owned())
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        writing.retain(|d| *d != self.0);
+        WRITTEN.notify_all();
+    }
+}
+
 /// Downloads `url` to `dest` through `dest.part`, which is renamed when complete and its SHA-256 is `sha256`.
 /// A part left by a download that broke off or was cancelled is gone on from.
 pub fn download(
@@ -36,26 +63,37 @@ pub fn download(
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     let part = part_path(dest);
-    let have = std::fs::metadata(&part).map_or(0, |m| m.len());
-    // A silent server must not hang the download for ever; the whole body may take as long as it takes.
-    let stall = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
-    let mut request = ureq::get(url)
-        .config()
-        .timeout_connect(Some(stall))
-        .timeout_recv_response(Some(stall))
-        .timeout_per_read(Some(stall))
-        .build();
-    if have > 0 {
-        request = request.header("Range", format!("bytes={have}-"));
-    }
-    let response = match request.call() {
-        // The part is as long as the file or longer: there is nothing to go on from.
-        Err(ureq::Error::StatusCode(416)) => {
-            std::fs::remove_file(&part)?;
-            return download(url, sha256, dest, label, progress, cancelled);
+    let (lock, have, response) = loop {
+        let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+        // A silent server must not hang the download for ever; the whole body may take as long as it takes.
+        let stall = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+        let mut request = ureq::get(url)
+            .config()
+            .timeout_connect(Some(stall))
+            .timeout_recv_response(Some(stall))
+            .timeout_per_read(Some(stall))
+            .build();
+        if have > 0 {
+            request = request.header("Range", format!("bytes={have}-"));
         }
-        r => r.with_context(|| format!("{url} 에 연결하지 못했습니다"))?,
+        let response = match request.call() {
+            // The part is as long as the file or longer: there is nothing to go on from.
+            Err(ureq::Error::StatusCode(416)) => None,
+            r => Some(r.with_context(|| format!("{url} 에 연결하지 못했습니다"))?),
+        };
+        // A cancelled try can still be waiting for its server when the next one starts: whichever writes the
+        // part holds it, and one cancelled meanwhile leaves it as it is.
+        let lock = Writing::start(dest);
+        ensure!(!cancelled(), "취소했습니다");
+        if std::fs::metadata(&part).map_or(0, |m| m.len()) != have {
+            continue; // Another try wrote meanwhile: ask again from where it got to.
+        }
+        match response {
+            Some(response) => break (lock, have, response),
+            None => std::fs::remove_file(&part)?,
+        }
     };
+    let _writing = lock;
     // Any other answer is the whole file.
     let mut done = if response.status() == 206 { have } else { 0 };
     let total = response.body().content_length().map(|n| n + done);

@@ -92,7 +92,7 @@ impl App {
                 let job: Job<Result<egui::ColorImage, String>> = Job::default();
                 let worker = job.worker();
                 let (project, ctx, title) = (self.editor.snapshot.clone(), ctx.clone(), thumbnail.title.clone());
-                self.workers.decoding.push(std::thread::spawn(move || {
+                self.workers.keep(std::thread::spawn(move || {
                     worker.run(|| {
                         let pixels = one_media::thumbnail_rgb(&project, at, &title, &style())
                             .map_err(|error| format!("{error:#}"))?;

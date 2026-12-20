@@ -423,7 +423,7 @@ impl Canvas {
         };
         let colour = grader.apply(slot, below, &unfiltered)?;
         // A slot of its own: the two must not push each other out of the grader's memory.
-        let filtered = grader.apply(slot + usize::MAX / 2, below, &boxed)?;
+        let filtered = grader.apply(slot + crate::look::SECOND_SLOT, below, &boxed)?;
         let inside = (0..self.size.0 as usize * self.size.1 as usize)
             .map(|i| {
                 let x = (i % self.size.0 as usize) as f32 + 0.5 - middle[0];

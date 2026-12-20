@@ -85,6 +85,39 @@ fn a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+/// A pretend microphone: a callback that is still sending its last block when the recording ends. Like a cpal
+/// stream, dropping it waits for the callback.
+struct Late(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        let _ = self.0.take().map(std::thread::JoinHandle::join);
+    }
+}
+
+/// The block the microphone was sending when the take ended is in the file.
+#[test]
+fn the_last_block_picked_up_is_in_the_take() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("take-last");
+    std::fs::create_dir_all(&data).unwrap();
+    let path = data.join("take.wav");
+    let (tx, sound) = channel();
+    tx.send(vec![0.1; 480]).unwrap();
+    let callback = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let _ = tx.send(vec![0.2; 480]);
+    });
+    let mut recording = Recording::fed(path.clone(), 48_000, Box::new(Late(Some(callback))), sound).unwrap();
+    recording.drain(Some(None)).unwrap();
+    let (drained, finished) = recording.end(Some(None));
+    drained.unwrap();
+    finished.unwrap();
+    let seconds = one_media::probe(&path).unwrap().duration;
+    assert_eq!(seconds, 960 * one_core::SECOND / 48_000);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 #[test]
 fn a_finished_take_is_laid_where_it_was_spoken() {
     one_media::init().unwrap();

@@ -97,7 +97,8 @@ pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
     (n as i128 * SECOND as i128 / rate.into() as i128) as Time
 }
 
-/// The name a file is written under until it is whole.
+/// The one name a download is written under until it is whole, so that the next try goes on from where it broke
+/// off. Anything else that writes aside takes a [`unique_part_path`].
 pub fn part_path(target: &Path) -> PathBuf {
     let mut part = target.as_os_str().to_owned();
     part.push(".part");
@@ -105,12 +106,13 @@ pub fn part_path(target: &Path) -> PathBuf {
 }
 
 /// Has `write` make the file beside `target` and moves it there when whole, so that no half file is left
-/// under the name: a failure leaves what was there.
+/// under the name: a failure leaves what was there. The file beside is a name of this call's own: a second
+/// writer of the same target, or a file someone left under the usual part name, is not touched.
 pub fn write_aside<E: From<std::io::Error>>(
     target: &Path,
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-    write_aside_via(target, &part_path(target), write)
+    write_aside_via(target, &unique_part_path(target), write)
 }
 
 /// A name beside `target` that no other call gets, for work that may run twice at once on the same target:

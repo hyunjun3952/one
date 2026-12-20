@@ -17,7 +17,11 @@ fn files_are_copied_and_a_missing_one_is_reported() {
     assert_eq!(done.load(Relaxed), 2);
     // A cancel leaves no half file behind.
     assert!(copy_all(&copies[..1], &done, &|| true).is_err());
-    assert!(!dir.join("out/a.bin.part").exists());
+    let left: Vec<_> = std::fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["a.bin"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

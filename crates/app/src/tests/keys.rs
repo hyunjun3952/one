@@ -80,11 +80,11 @@ fn a_write_that_fails_leaves_the_shortcuts_as_they_were() {
     let mut keys = Keymap::default();
     keys.save(&dir).unwrap();
     let before = std::fs::read_to_string(dir.join("keys.txt")).unwrap();
-    // A folder in the way of the temporary file makes the write fail.
-    std::fs::create_dir(dir.join("keys.txt.part")).unwrap();
+    crate::tests::support::refuse_writes(&dir.join("keys.txt"), true);
     keys.bind(Action::Split, (Modifiers::NONE, Key::Y));
     assert!(keys.save(&dir).is_err());
     assert_eq!(std::fs::read_to_string(dir.join("keys.txt")).unwrap(), before);
+    crate::tests::support::refuse_writes(&dir.join("keys.txt"), false);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

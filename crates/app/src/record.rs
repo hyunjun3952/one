@@ -12,7 +12,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 pub struct Recording {
-    _stream: cpal::Stream,
+    /// What picks up the sound (the microphone stream): dropping it stops it and waits for its callback.
+    input: Option<Box<dyn std::any::Any>>,
     sound: Receiver<Vec<f32>>,
     wav: Wav,
     path: PathBuf,
@@ -125,20 +126,36 @@ impl Recording {
             )?,
             other => anyhow::bail!("microphone format {other} is not supported"),
         };
-        let wav = Wav::create(&path, rate, 1)?;
         stream.play()?;
+        let mut recording = Self::fed(path, rate, Box::new(stream), sound)?;
+        recording.start = start;
+        recording.captured = captured;
+        Ok(recording)
+    }
+
+    /// A recording of what input sends through sound, written to path.
+    fn fed(path: PathBuf, rate: u32, input: Box<dyn std::any::Any>, sound: Receiver<Vec<f32>>) -> Result<Self> {
         Ok(Self {
-            _stream: stream,
+            input: Some(input),
             sound,
-            wav,
+            wav: Wav::create(&path, rate, 1)?,
             path,
-            start,
+            start: 0,
             rate,
-            captured,
+            captured: Default::default(),
             pending: Vec::new(),
             lead: None,
             peak: 0.0,
         })
+    }
+
+    /// Stops the input, writes all it picked up and closes the file: what was drained, and whether the file was
+    /// closed. Even after a failed write the take is closed, or what was recorded cannot be read.
+    fn end(mut self, heard: Option<Option<Instant>>) -> (Result<()>, Result<()>) {
+        // Once the stream is gone its callback is over and nothing more comes; what it sent is all queued.
+        drop(self.input.take());
+        let drained = self.drain(heard);
+        (drained, self.wav.finish())
     }
 
     /// Writes what has arrived. `heard` is when the timeline began to sound, Some(None) when it
@@ -230,14 +247,14 @@ impl App {
     }
 
     pub fn toggle_recording(&mut self) {
-        if let Some(mut running) = self.recording.take() {
+        if let Some(running) = self.recording.take() {
             let heard = self.heard();
             self.pause();
+            let (path, start) = (running.path.clone(), running.start);
             // Stopped before anything was heard: kept as it is.
-            let drained = running.drain(Some(heard.flatten()));
-            // Even after a failed write the take is closed, or what was recorded cannot be read.
-            match running.wav.finish() {
-                Ok(()) => self.place_recording(running.path, running.start),
+            let (drained, finished) = running.end(Some(heard.flatten()));
+            match finished {
+                Ok(()) => self.place_recording(path, start),
                 Err(e) => return self.fail(format!("녹음을 저장하지 못했습니다: {e:#}")),
             }
             if let Err(e) = drained {

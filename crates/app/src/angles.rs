@@ -8,6 +8,7 @@ use one_core::{AngleView, Time};
 use one_media::{Cursor, shrunk};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,35 +27,64 @@ struct Want {
     source: Option<Time>,
 }
 
-/// The picture of each camera of the last request drawn, None where there is none.
+/// The picture of each camera of a request, None where there is none.
 type Pictures = Vec<Option<egui::ColorImage>>;
+
+/// The last pictures drawn, with the request they are for.
+type Drawn = Arc<Mutex<Option<(Vec<Want>, Pictures)>>>;
+
+/// Whether two requests are for the same cameras in the same cells, whatever the time.
+fn same_cameras(a: &[Want], b: &[Want]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.path == b.path && a.proxy == b.proxy)
+}
 
 pub struct Grid {
     decoder: Server<Vec<Want>>,
-    drawn: Arc<Mutex<Option<Pictures>>>,
+    /// Tells the thread to stop at the next camera: the window is closed.
+    quit: Arc<AtomicBool>,
+    drawn: Drawn,
     asked: Vec<Want>,
     textures: Vec<Option<egui::TextureHandle>>,
 }
 
 impl Grid {
     fn new(ctx: egui::Context) -> Self {
+        let mut cursors = HashMap::new();
+        Self::drawing(ctx, move |wanted: &[Want], quit: &AtomicBool| {
+            cursors.retain(|path: &PathBuf, _| wanted.iter().any(|w| w.path == *path));
+            let mut pictures = Vec::new();
+            for want in wanted {
+                if quit.load(Relaxed) {
+                    return None;
+                }
+                pictures.push(picture(&mut cursors, want));
+            }
+            Some(pictures)
+        })
+    }
+
+    /// A grid whose pictures `draw` makes on a thread of its own, None when told to quit.
+    fn drawing(
+        ctx: egui::Context,
+        mut draw: impl FnMut(&[Want], &AtomicBool) -> Option<Pictures> + Send + 'static,
+    ) -> Self {
         let drawn = Arc::new(Mutex::new(None));
-        let out = drawn.clone();
+        let quit = Arc::new(AtomicBool::new(false));
+        let (out, stop) = (drawn.clone(), quit.clone());
         let decoder = Server::new(move |inbox: Receiver<Vec<Want>>| {
-            let mut cursors = HashMap::new();
             while let Ok(mut wanted) = inbox.recv() {
                 while let Ok(newer) = inbox.try_recv() {
                     wanted = newer;
                 }
-                cursors.retain(|path: &PathBuf, _| wanted.iter().any(|w| w.path == *path));
-                let pictures = wanted.iter().map(|w| picture(&mut cursors, w)).collect();
-                *out.locked() = Some(pictures);
+                let Some(pictures) = draw(&wanted, &stop) else { break };
+                *out.locked() = Some((wanted, pictures));
                 ctx.request_repaint();
                 std::thread::sleep(ROUND);
             }
         });
         Self {
             decoder,
+            quit,
             drawn,
             asked: Vec::new(),
             textures: Vec::new(),
@@ -65,14 +95,22 @@ impl Grid {
         if wanted == self.asked {
             return;
         }
+        // Other cameras: what the cells showed is of another clip.
+        if !same_cameras(&wanted, &self.asked) {
+            self.textures.clear();
+        }
         self.decoder.send(wanted.clone());
         self.asked = wanted;
     }
 
+    /// Puts the last pictures drawn in their cells, unless they are for other cameras than those asked last.
     fn upload(&mut self, ctx: &egui::Context) {
-        let Some(pictures) = self.drawn.locked().take() else {
+        let Some((wanted, pictures)) = self.drawn.locked().take() else {
             return;
         };
+        if !same_cameras(&wanted, &self.asked) {
+            return;
+        }
         self.textures.resize(pictures.len(), None);
         for (i, (texture, image)) in self.textures.iter_mut().zip(pictures).enumerate() {
             match (texture.as_mut(), image) {
@@ -84,8 +122,15 @@ impl Grid {
             }
         }
     }
-}
 
+    /// Stops the thread at the next camera and gives it to be waited for, without waiting now: a camera being
+    /// read may take a while.
+    fn retire(self) -> std::thread::JoinHandle<()> {
+        self.quit.store(true, Relaxed);
+        let decoder = self.decoder;
+        std::thread::spawn(move || drop(decoder))
+    }
+}
 /// A camera that cannot be read stays empty: the preview reports the file when its turn comes.
 fn picture(cursors: &mut HashMap<PathBuf, Cursor>, want: &Want) -> Option<egui::ColorImage> {
     let source = want.source?;
@@ -106,6 +151,14 @@ fn open(path: &Path, proxy: bool) -> Option<Cursor> {
 }
 
 impl App {
+    /// Closes the angle grid; its thread is waited for on exit.
+    pub(crate) fn close_angles(&mut self) {
+        if let Some(grid) = self.angle_grid.take() {
+            let thread = grid.retire();
+            self.workers.keep(thread);
+        }
+    }
+
     fn wanted(&self, views: &[AngleView]) -> Vec<Want> {
         let half = self.editor.project.rate.frame_time(1) / 2;
         views
@@ -127,8 +180,7 @@ impl App {
     /// The window of camera angles. Clicking one is its number key; with Ctrl, the whole part.
     pub fn angles_ui(&mut self, ctx: &egui::Context) {
         if !self.angles {
-            self.angle_grid = None;
-            return;
+            return self.close_angles();
         }
         let views = self.editor.project.angle_views(self.playhead);
         let wanted = self.wanted(&views);

@@ -182,7 +182,7 @@ impl App {
     /// waits for them. The thread opens a GPU encoder, so it is joined on exit with the decoders.
     pub(crate) fn find_encoders(&mut self) {
         let ctx = self.ctx.clone();
-        self.workers.decoding.push(std::thread::spawn(move || {
+        self.workers.keep(std::thread::spawn(move || {
             for codec in [Codec::H264, Codec::Hevc] {
                 one_media::encoder_for(codec);
             }

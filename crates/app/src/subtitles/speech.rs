@@ -205,7 +205,7 @@ impl App {
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
         let (quitting, ctx) = (self.workers.quitting.clone(), ctx.clone());
         // Joined on exit, so that the program is not left running.
-        self.workers.decoding.push(std::thread::spawn(move || {
+        self.workers.keep(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             worker.run(|| {
                 whisper

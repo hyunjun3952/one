@@ -232,12 +232,21 @@ impl App {
             egui::Panel::bottom("status").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button("닫기").clicked() {
-                        *self.errors.locked() = None;
+                        dismiss(&self.errors, &e);
                     }
                     ui.colored_label(Color32::LIGHT_RED, e);
                 });
             });
         }
+    }
+}
+
+/// Closes the error `shown`, unless another came meanwhile: that one has not been seen yet. The same words again
+/// say nothing new, so they go too.
+pub(crate) fn dismiss(errors: &crate::playback::Errors, shown: &str) {
+    let mut error = errors.locked();
+    if error.as_deref() == Some(shown) {
+        *error = None;
     }
 }
 
@@ -256,3 +265,7 @@ pub(crate) fn side_panels(width: f32, media: (bool, f32), inspector: (bool, f32)
     let inspector = (inspector.0 && room >= INSPECTOR_MIN).then(|| inspector.1.min(room));
     (media, inspector)
 }
+
+#[cfg(test)]
+#[path = "tests/view.rs"]
+mod tests;

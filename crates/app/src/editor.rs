@@ -113,6 +113,24 @@ impl Editor {
         root
     }
 
+    /// Every media id of the whole project: in the sequence being edited, the ones around it and the sequences
+    /// inside them. A sequence uses the ids of the project it came from, and one counter serves them all.
+    pub fn media_ids(&self) -> std::collections::HashSet<u32> {
+        fn add(p: &Project, ids: &mut std::collections::HashSet<u32>) {
+            for m in &p.media {
+                ids.insert(m.id);
+                if let Some(one_core::Generated::Sequence(inner)) = &m.generated {
+                    add(inner, ids);
+                }
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for p in std::iter::once(&self.project).chain(self.parents.iter().map(|p| &p.project)) {
+            add(p, &mut ids);
+        }
+        ids
+    }
+
     /// Edits a nested sequence by itself, with its own undo history, until `close_sequence`.
     pub fn open_sequence(&mut self, media: u32) -> bool {
         self.finish_gesture();

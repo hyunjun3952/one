@@ -66,7 +66,8 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
     let calls = AtomicUsize::new(0);
     let matte = find_person(&p, clip, &d, &left_half(&calls), &mut |_| true)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .settle();
     assert_eq!(calls.load(Relaxed), 15);
     let first_file = matte.path.clone();
     p.set_matte(media, matte);
@@ -80,7 +81,8 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
     // The rest: the frames done before are kept, not worked out again.
     let matte = find_person(&p, second, &d, &left_half(&calls), &mut |_| true)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .settle();
     assert_eq!(calls.load(Relaxed), 30);
     // One file for one recording: what was there is in the new one, so undo still finds it.
     assert_eq!(matte.path, first_file);
@@ -117,6 +119,53 @@ fn every_frame_is_analysed_once_and_the_render_cuts_the_background_out() {
         panic!()
     };
     assert!(frame.alpha.is_none());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// An analysis whose result is not taken (cancelled after its last check, or the project left) changes nothing:
+/// the earlier file is as it was and the new one is gone. A retry that is taken then goes into the earlier file.
+#[test]
+fn a_result_not_taken_leaves_the_earlier_file_as_it_was() {
+    let d = dir("untaken");
+    let (mut p, clip) = project(&video(&d));
+    let media = p.clip(clip).unwrap().media;
+    p.split(SECOND / 2, None);
+    let second = p.clips().find(|c| c.id != clip).unwrap().id;
+    let calls = AtomicUsize::new(0);
+    let first = find_person(&p, clip, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap()
+        .settle();
+    let earlier = first.path.clone();
+    p.set_matte(media, first);
+    let before = std::fs::read(&earlier).unwrap();
+    let zips = || {
+        let mut names: Vec<PathBuf> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_none_or(|x| x != "mp4"))
+            .collect();
+        names.sort();
+        names
+    };
+    let untaken = find_person(&p, second, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&earlier).unwrap(),
+        before,
+        "not written over before it is taken"
+    );
+    drop(untaken);
+    assert_eq!(zips(), std::slice::from_ref(&earlier));
+    let retry = find_person(&p, second, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap()
+        .settle();
+    assert_eq!(retry.path, earlier);
+    assert_ne!(std::fs::read(&earlier).unwrap(), before);
+    assert_eq!(zips(), [earlier]);
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -174,7 +223,8 @@ fn the_model_finds_a_person() {
     let began = Instant::now();
     let matte = find_person(&p, clip, &d, &|i, s| net.run(i, s), &mut |_| true)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .settle();
     println!("{:?} per frame", began.elapsed() / 30);
     let mut p = p;
     p.set_matte(p.clip(clip).unwrap().media, matte);

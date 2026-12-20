@@ -28,7 +28,7 @@ impl App {
         self.message = "그림을 저장하는 중".to_owned();
         let (project, jobs, ctx) = (self.editor.snapshot.clone(), self.jobs.0.clone(), self.ctx.clone());
         // It holds video decoders, so it is waited for on exit.
-        self.workers.decoding.push(std::thread::spawn(move || {
+        self.workers.keep(std::thread::spawn(move || {
             let result = crate::job::caught(|| write(&project, &path).map_err(|e| format!("{e:#}"))).and_then(|r| r);
             let _ = jobs.send(media_panel::Finished::Saved(path, result));
             ctx.request_repaint();
@@ -45,7 +45,7 @@ impl App {
         }
         self.close_source();
         self.pause();
-        self.angle_grid = None;
+        self.close_angles();
         self.thumbnail = None;
         // The old project is saved before it is let go.
         if self.editor.pending_save()
@@ -59,6 +59,8 @@ impl App {
         (self.timeline.snapping, self.timeline.row) = (snapping, row);
         self.playhead = 0;
         self.requested = None;
+        // A file of the same name may have been rendered again, and the pictures kept are by id.
+        self.preview.clear();
         // Revisions start over with the new editor.
         self.silences = None;
         self.library.thumbnails.clear();

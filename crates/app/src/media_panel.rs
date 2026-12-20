@@ -164,7 +164,7 @@ impl App {
         self.library.analyzed.remove(&media);
         self.drop_analysis(media);
         self.preview.reopen();
-        self.angle_grid = None;
+        self.close_angles();
         self.requested = None;
     }
 
@@ -238,15 +238,36 @@ impl App {
 
     /// Drops the background work that has not started. A decoder or encoder at work is waited for at exit.
     pub(crate) fn end_lines(&mut self) {
-        for line in [&mut self.workers.pictures, &mut self.workers.proxying] {
-            self.workers.decoding.push(std::mem::take(line).end());
+        let ended = [&mut self.workers.pictures, &mut self.workers.proxying].map(|line| std::mem::take(line).end());
+        for thread in ended {
+            self.workers.keep(thread);
         }
         // Sound only, no video decoder: may outlive the window.
         std::mem::take(&mut self.workers.waves).end();
     }
 
+    /// What was read from files no longer in the project (taken off the list, an import undone) is given back,
+    /// and what is still on its way for them is not kept. An undo that brings one back has it read again.
+    fn forget_removed(&mut self) {
+        let media = &self.editor.project.media;
+        // On most frames every file read is in the list being edited, and the whole project is not looked at.
+        if self.library.analyzed.keys().all(|&id| media.iter().any(|m| m.id == id)) {
+            return;
+        }
+        let kept = self.editor.media_ids();
+        let gone: Vec<u32> = (self.library.analyzed.keys())
+            .filter(|id| !kept.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.library.analyzed.remove(&id);
+            self.drop_analysis(id);
+        }
+    }
+
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
+        self.forget_removed();
         let mut new = false;
         // A missing file is looked for again on every frame, and analysed once it is there (a drive plugged in).
         let changed: Vec<Media> = self

@@ -76,6 +76,42 @@ fn both_prores_encoders_open_and_write_a_picture() {
     }
 }
 
+/// Without Resizable BAR the memory the processor and the GPU share is about 214 MB for the whole PC, and a browser
+/// can take all of it; the GPU's ProRes encoder then cannot start for want of 32 KB there. Said so, not "Not
+/// enough space". Out of memory is what is known, the BAR the usual cause and not the only one: it is said as
+/// likely. And the export still goes on with the processor's encoder.
+#[test]
+fn a_gpu_encoder_short_of_memory_says_why_and_what_helps() {
+    let short = || {
+        gpu_start_failure(ff::Error::Other {
+            errno: ff::util::error::ENOMEM,
+        })
+    };
+    let said = format!("{:#}", short());
+    for words in [
+        "GPU 메모리를 할당하지 못했습니다",
+        "흔한 원인",
+        "BAR",
+        "브라우저",
+        "Resizable BAR",
+    ] {
+        assert!(said.contains(words), "{said}");
+    }
+    assert!(!said.contains("모두 쓰였습니다"), "not said as certain: {said}");
+    let opened = crate::encoders::first_that_opens(&[PRORES_ON_GPU, PRORES_ON_CPU], |name| {
+        if name == PRORES_ON_GPU { Err(short()) } else { Ok(()) }
+    })
+    .unwrap();
+    assert_eq!(opened.name, PRORES_ON_CPU);
+    let note = crate::encoders::processor_note(opened.name, opened.earlier_failures).unwrap();
+    assert!(note.contains("할당하지 못했습니다"), "{note}");
+    let said = format!("{:#}", gpu_start_failure(ff::Error::InvalidData));
+    assert!(
+        said.contains(PRORES_ON_GPU) && !said.contains("Resizable BAR"),
+        "{said}"
+    );
+}
+
 #[test]
 fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
     use crate::encoders::{encoders, on_processor};

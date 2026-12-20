@@ -47,6 +47,21 @@ pub(crate) struct Workers {
     pub quitting: Arc<AtomicBool>,
 }
 
+impl Workers {
+    /// Keeps `thread` to wait for on exit, and lets go of those that have ended. A panic in one was recorded by the
+    /// panic hook when it happened, so their outcome is not looked at.
+    pub fn keep(&mut self, thread: std::thread::JoinHandle<()>) {
+        let (ended, running) = std::mem::take(&mut self.decoding)
+            .into_iter()
+            .partition::<Vec<_>, _>(|t| t.is_finished());
+        for thread in ended {
+            let _ = thread.join();
+        }
+        self.decoding = running;
+        self.decoding.push(thread);
+    }
+}
+
 /// The proxies and whether they are played.
 pub(crate) struct ProxyUse {
     pub ready: Proxies,

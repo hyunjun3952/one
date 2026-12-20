@@ -4,7 +4,7 @@ use crate::job::Job;
 use crate::sync::Locked;
 use anyhow::Context as _;
 use eframe::egui;
-use one_core::{Look, Matte};
+use one_core::Look;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -12,8 +12,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The mattes, None when cancelled, or why it failed.
-type Outcome = Result<Option<Matte>, String>;
+/// The mattes, None when cancelled, or why it failed. Mattes not settled into the project delete their file
+/// when dropped, wherever that is: a cancelled job's result is never taken.
+type Outcome = Result<Option<one_media::Found>, String>;
 
 pub struct Removing {
     media: u32,
@@ -78,7 +79,7 @@ impl App {
         let (stage, worker) = (job.stage.clone(), job.work.worker());
         let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
-        self.workers.decoding.push(std::thread::spawn(move || {
+        self.workers.keep(std::thread::spawn(move || {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             worker.run(|| {
                 let outcome = (|| {
@@ -151,7 +152,8 @@ impl App {
             Ok(Some(_)) if self.editor.project.media(media).is_none_or(|m| m.path != path) => {
                 self.fail("분석하는 동안 파일이 바뀌어서 배경 제거를 적용하지 않았습니다".to_owned());
             }
-            Ok(Some(matte)) => {
+            Ok(Some(found)) => {
+                let matte = found.settle();
                 self.editor.edit(|p| p.set_matte(media, matte));
                 self.message = "배경을 지웠습니다".to_owned();
             }

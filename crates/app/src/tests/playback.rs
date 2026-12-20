@@ -277,6 +277,22 @@ fn reopening_shows_the_file_as_it_is_now() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A request sent before `clear` is for the project that is gone, however late the preview thread takes it up.
+#[test]
+fn a_request_from_before_a_clear_shows_nothing() {
+    let mut project = Project::default();
+    project.size = (320, 180);
+    project.add_title(0, SECOND, Default::default()).unwrap();
+    let project = Arc::new(project);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    for _ in 0..20 {
+        preview.request(project.clone(), Default::default(), 0, false);
+        preview.clear();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(preview.layers().is_empty(), "the picture of the project before");
+    }
+}
+
 #[test]
 #[ignore = "timing; needs an audio device"]
 fn the_audio_clock_advances_in_real_time() {
@@ -358,6 +374,186 @@ fn the_clock_runs_on_to_the_end_after_the_last_samples() {
             assert!((p.seconds(48_000, at(ms)) - 0.01).abs() < 1e-9, "at {ms} ms");
         }
     }
+}
+
+fn silent_second() -> Arc<Project> {
+    let mut project = Project::default();
+    let id = project.add_media("silent".into(), SECOND, None, 1);
+    project.append(id);
+    project.tracks[1].muted = true;
+    Arc::new(project)
+}
+
+/// A device that will not start leaves no mixer behind: the picture plays on the system clock.
+#[test]
+fn no_mixer_runs_for_a_device_that_did_not_start() {
+    let errors = Errors::default();
+    let refusing = Speaker {
+        rate: 48_000,
+        channels: 2,
+        open: Box::new(|_, _, _| anyhow::bail!("the device refused")),
+    };
+    let player = Player::start_on(silent_second(), 0, 1, None, errors.clone(), Ok(refusing));
+    assert!(player.mixing.is_none());
+    assert!(say_of(&errors).contains("the device refused"));
+    assert!(player.heard_start().is_some(), "timed by the system clock");
+    // A device that starts gets one, which ends with the player.
+    let ring = Arc::new(Mutex::new(None));
+    let kept = ring.clone();
+    let working = Speaker {
+        rate: 48_000,
+        channels: 2,
+        open: Box::new(move |rx, _, _| {
+            *kept.lock().unwrap() = Some(rx);
+            Ok(Box::new(()))
+        }),
+    };
+    let mut player = Player::start_on(silent_second(), 0, 1, None, Errors::default(), Ok(working));
+    let mixing = player.mixing.take().expect("a mixer");
+    let end = Instant::now() + Duration::from_secs(5);
+    while ring.lock().unwrap().as_ref().is_none_or(|rx| rx.occupied_len() == 0) {
+        assert!(Instant::now() < end && !mixing.is_finished(), "nothing was mixed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(player);
+    let end = Instant::now() + Duration::from_secs(1);
+    while !mixing.is_finished() {
+        assert!(Instant::now() < end, "the mixer outlived the player");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The device's callback never waits for the window: while the window holds the clock, what the device took is
+/// counted and handed over next time.
+#[test]
+fn the_device_never_waits_for_the_clock() {
+    let (start, latency) = (Instant::now(), Duration::ZERO);
+    let at = |ms| start + Duration::from_millis(ms);
+    let shared = Mutex::new(Position::default());
+    let mut own = Position::default();
+    {
+        let _window = shared.lock().unwrap();
+        // Would never return if it waited.
+        took(&mut own, &shared, 480, latency, at(0));
+        took(&mut own, &shared, 480, latency, at(10));
+    }
+    assert_eq!(shared.lock().unwrap().seconds(48_000, at(10)), 0.0);
+    took(&mut own, &shared, 480, latency, at(20));
+    assert!((shared.lock().unwrap().seconds(48_000, at(20)) - 0.02).abs() < 1e-9);
+}
+
+/// This process's private memory and handle count, and the video memory it holds, in MB.
+#[cfg(windows)]
+fn held() -> (u64, u64, u64) {
+    let pid = std::process::id();
+    let out = std::process::Command::new("pwsh")
+        .args(["-NoProfile", "-Command"])
+        // nvidia-smi does not tell processes apart under Windows' display driver model; Windows' counters do.
+        .arg(format!(
+            "$p = Get-Process -Id {pid}; \
+             $v = ((Get-Counter '\\GPU Process Memory(pid_{pid}_*)\\Dedicated Usage').CounterSamples | \
+                   Measure-Object CookedValue -Sum).Sum; \
+             \"$($p.PrivateMemorySize64) $($p.HandleCount) $([int64]$v)\""
+        ))
+        .output()
+        .expect("pwsh");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut it = text.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
+    let mut next = || it.next().unwrap_or(0);
+    (next() >> 20, next(), next() >> 20)
+}
+
+/// A long session in little: 4K layers come and go, with looks, and projects are switched. What the process
+/// holds must level off. `cargo test --release -p one -- --ignored --nocapture long_session`.
+#[test]
+#[ignore = "measurement, in `dev.sh bench`: needs the ffmpeg command and an NVIDIA GPU, half a minute"]
+#[cfg(windows)]
+fn a_long_session_levels_off() {
+    one_media::init().unwrap();
+    let dir = crate::tests::support::data_dir("long-session");
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<PathBuf> = ["red", "green", "blue"]
+        .iter()
+        .map(|colour| {
+            let file = dir.join(format!("{colour}.mp4"));
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={colour}:s=3840x2160:r=30:d=4"))
+                .args(["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"])
+                .arg(&file)
+                .status()
+                .expect("ffmpeg command");
+            assert!(status.success());
+            file
+        })
+        .collect();
+    let info = one_core::VideoInfo {
+        width: 3840,
+        height: 2160,
+        rate: one_core::Rate { num: 30, den: 1 },
+    };
+    // `layers` of the files on top of each other, the upper ones darker and blended: put together on the CPU.
+    let project = |layers: usize| {
+        let mut p = Project::default();
+        p.size = (3840, 2160);
+        for (i, file) in files.iter().take(layers).enumerate() {
+            let m = p.add_media(file.clone(), 4 * SECOND, Some(info.clone()), 0);
+            let group = if i == 0 { p.append(m) } else { p.overlay(m, 0) };
+            let clip = p.group(group.unwrap()).next().unwrap().id;
+            p.set_look(
+                clip,
+                one_core::Look {
+                    exposure: -0.5 * i as f32,
+                    ..Default::default()
+                },
+            );
+            if i > 0 {
+                p.set_blend(clip, Blend::Screen);
+            }
+        }
+        Arc::new(p)
+    };
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    let mut samples = Vec::new();
+    for round in 0..30 {
+        let p = project([3, 1, 2][round % 3]);
+        for t in [0, SECOND, 3 * SECOND] {
+            preview.request(p.clone(), Default::default(), t, false);
+            let end = Instant::now() + Duration::from_secs(10);
+            while preview
+                .layers()
+                .first()
+                .is_none_or(|l| l.0.pts > t + SECOND / 30 || l.0.pts + SECOND / 30 < t)
+            {
+                assert!(Instant::now() < end, "round {round}: the picture at {t} did not arrive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if round % 5 == 4 {
+            preview.clear();
+            let now = held();
+            println!(
+                "round {:>2}: private {} MB, handles {}, video {} MB",
+                round + 1,
+                now.0,
+                now.1,
+                now.2
+            );
+            samples.push(now);
+        }
+    }
+    drop(preview);
+    let after = held();
+    println!(
+        "after the preview is gone: private {} MB, handles {}, video {} MB",
+        after.0, after.1, after.2
+    );
+    // From the second sample on, when every kind of layer has been seen.
+    let (first, last) = (samples[1], samples[samples.len() - 1]);
+    assert!(last.0 < first.0 + 300, "memory grew: {first:?} to {last:?}");
+    assert!(last.1 < first.1 + 100, "handles grew: {first:?} to {last:?}");
+    assert!(last.2 <= first.2 + 200, "video memory grew: {first:?} to {last:?}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// As the window does it, frame by frame: playback ends by itself, and playing again starts over.

@@ -44,6 +44,56 @@ fn what_was_asked_for_the_old_project_does_not_reach_the_new_one() {
     std::fs::remove_dir_all(&app.data).unwrap();
 }
 
+/// Another project starts from a black screen and new decoders: one that reads a file of the same name, rendered
+/// again in between, shows it as it is now.
+#[test]
+fn another_project_does_not_show_the_pictures_of_the_last() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("switch-preview");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("a.mkv");
+    let write = |colour: &str| {
+        let next = data.join("next.mkv");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=c={colour}:s=320x180:r=30:d=1"))
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&next)
+            .status()
+            .expect("ffmpeg command");
+        assert!(status.success());
+        // Written over in place: Windows does not let an open file be replaced by renaming.
+        std::fs::copy(next, &file).unwrap();
+    };
+    write("black");
+    let mut project = Project::default();
+    let info = one_core::VideoInfo {
+        width: 320,
+        height: 180,
+        rate: project.rate,
+    };
+    let id = project.add_media(file.clone(), SECOND, Some(info), 0);
+    project.append(id);
+    one_core::save(&project, &data.join("b.one.json")).unwrap();
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    app.replace(Editor::new(project, data.join("a.one.json")));
+    let shows = |app: &mut App, want: fn(u8) -> bool| {
+        app.request_preview();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !app.preview.layers().first().is_some_and(|l| want(l.0.nv12.data(0)[0])) {
+            assert!(std::time::Instant::now() < end, "the picture did not arrive");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    shows(&mut app, |y| y < 60);
+    write("white");
+    app.open_project_at(data.join("b.one.json"));
+    assert!(app.preview.layers().is_empty(), "the last project's picture is gone");
+    shows(&mut app, |y| y > 200);
+    drop(app);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 #[test]
 fn a_file_that_changes_loses_its_old_pictures() {
     let mut app = app("stale-art");
@@ -240,6 +290,53 @@ fn the_test_program_has_a_console_for_what_it_starts() {
     let header = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
     // IMAGE_OPTIONAL_HEADER.Subsystem: 2 is a window program, 3 a console one.
     assert_eq!(u16::from_le_bytes(exe[header + 92..header + 94].try_into().unwrap()), 3);
+}
+
+/// Threads that ended are let go as new ones start, not only on exit.
+#[test]
+fn ended_threads_are_not_kept_until_exit() {
+    let mut app = App::new(
+        &egui::Context::default(),
+        crate::tests::support::data_dir("threads-kept"),
+    );
+    for _ in 0..20 {
+        app.workers.keep(std::thread::spawn(|| {}));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    app.workers
+        .keep(std::thread::spawn(|| std::thread::sleep(Duration::from_millis(500))));
+    assert_eq!(app.workers.decoding.len(), 1);
+    eframe::App::on_exit(&mut app);
+}
+
+/// Quitting tells an export to stop first, not after the other work was waited for: meanwhile it would go on
+/// and might even put its file in place.
+#[test]
+fn quitting_stops_the_export_before_waiting_for_the_rest() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let mut app = App::new(
+        &egui::Context::default(),
+        crate::tests::support::data_dir("quit-export"),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (told, heard) = std::sync::mpsc::channel();
+    let seen = cancel.clone();
+    app.workers.keep(std::thread::spawn(move || {
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while !seen.load(Relaxed) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = told.send(seen.load(Relaxed));
+    }));
+    app.exporting.running = Some(crate::export_panel::Running {
+        done: Default::default(),
+        total: Default::default(),
+        cancel,
+        result: Default::default(),
+        thread: None,
+    });
+    eframe::App::on_exit(&mut app);
+    assert!(heard.recv().unwrap(), "the export was told only after the rest ended");
 }
 
 #[test]

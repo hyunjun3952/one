@@ -135,6 +135,82 @@ fn a_sound_file_card_names_what_its_buttons_do_and_a_picture_file_keeps_its_name
     std::fs::remove_dir_all(data).unwrap();
 }
 
+/// A file taken off the list gives back its pictures and waveforms, a result that arrives after that is not kept,
+/// and an undo that brings the file back has it read again.
+#[test]
+fn a_removed_file_gives_back_what_was_read_from_it() {
+    let data = crate::tests::support::data_dir("forget-removed");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("clip.wav");
+    std::fs::write(&file, b"x").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    let mut id = 0;
+    app.editor.edit(|p| id = p.add_media(file.clone(), 2 * SECOND, None, 1));
+    app.analyze(&ctx);
+    let run = app.library.analyzed[&id].run;
+    let picture = || egui::ColorImage::new([2, 2], vec![Color32::WHITE; 4]);
+    let send = |app: &App, run: u64| {
+        app.jobs.0.send(Finished::Peaks(id, run, 0, vec![1, 2, 3])).unwrap();
+        app.jobs.0.send(Finished::Thumbnail(id, run, picture())).unwrap();
+    };
+    send(&app, run);
+    app.analyze(&ctx);
+    assert!(app.library.peaks.contains_key(&(id, 0)) && app.library.thumbnails.contains_key(&id));
+
+    app.editor.edit(|p| {
+        p.remove_media(id);
+    });
+    app.analyze(&ctx);
+    assert!(!app.library.analyzed.contains_key(&id));
+    assert!(!app.library.peaks.contains_key(&(id, 0)) && !app.library.thumbnails.contains_key(&id));
+    send(&app, run);
+    app.analyze(&ctx);
+    assert!(!app.library.peaks.contains_key(&(id, 0)) && !app.library.thumbnails.contains_key(&id));
+
+    app.editor.undo();
+    app.analyze(&ctx);
+    assert!(app.library.analyzed[&id].run > run, "read again");
+    drop(app);
+    // The waveform thread may still hold a file: it is not waited for. The folder is emptied on the next run.
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// Inside a nested sequence the files of the project around it are not in the list, but still in the project.
+#[test]
+fn a_file_outside_the_open_sequence_keeps_what_was_read_from_it() {
+    let data = crate::tests::support::data_dir("forget-nested");
+    std::fs::create_dir_all(&data).unwrap();
+    let [a, b] = ["a.wav", "b.wav"].map(|n| data.join(n));
+    for f in [&a, &b] {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    let (mut ida, mut idb, mut seq) = (0, 0, 0);
+    app.editor.edit(|p| {
+        ida = p.add_media(a.clone(), SECOND, None, 1);
+        idb = p.add_media(b.clone(), SECOND, None, 1);
+        p.append(ida);
+        p.append(idb);
+        let clip = p.clips().find(|c| c.media == ida).unwrap().id;
+        let group = p.nest(&[clip]).unwrap();
+        seq = p.clips().find(|c| c.group == group).unwrap().media;
+    });
+    app.analyze(&ctx);
+    let run = app.library.analyzed[&idb].run;
+    assert!(app.editor.open_sequence(seq));
+    assert!(app.editor.project.media.iter().all(|m| m.id != idb));
+    app.analyze(&ctx);
+    assert_eq!(app.library.analyzed[&idb].run, run);
+    assert!(app.editor.close_sequence());
+    app.analyze(&ctx);
+    assert_eq!(app.library.analyzed[&idb].run, run);
+    drop(app);
+    // The waveform thread may still hold a file: it is not waited for. The folder is emptied on the next run.
+    let _ = std::fs::remove_dir_all(data);
+}
+
 #[test]
 fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() {
     let data = crate::tests::support::data_dir("card-missing");

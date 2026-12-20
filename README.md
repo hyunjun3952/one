@@ -37,7 +37,7 @@ Windows 11이 필요하다. 그래픽카드 인코더(NVIDIA, AMD, Intel)가 있
 |---|---|
 | H.264 | 그래픽카드 인코더(NVIDIA, AMD, Intel, Windows). 없으면 프로세서(OpenH264) |
 | HEVC | 그래픽카드 인코더만 쓴다 |
-| ProRes | HQ·LT·Proxy. Vulkan 인코더를 쓸 수 없으면 프로세서로 인코딩한다 |
+| ProRes | HQ·LT·Proxy. Vulkan 인코더를 쓸 수 없으면 프로세서로 인코딩한다. Resizable BAR가 꺼진 PC에서는 브라우저 같은 프로그램이 GPU 메모리(BAR)를 다 쓰면 Vulkan 인코더가 시작하지 못할 수 있다 |
 | WebM, GIF, MP3, WAV 등 | |
 
 ## 성능

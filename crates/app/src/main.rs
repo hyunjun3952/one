@@ -296,18 +296,21 @@ impl eframe::App for App {
         if self.recording.is_some() {
             self.toggle_recording();
         }
+        // Everything is told to stop before anything is waited for.
         self.workers.quitting.store(true, Relaxed);
-        self.end_lines();
+        self.close_angles();
         self.exporting.queue.clear();
+        let export = self.exporting.running.take().and_then(|mut running| {
+            // Let the export remove its partial file.
+            running.cancel.store(true, Relaxed);
+            running.thread.take()
+        });
+        self.end_lines();
         for thread in self.workers.decoding.drain(..) {
             let _ = thread.join();
         }
-        if let Some(mut running) = self.exporting.running.take() {
-            // Let the export remove its partial file.
-            running.cancel.store(true, Relaxed);
-            if let Some(thread) = running.thread.take() {
-                let _ = thread.join();
-            }
+        if let Some(thread) = export {
+            let _ = thread.join();
         }
         self.editor.finish_gesture();
         if self.editor.pending_save()
