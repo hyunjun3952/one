@@ -92,6 +92,8 @@
 - [x] 매 프레임 도는 나머지 전체 순회: `gap_at`(도구 막대 활성 여부, 트랙·자막마다 이분 탐색, 테스트 `the_gap_at_a_time_is_found_from_its_neighbours_alone`), 도구 막대의 자르기 활성 여부(`clip_at`).
 - [x] 실행 계획 미리 계산: 하지 않음. 프레임별 레이어 계산이 이미 µs 단위.
 
+- [x] 2026-12-20: `both_prores_encoders_open_and_write_a_picture`가 브라우저 등이 GPU 공유 메모리(BAR)를 다 쓴 PC에서 실패해 push 훅을 막았다(HEAD에서도 같음). GPU 메모리 부족을 `GpuShort` 오류 타입으로 만들어, 그때만 GPU 쪽을 건너뛴다고 출력하고 CPU 인코더는 계속 검사한다. 다른 GPU 오류는 그대로 실패.
+
 ### 메모리·리소스 및 주요 결함 점검 (2026-12-20)
 
 코드 검토에서 찾은 위험 9건. 9건 모두 지적이 코드상 맞음을 확인했고, 실패하는 테스트를 먼저 쓴 뒤 고쳤다(`scripts/dev.sh check` 통과). 오래 쓴 세션은 측정 테스트 `a_long_session_levels_off`(`dev.sh bench`, push 훅에서는 제외)로 잰다. 4K 파일 3개, 레이어 3·1·2개 순환, 색 보정과 혼합 모드, 5라운드마다 프로젝트 전환으로 60라운드를 돌렸을 때 RAM 1.37~1.41GB, 핸들 790~793, VRAM 797MB로 일정했고 미리보기를 닫으면 RAM 463MB, VRAM 92MB로 돌아왔다(VRAM은 Windows 성능 카운터 `GPU Process Memory`: `nvidia-smi`는 Windows에서 프로세스별 값을 주지 않음). 측정은 30라운드로 줄여 둠.

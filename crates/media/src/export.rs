@@ -427,14 +427,27 @@ pub fn prores_encoder() -> &'static str {
 /// other allocation of the GPU's can fail the same way, so the cause is said as likely, not as known.
 fn gpu_start_failure(e: ff::Error) -> anyhow::Error {
     match e {
-        ff::Error::Other { errno } if errno == ff::util::error::ENOMEM => anyhow::anyhow!(
-            "GPU 메모리를 할당하지 못했습니다. 흔한 원인은 Resizable BAR가 꺼진 PC에서 프로세서와 GPU가 \
-             함께 쓰는 메모리(BAR)를 브라우저 같은 다른 프로그램이 다 쓴 경우입니다. 그런 프로그램을 \
-             닫거나 BIOS에서 Resizable BAR를 켜 보세요"
-        ),
+        ff::Error::Other { errno } if errno == ff::util::error::ENOMEM => anyhow::Error::new(GpuShort),
         e => anyhow::Error::new(e).context(format!("{PRORES_ON_GPU} did not start")),
     }
 }
+
+/// The GPU had no memory to give the encoder: a state of the PC at the time, not a fault of the encoder, so a
+/// test can tell the two apart.
+#[derive(Debug)]
+pub(crate) struct GpuShort;
+
+impl std::fmt::Display for GpuShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "GPU 메모리를 할당하지 못했습니다. 흔한 원인은 Resizable BAR가 꺼진 PC에서 프로세서와 GPU가 \
+             함께 쓰는 메모리(BAR)를 브라우저 같은 다른 프로그램이 다 쓴 경우입니다. 그런 프로그램을 \
+             닫거나 BIOS에서 Resizable BAR를 켜 보세요",
+        )
+    }
+}
+
+impl std::error::Error for GpuShort {}
 
 fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export) -> Dictionary<'static> {
     let codec = settings.codec;

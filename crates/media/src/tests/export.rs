@@ -44,6 +44,8 @@ fn a_dissolve_below_does_not_reopen_the_layer_above() {
 }
 
 /// A quiet fall back to the processor's encoder hides a GPU one that does not work: this opens each by itself.
+/// A GPU with no memory to give at the time (`GpuShort`: another program took the shared memory) is the PC's
+/// state, not a broken encoder, and the export falls back for it: that half is then skipped and said so.
 #[test]
 fn both_prores_encoders_open_and_write_a_picture() {
     crate::init().unwrap();
@@ -54,8 +56,16 @@ fn both_prores_encoders_open_and_write_a_picture() {
         let mut settings = Export::youtube(&p, path.clone());
         settings.codec = Codec::ProRes;
         let mut octx = format::output_as(&path, "mov").unwrap();
-        let mut video = open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name)
-            .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
+        let mut video = match open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name) {
+            Ok(video) => video,
+            Err(e) if on_gpu && e.downcast_ref::<super::GpuShort>().is_some() => {
+                eprintln!("skipped {name}: {e:#}");
+                drop(octx);
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            Err(e) => panic!("on_gpu {on_gpu}: {e:#}"),
+        };
         let mut prep = video.prep.take().unwrap();
         assert_eq!(prep.upload.is_some(), on_gpu);
         octx.write_header().unwrap();
