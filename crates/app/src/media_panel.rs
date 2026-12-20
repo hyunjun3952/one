@@ -288,7 +288,7 @@ impl App {
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
                 let (times, quitting) = (strip_times(m.duration), self.workers.quitting.clone());
                 self.workers.pictures.push(move || {
-                    // A file whose pictures cannot be read still edits: it just has none.
+                    // Media with unreadable frames remains available for editing without thumbnails.
                     let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
                         let _ = jobs.send(Finished::Thumbnail(id, run, image));

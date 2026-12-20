@@ -149,7 +149,7 @@ pub struct Look {
     pub matte: bool,
 }
 
-/// Each side in range, and opposite sides together leaving something of the picture.
+/// Limits each crop side and each pair of opposite sides to 95%.
 pub(crate) fn clamp_sides(sides: [f32; 4]) -> [f32; 4] {
     let s = sides.map(|c| if c.is_finite() { c.clamp(0.0, 0.95) } else { 0.0 });
     let pair = |a: f32, b: f32| if a + b > 0.95 { (a, 0.95 - a) } else { (a, b) };

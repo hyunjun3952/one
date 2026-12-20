@@ -79,7 +79,7 @@ fn an_export_reaches_the_youtube_level_and_carries_the_subtitle() {
         steps.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 == w[1].1),
         "one bar for both passes: {steps:?}"
     );
-    // The level is measured first, and that shows.
+    // The progress bar includes the level measurement pass.
     let all = steps[0].1;
     assert!(
         all > 120 && steps.iter().any(|s| s.0 > 0 && s.0 < all - 120),

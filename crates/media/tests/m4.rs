@@ -55,7 +55,7 @@ fn speed_reverse_and_freeze_export_the_right_frames() {
     let dir = dir("frames");
     let src = grey_clip(&dir, &["-g", "20"]);
     for (speed, want) in [
-        // Output frame -> source frame * 3 + 28.
+        // The source frame's luma is its frame index times 3 plus 28.
         (200, vec![(0, 28), (10, 88), (29, 202)]),
         (-100, vec![(0, 205), (30, 115), (59, 28)]),
     ] {

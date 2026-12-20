@@ -627,7 +627,7 @@ impl Cursor {
     }
 }
 
-/// What `pooled` picks among: something that answers with the picture of a file at a source time.
+/// Reads frames from a file by source timestamp.
 pub trait Reader {
     /// True when `t` is reachable without seeking.
     fn is_near(&self, t: Time) -> bool;

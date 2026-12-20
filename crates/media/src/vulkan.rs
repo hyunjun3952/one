@@ -1,4 +1,4 @@
-//! Pictures in Vulkan memory: what the GPU's ProRes encoder takes.
+//! The GPU's ProRes encoder reads frames from Vulkan memory.
 use anyhow::{Result, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -41,7 +41,7 @@ pub(crate) struct Frames(*mut ffi::AVBufferRef);
 unsafe impl Send for Frames {}
 
 impl Frames {
-    /// Pictures of `size` that hold what `sw_format` says.
+    /// Allocates a frame pool with the given size and software pixel format.
     pub fn new(size: (u32, u32), sw_format: Pixel) -> Result<Self> {
         let device = device().ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
         // SAFETY: `device.0` lives for the whole run. The frames context is fresh, filled in before it is

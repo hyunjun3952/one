@@ -50,7 +50,7 @@ pub const PRIMARY: Color32 = Color32::from_rgb(48, 108, 210);
 pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
 /// The record button.
 const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
-/// Text that says something went wrong.
+/// Formats text as an error message.
 const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
 /// The hint colour of the theme: help, units, the name of an off track.
 pub const MEMO: Color32 = Color32::from_rgb(150, 152, 160);
@@ -121,7 +121,7 @@ pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(PRIMARY)
 }
 
-/// A window that asks or tells something: in the middle of the screen until moved, the size of what is in it.
+/// Creates a dialog centered on the screen and sized to its contents.
 pub fn dialog<'a>(ctx: &egui::Context, title: &'static str) -> egui::Window<'a> {
     egui::Window::new(title)
         .collapsible(false)
@@ -332,7 +332,7 @@ impl App {
         explain(response, self.why(action))
     }
 
-    /// The bottom line: what just happened, and which project file this is.
+    /// Shows the latest status message and the project file.
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("note")
             .frame(

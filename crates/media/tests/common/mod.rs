@@ -1,11 +1,11 @@
-//! What the test programs of this folder share. Each takes what it needs.
+//! Shared helpers for media integration tests.
 #![allow(dead_code)]
 use one_core::Project;
 use one_media::{Export, export};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Runs the ffmpeg command, which overwrites and says only what goes wrong.
+/// Runs FFmpeg with output overwriting and error-only logging.
 pub fn ffmpeg(args: &[&str]) {
     let status = Command::new("ffmpeg")
         .args(["-v", "error", "-y"])
@@ -19,7 +19,7 @@ pub fn ffmpeg(args: &[&str]) {
 pub fn dir(name: &str) -> PathBuf {
     let suite = env!("CARGO_CRATE_NAME");
     let d = std::env::temp_dir().join(format!("one-{suite}-{name}-{}", std::process::id()));
-    // A process id comes round again, with what that run left.
+    // Remove files left by a previous run with the same process ID.
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

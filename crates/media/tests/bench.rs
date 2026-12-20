@@ -109,7 +109,7 @@ fn seeking() {
     // Jumps all over the file, the same ones every run.
     seeks("seek", Cursor::open(&src).unwrap(), |i| time(i * 487 % frames));
 
-    // What a proxy is for: the same jumps in a copy with a keyframe every quarter of a second.
+    // Repeat the same seeks in a proxy with keyframes every quarter second.
     let proxy = dir.join("proxy.mp4");
     one_media::make_proxy(&src, &proxy, |_| true).unwrap();
     seeks("seek in the proxy", Cursor::open_proxy(&proxy).unwrap(), |i| {
@@ -152,7 +152,7 @@ fn exports_dir(tag: &str) -> PathBuf {
     dir
 }
 
-/// `seconds` of `size` at the bench's rate, with grain so that the encoders have something to do.
+/// Generates a grainy test clip at `size` and the benchmark frame rate for `seconds`.
 fn made(dir: &Path, name: &str, size: &str, seconds: u32) -> PathBuf {
     let out = dir.join(name);
     let status = Command::new("ffmpeg")

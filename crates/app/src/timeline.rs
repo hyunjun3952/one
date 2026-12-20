@@ -230,7 +230,7 @@ impl Timeline {
         self.scroll + from_seconds(((x - area.left() - HEADER) / self.zoom) as f64)
     }
 
-    /// How far from something an edit sticks to it.
+    /// Returns the maximum snapping distance in timeline time.
     fn near(&self) -> Time {
         if self.snapping { self.span(SNAP) } else { 0 }
     }

@@ -312,7 +312,7 @@ pub const MASTER: usize = usize::MAX;
 /// Sums the audio clips of a project. Playback and export use the same mix.
 pub struct Mixer {
     rate: u32,
-    /// clip id -> (decoder, next output sample it will produce)
+    /// Stores each clip's decoder and next output sample index by clip ID.
     sources: HashMap<u32, (Source, i64)>,
     /// The same for clips whose speed changes and for nested sequences.
     warps: HashMap<u32, (Warp, i64)>,

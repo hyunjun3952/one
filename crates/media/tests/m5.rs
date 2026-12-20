@@ -169,7 +169,6 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
     let id = p.tracks[0].clips[0].id;
     p.set_blend(id, Blend::Screen);
     run("blend", &p);
-    // What the preview does while playing.
     let mut canvas = Canvas::new(
         (960, 540),
         Colour {

@@ -48,7 +48,7 @@ fn pick<T: Copy + PartialEq>(
         });
 }
 
-/// What the project holds, shown when nothing is selected.
+/// Summarizes the project when nothing is selected.
 fn summary(p: &Project) -> Vec<(&'static str, String)> {
     let length = p.duration() / SECOND;
     let count = |n: usize| format!("{n}개");
@@ -61,7 +61,7 @@ fn summary(p: &Project) -> Vec<(&'static str, String)> {
         ("미디어", count(p.media.len())),
         ("마커", count(p.markers.len())),
     ];
-    // Nothing in it yet: only what it will be made at says anything.
+    // Show only resolution and frame rate for an empty project.
     if p.media.is_empty() && p.duration() == 0 {
         lines.truncate(2);
     }
