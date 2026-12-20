@@ -11,7 +11,7 @@ use ff::{
     util::channel_layout::ChannelLayout, util::format::Pixel,
 };
 use ffmpeg_next as ff;
-use one_core::{Generated, Project, Time, Track, TrackKind};
+use one_core::{Project, Time, TrackKind};
 use one_core::{ticks_in, write_aside};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
@@ -171,9 +171,13 @@ pub fn export(
     let (from, to) = settings.span(project);
     ensure!(to > from, "the timeline is empty");
     refuse_source(project, &settings.path)?;
-    // Leaving a missing recording out would produce a video that looks finished and is not.
-    for path in needed(project, from, to) {
-        ensure!(path.exists(), "{} is missing", path.display());
+    for (kind, enabled) in [
+        (TrackKind::Video, settings.codec.has_picture()),
+        (TrackKind::Audio, settings.codec.has_sound()),
+    ] {
+        if enabled {
+            check_sources(project, from, to, kind)?;
+        }
     }
     let mut note = None;
     write_aside(&settings.path, |part| {
@@ -253,21 +257,22 @@ impl Picture {
     }
 }
 
-/// The files that `from .. to` of the timeline reads.
-fn needed(project: &Project, from: Time, to: Time) -> Vec<&Path> {
-    let mut files = Vec::new();
+/// Checks direct sources over `from .. to`. The renderer and mixer report missing files when
+/// they read the used part of a nested sequence.
+fn check_sources(project: &Project, from: Time, to: Time, kind: TrackKind) -> Result<()> {
     // A muted track is neither seen nor heard, and neither is a sound track that another's solo silences.
-    let solo = project.tracks.iter().any(|t| t.kind == TrackKind::Audio && t.solo);
-    let used = |t: &&Track| !t.muted && (t.kind != TrackKind::Audio || t.solo || !solo);
-    let heard = project.tracks.iter().filter(used).flat_map(|t| &t.clips);
-    for c in heard.filter(|c| c.start < to && c.end() > from) {
-        match project.media(c.media).map(|m| (&m.generated, &m.path)) {
-            Some((None, path)) => files.push(path.as_path()),
-            Some((Some(Generated::Sequence(inner)), _)) => files.extend(inner.files()),
-            _ => {}
+    let solo = kind == TrackKind::Audio && project.tracks.iter().any(|t| t.kind == kind && t.solo);
+    let clips = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == kind && !t.muted && (t.solo || !solo))
+        .flat_map(|t| &t.clips);
+    for c in clips.filter(|c| c.start < to && c.end() > from) {
+        if let Some(media) = project.media(c.media).filter(|m| m.generated.is_none()) {
+            ensure!(media.path.exists(), "{} is missing", media.path.display());
         }
     }
-    files
+    Ok(())
 }
 
 /// The gain that brings the mix to `target`, and the mixer that applies it.

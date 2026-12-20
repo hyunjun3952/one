@@ -140,5 +140,5 @@ fn a_sound_left_out_by_solo_is_not_needed() {
     p.append(id);
     let other = p.add_track(one_core::TrackKind::Audio);
     p.tracks[other].solo = true;
-    assert!(needed(&p, 0, SECOND).is_empty());
+    check_sources(&p, 0, SECOND, TrackKind::Audio).unwrap();
 }

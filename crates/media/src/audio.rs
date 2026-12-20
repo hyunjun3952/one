@@ -324,6 +324,8 @@ pub struct Mixer {
     ducker: Ducker,
     limiter: Limiter,
     master: f32,
+    /// The source samples allowed in a nested mix. Read-ahead outside them mixes silence.
+    source_window: (i64, i64),
     /// Track index and peak of the last block, after the track's own volume and filters.
     levels: Vec<(usize, f32)>,
     /// Where the memory above stops being valid.
@@ -342,6 +344,7 @@ impl Mixer {
             ducker: Ducker::new(rate),
             limiter: Limiter::new(rate, 1.0),
             master: 1.0,
+            source_window: (i64::MIN, i64::MAX),
             levels: Vec::new(),
             next: -1,
         }
@@ -430,7 +433,19 @@ impl Mixer {
             let first = at(begin) as i64;
             let feed = match inner {
                 // No ceiling inside: the limiter of the mix outside sees the sum, as if nothing were nested.
-                Some(_) => Feed::Nest(Box::new(Mixer::with_master(rate, 1.0, f32::MAX))),
+                Some(_) => {
+                    let source = |sample| {
+                        let offset = (tick_time(sample, rate) - clip.start).clamp(0, clip.duration);
+                        clip.source_at(offset)
+                    };
+                    let first = self.source_window.0.max(self.sample_of(clip.start));
+                    let last = self.source_window.1.min(self.sample_of(clip.end()));
+                    let a = source(first);
+                    let b = source(last);
+                    let mut mixer = Mixer::with_master(rate, 1.0, f32::MAX);
+                    mixer.source_window = (self.sample_of(a.min(b)), self.sample_of(a.max(b)));
+                    Feed::Nest(Box::new(mixer))
+                }
                 None => {
                     let media = project.media(clip.media).context("clip without media")?;
                     if clip.speed < 0 {
@@ -514,7 +529,8 @@ impl Mixer {
             sound.fill(0.0);
             for clip in &track.clips {
                 let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
-                let (begin, end) = (first.max(from), last.min(to));
+                let begin = first.max(from).max(self.source_window.0);
+                let end = last.min(to).min(self.source_window.1);
                 if begin >= end || !clip.audible() || self.broken.contains(&clip.id) {
                     continue;
                 }
