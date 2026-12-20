@@ -85,7 +85,7 @@ impl Project {
     /// media keeps its id.
     pub fn source(&self, media: u32) -> Option<Project> {
         let mut p = Project {
-            media: vec![self.media(media)?.clone()],
+            media: vec![self.media(media)?.clone()].into(),
             next_id: self.next_id,
             ..Project::default()
         };
@@ -268,20 +268,16 @@ impl Project {
         }
         let shift = shift.max(0);
         self.cut_time(to - shift, to);
-        for clip in self.open_clips_mut() {
-            if clip.start >= to {
-                clip.start -= shift;
-            }
+        for clip in self.open_clips_where(move |c| c.start >= to) {
+            clip.start -= shift;
         }
         shift
     }
 
     /// Moves everything from `at` on later by `by`.
     pub(crate) fn open_gap(&mut self, at: Time, by: Time) {
-        for clip in self.open_clips_mut() {
-            if clip.start >= at {
-                clip.start += by;
-            }
+        for clip in self.open_clips_where(move |c| c.start >= at) {
+            clip.start += by;
         }
         for m in self.markers.iter_mut().filter(|m| m.at >= at) {
             m.at += by;
@@ -365,26 +361,21 @@ impl Project {
         // Allowed range for the edge: the tightest limit among all members.
         let (mut low, mut high) = (0, Time::MAX);
         for c in &members {
-            let track = self
+            // Its neighbours are the clips before and after it: a track's clips are in order and apart.
+            let (track, i) = self
                 .tracks
                 .iter()
-                .find(|t| t.clips.iter().any(|o| o.id == c.id))
+                .find_map(|t| Some((t, t.index_at(c.start).filter(|&i| t.clips[i].id == c.id)?)))
                 .unwrap();
             let source = self.media(c.media).map_or(Time::MAX / 2, |m| m.duration);
             match edge {
                 Edge::Start => {
-                    let previous = track
-                        .clips
-                        .iter()
-                        .filter(|o| o.end() <= c.start)
-                        .map(Clip::end)
-                        .max()
-                        .unwrap_or(0);
+                    let previous = i.checked_sub(1).map_or(0, |p| track.clips[p].end());
                     low = low.max(previous).max(c.start - c.head_room(source));
                     high = high.min(c.end() - frame);
                 }
                 Edge::End => {
-                    let next = track.clips.iter().filter(|o| o.start >= c.end()).map(|o| o.start).min();
+                    let next = track.clips.get(i + 1).map(|o| o.start);
                     low = low.max(c.start + frame);
                     // The last source frame may be partial: never force a clip shorter than it already is.
                     high = high
@@ -402,10 +393,8 @@ impl Project {
         if to == at(&target) {
             return false;
         }
-        for c in self.open_clips_mut() {
-            if !members.iter().any(|m| m.id == c.id) {
-                continue;
-            }
+        let members = &members;
+        for c in self.open_clips_where(move |c| members.iter().any(|m| m.id == c.id)) {
             match edge {
                 Edge::Start => c.cut_start(to - c.start),
                 Edge::End => c.cut_end(c.end() - to),
@@ -423,12 +412,17 @@ impl Project {
     }
 
     /// The nearest clip edge or `extra` point within `within` of `t`, else `t`.
+    /// Looks only at the clips and markers near `t`: a clip with an edge in reach overlaps the reach.
     pub fn snap(&self, t: Time, within: Time, skip_group: Option<u32>, extra: &[Time]) -> Time {
-        self.clips()
+        let (from, to) = (t.saturating_sub(within), t.saturating_add(within));
+        let markers = &self.markers[self.markers.partition_point(|m| m.at < from)..];
+        self.tracks
+            .iter()
+            .flat_map(|track| track.between(from, to.saturating_add(1)))
             .filter(|c| Some(c.group) != skip_group)
             .flat_map(|c| [c.start, c.end()])
             .chain(extra.iter().copied())
-            .chain(self.markers.iter().map(|m| m.at))
+            .chain(markers.iter().take_while(|m| m.at <= to).map(|m| m.at))
             .chain([0])
             .filter(|p| (p - t).abs() <= within)
             .min_by_key(|p| (p - t).abs())

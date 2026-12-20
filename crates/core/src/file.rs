@@ -1,8 +1,9 @@
 use crate::effects::clamp_speed;
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Project};
+use crate::{Generated, Project, Shared};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::{fs, io::Write, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
@@ -172,43 +173,80 @@ const UNDO_STEPS: usize = 500;
 const UNDO_ITEMS: usize = 200_000;
 
 fn items(p: &Project) -> usize {
+    fresh(p, None)
+}
+
+/// What `p` keeps that `by` does not hold too: the parts the two copies share (`Shared`) count once.
+fn fresh(p: &Project, by: Option<&Project>) -> usize {
     let clips: usize = p
         .tracks
         .iter()
+        .filter(|t| !by.is_some_and(|b| b.tracks.iter().any(|o| Shared::same(&o.clips, &t.clips))))
         .flat_map(|t| &t.clips)
         .map(|c| 1 + c.keys.len() / 8)
         .sum();
-    let media: usize = p
-        .media
-        .iter()
-        .map(|m| {
-            1 + match &m.generated {
-                Some(Generated::Sequence(inner)) => items(inner),
-                Some(Generated::Title(t)) => t.text.len() / 500,
-                Some(Generated::Adjustment) | None => 0,
-            }
-        })
-        .sum();
-    1 + clips + media + p.subtitles.len() + p.markers.len()
+    let media: usize = if by.is_some_and(|b| Shared::same(&b.media, &p.media)) {
+        0
+    } else {
+        p.media
+            .iter()
+            .map(|m| {
+                1 + match &m.generated {
+                    Some(Generated::Sequence(inner)) => items(inner),
+                    Some(Generated::Title(t)) => t.text.len() / 500,
+                    Some(Generated::Adjustment) | None => 0,
+                }
+            })
+            .sum()
+    };
+    let subtitles = if by.is_some_and(|b| Shared::same(&b.subtitles, &p.subtitles)) {
+        0
+    } else {
+        p.subtitles.len()
+    };
+    let markers = if by.is_some_and(|b| Shared::same(&b.markers, &p.markers)) {
+        0
+    } else {
+        p.markers.len()
+    };
+    1 + clips + media + subtitles + markers
 }
 
-/// Undo by snapshot, the oldest forgotten when the copies get too many or too large.
+/// Undo by snapshot, the oldest forgotten when the copies get too many or too large. Snapshots share what one
+/// step did not change, so each counts only what the next newer one does not hold: what forgetting it frees.
+/// The newest, whose newer state is still being edited, counts what the one before it does not hold, about
+/// what the edit after it changes. Each keeps its cost, so that recording one does not count the others again.
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Project>,
+    /// Oldest first, with what each counts against `UNDO_ITEMS`.
+    undo: VecDeque<(Project, usize)>,
+    /// What the steps in `undo` count together.
+    kept: usize,
     redo: Vec<Project>,
 }
 
 impl History {
     /// Call with the state before a change.
     pub fn record(&mut self, before: Project) {
-        self.undo.push(before);
-        let mut kept: usize = self.undo.iter().map(items).sum();
+        self.push(before);
         // The last step stays, however large.
-        while self.undo.len() > 1 && (self.undo.len() > UNDO_STEPS || kept > UNDO_ITEMS) {
-            kept -= items(&self.undo.remove(0));
+        while self.undo.len() > 1 && (self.undo.len() > UNDO_STEPS || self.kept > UNDO_ITEMS) {
+            let (_, cost) = self.undo.pop_front().expect("more than one");
+            self.kept -= cost;
         }
         self.redo.clear();
+    }
+
+    fn push(&mut self, project: Project) {
+        let cost = fresh(&project, self.undo.back().map(|(p, _)| p));
+        // The one before now has a newer one to share with.
+        if let Some((previous, was)) = self.undo.back_mut() {
+            let now = fresh(previous, Some(&project));
+            self.kept = self.kept - *was + now;
+            *was = now;
+        }
+        self.kept += cost;
+        self.undo.push_back((project, cost));
     }
 
     pub fn can_undo(&self) -> bool {
@@ -220,9 +258,10 @@ impl History {
     }
 
     pub fn undo(&mut self, current: &mut Project) -> bool {
-        let Some(mut previous) = self.undo.pop() else {
+        let Some((mut previous, cost)) = self.undo.pop_back() else {
             return false;
         };
+        self.kept -= cost;
         previous.keep_ids(current);
         self.redo.push(std::mem::replace(current, previous));
         true
@@ -231,7 +270,8 @@ impl History {
     pub fn redo(&mut self, current: &mut Project) -> bool {
         let Some(mut next) = self.redo.pop() else { return false };
         next.keep_ids(current);
-        self.undo.push(std::mem::replace(current, next));
+        let now = std::mem::replace(current, next);
+        self.push(now);
         true
     }
 }

@@ -50,12 +50,20 @@ fn reading(src: &Path, frames: impl Iterator<Item = i64>) -> f64 {
     count as f64 / start.elapsed().as_secs_f64()
 }
 
-/// How long fifty jumps take, to the places `at` gives for 1 to 50.
-fn seeks(what: &str, mut cursor: Cursor, at: impl Fn(i64) -> i64) {
+fn exact(cursor: &mut Cursor, t: Time) {
+    cursor.frame_at(t).unwrap();
+}
+
+fn glimpse(cursor: &mut Cursor, t: Time) {
+    cursor.glimpse(t).unwrap();
+}
+
+/// How long fifty jumps take, to the places `at` gives for 1 to 50, read with `read`.
+fn seeks(what: &str, mut cursor: Cursor, read: fn(&mut Cursor, Time), at: impl Fn(i64) -> i64) {
     let mut took: Vec<f64> = (1..=50)
         .map(|i| {
             let start = Instant::now();
-            cursor.frame_at(at(i)).unwrap();
+            read(&mut cursor, at(i));
             start.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
@@ -100,6 +108,37 @@ fn decoding() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// How long each step of a drag takes to show a picture: 120 steps of `step` frames from frame 10, read with
+/// `read` (exact or a glimpse), as the preview asks while the playhead is dragged.
+fn scrub(what: &str, src: &Path, step: i64, read: fn(&mut Cursor, Time)) {
+    let mut cursor = Cursor::open(src).unwrap();
+    let frames = SECONDS * FPS;
+    let mut took: Vec<f64> = (0..120)
+        .map(|i| {
+            let start = Instant::now();
+            read(&mut cursor, time((10 + i * step) % frames));
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    println!(
+        "{what}: median {:.1} ms, 90% {:.1} ms, worst {:.1} ms, {} seeks",
+        took[took.len() / 2],
+        took[took.len() * 9 / 10],
+        took[took.len() - 1],
+        cursor.seeks
+    );
+}
+
+/// The scrubs below at a speed: slow is 10 frames a step (a third of a second at the preview's 30 steps a
+/// second), fast 100 (more than a keyframe apart).
+fn scrubs(name: &str, src: &Path) {
+    for (speed, step) in [("slow", 10), ("fast", 100)] {
+        scrub(&format!("{name} {speed} scrub, exact"), src, step, exact);
+        scrub(&format!("{name} {speed} scrub, glimpse"), src, step, glimpse);
+    }
+}
+
 #[test]
 #[ignore = "timing; run scripts/dev.sh bench"]
 fn seeking() {
@@ -107,14 +146,38 @@ fn seeking() {
     let frames = SECONDS * FPS;
 
     // Jumps all over the file, the same ones every run.
-    seeks("seek", Cursor::open(&src).unwrap(), |i| time(i * 487 % frames));
+    let jumps = |i| time(i * 487 % frames);
+    seeks("seek", Cursor::open(&src).unwrap(), exact, jumps);
+    seeks("glimpse", Cursor::open(&src).unwrap(), glimpse, jumps);
+    scrubs("1080p", &src);
 
     // Repeat the same seeks in a proxy with keyframes every quarter second.
     let proxy = dir.join("proxy.mp4");
     one_media::make_proxy(&src, &proxy, |_| true).unwrap();
-    seeks("seek in the proxy", Cursor::open_proxy(&proxy).unwrap(), |i| {
-        time(i * 487 % frames)
-    });
+    seeks("seek in the proxy", Cursor::open_proxy(&proxy).unwrap(), exact, jumps);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The seeks and scrubs above in 4K HEVC, as a phone or a newer card records it.
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn seeking_4k() {
+    one_media::init().unwrap();
+    let dir = exports_dir("seek-4k");
+    let frames = SECONDS * FPS;
+    let jumps = |i| time(i * 487 % frames);
+    let uhd = dir.join("uhd.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=s=3840x2160:r={FPS}:d={SECONDS}"))
+        .args(["-c:v", "hevc_nvenc", "-g", "250", "-b:v", "40M", "-pix_fmt", "yuv420p"])
+        .arg(&uhd)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success());
+    seeks("4K HEVC seek", Cursor::open(&uhd).unwrap(), exact, jumps);
+    seeks("4K HEVC glimpse", Cursor::open(&uhd).unwrap(), glimpse, jumps);
+    scrubs("4K HEVC", &uhd);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -249,5 +312,41 @@ fn slow_export_4k_to_1080p() {
     let mut down = project_of(&made(&dir, "uhd.mp4", "3840x2160", 10)).0;
     down.size = (1920, 1080);
     run(&dir, "4K to 1080p60 H.264", &down, Codec::H264);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Time per 10 ms block of the mix with many one-second clips on a sound track, as playback asks for it.
+/// Only the first seconds are played, so the file is short; the clips past it are passed over all the same.
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn mixing_many_clips() {
+    let dir = exports_dir("mix-many");
+    let sound = dir.join("tone.wav");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=12"])
+        .arg(&sound)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success());
+    for clips in [1_000, 10_000, 100_000] {
+        let p = one_core::sample::cut_up(&sound, clips, 1);
+        let mut mixer = Mixer::new(48_000);
+        let mut took: Vec<f64> = (0..1000)
+            .map(|block| {
+                let start = Instant::now();
+                mixer.mix(&p, block * 480, 480).unwrap();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        took.sort_by(f64::total_cmp);
+        let at = |q: f64| took[((took.len() - 1) as f64 * q) as usize];
+        println!(
+            "mix, {clips} clips: median {:.3} ms, p95 {:.3} ms, p99 {:.3} ms a 10 ms block",
+            at(0.5),
+            at(0.95),
+            at(0.99)
+        );
+        assert_eq!(mixer.take_failure(), None);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

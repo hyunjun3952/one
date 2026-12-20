@@ -76,8 +76,8 @@ struct App {
     /// Speed to go back to once a drag that stopped playback ends.
     resume: Option<i32>,
     preview: Preview,
-    /// What the preview was last asked for.
-    requested: Option<(u64, i64, bool)>,
+    /// What the preview was last asked for: revision, frame, playing, scrubbing.
+    requested: Option<(u64, i64, bool, bool)>,
     /// Playing between the in and out points goes round.
     looping: bool,
     quality: Quality,
@@ -199,14 +199,20 @@ impl App {
         let wanted = wanted.clamp(0, rate.frame_at((self.watched().duration() - 1).max(0)));
         // Playing forwards it is a small draft, so stopping on the same frame asks again.
         let playing = self.speed() > 0;
-        if self.requested != Some((self.editor.revision, wanted, playing)) {
-            self.requested = Some((self.editor.revision, wanted, playing));
-            self.preview.request(
+        // The exact picture follows a scrub on its own; asking for it when the drag ends only makes sure.
+        let scrubbing = self.scrubbing() && !playing;
+        if self.requested != Some((self.editor.revision, wanted, playing, scrubbing)) {
+            self.requested = Some((self.editor.revision, wanted, playing, scrubbing));
+            let (project, proxies, t) = (
                 self.watched_snapshot(),
                 self.proxy.ready.clone(),
                 rate.frame_time(wanted),
-                playing,
             );
+            if scrubbing {
+                self.preview.scrub(project, proxies, t);
+            } else {
+                self.preview.request(project, proxies, t, playing);
+            }
         }
     }
 

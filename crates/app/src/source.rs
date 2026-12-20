@@ -17,6 +17,8 @@ pub struct Source {
     pub project: Arc<Project>,
     pub playhead: Time,
     pub marks: Marks,
+    /// The bar under it is being dragged.
+    scrubbing: bool,
 }
 
 impl App {
@@ -39,8 +41,17 @@ impl App {
             project: Arc::new(project),
             playhead: 0,
             marks: Default::default(),
+            scrubbing: false,
         });
         self.requested = None;
+    }
+
+    /// The playhead of what is watched is being dragged: the preview may show a nearby picture until it stops.
+    pub(crate) fn scrubbing(&self) -> bool {
+        match &self.source {
+            Some(s) => s.scrubbing,
+            None => self.timeline.scrubbing(),
+        }
     }
 
     /// Back to the timeline, which is where it was left.
@@ -180,6 +191,9 @@ impl App {
             egui::Stroke::new(1.0_f32, chrome::LINE),
             egui::StrokeKind::Inside,
         );
+        if let Some(s) = &mut self.source {
+            s.scrubbing = response.dragged();
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             let along = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
             // Stopped while dragged, so that the audio device is not reopened on every frame.

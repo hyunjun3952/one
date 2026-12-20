@@ -54,12 +54,15 @@ impl Timeline {
             editor,
             thumbnails,
             peaks,
-            selected: editor
-                .project
-                .clips()
-                .filter(|c| picked.contains(&c.id))
-                .map(|c| c.group)
-                .collect(),
+            selected: match picked.is_empty() {
+                true => HashSet::new(),
+                false => editor
+                    .project
+                    .clips()
+                    .filter(|c| picked.contains(&c.id))
+                    .map(|c| c.group)
+                    .collect(),
+            },
             hovered,
         };
         for (row, (index, name)) in rows.iter().enumerate() {
@@ -168,7 +171,7 @@ impl Timeline {
     }
 
     fn paint_clips(&self, body: &egui::Painter, area: Rect, top: f32, track: &Track, scene: &Scene) {
-        for c in &track.clips {
+        for c in self.reaching(area, track, area.left() + HEADER, area.right()) {
             let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
             };
@@ -256,7 +259,7 @@ impl Timeline {
         painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
         let name = pos2(area.left() + 8.0, top + self.row / 2.0);
         label(painter, name, "자막", Color32::LIGHT_GRAY);
-        for c in &editor.project.subtitles {
+        for c in self.cues_reaching(area, &editor.project.subtitles, area.left() + HEADER, area.right()) {
             let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
             };

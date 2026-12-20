@@ -330,11 +330,14 @@ pub struct Mixer {
     levels: Vec<(usize, f32)>,
     /// Where the memory above stops being valid.
     next: i64,
+    /// Voice, background and one track, kept from block to block so that each block does not ask for memory.
+    buffers: [Vec<f32>; 3],
 }
 
 impl Mixer {
     pub fn new(rate: u32) -> Self {
         Self {
+            buffers: Default::default(),
             rate,
             sources: HashMap::new(),
             warps: HashMap::new(),
@@ -518,16 +521,20 @@ impl Mixer {
     /// The mix before the limiter.
     fn sum(&mut self, project: &Project, from: i64, frames: usize) -> Vec<f32> {
         let to = from + frames as i64;
-        let mut voice = vec![0.0f32; frames * CHANNELS];
-        let mut background = voice.clone();
-        let mut sound = voice.clone();
+        let [mut voice, mut background, mut sound] = std::mem::take(&mut self.buffers);
+        for buffer in [&mut voice, &mut background, &mut sound] {
+            buffer.clear();
+            buffer.resize(frames * CHANNELS, 0.0);
+        }
         let mut used = Vec::new();
         self.levels.clear();
+        // The clips near the block, a sample's rounding either way: a long film has many more.
+        let (near_from, near_to) = (tick_time(from - 2, self.rate), tick_time(to + 2, self.rate));
         let tracks = project.tracks.iter().enumerate();
         let solo = project.tracks.iter().any(|t| t.kind == TrackKind::Audio && t.solo);
         for (index, track) in tracks.filter(|(_, t)| t.kind == TrackKind::Audio && !t.muted && (t.solo || !solo)) {
             sound.fill(0.0);
-            for clip in &track.clips {
+            for clip in track.between(near_from, near_to) {
                 let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
                 let begin = first.max(from).max(self.source_window.0);
                 let end = last.min(to).min(self.source_window.1);
@@ -559,11 +566,13 @@ impl Mixer {
         self.sources.retain(|id, _| used.contains(id));
         self.warps.retain(|id, _| used.contains(id));
         self.ducker.run(&voice, &mut background);
-        voice
+        let mixed = voice
             .iter()
             .zip(&background)
             .map(|(v, b)| (v + b) * self.master)
-            .collect()
+            .collect();
+        self.buffers = [voice, background, sound];
+        mixed
     }
 }
 

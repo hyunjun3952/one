@@ -132,14 +132,16 @@ fn dragging_the_bar_under_a_source_scrubs_it() {
         };
         let mut output = ctx.run_ui(input, |ui| app.source_bar(ui));
         output.textures_delta.clear();
-        app.head()
+        (app.head(), app.scrubbing())
     };
     let (from, to) = (egui::pos2(100.0, 8.0), egui::pos2(300.0, 8.0));
     frame(vec![]);
     frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
-    let at = frame(vec![egui::Event::PointerMoved(to)]);
-    frame(vec![button(to, false)]);
+    let (at, scrubbing) = frame(vec![egui::Event::PointerMoved(to)]);
+    assert!(scrubbing, "the preview may show a nearby picture until the drag stops");
+    let (_, scrubbing) = frame(vec![button(to, false)]);
     assert!((7 * SECOND..8 * SECOND).contains(&at), "{}", at / SECOND);
+    assert!(!scrubbing);
 }
 
 /// The "제목 추가" button and menu do not go through `run`, which keeps the timeline as it is under a source.

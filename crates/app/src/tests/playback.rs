@@ -86,6 +86,58 @@ fn test_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
     path
 }
 
+/// The whole of `path` on the timeline.
+fn whole(path: &std::path::Path) -> Arc<Project> {
+    let mut project = Project::default();
+    let info = one_media::probe(path).unwrap();
+    let id = project.add_media(path.to_owned(), info.duration, info.video, 0);
+    project.append(id);
+    Arc::new(project)
+}
+
+/// The time of the picture shown once it is `wanted`, or after 10 s of waiting, the last one shown.
+fn shown(preview: &Preview, wanted: Time) -> Option<Time> {
+    let waiting = Instant::now();
+    loop {
+        let pts = preview.layers().first().map(|l| l.0.pts);
+        if pts == Some(wanted) || waiting.elapsed() > Duration::from_secs(10) {
+            return pts;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_scrubbed_picture_is_followed_by_the_exact_one_without_asking_again() {
+    one_media::init().unwrap();
+    let path = test_pattern("scrub", 10);
+    let project = whole(&path);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    // Keyframes at frames 0, 250 and 500: frame 420 is far from the one before it.
+    let t = project.rate.frame_time(420);
+    preview.scrub(project.clone(), Default::default(), t);
+    assert_eq!(shown(&preview, t), Some(t));
+    drop(preview);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
+    one_media::init().unwrap();
+    let path = test_pattern("give-up", 10);
+    let project = whole(&path);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    // Some 230 pictures from the keyframe before it, then one close to the start.
+    preview.request(project.clone(), Default::default(), project.rate.frame_time(480), false);
+    std::thread::sleep(Duration::from_millis(20));
+    let t = project.rate.frame_time(30);
+    preview.request(project.clone(), Default::default(), t, false);
+    assert_eq!(shown(&preview, t), Some(t));
+    assert!(preview.given_up() >= 1);
+    drop(preview);
+    std::fs::remove_file(path).unwrap();
+}
+
 /// Plays across a cut at 60 Hz and reports how far the picture fell behind.
 /// A timing measurement, so it runs only on request: cargo test --release -- --ignored --nocapture
 #[test]
@@ -318,7 +370,7 @@ fn the_audio_clock_advances_in_real_time() {
 #[test]
 fn the_preview_thread_outlives_a_panic_in_one_picture() {
     let errors = Errors::default();
-    let mut worker = Worker::new(Arc::new(AtomicU8::new(0)));
+    let mut worker = Worker::new(Shared::default());
     worker.showing = 2;
     let shown = worker.survive(&errors, |_| -> u8 { panic!("a broken frame") });
     assert_eq!(shown, None);

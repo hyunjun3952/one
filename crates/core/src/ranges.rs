@@ -32,18 +32,19 @@ impl Project {
     /// The empty stretch around `t` that can be closed: no clip on an unlocked track and no subtitle is in it,
     /// and something comes after it.
     pub fn gap_at(&self, t: Time) -> Option<(Time, Time)> {
-        let clips = self.tracks.iter().filter(|x| !x.locked).flat_map(|x| &x.clips);
-        let taken = clips
-            .map(|c| (c.start, c.end()))
-            .chain(self.subtitles.iter().map(|c| (c.start, c.end())));
+        // Each line is sorted and its spans apart, so only the spans either side of `t` matter.
         let (mut from, mut to) = (0, None);
-        for (start, end) in taken {
-            if end <= t {
-                from = from.max(end);
-            } else if start > t {
-                to = Some(to.map_or(start, |x: Time| x.min(start)));
-            } else {
-                return None;
+        let lines = self
+            .tracks
+            .iter()
+            .filter(|x| !x.locked)
+            .map(|x| around(&x.clips, t, |c| (c.start, c.end())));
+        for (before, after) in lines.chain([around(&self.subtitles, t, |c| (c.start, c.end()))]) {
+            from = from.max(before.unwrap_or(0));
+            match after {
+                Some(start) if start <= t => return None,
+                Some(start) => to = Some(to.map_or(start, |x: Time| x.min(start))),
+                None => {}
             }
         }
         to.filter(|_| t >= 0).map(|to| (from, to))
@@ -395,3 +396,11 @@ pub fn after_cut(words: &[crate::Cue], ranges: &[(Time, Time)]) -> Vec<crate::Cu
 #[cfg(test)]
 #[path = "tests/ranges.rs"]
 mod tests;
+
+/// In a sorted line of spans that do not overlap: where the last one ending at or before `t` ends, and where
+/// the next one starts (at or before `t` if it covers `t`).
+fn around<T>(line: &[T], t: Time, span: impl Fn(&T) -> (Time, Time)) -> (Option<Time>, Option<Time>) {
+    let at = line.partition_point(|x| span(x).1 <= t);
+    let before = at.checked_sub(1).map(|i| span(&line[i]).1);
+    (before, line.get(at).map(|x| span(x).0))
+}

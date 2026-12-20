@@ -5,6 +5,7 @@ mod damaged;
 mod edits;
 mod highlight;
 mod lock;
+mod lookup;
 mod m3;
 mod m4;
 mod m5;

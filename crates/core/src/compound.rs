@@ -193,8 +193,8 @@ impl Project {
         let mut inner = Project {
             media: self.media.iter().filter(|m| used.contains(&m.id)).cloned().collect(),
             tracks: Vec::new(),
-            markers: Vec::new(),
-            subtitles: Vec::new(),
+            markers: Default::default(),
+            subtitles: Default::default(),
             ..self.clone()
         };
         let (mut video, mut sounds, mut solo) = (None, 0, false);
@@ -453,15 +453,22 @@ pub(crate) fn offset_of(clip: &Clip, source: Time) -> Time {
 impl Project {
     /// Every time at which a picture or sound begins or ends, those inside nested sequences included.
     pub fn cuts(&self) -> Vec<Time> {
+        self.cuts_between(Time::MIN, Time::MAX - 1)
+    }
+
+    /// The `cuts` after `from` and up to `to`, in no order and maybe more than once. Looks only at the clips
+    /// there, so it costs as much in a long film as in a short one.
+    pub fn cuts_between(&self, from: Time, to: Time) -> Vec<Time> {
+        let within = |c: &Time| *c > from && *c <= to;
         let mut cuts = Vec::new();
-        for clip in self.clips() {
-            cuts.extend([clip.start, clip.end()]);
+        for clip in self.tracks.iter().flat_map(|t| t.between(from, to.saturating_add(1))) {
+            cuts.extend([clip.start, clip.end()].into_iter().filter(within));
             let Some(inner) = self.sequence(clip.media).filter(|_| clip.speed != 0) else {
                 continue;
             };
             let used = clip.source_in..clip.source_in + clip.source_len();
-            let inside = inner.cuts().into_iter().filter(|c| *c > used.start && *c < used.end);
-            cuts.extend(inside.map(|c| clip.start + offset_of(clip, c)));
+            let inside = inner.cuts_between(used.start, used.end - 1).into_iter();
+            cuts.extend(inside.map(|c| clip.start + offset_of(clip, c)).filter(within));
         }
         cuts
     }

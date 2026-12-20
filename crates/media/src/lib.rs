@@ -45,7 +45,7 @@ pub use setup::{
 pub use speech::Whisper;
 pub use still::{still, thumbnail, thumbnail_rgb};
 pub use text::{Bitmap, Subtitles, default_font, font_available, font_bytes, set_font_dirs, ui_font};
-pub use video::{Colour, Cursor, Frame, Reader, fit, pooled, set_picture_max, thumbnails};
+pub use video::{Colour, Cursor, Frame, Reader, fit, pick, pooled, set_picture_max, thumbnails};
 pub use wav::Wav;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -313,14 +313,26 @@ struct Demux {
     /// A seek in a stream without an index (MPEG-TS) lands anywhere: pictures before the next keyframe
     /// would decode as garbage. True from a seek in a video stream until a keyframe is sent.
     wait_key: bool,
+    /// The container listed this stream's keyframes when it was opened. An index that a demuxer builds only
+    /// as it reads holds what was read, and says nothing of the stretches between.
+    indexed: bool,
 }
 
 impl Demux {
-    fn new(input: format::context::Input, index: usize) -> Self {
+    fn new(mut input: format::context::Input, index: usize) -> Self {
+        // Matroska reads its index (cues, at the end of a recording) at the first seek.
+        if input.format().name().contains("matroska") {
+            let _ = input.seek(0, ..1);
+        }
+        let indexed = input.stream(index).is_some_and(|stream| {
+            // SAFETY: the stream belongs to the open input borrowed here; counting only reads it.
+            unsafe { ff::ffi::avformat_index_get_entries_count(stream.as_ptr()) > 0 }
+        });
         let stream = input.stream(index).unwrap();
         let (time_base, framing) = (stream.time_base(), slice_framing(stream.parameters()));
         let origin = container_start(&input);
         Self {
+            indexed,
             input,
             index,
             time_base,
@@ -339,6 +351,31 @@ impl Demux {
             ts as i128 * self.time_base.numerator() as i128 * SECOND as i128 / self.time_base.denominator() as i128;
         let origin = self.origin as i128 * SECOND as i128 / ff::ffi::AV_TIME_BASE as i128;
         (absolute - origin) as Time
+    }
+
+    /// The keyframe at or before `t` in the container's index, which a seek to `t` lands on. None without an index
+    /// listed at opening (MPEG-TS) or before its first entry. A file that
+    /// reorders pictures may list a keyframe by its decoding time, a few pictures before it shows.
+    fn indexed_key(&self, t: Time) -> Option<Time> {
+        if !self.indexed {
+            return None;
+        }
+        let stream = self.input.stream(self.index)?;
+        let ts = (t as i128 + self.origin as i128 * SECOND as i128 / ff::ffi::AV_TIME_BASE as i128)
+            * self.time_base.denominator() as i128
+            / (self.time_base.numerator() as i128 * SECOND as i128).max(1);
+        // SAFETY: the stream belongs to the open input, which `&self` keeps alive and nothing else changes
+        // meanwhile. The lookup is a binary search that only reads the index (FFmpeg asks for a mutable pointer
+        // without writing through it), and the entry it returns is read before the input is touched again.
+        let found = unsafe {
+            let entry = ff::ffi::avformat_index_get_entry_from_timestamp(
+                stream.as_ptr().cast_mut(),
+                ts.clamp(i64::MIN as i128, i64::MAX as i128) as i64,
+                ff::ffi::AVSEEK_FLAG_BACKWARD,
+            );
+            (!entry.is_null()).then(|| (*entry).timestamp)
+        };
+        found.map(|ts| self.time(ts))
     }
 
     fn seek(&mut self, to: Time) -> Result<()> {

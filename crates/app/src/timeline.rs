@@ -134,6 +134,8 @@ pub struct Timeline {
     /// In and out points for export.
     pub marks: Marks,
     drag: Option<Drag>,
+    /// The playhead is being dragged: the preview may show a nearby picture until it stops.
+    scrubbing: bool,
     /// The clip a drag took and where what it changes stood then, to say how far it has gone.
     grabbed: Option<(u32, Time)>,
     menu: Menu,
@@ -167,6 +169,7 @@ impl Default for Timeline {
             type_cue: false,
             marks: (None, None),
             drag: None,
+            scrubbing: false,
             grabbed: None,
             menu: Menu::default(),
             open_menu: false,
@@ -228,6 +231,20 @@ impl Timeline {
 
     fn time(&self, area: Rect, x: f32) -> Time {
         self.scroll + from_seconds(((x - area.left() - HEADER) / self.zoom) as f64)
+    }
+
+    /// The clips of `track` that may reach from `left` to `right` on the screen, and a pixel more either way for
+    /// rounding: a long film has more than any screen shows.
+    fn reaching<'a>(&self, area: Rect, track: &'a one_core::Track, left: f32, right: f32) -> &'a [one_core::Clip] {
+        track.between(self.time(area, left - 2.0), self.time(area, right + 2.0))
+    }
+
+    /// `reaching` for subtitles, which are sorted and apart as clips are.
+    fn cues_reaching<'a>(&self, area: Rect, cues: &'a [one_core::Cue], left: f32, right: f32) -> &'a [one_core::Cue] {
+        let (from, to) = (self.time(area, left - 2.0), self.time(area, right + 2.0));
+        let first = cues.partition_point(|c| c.end() <= from);
+        let last = cues.partition_point(|c| c.start < to).max(first);
+        &cues[first..last]
     }
 
     /// Returns the maximum snapping distance in timeline time.
@@ -332,6 +349,7 @@ impl Timeline {
         {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
+        self.scrubbing = matches!(self.drag, Some(Drag::Scrub)) && response.dragged();
         if self.open_menu {
             // Pinned for a picture: a click-opened menu is placed at the pointer, which a picture has not got.
             egui::Popup::context_menu(&response)
@@ -353,6 +371,11 @@ impl Timeline {
             let hint = "미디어 목록에서 \"타임라인에 추가\"(소리 파일은 \"끝에 붙이기\")를 누르면 여기에 놓입니다";
             ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, font, ink);
         }
+    }
+
+    /// The playhead is being dragged along the ruler or empty space.
+    pub fn scrubbing(&self) -> bool {
+        self.scrubbing
     }
 
     /// Where the thumb of the scroll bar stands. The view can start anywhere up to the end of the film, so the

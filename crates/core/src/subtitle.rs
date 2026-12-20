@@ -228,7 +228,7 @@ impl Project {
             previous.duration = previous.duration.min(next - previous.start);
         }
         cues.retain(|c| c.duration > 0);
-        self.subtitles = cues;
+        self.subtitles = cues.into();
     }
 }
 

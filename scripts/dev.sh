@@ -162,6 +162,7 @@ bench() {
     powershell.exe -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
     nvidia-smi --query-gpu=name --format=csv,noheader
     run() { cargo test --release -q "$@" -- --ignored --nocapture --test-threads=1 --skip microphone; }
+    run -p one-core --test scale
     run -p one-media --test bench
     run -p one-media --test m4
     run -p one-media --test m5

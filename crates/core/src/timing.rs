@@ -23,7 +23,7 @@ impl Project {
     }
 
     pub(crate) fn clip_mut(&mut self, id: u32) -> Option<&mut Clip> {
-        self.open_clips_mut().find(|c| c.id == id)
+        self.open_clips_where(move |c| c.id == id).next()
     }
 
     pub(crate) fn source_length(&self, media: u32) -> Time {
@@ -52,10 +52,9 @@ impl Project {
         if groups.iter().all(|&g| g == first) {
             return false;
         }
-        for c in self.open_clips_mut() {
-            if groups.contains(&c.group) {
-                c.group = first;
-            }
+        let groups = &groups;
+        for c in self.open_clips_where(move |c| groups.contains(&c.group)) {
+            c.group = first;
         }
         true
     }
@@ -122,10 +121,8 @@ impl Project {
         if delta == 0 {
             return false;
         }
-        for c in self.open_clips_mut() {
-            if c.group == group && c.speed != 0 {
-                c.source_in += delta;
-            }
+        for c in self.open_clips_where(move |c| c.group == group && c.speed != 0) {
+            c.source_in += delta;
         }
         true
     }

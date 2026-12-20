@@ -317,6 +317,29 @@ fn dragging_an_edge_trims() {
 }
 
 #[test]
+fn the_playhead_is_scrubbed_only_while_it_is_dragged() {
+    let mut b = Bench::new();
+    let (from, to) = (pos2(at(4.0).x, RULER / 2.0), pos2(at(6.0).x, RULER / 2.0));
+    let button = |pressed, pos| crate::tests::support::pointer(pos, PointerButton::Primary, pressed, Modifiers::NONE);
+    b.frame(vec![Event::PointerMoved(from)]);
+    b.frame(vec![button(true, from)]);
+    b.frame(vec![Event::PointerMoved(to)]);
+    assert!(b.timeline.scrubbing());
+    b.frame(vec![]);
+    assert!(b.timeline.scrubbing(), "held still, still held");
+    b.frame(vec![button(false, to)]);
+    assert!(!b.timeline.scrubbing());
+    // A click on the ruler goes straight to the exact picture; dragging a clip is not scrubbing.
+    b.frame(vec![button(true, from)]);
+    b.frame(vec![button(false, from)]);
+    assert!(!b.timeline.scrubbing());
+    b.drag(at(5.0), at(6.0));
+    b.frame(vec![button(true, at(6.0))]);
+    b.frame(vec![Event::PointerMoved(at(7.0))]);
+    assert!(!b.timeline.scrubbing());
+}
+
+#[test]
 fn clicking_the_ruler_moves_the_playhead_and_a_clip_selects_it() {
     let mut b = Bench::new();
     b.drag(pos2(at(4.0).x, RULER / 2.0), pos2(at(6.0).x, RULER / 2.0));
@@ -723,4 +746,45 @@ fn the_clip_menu_scene_opens_the_menu_of_the_selected_clip() {
         b.frame(vec![]).iter().any(|t| t.contains("재생 위치에서 자르기")),
         "it stays open"
     );
+}
+
+/// Frame time of the timeline with many one-second clips, idle and while the end of a clip is dragged (each
+/// frame of the drag edits the project again from where it was).
+/// cargo test --release -p one -- --ignored --nocapture drawing_and_dragging
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn drawing_and_dragging_many_clips() {
+    for clips in [1_000, 10_000, 100_000] {
+        let mut b = Bench::new();
+        b.editor = Editor::new(one_core::sample::cut_up("a.mp4".as_ref(), clips, 1), "unused".into());
+        // The middle of the film, 25 clips in view.
+        b.timeline.scroll = clips as Time / 2 * SECOND;
+        let x = |seconds: f32| pos2(HEADER + seconds * 40.0, RULER + ROW / 2.0);
+        b.frame(vec![]);
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            b.frame(vec![]);
+        }
+        let idle = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        let button =
+            |pressed, pos| crate::tests::support::pointer(pos, PointerButton::Primary, pressed, Modifiers::NONE);
+        // The clips lie end to end, so the end of one is taken back rather than the clip moved.
+        let end = x(6.0) - vec2(2.0, 0.0);
+        b.frame(vec![Event::PointerMoved(end)]);
+        b.frame(vec![button(true, end)]);
+        let start = std::time::Instant::now();
+        for step in 1..=10 {
+            b.frame(vec![Event::PointerMoved(end - vec2(step as f32 * 2.0, 0.0))]);
+        }
+        let dragging = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
+        let start = std::time::Instant::now();
+        b.frame(vec![button(false, end - vec2(20.0, 0.0))]);
+        // What the app does once the button is up.
+        b.editor.finish_gesture();
+        let dropping = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(b.editor.can_undo(), "the drag trimmed a clip");
+        println!(
+            "{clips} clips: idle {idle:.2} ms a frame, dragging {dragging:.2} ms a frame, dropping {dropping:.2} ms"
+        );
+    }
 }

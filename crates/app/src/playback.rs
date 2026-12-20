@@ -1,19 +1,19 @@
 //! Audio output (the master clock) and the preview decode thread.
 use crate::job::{Server, caught};
 use crate::sync::Locked;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use eframe::egui;
 use one_core::ticks_in;
 use one_core::{Blend, Media, Project, SECOND, Time, Transform};
 use one_media::Colour;
-use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, plain, pooled, smaller};
+use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, pick, plain, smaller};
 use ringbuf::{HeapCons, HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -465,13 +465,18 @@ impl Quality {
     }
 }
 
+#[derive(Clone)]
 struct Request {
     project: Arc<Project>,
     proxies: Proxies,
     t: Time,
     playing: bool,
+    /// Dragged through: a picture near `t` now, the exact one after it unless something newer is asked first.
+    scrubbing: bool,
     /// The count of `reopen` calls when it was asked: one from before a reopen is for files or a project gone.
     generation: u64,
+    /// The count of requests up to this one: a still picture is given up once there is a newer one.
+    number: u64,
 }
 
 /// Decodes the picture for the newest requested time on its own thread.
@@ -479,24 +484,52 @@ pub struct Preview {
     quality: Arc<AtomicU8>,
     /// Counts the calls to `reopen`.
     stale: Arc<AtomicU64>,
+    /// Counts the requests.
+    asked: Arc<AtomicU64>,
+    /// Counts the pictures given up for a newer request, which tests look at.
+    #[cfg(test)]
+    given_up: Arc<AtomicU64>,
     decoder: Server<Request>,
     latest: Arc<Mutex<Layers>>,
+}
+
+/// What the preview thread shares with the app.
+#[derive(Default)]
+struct Shared {
+    quality: Arc<AtomicU8>,
+    stale: Arc<AtomicU64>,
+    asked: Arc<AtomicU64>,
+    given_up: Arc<AtomicU64>,
 }
 
 impl Preview {
     pub fn new(ctx: egui::Context, errors: Errors) -> Self {
         let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
+        let [stale, asked, given_up] = [(); 3].map(|()| Arc::new(AtomicU64::new(0)));
         let quality = Arc::new(AtomicU8::new(0));
-        let stale = Arc::new(AtomicU64::new(0));
-        let shared = (quality.clone(), stale.clone());
-        let decoder = Server::new(move |inbox| Worker::new(shared.0).run(shared.1, inbox, out, ctx, errors));
+        let shared = Shared {
+            quality: quality.clone(),
+            stale: stale.clone(),
+            asked: asked.clone(),
+            given_up: Arc::clone(&given_up),
+        };
+        let decoder = Server::new(move |inbox| Worker::new(shared).run(inbox, out, ctx, errors));
         Self {
             quality,
             stale,
+            asked,
+            #[cfg(test)]
+            given_up,
             decoder,
             latest,
         }
+    }
+
+    /// Pictures given up so far because a newer one was asked for first.
+    #[cfg(test)]
+    pub fn given_up(&self) -> u64 {
+        self.given_up.load(Relaxed)
     }
 
     /// Drops the open decoders before the next picture: a file changed under its name.
@@ -517,12 +550,23 @@ impl Preview {
     }
 
     pub fn request(&self, project: Arc<Project>, proxies: Proxies, t: Time, playing: bool) {
+        self.send(project, proxies, t, playing, false);
+    }
+
+    /// For a playhead being dragged: a picture near `t` at once, then the exact one.
+    pub fn scrub(&self, project: Arc<Project>, proxies: Proxies, t: Time) {
+        self.send(project, proxies, t, false, true);
+    }
+
+    fn send(&self, project: Arc<Project>, proxies: Proxies, t: Time, playing: bool, scrubbing: bool) {
         self.decoder.send(Request {
             project,
             proxies,
             t,
             playing,
+            scrubbing,
             generation: self.stale.load(Relaxed),
+            number: self.asked.fetch_add(1, Relaxed) + 1,
         });
     }
 
@@ -546,7 +590,7 @@ struct Flat {
 }
 
 struct Worker {
-    quality: Arc<AtomicU8>,
+    shared: Shared,
     /// Decoders by file, most recently used last.
     pool: Vec<(PathBuf, Cursor)>,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
@@ -580,9 +624,9 @@ fn open(path: &Path, proxy: bool) -> Result<Cursor> {
 }
 
 impl Worker {
-    fn new(quality: Arc<AtomicU8>) -> Self {
+    fn new(shared: Shared) -> Self {
         Self {
-            quality,
+            shared,
             pool: Vec::new(),
             prepared: channel(),
             preparing: None,
@@ -594,16 +638,20 @@ impl Worker {
         }
     }
 
-    fn run(
-        mut self,
-        stale: Arc<AtomicU64>,
-        inbox: Receiver<Request>,
-        out: Arc<Mutex<Layers>>,
-        ctx: egui::Context,
-        errors: Errors,
-    ) {
+    fn run(mut self, inbox: Receiver<Request>, out: Arc<Mutex<Layers>>, ctx: egui::Context, errors: Errors) {
+        let stale = self.shared.stale.clone();
         let mut seen = 0;
-        while let Ok(mut request) = inbox.recv() {
+        // The exact picture of the last scrub, made when nothing newer is waiting.
+        let mut exact: Option<Request> = None;
+        loop {
+            let next = match exact.take() {
+                Some(exact) => match inbox.try_recv() {
+                    Err(TryRecvError::Empty) => Ok(exact),
+                    other => other.map_err(|_| ()),
+                },
+                None => inbox.recv().map_err(|_| ()),
+            };
+            let Ok(mut request) = next else { break };
             while let Ok(newer) = inbox.try_recv() {
                 request = newer;
             }
@@ -624,10 +672,22 @@ impl Worker {
             while let Ok((path, cursor)) = self.prepared.1.try_recv() {
                 self.pool.extend(cursor.map(|c| (path, c)));
             }
-            let layers = self.survive(&errors, |w| w.picture(&request, &errors));
-            // Asked to start over while it was made: it may be from a file or project that is gone.
-            if stale.load(Relaxed) == request.generation {
-                *out.locked() = layers.unwrap_or_default();
+            match self.survive(&errors, |w| w.picture(&request, &errors)) {
+                // Given up for a newer one, which comes next.
+                Some(None) => {
+                    self.shared.given_up.fetch_add(1, Relaxed);
+                }
+                // Asked to start over while it was made: it may be from a file or project that is gone.
+                layers if stale.load(Relaxed) == request.generation => {
+                    *out.locked() = layers.flatten().unwrap_or_default();
+                    if request.scrubbing {
+                        exact = Some(Request {
+                            scrubbing: false,
+                            ..request.clone()
+                        });
+                    }
+                }
+                _ => {}
             }
             ctx.request_repaint();
             // Going back, or stopping, leaves the prepared decoder behind: the cut needs one again.
@@ -669,32 +729,47 @@ impl Worker {
         }
     }
 
-    /// A layer that cannot be read is left out and reported; the others still show.
-    fn picture(&mut self, r: &Request, errors: &Errors) -> Layers {
+    /// A layer that cannot be read is left out and reported; the others still show. None when a still picture
+    /// was given up because a newer one was asked for: its decoders stay where they got to, for that one.
+    fn picture(&mut self, r: &Request, errors: &Errors) -> Option<Layers> {
         let mut taken = 0;
         let (w, h) = r.project.size;
         // A blend mode costs about 5 ms of a 1080p frame at 960 pixels wide with the base under it, too much beside
         // the decoding at 60 Hz, so while playing it is put together smaller still.
         let blended = r.project.layers(r.t).iter().any(|l| l.blend != Blend::Normal);
-        let quality = Quality::ALL[self.quality.load(Relaxed) as usize % Quality::ALL.len()];
+        let quality = Quality::ALL[self.shared.quality.load(Relaxed) as usize % Quality::ALL.len()];
         let width = quality.width(blended);
         self.renderer.divide = if r.playing { (w.max(h) / width).max(1) } else { 1 };
-        let pool = &mut self.pool;
+        let (pool, asked) = (&mut self.pool, &self.shared.asked);
+        // Playing asks for pictures in turn and each one is needed: none is given up.
+        let newer = || !r.playing && asked.load(Relaxed) != r.number;
+        let mut given_up = false;
         let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
             let (path, proxy) = file(r, media);
             let open = |p: &Path| open(p, proxy);
-            Ok(match pooled(pool, path, open, source, taken) {
-                Ok(frame) => {
+            let read = |cursor: &mut Cursor| match r.scrubbing {
+                true => cursor.glimpse(source).map(Some),
+                false => cursor.frame_until(source, &newer),
+            };
+            match pick(pool, path, open, source, taken).and_then(read) {
+                Ok(Some(frame)) => {
                     taken += 1;
-                    Some(frame)
+                    Ok(Some(frame))
+                }
+                Ok(None) => {
+                    given_up = true;
+                    bail!("given up for a newer picture")
                 }
                 Err(e) => {
                     *errors.locked() = Some(format!("영상을 읽을 수 없습니다: {e:#}"));
-                    None
+                    Ok(None)
                 }
-            })
+            }
         });
         self.showing = taken;
+        if given_up {
+            return None;
+        }
         if let Some(problem) = self.renderer.problems.pop() {
             self.renderer.problems.clear();
             *errors.locked() = Some(format!("색 보정을 적용할 수 없습니다: {problem}"));
@@ -703,10 +778,10 @@ impl Worker {
             Some(layers) => Ok(layers),
             None => self.flatten(r, &items),
         });
-        shown.unwrap_or_else(|e| {
+        Some(shown.unwrap_or_else(|e| {
             *errors.locked() = Some(format!("화면을 그릴 수 없습니다: {e:#}"));
             Layers::new()
-        })
+        }))
     }
 
     /// Titles, keying, blend modes and adjustments need the pixels below: draw as the export does.
@@ -746,12 +821,7 @@ impl Worker {
 
     /// Seeking at a cut would stall playback, so a second decoder gets there first.
     fn prepare(&mut self, r: &Request) {
-        let next = r
-            .project
-            .cuts()
-            .into_iter()
-            .filter(|&at| at > r.t && at <= r.t + AHEAD)
-            .min();
+        let next = r.project.cuts_between(r.t, r.t + AHEAD).into_iter().min();
         let Some(at) = next else { return };
         let now = r.project.file_layers(r.t);
         // The first picture after the cut that no decoder showing now simply plays into.

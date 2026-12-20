@@ -10,7 +10,7 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
     let id = small.add_media("a".into(), crate::SECOND, None, 1);
     small.append(id);
     let mut large = small.clone();
-    large.subtitles = vec![
+    large.subtitles = crate::Shared::new(vec![
         crate::Cue {
             start: 0,
             duration: 1,
@@ -18,10 +18,10 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
             words: Vec::new(),
         };
         2000
-    ];
+    ]);
     // Media, keyframes and title words take memory too.
     let mut heavy = small.clone();
-    heavy.media = vec![heavy.media[0].clone(); 2000];
+    heavy.media = vec![heavy.media[0].clone(); 2000].into();
     let mut keyed = small.clone();
     let key = crate::Keyframe {
         at: 0,
@@ -47,9 +47,86 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
         let mut history = History::default();
         for _ in 0..600 {
             history.record(p.clone());
+            changed_everywhere(&mut p);
         }
         assert_eq!(steps(&mut history, &mut p), want);
     }
+}
+
+/// As after an edit of every part: nothing is shared with the copies taken before.
+fn changed_everywhere(p: &mut Project) {
+    use std::ops::DerefMut;
+    p.media.deref_mut();
+    p.subtitles.deref_mut();
+    p.markers.deref_mut();
+    for track in &mut p.tracks {
+        track.clips.deref_mut();
+    }
+}
+
+/// A step counts only what it does not share with the one before: edits of one short track of a long film
+/// keep as many steps as in a short one.
+#[test]
+fn steps_that_change_a_small_part_of_a_large_project_are_all_kept() {
+    let mut p = crate::sample::cut_up("a.mp4".as_ref(), 50_000, 1);
+    let mut short = crate::Track::new(crate::TrackKind::Video);
+    short.clips = vec![p.tracks[0].clips[0].clone()].into();
+    p.tracks.push(short);
+    let mut history = History::default();
+    for n in 0..600 {
+        history.record(p.clone());
+        p.tracks[2].clips[0].duration = crate::SECOND / 2 + n;
+    }
+    assert_eq!(steps(&mut history, &mut p), 500);
+    // Each one changing the long track, they are costed as before.
+    let mut history = History::default();
+    for n in 0..600 {
+        history.record(p.clone());
+        p.tracks[0].clips[0].duration = crate::SECOND / 2 + n;
+    }
+    assert!(steps(&mut history, &mut p) < 10);
+}
+
+/// What undo took off the stack no longer counts against what is kept, and redo's steps never did.
+#[test]
+fn undone_steps_free_their_room_for_new_ones() {
+    let cue = crate::Cue {
+        start: 0,
+        duration: 1,
+        text: String::new(),
+        words: Vec::new(),
+    };
+    let mut p = Project {
+        subtitles: vec![cue; 2000].into(),
+        ..Default::default()
+    };
+    let mut history = History::default();
+    for _ in 0..200 {
+        history.record(p.clone());
+        changed_everywhere(&mut p);
+    }
+    for _ in 0..50 {
+        assert!(history.undo(&mut p));
+    }
+    // Redone and undone again, the steps go back to where they were.
+    for _ in 0..20 {
+        assert!(history.redo(&mut p));
+    }
+    for _ in 0..20 {
+        assert!(history.undo(&mut p));
+    }
+    for _ in 0..50 {
+        history.record(p.clone());
+        changed_everywhere(&mut p);
+    }
+    assert_eq!(steps(&mut history, &mut p), 99);
+    // A small one after a large one keeps them both and more.
+    let mut history = History::default();
+    history.record(p.clone());
+    for _ in 0..10 {
+        history.record(Project::default());
+    }
+    assert_eq!(steps(&mut history, &mut p), 11);
 }
 
 /// Operations of every kind, in an order and with values that no one chose, including ones that make no sense:

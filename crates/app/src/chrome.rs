@@ -227,7 +227,8 @@ impl App {
             Redo => self.editor.can_redo(),
             Split => {
                 let t = self.playhead;
-                self.editor.project.clips().any(|c| c.start < t && t < c.end())
+                let tracks = &self.editor.project.tracks;
+                tracks.iter().any(|track| track.clip_at(t).is_some_and(|c| c.start < t))
             }
             _ => true,
         }

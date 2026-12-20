@@ -680,8 +680,14 @@ fn write(
     let mut video = None;
     let mut canvas = None;
     if codec.has_picture() {
-        // The output is tagged like the first picture; the others are converted to match.
-        let first = (first_frame..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty());
+        // The output is tagged like the first picture; the others are converted to match. Nothing shows before the
+        // first picture clip, so the search starts at its frame rather than walking a long stretch of sound only.
+        let shown = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.muted);
+        let start = shown.filter_map(|t| t.between(from, to).first()).map(|c| c.start).min();
+        let first = start.and_then(|start| {
+            let from = rate.frame_at(start).max(first_frame);
+            (from..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty())
+        });
         let colour = picture.colour(project, first.unwrap_or(first_frame))?;
         video = Some(video_stream(project, settings, &mut octx, size, colour)?);
         canvas = Some(Canvas::new(size, colour));

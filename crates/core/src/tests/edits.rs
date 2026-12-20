@@ -112,7 +112,7 @@ fn ripple_never_desyncs_or_overlaps() {
         solo: false,
         locked: false,
         mix: Default::default(),
-        clips: vec![long, late],
+        clips: vec![long, late].into(),
     });
     p.delete(a, true);
     // The late music clip can only move 3 s before hitting the long one, so everything moves 3 s.

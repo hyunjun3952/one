@@ -120,7 +120,7 @@ impl Timeline {
         }
         let (track, _) = rows.get(((p.y - area.top() - RULER) / self.row) as usize)?;
         let track = &editor.project.tracks[*track];
-        track.clips.iter().find_map(|c| {
+        self.reaching(area, track, p.x, p.x).iter().find_map(|c| {
             let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
             // On a narrow clip the middle must stay grabbable.
             // A locked clip has no edge to take hold of.
@@ -135,11 +135,13 @@ impl Timeline {
 
     /// The subtitle under the pointer and the edge if the pointer is on one.
     fn hit_cue(&self, area: Rect, editor: &Editor, p: Pos2) -> Option<(Time, Option<Edge>)> {
-        editor.project.subtitles.iter().find_map(|c| {
-            let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
-            let grab = GRAB.min((right - left) / 3.0);
-            edge_at(p.x, left, right, grab).map(|edge| (c.start, edge))
-        })
+        self.cues_reaching(area, &editor.project.subtitles, p.x, p.x)
+            .iter()
+            .find_map(|c| {
+                let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
+                let grab = GRAB.min((right - left) / 3.0);
+                edge_at(p.x, left, right, grab).map(|edge| (c.start, edge))
+            })
     }
 
     /// Presses and drags on the subtitle row. True when they were for it.
@@ -545,7 +547,7 @@ impl Timeline {
             if top > boxed.bottom() || top + self.row < boxed.top() {
                 continue;
             }
-            for c in &editor.project.tracks[track].clips {
+            for c in self.reaching(area, &editor.project.tracks[track], boxed.left(), boxed.right()) {
                 if self.x(area, c.start) <= boxed.right() && self.x(area, c.end()) >= boxed.left() {
                     found.push(c.id);
                 }

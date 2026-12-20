@@ -5,10 +5,12 @@ use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::to_seconds;
 use one_core::{SECOND, Time};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 /// How Y'CbCr values stand for light.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -67,8 +69,13 @@ pub struct Cursor {
     /// step would otherwise decode from a keyframe again.
     behind: VecDeque<Arc<Frame>>,
     backwards: bool,
+    /// Where the last seek started reading and the time it was for: a seek to any time between starts there too.
+    landed: Option<(Time, Time)>,
     pub seeks: u32,
 }
+
+/// How long a glimpse reads on before it shows what it has.
+const GLIMPSE: Duration = Duration::from_millis(20);
 
 /// A picture as the decoder gave it, or once handed out, as a `Frame`. Most pictures read after a jump
 /// are passed over, and copying them off the GPU and converting them was most of the jump's cost.
@@ -397,6 +404,7 @@ impl Cursor {
             from: 0,
             behind: VecDeque::new(),
             backwards: false,
+            landed: None,
             seeks: 0,
         }
     }
@@ -522,6 +530,8 @@ impl Cursor {
         let Some(first) = &self.current else {
             bail!("no frame at {:.2}s", to_seconds(t))
         };
+        // Where reading for `t` starts, even when that took seeks further back: the next seek for it goes the same way.
+        self.landed = (first.pts() <= t).then(|| (first.pts(), t));
         self.from = first.pts().min(t);
         self.next = self.decode()?;
         Ok(())
@@ -549,9 +559,22 @@ impl Cursor {
         self.behind.front().map_or(self.from, |f| f.pts)
     }
 
-    /// True when `t` is reachable without seeking.
+    /// True when reading on reaches `t` sooner than a seek: it is not before what is kept, and either close
+    /// ahead or no further than the keyframe a seek would land on, which reading on has already passed.
     pub fn is_near(&self, t: Time) -> bool {
-        self.current.is_some() && t >= self.oldest() && self.next.as_ref().is_none_or(|n| t < n.pts() + 2 * SECOND)
+        self.current.is_some()
+            && t >= self.oldest()
+            && (self.next.as_ref().is_none_or(|n| t < n.pts() + 2 * SECOND)
+                || self.key_before(t).is_some_and(|key| key <= self.position()))
+    }
+
+    /// The keyframe a seek to `t` lands on, where known: from the file's index, else from the last seek.
+    fn key_before(&self, t: Time) -> Option<Time> {
+        self.demux.indexed_key(t).or_else(|| {
+            self.landed
+                .filter(|&(key, to)| (key..=to).contains(&t))
+                .map(|(key, _)| key)
+        })
     }
 
     /// Time of the current picture.
@@ -561,6 +584,13 @@ impl Cursor {
 
     /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
     pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
+        let frame = self.frame_until(t, &|| false)?;
+        Ok(frame.expect("never given up"))
+    }
+
+    /// `frame_at(t)`, unless `give_up` says so before one of the pictures on the way: then None, and the cursor
+    /// stays where it got to, so that the next call for a time near `t` goes on from there.
+    pub fn frame_until(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<Option<Arc<Frame>>> {
         if !self.is_near(t) {
             // A step back, not a jump to somewhere earlier: only then are the pictures before `t` wanted.
             let oldest = self.oldest();
@@ -568,7 +598,7 @@ impl Cursor {
             self.restart(t)?;
         } else if t < self.from {
             let before = self.behind.partition_point(|f| f.pts <= t);
-            return Ok(self.behind[before - 1].clone());
+            return Ok(Some(self.behind[before - 1].clone()));
         }
         // Pictures well before `t` are never shown. Reading backwards, those that fit in `behind` are.
         let margin = match (&self.current, &self.next) {
@@ -576,14 +606,40 @@ impl Cursor {
             _ => SECOND / 10,
         };
         self.demux.skip_before = t - margin;
-        self.read_to(t)?;
+        if !self.read_to(t, give_up)? {
+            return Ok(None);
+        }
         // A gap longer than the margin: the picture for `t` may be one that was left out.
         let current = self.position();
         if self.demux.dropped.is_some_and(|d| d > current && d <= t) {
             self.restart(t)?;
-            self.read_to(t)?;
+            if !self.read_to(t, give_up)? {
+                return Ok(None);
+            }
         }
-        self.shown()
+        self.shown().map(Some)
+    }
+
+    /// A picture for `t` at little cost, for dragging through a file. Exact if reading on gets there within a
+    /// moment; else as far as that moment got, never before what shows now; else, if a seek is the shorter
+    /// way, the keyframe it lands on. `frame_at(t)` afterwards reads on from what this read.
+    pub fn glimpse(&mut self, t: Time) -> Result<Arc<Frame>> {
+        let past_a_key = self.key_before(t).is_some_and(|key| key > self.position());
+        if !self.is_near(t) || past_a_key {
+            self.backwards = false;
+            self.restart(t)?;
+            return self.shown();
+        }
+        let (began, pictures) = (Instant::now(), Cell::new(0));
+        // At least one picture, so that each glimpse gets further.
+        let give_up = || {
+            pictures.set(pictures.get() + 1);
+            pictures.get() > 1 && began.elapsed() >= GLIMPSE
+        };
+        match self.frame_until(t, &give_up)? {
+            Some(frame) => Ok(frame),
+            None => self.shown(),
+        }
     }
 
     /// `frame_at(t)`, and the time from which the picture after it shows: until then it is the answer for any
@@ -603,8 +659,12 @@ impl Cursor {
         Ok((frame, end))
     }
 
-    fn read_to(&mut self, t: Time) -> Result<()> {
+    /// False when `give_up` stopped it before `t`.
+    fn read_to(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<bool> {
         while self.next.as_ref().is_some_and(|n| n.pts() <= t) {
+            if give_up() {
+                return Ok(false);
+            }
             if self.backwards
                 && let Some(passed) = self.current.take()
             {
@@ -623,7 +683,7 @@ impl Cursor {
             self.from = self.current.as_ref().unwrap().pts();
             self.next = self.decode()?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -661,6 +721,17 @@ pub fn pooled<R: Reader>(
     source: Time,
     taken: usize,
 ) -> Result<Arc<Frame>> {
+    pick(pool, path, open, source, taken)?.frame_at(source)
+}
+
+/// The decoder `pooled` reads `source` with, moved to the end of the pool, for a caller that reads it otherwise.
+pub fn pick<R: Reader>(
+    pool: &mut Vec<(PathBuf, R)>,
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<R>,
+    source: Time,
+    taken: usize,
+) -> Result<&mut R> {
     let idle = pool.len() - taken;
     // The decoder that reaches `source` soonest without seeking, else any of this file.
     let found = (0..idle)
@@ -675,7 +746,7 @@ pub fn pooled<R: Reader>(
         }
     };
     pool.push(entry);
-    pool.last_mut().unwrap().1.frame_at(source)
+    Ok(&mut pool.last_mut().unwrap().1)
 }
 
 /// Small RGB pictures (width, height, pixels) of a file at `times`, in order, for the media list and

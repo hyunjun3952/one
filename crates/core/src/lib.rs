@@ -14,6 +14,8 @@ mod marker;
 mod matte;
 mod multicam;
 mod ranges;
+pub mod sample;
+mod shared;
 mod subtitle;
 mod sync;
 #[cfg(test)]
@@ -30,6 +32,7 @@ pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
 pub use ranges::after_cut;
+pub use shared::Shared;
 pub use subtitle::{Cue, SubtitleStyle, srt, whisper};
 pub use zoom::Zoom;
 
@@ -283,7 +286,7 @@ pub struct Track {
     /// No edit moves, trims, cuts or deletes its clips, or puts any on it. Playback and export ignore it.
     #[serde(default)]
     pub locked: bool,
-    pub clips: Vec<Clip>,
+    pub clips: Shared<Vec<Clip>>,
     /// How an audio track sounds. Unused on video tracks.
     #[serde(default)]
     pub mix: TrackMix,
@@ -356,19 +359,33 @@ impl Track {
             muted: false,
             solo: false,
             locked: false,
-            clips: Vec::new(),
+            clips: Shared::default(),
             mix: TrackMix::default(),
         }
     }
 
     pub fn clip_at(&self, t: Time) -> Option<&Clip> {
-        self.clips.iter().find(|c| c.contains(t))
+        self.index_at(t).map(|i| &self.clips[i])
+    }
+
+    /// Where the clip at `t` is in `clips`. A binary search: clips are sorted and do not overlap, so their ends
+    /// are in order too.
+    pub fn index_at(&self, t: Time) -> Option<usize> {
+        let i = self.clips.partition_point(|c| c.end() <= t);
+        self.clips.get(i).filter(|c| c.contains(t)).map(|_| i)
+    }
+
+    /// The clips that overlap `from..to`, in order.
+    pub fn between(&self, from: Time, to: Time) -> &[Clip] {
+        let first = self.clips.partition_point(|c| c.end() <= from);
+        let last = self.clips.partition_point(|c| c.start < to).max(first);
+        &self.clips[first..last]
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
-    pub media: Vec<Media>,
+    pub media: Shared<Vec<Media>>,
     pub tracks: Vec<Track>,
     pub rate: Rate,
     pub size: (u32, u32),
@@ -377,10 +394,10 @@ pub struct Project {
     pub format_chosen: bool,
     /// Sorted by time.
     #[serde(default)]
-    pub markers: Vec<Marker>,
+    pub markers: Shared<Vec<Marker>>,
     /// Sorted by start, never overlapping.
     #[serde(default)]
-    pub subtitles: Vec<Cue>,
+    pub subtitles: Shared<Vec<Cue>>,
     #[serde(default)]
     pub style: SubtitleStyle,
     /// Cameras filming one moment, by angle number. A file is an angle of one multicam at most.
@@ -392,13 +409,13 @@ pub struct Project {
 impl Default for Project {
     fn default() -> Self {
         Self {
-            media: Vec::new(),
+            media: Shared::default(),
             tracks: vec![Track::new(TrackKind::Video)],
             rate: Rate { num: 60, den: 1 },
             size: (1920, 1080),
             format_chosen: false,
-            markers: Vec::new(),
-            subtitles: Vec::new(),
+            markers: Shared::default(),
+            subtitles: Shared::default(),
             style: SubtitleStyle::default(),
             multicams: Vec::new(),
             next_id: 1,
@@ -447,9 +464,21 @@ impl Project {
         open.flat_map(|t| &t.clips).filter(move |c| c.group == group)
     }
 
-    /// The clips edits may change.
-    pub(crate) fn open_clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
-        self.tracks.iter_mut().filter(|t| !t.locked).flat_map(|t| &mut t.clips)
+    /// The clips edits may change for which `keep` holds. Only a track that has one is taken for writing, so
+    /// the others stay shared with the copies kept for undo and handed to other threads.
+    pub(crate) fn open_clips_where<'a>(
+        &'a mut self,
+        keep: impl Fn(&Clip) -> bool + Copy + 'a,
+    ) -> impl Iterator<Item = &'a mut Clip> + 'a {
+        let tracks = self
+            .tracks
+            .iter_mut()
+            .filter(move |t| !t.locked && t.clips.iter().any(keep));
+        tracks.flat_map(move |t| {
+            std::ops::DerefMut::deref_mut(&mut t.clips)
+                .iter_mut()
+                .filter(move |c| keep(c))
+        })
     }
 
     /// The picture at `t`: the highest unmuted video track that has a clip there.

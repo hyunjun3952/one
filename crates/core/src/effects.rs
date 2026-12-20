@@ -497,7 +497,7 @@ impl Project {
             });
         };
         for track in self.tracks.iter().filter(|tr| tr.kind == TrackKind::Video && !tr.muted) {
-            let Some(i) = track.clips.iter().position(|c| c.contains(t)) else {
+            let Some(i) = track.index_at(t) else {
                 continue;
             };
             let clip = &track.clips[i];
@@ -734,7 +734,10 @@ impl Project {
                 grow = grow.max(c.duration - old);
             }
             // Only the clips move here; subtitles and markers are placed below.
-            let (cues, markers) = (std::mem::take(&mut self.subtitles), std::mem::take(&mut self.markers));
+            let (cues, markers) = (
+                std::mem::take(&mut self.subtitles).into_inner(),
+                std::mem::take(&mut self.markers).into_inner(),
+            );
             let mut moved = grow;
             if grow > 0 {
                 self.open_gap(first_end, grow);
