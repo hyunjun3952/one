@@ -73,12 +73,28 @@ fn keeping_up(
     (worst, late)
 }
 
+/// Encoded with NVENC, as a recorder writes it; the timing checks measure against that.
 fn test_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
+    pattern(name, seconds, &["-c:v", "h264_nvenc", "-b:v", "12M"])
+}
+
+/// The same pattern encoded on the processor, for checks that run where there is no NVIDIA GPU (CI).
+/// No B-frames and no keyframes but every 250th, like the NVENC one.
+fn cpu_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
+    pattern(
+        name,
+        seconds,
+        &["-c:v", "libx264", "-preset", "ultrafast", "-sc_threshold", "0"],
+    )
+}
+
+fn pattern(name: &str, seconds: u32, encoder: &[&str]) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
     let source = format!("testsrc2=s=1920x1080:r=60:d={seconds}");
     let status = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
-        .args(["-c:v", "h264_nvenc", "-g", "250", "-b:v", "12M", "-pix_fmt", "yuv420p"])
+        .args(encoder)
+        .args(["-g", "250", "-keyint_min", "250", "-pix_fmt", "yuv420p"])
         .arg(&path)
         .status()
         .unwrap();
@@ -110,7 +126,7 @@ fn shown(preview: &Preview, wanted: Time) -> Option<Time> {
 #[test]
 fn a_scrubbed_picture_is_followed_by_the_exact_one_without_asking_again() {
     one_media::init().unwrap();
-    let path = test_pattern("scrub", 10);
+    let path = cpu_pattern("scrub", 10);
     let project = whole(&path);
     let preview = Preview::new(egui::Context::default(), Default::default());
     // Keyframes at frames 0, 250 and 500: frame 420 is far from the one before it.
@@ -124,7 +140,7 @@ fn a_scrubbed_picture_is_followed_by_the_exact_one_without_asking_again() {
 #[test]
 fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
     one_media::init().unwrap();
-    let path = test_pattern("give-up", 10);
+    let path = cpu_pattern("give-up", 10);
     let project = whole(&path);
     let preview = Preview::new(egui::Context::default(), Default::default());
     // Some 230 pictures from the keyframe before it, then one close to the start.
