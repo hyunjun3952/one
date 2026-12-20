@@ -32,7 +32,7 @@ fn a_take_is_lined_up_with_what_was_heard() {
 
 #[test]
 #[ignore = "needs a microphone"]
-fn a_second_of_the_microphone_is_a_second_of_sound() {
+fn audio_a_second_of_the_microphone_is_a_second_of_sound() {
     one_media::init().unwrap();
     let path = std::env::temp_dir().join(format!("one-mic-{}.wav", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -50,7 +50,7 @@ fn a_second_of_the_microphone_is_a_second_of_sound() {
 /// A take is timed on the timeline it was started on.
 #[test]
 #[ignore = "needs a microphone"]
-fn a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
+fn audio_a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
     one_media::init().unwrap();
     let data = crate::tests::support::data_dir("record-sequence");
     let _ = std::fs::remove_dir_all(&data);

@@ -58,6 +58,13 @@ fn glimpse(cursor: &mut Cursor, t: Time) {
     cursor.glimpse(t).unwrap();
 }
 
+fn seek_metrics(name: &str, sorted_ms: &[f64]) {
+    for percentile in [50, 95, 99] {
+        let index = (sorted_ms.len() * percentile).div_ceil(100) - 1;
+        println!("ONE_METRIC|{name} p{percentile} ms|{}", sorted_ms[index]);
+    }
+}
+
 /// How long fifty jumps take, to the places `at` gives for 1 to 50, read with `read`.
 fn seeks(what: &str, mut cursor: Cursor, read: fn(&mut Cursor, Time), at: impl Fn(i64) -> i64) {
     let mut took: Vec<f64> = (1..=50)
@@ -68,6 +75,7 @@ fn seeks(what: &str, mut cursor: Cursor, read: fn(&mut Cursor, Time), at: impl F
         })
         .collect();
     took.sort_by(f64::total_cmp);
+    seek_metrics(what, &took);
     println!(
         "{what}: median {:.0} ms, worst {:.0} ms (target 100)",
         took[took.len() / 2],
@@ -121,6 +129,7 @@ fn scrub(what: &str, src: &Path, step: i64, read: fn(&mut Cursor, Time)) {
         })
         .collect();
     took.sort_by(f64::total_cmp);
+    seek_metrics(what, &took);
     println!(
         "{what}: median {:.1} ms, 90% {:.1} ms, worst {:.1} ms, {} seeks",
         took[took.len() / 2],
@@ -188,9 +197,11 @@ fn export_and_sound() {
     let p = project_of(&src).0;
     let start = Instant::now();
     export(&p, &Export::youtube(&p, dir.join("out.mp4")), |_, _| true).unwrap();
+    let took = start.elapsed().as_secs_f64();
+    println!("ONE_METRIC|export 1080p60 H.264 fps|{}", (SECONDS * FPS) as f64 / took);
     println!(
         "export 1080p60 H.264: {:.1}x real time (target 2)",
-        SECONDS as f64 / start.elapsed().as_secs_f64()
+        SECONDS as f64 / took
     );
 
     let mut mixer = Mixer::new(48_000);
@@ -246,6 +257,10 @@ fn run(dir: &Path, name: &str, p: &Project, codec: Codec) {
     let start = Instant::now();
     export(p, &settings, |_, _| true).unwrap();
     let took = start.elapsed().as_secs_f64();
+    println!(
+        "ONE_METRIC|export {name} fps|{}",
+        p.rate.frame_at(p.duration()) as f64 / took
+    );
     println!(
         "export {name}: {:.2}x real time",
         p.duration() as f64 / SECOND as f64 / took

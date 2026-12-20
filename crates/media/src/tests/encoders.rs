@@ -54,6 +54,7 @@ fn only_an_export_that_fell_to_the_processor_gets_a_note() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn the_encoder_of_each_format_on_this_pc() {
     crate::init().unwrap();
     // The machine the tests run on has an NVIDIA card.

@@ -279,6 +279,7 @@ fn jumps_skip_unreferenced_pictures(tag: &str, codec_args: &[&str]) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_one() {
     let args = [
         "-c:v",

@@ -101,6 +101,7 @@ fn frame_count(p: &Project, clip: u32) -> usize {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn stabilizing_keeps_the_pan_and_removes_the_shake() {
     let (mut p, clip, dir) = project("steady", FRAMES);
     let started = Instant::now();
@@ -145,6 +146,7 @@ fn stabilizing_keeps_the_pan_and_removes_the_shake() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_tracked_blur_follows_the_picture() {
     let (mut p, clip, dir) = project("track", FRAMES);
     let length = p.clip(clip).unwrap().duration;
@@ -178,6 +180,7 @@ fn a_tracked_blur_follows_the_picture() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_cancelled_analysis_gives_nothing() {
     let (p, clip, dir) = project("cancel", FRAMES);
     assert!(stabilize(&p, clip, &mut |_| false).unwrap().is_none());
@@ -235,6 +238,7 @@ fn set_up(p: &mut Project, clip: u32, speed: i32, degrees: f32) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_reversed_or_turned_clip_is_stabilized() {
     let (p, clip, dir) = project("steady-turned", SHORT);
     for (speed, degrees) in [(-100, 0.0), (100, 30.0)] {
@@ -251,6 +255,7 @@ fn a_reversed_or_turned_clip_is_stabilized() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_blur_follows_a_reversed_or_turned_picture() {
     let (p, clip, dir) = project("track-turned", SHORT);
     for (speed, degrees) in [(-100, 0.0), (100, -30.0)] {
@@ -281,6 +286,7 @@ fn furthest_off(p: &Project, adjust: u32, frames: usize, want: impl Fn(usize) ->
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn tracking_reports_when_the_video_ends_before_the_adjustment() {
     let (mut p, _, dir) = project("track-gap", SHORT);
     let length = p.duration();
@@ -292,6 +298,7 @@ fn tracking_reports_when_the_video_ends_before_the_adjustment() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn tracking_reports_when_the_target_is_occluded_within_one_source() {
     let dir = common::dir("occluded-mosaic");
     let file = dir.join("occluded.mkv");
@@ -319,6 +326,7 @@ fn tracking_reports_when_the_target_is_occluded_within_one_source() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn tracking_asks_for_a_new_target_when_the_source_changes() {
     let (mut p, clip, dir) = project("track-source", SHORT);
     let source = p.media(p.clip(clip).unwrap().media).unwrap().clone();
@@ -337,6 +345,7 @@ fn tracking_asks_for_a_new_target_when_the_source_changes() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_tracked_blur_follows_on_into_the_next_clip() {
     let (mut p, _, dir) = project("track-cut", SHORT);
     // Half a second is cut out after the first second: a jump cut in one recording.

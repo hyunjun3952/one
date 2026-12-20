@@ -1,0 +1,491 @@
+{
+  "version": 7,
+  "project": {
+    "media": [
+      {
+        "id": 1,
+        "path": "recording.mkv",
+        "duration": 2822400000,
+        "video": {
+          "width": 1280,
+          "height": 720,
+          "rate": {
+            "num": 60,
+            "den": 1
+          }
+        },
+        "audio_streams": 1,
+        "bin": ""
+      }
+    ],
+    "tracks": [
+      {
+        "kind": "Video",
+        "muted": false,
+        "solo": false,
+        "locked": false,
+        "clips": [
+          {
+            "id": 3,
+            "media": 1,
+            "stream": 0,
+            "group": 2,
+            "start": 0,
+            "source_in": 0,
+            "duration": 1411200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "speed": 100,
+            "ramp": null,
+            "enter": "None",
+            "blend": "Normal",
+            "transition": null,
+            "keys": [],
+            "look": {
+              "exposure": 0.5,
+              "contrast": 0.0,
+              "saturation": 0.0,
+              "temperature": 0.0,
+              "tint": 0.0,
+              "shadows": 0.0,
+              "highlights": 0.0,
+              "vibrance": 0.0,
+              "hue": 0.0,
+              "vignette": 0.0,
+              "lut": null,
+              "lift": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gamma": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gain": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "curves": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "key": null,
+              "mask": null,
+              "blur": 0.0,
+              "mosaic": 0.0,
+              "sharpen": 0.0,
+              "area": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "matte": false
+            }
+          },
+          {
+            "id": 5,
+            "media": 1,
+            "stream": 0,
+            "group": 6,
+            "start": 1411200000,
+            "source_in": 1411200000,
+            "duration": 1411200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "speed": 100,
+            "ramp": null,
+            "enter": "None",
+            "blend": "Normal",
+            "transition": null,
+            "keys": [],
+            "look": {
+              "exposure": 0.0,
+              "contrast": 0.0,
+              "saturation": 0.0,
+              "temperature": 0.0,
+              "tint": 0.0,
+              "shadows": 0.0,
+              "highlights": 0.0,
+              "vibrance": 0.0,
+              "hue": 0.0,
+              "vignette": 0.0,
+              "lut": null,
+              "lift": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gamma": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gain": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "curves": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "key": null,
+              "mask": null,
+              "blur": 0.0,
+              "mosaic": 0.0,
+              "sharpen": 0.0,
+              "area": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "matte": false
+            }
+          }
+        ],
+        "mix": {
+          "volume": 1.0,
+          "pan": 0.0,
+          "low": 0.0,
+          "mid": 0.0,
+          "high": 0.0,
+          "compress": false,
+          "denoise": false,
+          "duck": false
+        }
+      },
+      {
+        "kind": "Audio",
+        "muted": false,
+        "solo": false,
+        "locked": false,
+        "clips": [
+          {
+            "id": 4,
+            "media": 1,
+            "stream": 0,
+            "group": 2,
+            "start": 0,
+            "source_in": 0,
+            "duration": 1411200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "speed": 100,
+            "ramp": null,
+            "enter": "None",
+            "blend": "Normal",
+            "transition": null,
+            "keys": [],
+            "look": {
+              "exposure": 0.0,
+              "contrast": 0.0,
+              "saturation": 0.0,
+              "temperature": 0.0,
+              "tint": 0.0,
+              "shadows": 0.0,
+              "highlights": 0.0,
+              "vibrance": 0.0,
+              "hue": 0.0,
+              "vignette": 0.0,
+              "lut": null,
+              "lift": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gamma": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gain": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "curves": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "key": null,
+              "mask": null,
+              "blur": 0.0,
+              "mosaic": 0.0,
+              "sharpen": 0.0,
+              "area": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "matte": false
+            }
+          },
+          {
+            "id": 7,
+            "media": 1,
+            "stream": 0,
+            "group": 6,
+            "start": 1411200000,
+            "source_in": 1411200000,
+            "duration": 1411200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "speed": 100,
+            "ramp": null,
+            "enter": "None",
+            "blend": "Normal",
+            "transition": null,
+            "keys": [],
+            "look": {
+              "exposure": 0.0,
+              "contrast": 0.0,
+              "saturation": 0.0,
+              "temperature": 0.0,
+              "tint": 0.0,
+              "shadows": 0.0,
+              "highlights": 0.0,
+              "vibrance": 0.0,
+              "hue": 0.0,
+              "vignette": 0.0,
+              "lut": null,
+              "lift": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gamma": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "gain": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "curves": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "key": null,
+              "mask": null,
+              "blur": 0.0,
+              "mosaic": 0.0,
+              "sharpen": 0.0,
+              "area": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "matte": false
+            }
+          }
+        ],
+        "mix": {
+          "volume": 1.0,
+          "pan": 0.0,
+          "low": 0.0,
+          "mid": 0.0,
+          "high": 0.0,
+          "compress": false,
+          "denoise": false,
+          "duck": false
+        }
+      }
+    ],
+    "rate": {
+      "num": 60,
+      "den": 1
+    },
+    "size": [
+      1280,
+      720
+    ],
+    "format_chosen": false,
+    "markers": [],
+    "subtitles": [],
+    "style": {
+      "font": "",
+      "size": 0.065,
+      "color": [
+        255,
+        255,
+        255
+      ],
+      "outline_color": [
+        0,
+        0,
+        0
+      ],
+      "outline": 0.07,
+      "shadow": 0.0,
+      "background": 0.0,
+      "bottom": 0.93,
+      "highlight": null
+    },
+    "next_id": 8
+  }
+}

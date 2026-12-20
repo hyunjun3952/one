@@ -36,7 +36,17 @@ pub fn grey_clip(dir: &Path, more: &[&str]) -> PathBuf {
     let video = "color=black:s=640x360:r=30:d=2,format=yuv420p,geq=lum='28+N*3':cb=128:cr=128";
     let tone = "sine=f=440:r=48000:d=2,volume=4";
     let inputs = ["-f", "lavfi", "-i", video, "-f", "lavfi", "-i", tone];
-    let codecs = ["-c:v", "h264_nvenc", "-qp", "8", "-c:a", "aac", "-shortest"];
+    let codecs = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-qp",
+        "8",
+        "-c:a",
+        "aac",
+        "-shortest",
+    ];
     ffmpeg(&[&inputs[..], &codecs, more, &[out.to_str().unwrap()]].concat());
     out
 }
@@ -54,7 +64,7 @@ pub fn project_of(source: &Path) -> (Project, u32) {
 pub fn hd_pattern(dir: &Path, rate: u32, seconds: u32) -> PathBuf {
     let out = dir.join("hd.mp4");
     let video = format!("testsrc2=s=1920x1080:r={rate}:d={seconds}");
-    let encode = ["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"];
+    let encode = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
     ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &encode, &[out.to_str().unwrap()]].concat());
     out
 }

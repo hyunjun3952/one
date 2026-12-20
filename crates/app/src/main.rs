@@ -334,6 +334,11 @@ fn stored_path(path: PathBuf) -> PathBuf {
 }
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os().len() == 2
+        && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-test"))
+    {
+        return one_media::init();
+    }
     let data = data_dir();
     crash::record_panics(&data);
     crash::shown(data, run)

@@ -48,6 +48,7 @@ fn two_cameras(name: &str) -> (App, PathBuf) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn every_camera_is_drawn_beside_the_others() {
     let (mut app, dir) = two_cameras("drawn");
     app.playhead = SECOND;
@@ -70,6 +71,7 @@ fn every_camera_is_drawn_beside_the_others() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn the_window_shows_a_multicam_and_closing_it_ends_its_thread() {
     let (mut app, dir) = two_cameras("window");
     let ctx = egui::Context::default();
@@ -108,6 +110,7 @@ fn drawn(grid: &Grid) {
 
 /// Pictures drawn for the cameras of a clip left meanwhile, in another order, are not put in the new clip's cells.
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_picture_drawn_for_other_cameras_is_not_shown() {
     let ctx = egui::Context::default();
     let (started, began) = std::sync::mpsc::channel();
@@ -152,6 +155,7 @@ fn a_picture_drawn_for_other_cameras_is_not_shown() {
 /// Closing the window, or opening another project, does not wait for a camera being read: the thread is waited
 /// for on exit, and stops at the next camera.
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn closing_the_window_does_not_wait_for_a_slow_camera() {
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, crate::tests::support::data_dir("angles-close"));
@@ -180,6 +184,7 @@ fn closing_the_window_does_not_wait_for_a_slow_camera() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn the_look_of_a_camera_goes_to_its_other_parts_in_one_undo_step() {
     let (mut app, dir) = two_cameras("grade");
     for (t, angle) in [(SECOND, 1), (2 * SECOND, 0), (3 * SECOND, 1)] {

@@ -1,0 +1,35 @@
+name: Dependency and coverage checks
+
+on:
+  schedule:
+    - cron: "20 19 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install --locked cargo-deny --version 0.22.3
+      - run: cargo deny --locked check advisories licenses sources
+      - if: ${{ !cancelled() }}
+        run: cargo install --locked cargo-machete --version 0.10.1
+      - if: ${{ !cancelled() }}
+        run: cargo machete
+  coverage:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup component add llvm-tools-preview
+      - run: cargo install --locked cargo-llvm-cov --version 0.9.4
+      - run: cargo llvm-cov --locked -p one-core --lcov --output-path core-coverage.lcov
+      - run: cargo llvm-cov report --summary-only -p one-core >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-coverage
+          path: core-coverage.lcov

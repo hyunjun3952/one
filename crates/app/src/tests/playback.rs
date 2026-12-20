@@ -158,7 +158,7 @@ fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
 /// A timing measurement, so it runs only on request: cargo test --release -- --ignored --nocapture
 #[test]
 #[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
-fn playing_across_a_cut_keeps_up() {
+fn timing_playing_across_a_cut_keeps_up() {
     one_media::init().unwrap();
     let path = test_pattern("cut", 20);
 
@@ -180,6 +180,7 @@ fn playing_across_a_cut_keeps_up() {
     // Past 3 s the cut has taken 8 s out of the file.
     let source = |n: i64, t: Time| if n < 180 { t } else { t + 8 * SECOND };
     let (worst, late) = keeping_up(&preview, &project, 0..360, source);
+    println!("ONE_METRIC|cut playback late ticks|{late}");
     println!("worst {worst} frames off, {late} of 360 ticks more than one frame off");
     // Back to the start and over the same cut again.
     preview.request(project.clone(), Default::default(), 0, false);
@@ -196,7 +197,7 @@ fn playing_across_a_cut_keeps_up() {
 /// cargo test --release -p one -- --ignored --nocapture
 #[test]
 #[ignore = "timing; needs an NVIDIA GPU and the ffmpeg command"]
-fn playing_a_blended_layer_keeps_up() {
+fn timing_playing_a_blended_layer_keeps_up() {
     one_media::init().unwrap();
     let path = test_pattern("blend", 10);
     let mut project = Project::default();
@@ -216,6 +217,7 @@ fn playing_a_blended_layer_keeps_up() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let (worst, late) = keeping_up(&preview, &project, 60..420, |_, t| t);
+    println!("ONE_METRIC|blend playback late ticks|{late}");
     println!("blend: worst {worst} frames off, {late} of 360 ticks more than one frame off");
     drop(preview);
     std::fs::remove_file(path).unwrap();
@@ -363,7 +365,7 @@ fn a_request_from_before_a_clear_shows_nothing() {
 
 #[test]
 #[ignore = "timing; needs an audio device"]
-fn the_audio_clock_advances_in_real_time() {
+fn timing_the_audio_clock_advances_in_real_time() {
     let errors = Errors::default();
     let mut project = Project::default();
     // A muted clip gives the timeline a length without needing a file: the mixer produces silence.
@@ -414,7 +416,7 @@ fn say_of(errors: &Errors) -> String {
 /// The device's clock reaches the end of the timeline, or playback never stops there.
 #[test]
 #[ignore = "timing; needs an audio device"]
-fn the_audio_clock_reaches_the_end() {
+fn timing_the_audio_clock_reaches_the_end() {
     let mut project = Project::default();
     let id = project.add_media("silent".into(), SECOND, None, 1);
     project.append(id);
@@ -607,11 +609,13 @@ fn a_long_session_levels_off() {
                 now.1,
                 now.2
             );
+            println!("ONE_SAMPLE|{}|{}|{}|{}", round + 1, now.0, now.1, now.2);
             samples.push(now);
         }
     }
     drop(preview);
     let after = held();
+    println!("ONE_SAMPLE|closed|{}|{}|{}", after.0, after.1, after.2);
     println!(
         "after the preview is gone: private {} MB, handles {}, video {} MB",
         after.0, after.1, after.2
@@ -627,7 +631,7 @@ fn a_long_session_levels_off() {
 /// As the window does it, frame by frame: playback ends by itself, and playing again starts over.
 #[test]
 #[ignore = "timing; needs an audio device"]
-fn playback_stops_at_the_end_and_plays_again_from_the_start() {
+fn timing_playback_stops_at_the_end_and_plays_again_from_the_start() {
     let data = crate::tests::support::data_dir("play-to-end");
     let mut app = crate::App::new(&egui::Context::default(), data);
     app.editor.edit(|p| {

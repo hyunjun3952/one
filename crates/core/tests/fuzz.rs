@@ -1,6 +1,6 @@
 //! Random edits must never break what every edit relies on: clips sorted, not overlapping, positive length,
 //! and a project that saves and loads back.
-use one_core::{Edge, Project, Rate, SECOND, Time, VideoInfo, load, save};
+use one_core::{Edge, History, Project, Rate, SECOND, Time, VideoInfo, load, save};
 
 struct Rng(u64);
 
@@ -40,8 +40,33 @@ fn sound(p: &Project) -> Result<(), String> {
     Ok(())
 }
 
+fn check_split(before: &Project, after: &Project, at: Time, only: Option<u32>) -> Result<(), String> {
+    if before.tracks.len() != after.tracks.len() {
+        return Err("split changed the number of tracks".into());
+    }
+    for (old, new) in before.tracks.iter().zip(&after.tracks) {
+        let mut actual = new.clips.iter().map(|c| (c.start, c.end()));
+        for clip in &old.clips {
+            let split =
+                !old.locked && clip.start < at && at < clip.end() && only.is_none_or(|group| clip.group == group);
+            let expected = if split {
+                (clip.start, at)
+            } else {
+                (clip.start, clip.end())
+            };
+            if actual.next() != Some(expected) || (split && actual.next() != Some((at, clip.end()))) {
+                return Err(format!("split changed the occupied interval of clip {}", clip.id));
+            }
+        }
+        if actual.next().is_some() {
+            return Err("split added an unexpected interval".into());
+        }
+    }
+    Ok(())
+}
+
 fn run(seed: u64, steps: usize) -> Result<(), String> {
-    let mut rng = Rng(seed * 2654435761 + 1);
+    let mut rng = Rng(seed.wrapping_mul(2654435761).wrapping_add(1));
     let mut p = Project::default();
     let info = Some(VideoInfo {
         width: 1280,
@@ -61,6 +86,9 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
     for &m in &media[..2] {
         p.append(m);
     }
+    let initial = p.clone();
+    let mut history = History::default();
+    let mut edits = 0;
     let mut log = Vec::new();
     for step in 0..steps {
         let clips: Vec<(u32, u32)> = p.clips().map(|c| (c.id, c.group)).collect();
@@ -68,10 +96,13 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
         let op = rng.below(18);
+        let before = p.clone();
+        let mut split_error = None;
         let what = match op {
             0 => {
                 let only = pick(&mut rng).map(|c| c.1).filter(|_| rng.below(2) == 0);
                 p.split(t, only);
+                split_error = check_split(&before, &p, before.rate.snap(t), only).err();
                 format!("split {t} {only:?}")
             }
             1 | 2 => match pick(&mut rng) {
@@ -179,23 +210,43 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             }
         };
         log.push(what);
-        if let Err(e) = sound(&p) {
-            let from = log.len().saturating_sub(8);
-            return Err(format!(
-                "seed {seed} step {step}: {e}\n  last edits: {:#?}",
-                &log[from..]
-            ));
+        if let Some(error) = split_error {
+            return Err(format!("seed {seed} step {step}: {error}\n{log:#?}"));
         }
+        if p != before {
+            history.record(before);
+            edits += 1;
+        }
+        sound(&p).map_err(|e| format!("seed {seed} step {step}: {e}\n{log:#?}"))?;
     }
     let path = std::env::temp_dir().join(format!("one-fuzz-{}-{seed}.json", std::process::id()));
     save(&p, &path).map_err(|e| format!("seed {seed}: save: {e:#}"))?;
     let back = load(&path).map_err(|e| format!("seed {seed}: the saved project does not load: {e:#}"));
     let _ = std::fs::remove_file(&path);
-    back.map(|_| ())
+    if back? != p {
+        return Err(format!("seed {seed}: save/load changed the project\n{log:#?}"));
+    }
+    let mut undone = 0;
+    while history.undo(&mut p) {
+        undone += 1;
+    }
+    let mut initial = initial;
+    // Undo deliberately keeps the ID counter monotonic.
+    initial.keep_ids(&p);
+    if undone != edits || p != initial {
+        return Err(format!(
+            "seed {seed}: undid {undone} of {edits}, or the initial project changed\n{log:#?}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
 fn random_edits_keep_the_tracks_valid_and_the_file_loadable() {
+    if let Ok(seed) = std::env::var("ONE_FUZZ_SEED") {
+        run(seed.parse().expect("integer seed"), 60).unwrap();
+        return;
+    }
     let failures: Vec<String> = (1..=400).filter_map(|seed| run(seed, 60).err()).collect();
     assert!(
         failures.is_empty(),

@@ -1,4 +1,4 @@
-//! Needs the ffmpeg command and an NVIDIA GPU.
+//! Needs the ffmpeg command.
 mod common;
 
 use common::{dir, exported, ffmpeg, hd_pattern, project_of};
@@ -20,7 +20,9 @@ fn source(dir: &Path) -> PathBuf {
         "-i",
         "aevalsrc='0.5*sin(2*PI*t*if(lt(t,2),440,880))':s=48000:d=4",
         "-c:v",
-        "h264_nvenc",
+        "libx264",
+        "-preset",
+        "ultrafast",
         "-qp",
         "8",
         "-pix_fmt",

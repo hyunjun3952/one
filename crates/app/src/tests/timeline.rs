@@ -616,7 +616,7 @@ fn double_clicking_a_subtitle_asks_to_type_in_it() {
 
 #[test]
 #[ignore = "timing; run in release"]
-fn thousands_of_selected_cuts_are_drawn_quickly() {
+fn timing_thousands_of_selected_cuts_are_drawn_quickly() {
     let mut b = Bench::new();
     b.editor.edit(|p| {
         let long = p.add_media("long.mp4".into(), 3000 * SECOND, None, 1);
@@ -753,7 +753,7 @@ fn the_clip_menu_scene_opens_the_menu_of_the_selected_clip() {
 /// cargo test --release -p one -- --ignored --nocapture drawing_and_dragging
 #[test]
 #[ignore = "timing; run scripts/dev.sh bench"]
-fn drawing_and_dragging_many_clips() {
+fn timing_drawing_and_dragging_many_clips() {
     for clips in [1_000, 10_000, 100_000] {
         let mut b = Bench::new();
         b.editor = Editor::new(one_core::sample::cut_up("a.mp4".as_ref(), clips, 1), "unused".into());

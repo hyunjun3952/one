@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The fonts inside the program, so that it has Korean letters on any PC and no download is needed:
-/// Pretendard, under the SIL Open Font License (`assets/fonts/LICENSE.txt`, which goes into the package too).
+/// Pretendard, under the SIL Open Font License (`LICENSE` in the repository and `LICENSE.txt` in the package).
 pub(crate) const BUNDLED: [(&str, &[u8]); 4] = [
     (
         "Pretendard-Regular.otf",

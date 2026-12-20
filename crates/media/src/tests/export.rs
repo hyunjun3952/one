@@ -47,6 +47,7 @@ fn a_dissolve_below_does_not_reopen_the_layer_above() {
 /// A GPU with no memory to give at the time (`GpuShort`: another program took the shared memory) is the PC's
 /// state, not a broken encoder, and the export falls back for it: that half is then skipped and said so.
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn both_prores_encoders_open_and_write_a_picture() {
     crate::init().unwrap();
     let p = Project::default();
@@ -59,7 +60,7 @@ fn both_prores_encoders_open_and_write_a_picture() {
         let mut video = match open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name) {
             Ok(video) => video,
             Err(e) if on_gpu && e.downcast_ref::<super::GpuShort>().is_some() => {
-                eprintln!("skipped {name}: {e:#}");
+                eprintln!("GPU_SKIP: {name}: {e:#}");
                 drop(octx);
                 let _ = std::fs::remove_file(&path);
                 continue;
@@ -123,6 +124,7 @@ fn a_gpu_encoder_short_of_memory_says_why_and_what_helps() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
     use crate::encoders::{encoders, on_processor};
     crate::init().unwrap();
@@ -138,6 +140,7 @@ fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
                 Ok(video) => video,
                 Err(e) => {
                     assert!(!on_processor(name) && !name.ends_with("_nvenc"), "{name}: {e:#}");
+                    eprintln!("ENCODER_UNAVAILABLE: {name}: {e:#}");
                     drop(octx);
                     let _ = std::fs::remove_file(&path);
                     continue;

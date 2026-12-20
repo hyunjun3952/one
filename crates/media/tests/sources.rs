@@ -126,6 +126,9 @@ fn an_hdr_recording_is_shown_in_sdr_colours() {
     let red_pq = bt2020_10bit([0.6274, 0.0691, 0.0164].map(|c| pq(c * 203.0)));
     let software = ["-c:v", "ffv1"];
     for (name, codec, hardware) in [("gpu.mp4", NVDEC_10BIT, true), ("cpu.mkv", &software[..], false)] {
+        if hardware && !cfg!(feature = "gpu-tests") {
+            continue;
+        }
         for (what, trc, yuv, want) in [
             ("pq white", "smpte2084", white_pq, (235, 128, 128)),
             ("hlg white", "arib-std-b67", white_hlg, (235, 128, 128)),
@@ -156,6 +159,9 @@ fn hdr_highlights_brighter_than_white_stay_apart() {
     one_media::init().unwrap();
     let d = dir("hdr-highlights");
     for (name, codec) in [("gpu.mp4", NVDEC_10BIT), ("cpu.mkv", &["-c:v", "ffv1"][..])] {
+        if name == "gpu.mp4" && !cfg!(feature = "gpu-tests") {
+            continue;
+        }
         let [paper, sky] = [203.0, 500.0].map(|nits| {
             let path = d.join(format!("{nits}-{name}"));
             hdr(&path, "smpte2084", bt2020_10bit([pq(nits); 3]), codec);

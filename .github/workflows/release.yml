@@ -14,8 +14,14 @@ jobs:
   check:
     uses: ./.github/workflows/ci.yml
 
+  gpu:
+    if: vars.ONE_GPU_RUNNER != ''
+    uses: hyunjun3952/one/.github/workflows/gpu.yml@main
+
   release:
-    needs: check
+    needs: [check, gpu]
+    if: ${{ !cancelled() && needs.check.result == 'success' &&
+      (needs.gpu.result == 'success' || (vars.ONE_GPU_RUNNER == '' && needs.gpu.result == 'skipped')) }}
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
@@ -27,7 +33,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update
+      - run: rustup show
       - name: Version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
@@ -39,6 +45,9 @@ jobs:
       # No build cache here: what is published is built from nothing.
       - run: sh scripts/dev.sh ffmpeg
       - run: sh scripts/dev.sh package
+      - name: Smoke test packaged executable
+        shell: pwsh
+        run: ./scripts/smoke-package.ps1 -Zip "dist/one-${{ env.VERSION }}-windows.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: one-${{ env.VERSION }}-windows
@@ -49,6 +58,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          tag="refs/tags/$GITHUB_REF_NAME"
+          remote=$(git ls-remote origin "$tag" "$tag^{}")
+          target=$(printf '%s\n' "$remote" | awk -v ref="$tag" '
+              $2 == ref { direct = $1 }
+              $2 == ref "^{}" { peeled = $1 }
+              END { print (peeled ? peeled : direct) }
+          ')
+          if [ "$target" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::release tag no longer names the tested commit"
+              exit 1
+          fi
           sh scripts/dev.sh notes "$VERSION" > notes.md
           gh release create "$GITHUB_REF_NAME" "dist/one-$VERSION-windows.zip" \
               --verify-tag --title "one $VERSION" --notes-file notes.md

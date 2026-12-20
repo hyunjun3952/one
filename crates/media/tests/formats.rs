@@ -102,6 +102,7 @@ fn export_of_a_trimmed_sequence_only_needs_the_sound_it_uses() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn each_format_holds_the_streams_it_promises() {
     one_media::init().unwrap();
     let dir = std::env::temp_dir().join(format!("one-formats-{}", std::process::id()));

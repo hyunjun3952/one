@@ -4,9 +4,11 @@
 #                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM.
 #   check         format, lint and all tests. Everything must pass before a version is cut.
 #   quick         format and lint only, for each commit; the tests run once, before a push
-#   ci            format, lint and the tests that run without an NVIDIA GPU (GitHub Actions)
+#   ci            format, lint and the tests that run without dedicated hardware (GitHub Actions)
+#   gpu           workspace and timing checks on an NVIDIA machine; writes a commit-bound summary
+#   audio         microphone checks on a machine with an input device
 #   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device and the
-#                 ffmpeg command. Compare with an earlier run on the same machine: scripts/dev.sh bench | tee bench.txt
+#                 ffmpeg command. Writes results and a comparison to target/one-benchmarks.
 #   package       dist/one-<version>-windows.zip. Needs Rust with the MSVC toolchain, the Visual Studio C++ build
 #                 tools and LLVM. Checks nothing: release what has been pushed, which the pre-push hook has tested.
 #   ffmpeg        downloads FFmpeg into ffmpeg-win/
@@ -49,7 +51,8 @@ get_ffmpeg() {
 changed() {
     while IFS= read -r f; do
         case "$f" in
-        '' | *.md | docs/*) ;;
+        crates/app/AGENTS.md) return 0 ;;
+        '' | *.md | assets/preview.png) ;;
         *) return 0 ;;
         esac
     done
@@ -66,13 +69,14 @@ test_changed() {
     expect docs "README.md"
     expect docs "README.md
 CHANGELOG.md
-docs/screenshot.png"
+assets/preview.png"
     expect docs ""
     expect code "crates/core/src/lib.rs"
     expect code "README.md
 crates/app/src/tests/startup.rs"
     expect code "Cargo.lock"
     expect code "assets/icon/one.ico"
+    expect code "crates/app/AGENTS.md"
     expect code "scripts/dev.sh"
     expect code ".husky/pre-push"
     expect code "packaging/one.manifest"
@@ -133,13 +137,12 @@ check() {
     get_ffmpeg
     tools_on_path
     cargo fmt --all --check
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
     [ "${1:-}" = quick ] && return 0
-    cargo test --workspace
+    suite workspace cargo test --locked --workspace --features one/gpu-tests,one-media/gpu-tests
 }
 
-# A hosted runner has no NVIDIA GPU. What makes its footage with NVENC (all of one-media's tests/ but shapes)
-# or crashes without CUDA is left out here; `check`, which the pre-push hook runs, has all of it.
+# Integration targets are discovered by Cargo. Hardware cases opt in via gpu-tests.
 # A runner also builds from little or nothing to run seconds of tests: dependencies are not optimised and no
 # debug information is made. One `cargo test`, so that each library is built for one set of features.
 ci() {
@@ -150,23 +153,61 @@ ci() {
     cargo fmt --all --check
     export CARGO_PROFILE_DEV_DEBUG=0
     set -- --config 'profile.dev.package."*".opt-level=0'
-    cargo clippy "$@" --workspace --all-targets -- -D warnings
-    cargo test "$@" --workspace --lib --bins --test fuzz --test shapes -- \
-        --skip ahead:: --skip both_prores_encoders --skip angles:: --skip a_dialog_opens_in_the_middle \
-        --skip the_encoder_of_each_format_on_this_pc --skip each_h26x_encoder_that_starts
+    cargo clippy --locked "$@" --workspace --all-features --all-targets -- -D warnings
+    suite cpu cargo test --locked "$@" --workspace
 }
 
-bench() {
+suite() {
+    label=$1
+    shift
+    start=$(date +%s)
+    result=0
+    "$@" || result=$?
+    echo "$label: exit $result in $(($(date +%s) - start)) s"
+    return "$result"
+}
+
+gpu() (
+    sha=$(git rev-parse HEAD)
+    [ -z "$(git status --porcelain)" ] || { echo "GPU checks require a clean checkout" >&2; exit 1; }
+    [ "$sha" = "${ONE_EXPECTED_SHA:-$sha}" ] || { echo "GPU checkout does not match requested commit" >&2; exit 1; }
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+    report() { printf '%s\n' "$*" | tee -a "$summary"; }
+    report "GPU validation commit $sha"
+    status=0
+    start=$(date +%s)
+    cargo test --locked --workspace --features one/gpu-tests,one-media/gpu-tests -- --show-output >"$log" 2>&1 || status=$?
+    cat "$log"
+    grep '^ENCODER_UNAVAILABLE: ' "$log" >> "$summary" || :
+    if grep '^GPU_SKIP: ' "$log" >> "$summary"; then
+        [ "${ONE_REQUIRE_GPU_COMPLETE:-0}" = 0 ] || status=1
+    fi
+    report "Workspace result: exit $status in $(($(date +%s) - start)) s"
+    [ "$status" = 0 ] || exit "$status"
+    timing() { suite timing cargo test --locked --profile timing -p one timing_ -- --ignored --test-threads=1; }
+    if timing; then
+        report "Timing: passed on first attempt"
+    elif timing; then
+        report "Timing: passed after retry"
+    else
+        report "Timing: failed twice"
+        exit 1
+    fi
+)
+
+bench_run() {
     tools_on_path
     echo "$(git rev-parse --short HEAD) $(date +%F)"
     powershell.exe -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
     nvidia-smi --query-gpu=name --format=csv,noheader
-    run() { cargo test --release -q "$@" -- --ignored --nocapture --test-threads=1 --skip microphone; }
+    run() { cargo test --locked --release -q "$@" -- --ignored --nocapture --test-threads=1; }
     run -p one-core --test scale
     run -p one-media --test bench
     run -p one-media --test m4
-    run -p one-media --test m5
-    run -p one
+    run -p one-media --features gpu-tests --test m5
+    cargo test --locked --release -q -p one -- --ignored --nocapture --test-threads=1 --skip audio_
 }
 
 package() {
@@ -174,16 +215,18 @@ package() {
     grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
     # The C runtime goes into the program, so that a PC without the Visual C++ runtime can start it.
     RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=+crt-static" \
-        cargo build --release --target x86_64-pc-windows-msvc -p one
+        cargo build --locked --release --target x86_64-pc-windows-msvc -p one
     out=dist/one-$version
     rm -rf "$out" "$out-windows.zip"
     mkdir -p "$out"
     cp target/x86_64-pc-windows-msvc/release/one.exe CHANGELOG.md "$out"
     # Only the libraries one.exe links, not the whole FFmpeg build.
     for lib in avcodec avfilter avformat avutil swresample swscale; do cp ffmpeg-win/bin/$lib-*.dll "$out"; done
-    cp LICENSE "$out"/LICENSE.txt
-    cp assets/fonts/LICENSE.txt "$out"/PRETENDARD-LICENSE.txt
-    cp ffmpeg-win/LICENSE.txt "$out"/FFMPEG-LICENSE.txt
+    {
+        cat LICENSE
+        printf '\n\n----- Bundled libraries: FFmpeg -----\n\n'
+        cat ffmpeg-win/LICENSE.txt
+    } > "$out/LICENSE.txt"
     "$SYSTEMROOT/System32/tar.exe" -a -cf "$out-windows.zip" -C dist "one-$version"
     rm -rf "$out"
     echo "$out-windows.zip"
@@ -194,8 +237,12 @@ setup) setup ;;
 check) check ;;
 quick) check quick ;;
 ci) ci ;;
+gpu) get_ffmpeg; tools_on_path; gpu ;;
+audio) get_ffmpeg; tools_on_path; cargo test --locked -p one audio_ -- --ignored --test-threads=1;;
 notes) notes "${2:?notes <version>}" ;;
-bench) bench ;;
+bench) powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bench-report.ps1 ;;
+bench-run) bench_run ;;
+long-session) tools_on_path; cargo test --locked --release -p one a_long_session_levels_off -- --ignored --nocapture ;;
 package) package ;;
 ffmpeg) get_ffmpeg ;;
 changed) changed ;;

@@ -32,6 +32,7 @@ fn recording(dir: &Path, extension: &str) -> PathBuf {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_jump_ahead_inside_one_group_of_pictures_reads_on_instead_of_seeking() {
     one_media::init().unwrap();
     let d = dir("inside");
@@ -59,6 +60,7 @@ fn a_jump_ahead_inside_one_group_of_pictures_reads_on_instead_of_seeking() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_glimpse_far_away_shows_the_keyframe_before_it_and_the_exact_picture_reads_on() {
     one_media::init().unwrap();
     let d = dir("glimpse");
@@ -87,6 +89,7 @@ fn a_glimpse_far_away_shows_the_keyframe_before_it_and_the_exact_picture_reads_o
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn glimpses_ahead_inside_one_group_never_go_back_and_get_there() {
     one_media::init().unwrap();
     let d = dir("ahead");
@@ -111,6 +114,7 @@ fn glimpses_ahead_inside_one_group_never_go_back_and_get_there() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_read_given_up_leaves_the_cursor_where_it_got_to() {
     one_media::init().unwrap();
     let d = dir("give-up");

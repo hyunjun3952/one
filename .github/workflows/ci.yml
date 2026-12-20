@@ -4,9 +4,9 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
+    paths: ["**", "!**.md", "!assets/preview.png", "crates/app/AGENTS.md"]
   pull_request:
-    paths-ignore: ["**.md", "docs/**"]
+    paths: ["**", "!**.md", "!assets/preview.png", "crates/app/AGENTS.md"]
   # release.yml runs this before it packages.
   workflow_call:
 
@@ -20,9 +20,10 @@ jobs:
     env:
       # .cargo/config.toml keeps half of a desktop free; a runner has nobody to keep it for.
       CARGO_BUILD_JOBS: 4
+      ONE_TEST_ARTIFACTS: ${{ github.workspace }}/target/one-render
     steps:
       - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update
+      - run: rustup show
       - uses: actions/cache@v6
         with:
           path: ffmpeg-win
@@ -30,6 +31,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # A cache is saved only under a new key: change this when `dev.sh ci` builds differently.
-          key: unoptimised
+          key: cpu-workspace
       - run: sh scripts/dev.sh ci
         shell: bash
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: render-differences
+          path: ${{ env.ONE_TEST_ARTIFACTS }}

@@ -9,6 +9,7 @@ use std::process::Command;
 /// The GPU makes the file several times as fast as the processor does, which has the decoder and the picture
 /// composing to share its cores with.
 #[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn prores_is_made_on_the_gpu_when_there_is_one() {
     one_media::init().unwrap();
     assert_eq!(one_media::prores_encoder(), "prores_ks_vulkan");
