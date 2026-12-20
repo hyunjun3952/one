@@ -10,9 +10,14 @@ zero=0000000000000000000000000000000000000000
 code=no
 head=$(git rev-parse HEAD)
 other=no
+# The commits that have passed all of this on this machine: a tag on one of them needs no second run.
+verified=$(git rev-parse --git-common-dir)/one-verified
+unverified=no
 while read -r _ local_sha remote_ref remote_sha; do
     [ "$local_sha" = "$zero" ] && continue
-    [ "$(git rev-parse "$local_sha^{commit}")" = "$head" ] || other=yes
+    commit=$(git rev-parse "$local_sha^{commit}")
+    [ "$commit" = "$head" ] || other=yes
+    grep -qx "$commit" "$verified" 2>/dev/null || unverified=yes
     case "$remote_ref" in refs/tags/v*) code=yes ;; esac
     if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
         code=yes
@@ -22,6 +27,10 @@ while read -r _ local_sha remote_ref remote_sha; do
 done
 if [ "$code" = no ]; then
     echo "pre-push: only documentation changed, no checks" >&2
+    exit 0
+fi
+if [ "$unverified" = no ]; then
+    echo "pre-push: already checked on this machine, not again" >&2
     exit 0
 fi
 # An ffmpeg started by a test would read the rest of stdin as key commands.
@@ -37,3 +46,4 @@ export RUST_TEST_THREADS="$(nproc)"
 [ "$other" = no ] || { echo "pre-push: check out the commit being pushed" >&2; exit 1; }
 scripts/dev.sh quick
 ONE_EXPECTED_SHA="$head" scripts/dev.sh gpu
+echo "$head" >>"$verified"

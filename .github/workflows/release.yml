@@ -1,9 +1,19 @@
 # Pushing a tag vX.Y.Z publishes that version: the zip of `dev.sh package` with its CHANGELOG.md section.
-# Started by hand (Actions > Release > Run workflow), it only builds the zip and keeps it with the run.
+# The checks and the zip are made side by side; it is published when both pass.
+# Started by hand (Actions > Release > Run workflow), it checks and builds the zip and keeps it with the run.
+# A push to main that changes what the dependencies are built from only builds the zip, to fill the build
+# cache: a tag can read the caches of main, not those of another tag.
 name: Release
 
 on:
   push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - scripts/dev.sh
+      - .github/workflows/release.yml
     tags: ["v*"]
   workflow_dispatch:
 
@@ -12,22 +22,20 @@ permissions:
 
 jobs:
   check:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/ci.yml
 
   gpu:
-    if: vars.ONE_GPU_RUNNER != ''
+    if: vars.ONE_GPU_RUNNER != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
     uses: hyunjun3952/one/.github/workflows/gpu.yml@main
 
-  release:
-    needs: [check, gpu]
-    if: ${{ !cancelled() && needs.check.result == 'success' &&
-      (needs.gpu.result == 'success' || (vars.ONE_GPU_RUNNER == '' && needs.gpu.result == 'skipped')) }}
+  package:
     runs-on: windows-2025
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       CARGO_BUILD_JOBS: 4
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -35,26 +43,48 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup show
       - name: Version
+        id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
               echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
               exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-      # No build cache here: what is published is built from nothing.
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The built dependencies; the crates of this repository are built every time.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sh scripts/dev.sh ffmpeg
       - run: sh scripts/dev.sh package
       - name: Smoke test packaged executable
         shell: pwsh
-        run: ./scripts/smoke-package.ps1 -Zip "dist/one-${{ env.VERSION }}-windows.zip"
+        run: ./scripts/smoke-package.ps1 -Zip "dist/one-${{ steps.version.outputs.version }}-windows.zip"
       - uses: actions/upload-artifact@v7
         with:
-          name: one-${{ env.VERSION }}-windows
-          path: dist/one-${{ env.VERSION }}-windows.zip
+          name: one-${{ steps.version.outputs.version }}-windows
+          path: dist/one-${{ steps.version.outputs.version }}-windows.zip
           compression-level: 0
+
+  publish:
+    needs: [check, gpu, package]
+    if: ${{ !cancelled() && github.ref_type == 'tag' &&
+      needs.check.result == 'success' && needs.package.result == 'success' &&
+      (needs.gpu.result == 'success' || (vars.ONE_GPU_RUNNER == '' && needs.gpu.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: one-${{ needs.package.outputs.version }}-windows
+          path: dist
       - name: GitHub release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

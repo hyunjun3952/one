@@ -17,6 +17,8 @@ Git Bash에서 `sh scripts/dev.sh <명령>`을 실행한다.
 
 ## 배포
 
-- 버전은 `Cargo.toml`과 `CHANGELOG.md`에 기록한다. `vX.Y.Z` 태그를 푸시하면 CI와 ZIP 스모크 테스트를 거쳐 게시된다.
+- 버전은 `Cargo.toml`과 `CHANGELOG.md`에 기록한다. `vX.Y.Z` 태그를 푸시하면 CI와 ZIP 빌드·스모크 테스트를 동시에 돌리고, 둘 다 통과하면 게시한다.
+- 배포 빌드는 의존성 캐시를 쓴다. 캐시는 main에서만 저장한다(`Cargo.lock`, 툴체인, 빌드 스크립트가 바뀌면 다시 만든다). 캐시가 의심되면 `release.yml`의 `shared-key`를 바꾼다.
+- pre-push는 통과한 커밋을 `.git/one-verified`에 적고, 같은 커밋을 다시 푸시할 때(태그 등)는 검사하지 않는다.
 - Rust는 `rust-toolchain.toml`, FFmpeg 빌드와 체크섬은 `scripts/dev.sh`, 검사 도구 버전은 `.github/workflows/maintenance.yml`에서 갱신한다. 갱신 후 `ci`, `check`, `package`와 ZIP 스모크 테스트를 실행한다.
 - 전용 Windows GPU 러너의 라벨을 `ONE_GPU_RUNNER`에 지정하면 야간 검사와 릴리스 SHA 검증이 활성화된다. NVIDIA 드라이버와 오디오 출력 장치가 필요하다. 자체 호스팅 러너는 보호된 `main`의 `gpu.yml`만 실행하도록 제한한다. [러너 그룹 설정](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
