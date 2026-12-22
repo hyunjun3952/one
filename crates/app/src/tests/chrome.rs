@@ -19,6 +19,18 @@ use super::menu::MENUS;
 use super::*;
 
 #[test]
+fn the_timeline_toolbar_toggles_snapping() {
+    let mut app = App::new(
+        &egui::Context::default(),
+        crate::tests::support::data_dir("toolbar-snap"),
+    );
+    let mut probe = crate::tests::probe::Probe::default();
+    let before = app.timeline.snapping;
+    probe.click("스냅", |ui| app.tool_strip(ui));
+    assert_ne!(app.timeline.snapping, before);
+}
+
+#[test]
 fn the_status_line_shows_export_progress_and_the_queue() {
     assert_eq!(export_note(1, 4, 0), "내보내는 중 25%");
     assert_eq!(export_note(5, 4, 2), "내보내는 중 100% (대기 2개)");

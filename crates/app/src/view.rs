@@ -20,11 +20,14 @@ pub(crate) const INSPECTOR_MIN: f32 = 200.0;
 /// the tool strip, the ruler and one track.
 pub(crate) const STAGE_MIN: f32 = 180.0;
 pub(crate) const TIMELINE_MIN: f32 = 150.0;
+// Source trimming adds a scrubber, edit buttons and the marked range to the transport.
+const SOURCE_STAGE_MIN: f32 = 330.0;
 
 /// The heights the timeline may take in a window whose work area is `height` tall: it gives way to the
 /// picture, and in a very short window the two share.
-pub(crate) fn timeline_range(height: f32) -> std::ops::RangeInclusive<f32> {
-    let most = (height - STAGE_MIN).max(TIMELINE_MIN.min(height * 0.5));
+pub(crate) fn timeline_range(height: f32, source: bool) -> std::ops::RangeInclusive<f32> {
+    let stage_min = if source { SOURCE_STAGE_MIN } else { STAGE_MIN };
+    let most = (height - stage_min).max(TIMELINE_MIN.min(height * 0.5));
     TIMELINE_MIN.min(most)..=most
 }
 
@@ -43,10 +46,13 @@ impl App {
         let Some(step) = self.next_step() else { return };
         let (text, note) = match step {
             NextStep::Import if ui.input(|i| !i.raw.hovered_files.is_empty()) => {
-                ("놓으면 가져옵니다", "첫 파일은 타임라인에도 추가됩니다")
+                ("놓으면 가져옵니다", "파일을 미디어 패널에 추가합니다")
             }
-            NextStep::Import => ("영상 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
-            NextStep::Add(_) => ("타임라인에 추가", "가져온 영상을 타임라인에 올리면 편집할 수 있습니다"),
+            NextStep::Import => ("미디어 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
+            NextStep::Add(_) => (
+                "타임라인에 추가",
+                "미디어 패널에서 원하는 파일을 끌어다 놓을 수도 있습니다",
+            ),
         };
         let button = egui::Button::new(egui::RichText::new(text).size(15.0).color(Color32::from_gray(24)))
             .fill(Color32::from_gray(232));
@@ -143,6 +149,15 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(behind))
             .show(ui, |ui| {
+                if !self.view.fullscreen {
+                    egui::Panel::top("monitor-header")
+                        .frame(
+                            egui::Frame::new()
+                                .fill(chrome::PANEL)
+                                .inner_margin(egui::Margin::symmetric(12, 4)),
+                        )
+                        .show(ui, |ui| self.monitor_header(ui));
+                }
                 egui::Panel::bottom("transport")
                     .frame(chrome::bar(chrome::PANEL))
                     .show(ui, |ui| {
@@ -175,7 +190,8 @@ impl App {
         let settled = ui.ctx().cumulative_frame_nr() > 10;
         let (still, saved) = (settled && !ui.input(|i| i.pointer.any_down()), self.view.sizes);
         let size = |n: usize, fallback: f32| if saved[n] > 0 { saved[n] as f32 } else { fallback };
-        let range = timeline_range(height);
+        let range = timeline_range(height, self.source.is_some());
+        let max_timeline = *range.end();
         let timeline = egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)).clamp(*range.start(), *range.end()))
@@ -203,7 +219,7 @@ impl App {
                 }
             });
         // Measured when no button is down, so that a drag does not write the file at every step.
-        let capped = timeline.response.rect.height() >= *timeline_range(height).end() - 1.0;
+        let capped = timeline.response.rect.height() >= max_timeline - 1.0;
         if still && !(capped && f32::from(saved[0]) > timeline.response.rect.height()) {
             self.view.sizes[0] = timeline.response.rect.height().round() as u16;
         }

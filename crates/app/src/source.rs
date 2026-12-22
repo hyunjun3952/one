@@ -132,6 +132,27 @@ impl App {
         }
     }
 
+    pub(crate) fn monitor_header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(source) = &self.source {
+                ui.heading("원본 미리보기");
+                if ui
+                    .button("타임라인으로")
+                    .on_hover_text(self.keys_text(Action::CloseSource))
+                    .clicked()
+                {
+                    self.run(Action::CloseSource);
+                } else {
+                    let name = source.path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate())
+                        .on_hover_text(source.path.display().to_string());
+                }
+            } else {
+                ui.heading("타임라인 미리보기");
+            }
+        });
+    }
+
     /// Over the transport while a source is open: where in the file we are, what is marked, and what to do
     /// with it.
     pub(crate) fn source_bar(&mut self, ui: &mut egui::Ui) {
@@ -140,7 +161,6 @@ impl App {
         }
         self.scrubber(ui);
         let Some(s) = &self.source else { return };
-        let name = s.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let second = |t: Time| chrome::min_sec(t / SECOND);
         let range = format!(
             "{} – {}",
@@ -149,23 +169,25 @@ impl App {
         );
         ui.horizontal_wrapped(|ui| {
             for (text, action) in [
+                ("시작점", Action::MarkIn),
+                ("끝점", Action::MarkOut),
                 ("재생 위치에 넣기", Action::InsertSource),
                 ("끝에 붙이기", Action::AppendSource),
-                ("타임라인으로", Action::CloseSource),
             ] {
-                let key = self.shortcuts.map.of(action).first().copied().map(crate::keys::shown);
-                let hint = format!("{} ({})", action.label(), key.unwrap_or_default());
+                let key = self.keys_text(action);
+                let hint = if key.is_empty() {
+                    action.label().to_owned()
+                } else {
+                    format!("{} ({key})", action.label())
+                };
                 if ui.button(text).on_hover_text(hint).clicked() {
                     self.run(action);
                 }
             }
-            chrome::digits(ui, &range, 13.0, ui.visuals().text_color());
-            let key = |a| self.shortcuts.map.of(a).first().copied().map(crate::keys::shown);
-            // Said only while both have a key: the user can take one away.
-            if let (Some(start), Some(end)) = (key(Action::MarkIn), key(Action::MarkOut)) {
-                ui.weak(format!("{start} 시작 / {end} 끝"));
+            if self.view.fullscreen && ui.button("타임라인으로").clicked() {
+                self.run(Action::CloseSource);
             }
-            ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate());
+            chrome::digits(ui, &range, 13.0, ui.visuals().text_color());
         });
     }
 

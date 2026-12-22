@@ -140,7 +140,7 @@ fn every_inspector_section_offers_its_defaults() {
     assert_eq!(offered, 5, "speed, picture, sound, transition, colour: {drawn:?}");
 }
 
-/// The fold under a file lists what is in it, including the one that takes the file off the list.
+/// The fold under a file lists what is in it on hover, including how to remove the file.
 #[test]
 fn the_fold_under_a_file_names_what_it_holds() {
     let mut app = with_a_clip("fold");
@@ -148,11 +148,9 @@ fn the_fold_under_a_file_names_what_it_holds() {
     let file = std::env::temp_dir().join(format!("one-fold-{}.mp4", std::process::id()));
     std::fs::write(&file, b"").unwrap();
     app.editor.project.media[0].path = file.clone();
-    let drawn = texts(&egui::Context::default(), |ui| app.media_list(ui));
-    assert!(
-        drawn.iter().any(|t| t.0.contains("더 보기") && t.0.contains("제거")),
-        "{drawn:?}"
-    );
+    let mut probe = crate::tests::probe::Probe::default();
+    let drawn = probe.hover("더 보기", |ui| app.media_list(ui));
+    assert!(drawn.iter().any(|t| t.0.contains("목록에서 제거")), "{drawn:?}");
     std::fs::remove_file(file).unwrap();
 }
 #[test]
@@ -359,8 +357,9 @@ fn the_guides_are_the_thirds_and_a_box_five_percent_in() {
 
 #[test]
 fn the_timeline_leaves_room_for_the_preview() {
-    assert_eq!(crate::view::timeline_range(600.0), 150.0..=420.0);
-    assert_eq!(crate::view::timeline_range(240.0), 120.0..=120.0);
+    assert_eq!(crate::view::timeline_range(600.0, false), 150.0..=420.0);
+    assert_eq!(crate::view::timeline_range(240.0, false), 120.0..=120.0);
+    assert_eq!(crate::view::timeline_range(512.0, true), 150.0..=182.0);
 }
 
 #[test]

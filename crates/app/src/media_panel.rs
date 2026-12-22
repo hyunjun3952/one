@@ -129,7 +129,7 @@ enum Click {
 }
 
 impl App {
-    /// Adds files to the media list. The first file of an empty timeline goes straight onto it.
+    /// Adds files to the media list so they can be reviewed before editing.
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             let path = stored_path(path);
@@ -148,11 +148,7 @@ impl App {
                     self.relink(id, path);
                 }
                 Ok(info) => self.editor.edit(|p| {
-                    let empty = p.duration() == 0;
-                    let id = p.add_media(path, info.duration, info.video, info.audio_streams);
-                    if empty {
-                        p.append(id);
-                    }
+                    p.add_media(path, info.duration, info.video, info.audio_streams);
                 }),
                 Err(e) => self.fail(format!("가져올 수 없습니다: {e:#}")),
             }
@@ -356,14 +352,27 @@ impl App {
     }
 
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        ui.group(|ui| {
+        let mut frame = egui::Frame::group(ui.style());
+        if self.source.as_ref().is_some_and(|source| source.media == m.id) {
+            frame = frame.stroke(egui::Stroke::new(1.0, crate::chrome::ACCENT));
+        }
+        frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Drag the picture or the name onto the timeline to lay it there (see `Timeline::take_drop`).
             // Not the whole card: a hand that moves while clicking a button would drag instead.
             // A file that is gone cannot be laid on the timeline.
             if m.path.exists() {
                 let source = ui.scope_id().with(("media", m.id));
-                ui.dnd_drag_source(source, m.id, |ui| self.media_face(ui, m));
+                let face = ui.dnd_drag_source(source, m.id, |ui| self.media_face(ui, m));
+                if !m.is_still()
+                    && face
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_text("두 번 클릭해 원본 보기 · 끌어서 타임라인에 놓기")
+                        .double_clicked()
+                {
+                    *click = Some(Click::Source(m.id));
+                }
             } else {
                 self.media_face(ui, m);
             }
@@ -376,28 +385,26 @@ impl App {
 
     /// The picture, name and length of a file.
     fn media_face(&self, ui: &mut egui::Ui, m: &Media) {
-        ui.vertical(|ui| {
+        ui.horizontal(|ui| {
             if let Some(t) = self.library.thumbnails.get(&m.id).and_then(|s| s.first()) {
-                let width = ui.available_width();
-                let size = egui::vec2(width, width / t.aspect_ratio());
-                ui.add(egui::Image::new(t).fit_to_exact_size(size).corner_radius(4));
+                ui.add(
+                    egui::Image::new(t)
+                        .fit_to_exact_size(egui::vec2(56.0, 32.0))
+                        .corner_radius(4),
+                );
             }
             let name = m.path.file_name().unwrap_or_default().to_string_lossy();
             let seconds = m.duration / SECOND;
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let length = if m.is_still() {
-                        "이미지".to_owned()
-                    } else {
-                        crate::chrome::min_sec(seconds)
-                    };
-                    crate::chrome::digits(ui, &length, 12.0, ui.visuals().weak_text_color());
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // Not selectable: a press on the name is the start of a drag.
-                        ui.add(egui::Label::new(name).truncate().selectable(false))
-                            .on_hover_text(m.path.display().to_string());
-                    });
-                });
+            ui.vertical(|ui| {
+                // Not selectable: a press on the name is the start of a drag.
+                ui.add(egui::Label::new(name).truncate().selectable(false))
+                    .on_hover_text(m.path.display().to_string());
+                let length = if m.is_still() {
+                    "이미지".to_owned()
+                } else {
+                    crate::chrome::min_sec(seconds)
+                };
+                crate::chrome::digits(ui, &length, 12.0, ui.visuals().weak_text_color());
             });
         });
     }
@@ -440,9 +447,11 @@ impl App {
                 ui.spinner();
             }
         });
-        egui::CollapsingHeader::new("더 보기 (프록시, 폴더, 태그, 제거)")
+        egui::CollapsingHeader::new("더 보기")
             .id_salt(("more", m.id))
-            .show(ui, |ui| self.media_more(ui, m, click));
+            .show(ui, |ui| self.media_more(ui, m, click))
+            .header_response
+            .on_hover_text("프록시, 폴더, 태그, 목록에서 제거");
     }
 
     /// The proxy and the folder of a file, which are not needed often.
@@ -494,7 +503,16 @@ impl App {
     pub fn media_list(&mut self, ui: &mut egui::Ui) {
         let dropping =
             ui.input(|i| !i.raw.hovered_files.is_empty()) && self.next_step() != Some(crate::view::NextStep::Import);
-        ui.heading(if dropping { "미디어에 놓기" } else { "미디어" });
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(if dropping { "미디어에 놓기" } else { "미디어" });
+            if ui
+                .button("가져오기")
+                .on_hover_text("프로젝트에 미디어 가져오기")
+                .clicked()
+            {
+                self.import_dialog();
+            }
+        });
         // Or the panel shrinks to its heading while there is nothing in it.
         ui.take_available_width();
         if self.editor.project.media.is_empty() {

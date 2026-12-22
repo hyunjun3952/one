@@ -163,10 +163,16 @@ impl App {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
-        ui.heading("속성");
+        let clip_selected = self.selected_group().is_some();
+        let subtitle_selected = self.timeline.cue.is_some();
+        ui.heading(match (clip_selected, subtitle_selected) {
+            (_, true) => "자막 속성",
+            (true, false) => "클립 속성",
+            (false, false) => "프로젝트 속성",
+        });
         ui.separator();
         self.marker_controls(ui);
-        if self.selected_group().is_none() && self.timeline.cue.is_none() {
+        if !clip_selected && !subtitle_selected {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let p = &self.editor.project;
                 ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");

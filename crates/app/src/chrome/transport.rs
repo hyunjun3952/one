@@ -29,19 +29,29 @@ impl App {
         let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12));
         // Wraps to a second row in a narrow window, instead of running off the edge.
         margin.show(ui, |ui| {
+            let compact = ui.available_width() < 960.0;
+            let caption = |text| if compact { "" } else { text };
             ui.horizontal_wrapped(|ui| {
                 // Arrows everyone knows: no names, so that the row stays one.
                 self.tool_icon(ui, "", Undo);
                 self.tool_icon(ui, "", Redo);
                 ui.separator();
-                self.tool_icon(ui, "자르기", Split);
-                self.tool_icon(ui, "삭제하고 당기기", RippleDelete);
-                self.tool_icon(ui, "마커", Marker);
+                self.tool_icon(ui, caption("자르기"), Split);
+                self.tool_icon(ui, caption("삭제하고 당기기"), RippleDelete);
+                self.tool_icon(ui, caption("마커"), Marker);
+                if ui
+                    .selectable_label(self.timeline.snapping, "스냅")
+                    .on_hover_text(format!("{} ({})", Snap.label(), self.keys_text(Snap)))
+                    .clicked()
+                {
+                    self.run(Snap);
+                }
                 ui.separator();
-                let title = icon_button(ui, "제목 추가", AddTitle, self.can(AddTitle), false);
+                let title = icon_button(ui, caption("제목 추가"), AddTitle, self.can(AddTitle), false)
+                    .on_hover_text(AddTitle.label());
                 let title = self.with_reason(title, AddTitle);
                 egui::Popup::menu(&title).show(|ui| self.title_templates(ui));
-                self.tool_icon(ui, "자막 추가", AddSubtitle);
+                self.tool_icon(ui, caption("자막 추가"), AddSubtitle);
                 let record = if self.recording() { "녹음 끝" } else { "녹음" };
                 self.tool_icon(ui, record, Record);
                 self.recording_controls(ui);

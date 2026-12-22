@@ -89,6 +89,16 @@ impl Probe {
     pub fn click(&mut self, text: &str, draw: impl FnMut(&mut egui::Ui)) {
         self.click_with(Modifiers::NONE, text, draw);
     }
+
+    pub fn double_click(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) {
+        let at = self.words(&mut draw).into_iter().find(|w| w.0 == text).unwrap().1;
+        self.frame(Modifiers::NONE, Some(Event::PointerMoved(at)), &mut draw);
+        for pressed in [true, false, true, false] {
+            self.time -= 0.45;
+            let button = crate::tests::support::pointer(at, PointerButton::Primary, pressed, Modifiers::NONE);
+            self.frame(Modifiers::NONE, Some(button), &mut draw);
+        }
+    }
 }
 
 fn words(shape: &egui::Shape, found: &mut Vec<(String, Pos2)>) {

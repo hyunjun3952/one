@@ -371,7 +371,14 @@ fn run() -> anyhow::Result<()> {
                 .insert(gpu::Nv12::new(&rs.device, rs.target_format));
             let mut app = App::new(&cc.egui_ctx, data_dir());
             app.find_encoders();
+            let shot_with_media = shot.is_some() && !files.is_empty();
             app.import(files);
+            // Screenshot presets such as select and export need a clip to work with.
+            if shot_with_media && let Some(view::NextStep::Add(id)) = app.next_step() {
+                app.editor.edit(|p| {
+                    p.append(id);
+                });
+            }
             app.open_for_shot(&open);
             if let Some([w, h]) = shot_window_size(&open) {
                 cc.egui_ctx

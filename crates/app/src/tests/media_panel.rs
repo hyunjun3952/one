@@ -98,8 +98,14 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     assert_eq!(app.editor.project.duration(), 3 * SECOND);
     draw(&mut app, "원본 보기");
     assert!(app.source.is_some());
+    let mut monitor = crate::tests::probe::Probe::default();
+    monitor.click("타임라인으로", |ui| app.monitor_header(ui));
+    assert!(app.source.is_none());
+    let mut media = crate::tests::probe::Probe::default();
+    media.double_click("clip.wav", |ui| app.media_list(ui));
+    assert_eq!(app.source.as_ref().map(|source| source.media), Some(id));
     app.close_source();
-    draw(&mut app, "더 보기 (프록시, 폴더, 태그, 제거)");
+    draw(&mut app, "더 보기");
     draw(&mut app, "목록에서 제거");
     assert_eq!(app.editor.project.media.len(), 1, "clips still use it");
     app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.clips.clear()));

@@ -343,7 +343,7 @@ impl App {
         .to_vec()
     }
 
-    fn keys_text(&self, action: Action) -> String {
+    pub(crate) fn keys_text(&self, action: Action) -> String {
         let names: Vec<String> = self.shortcuts.map.of(action).into_iter().map(keys::shown).collect();
         names.first().cloned().unwrap_or_default()
     }

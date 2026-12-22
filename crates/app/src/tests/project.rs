@@ -176,6 +176,11 @@ fn importing_a_changed_file_takes_its_new_length() {
     let mut app = App::new(&egui::Context::default(), data.clone());
     write(2);
     app.import(vec![file.clone()]);
+    assert_eq!(app.editor.project.duration(), 0, "import leaves the timeline empty");
+    let id = app.editor.project.media[0].id;
+    app.editor.edit(|p| {
+        p.append(id);
+    });
     write(3);
     app.import(vec![file.clone()]);
     assert_eq!(app.editor.project.media.len(), 1);
@@ -202,6 +207,9 @@ fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
     let mut app = App::new(&egui::Context::default(), data.clone());
     app.import(vec![file.clone()]);
     let id = app.editor.project.media[0].id;
+    app.editor.edit(|p| {
+        p.append(id);
+    });
     app.library.peaks.insert((id, 0), vec![0; 200]);
     let settings = sound::Silence::default();
     assert!(app.found_silences(&settings).is_some());
