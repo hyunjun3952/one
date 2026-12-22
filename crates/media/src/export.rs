@@ -498,7 +498,8 @@ fn open_video(
     let rate = project.rate;
     let codec = settings.codec;
     let (on_gpu, pixel) = (name == PRORES_ON_GPU, encoders::pixel(name));
-    let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
+    let found = encoder::find_by_name(encoders::codec_name(name))
+        .with_context(|| format!("{name} is not in this FFmpeg build"))?;
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
         (fps / 15.0).ceil().max(1.0) as i64

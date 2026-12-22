@@ -187,6 +187,9 @@ fn seeking_4k() {
     seeks("4K HEVC seek", Cursor::open(&uhd).unwrap(), exact, jumps);
     seeks("4K HEVC glimpse", Cursor::open(&uhd).unwrap(), glimpse, jumps);
     scrubs("4K HEVC", &uhd);
+    let proxy = dir.join("proxy.mp4");
+    one_media::make_proxy(&uhd, &proxy, |_| true).unwrap();
+    seeks("4K HEVC proxy", Cursor::open_proxy(&proxy).unwrap(), exact, jumps);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

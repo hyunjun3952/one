@@ -323,7 +323,7 @@ impl App {
         }
         if ui
             .checkbox(&mut self.proxy.on, "프록시 보기")
-            .on_hover_text("만들어 둔 프록시로 미리보기. 내보내기는 항상 원본.")
+            .on_hover_text("긴 변이 1920px 이상인 영상을 불러올 때 미리보기용 프록시를 자동 생성합니다. 내보내기는 항상 원본을 씁니다.")
             .changed()
         {
             self.refresh_proxies();

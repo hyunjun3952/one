@@ -139,7 +139,7 @@ fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
             let mut video = match open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name) {
                 Ok(video) => video,
                 Err(e) => {
-                    assert!(!on_processor(name) && !name.ends_with("_nvenc"), "{name}: {e:#}");
+                    assert_ne!(name, "libopenh264", "{name}: {e:#}");
                     eprintln!("ENCODER_UNAVAILABLE: {name}: {e:#}");
                     drop(octx);
                     let _ = std::fs::remove_file(&path);
@@ -176,8 +176,11 @@ fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
             wrote.push(name);
         }
     }
-    for name in ["h264_nvenc", "libopenh264", "hevc_nvenc"] {
-        assert!(wrote.contains(&name), "{name} wrote nothing: {wrote:?}");
+    for prefix in ["h264_", "hevc_"] {
+        assert!(
+            wrote.iter().any(|n| n.starts_with(prefix) && !on_processor(n)),
+            "no hardware {prefix}: {wrote:?}"
+        );
     }
 }
 

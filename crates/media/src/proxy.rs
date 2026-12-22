@@ -43,7 +43,8 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
         .map_or(Rational(30, 1), |v| Rational(v.rate.num as i32, v.rate.den as i32));
     let opened = encoders::first_that_opens(names, |name| {
         encoders::encodes(name, size, rate)?;
-        let found = encoder::find_by_name(name).with_context(|| format!("{name} is not in this FFmpeg build"))?;
+        let found = encoder::find_by_name(encoders::codec_name(name))
+            .with_context(|| format!("{name} is not in this FFmpeg build"))?;
         let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
         v.set_width(size.0);
         v.set_height(size.1);

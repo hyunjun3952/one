@@ -212,7 +212,9 @@ impl App {
         let Some(target) = proxy_path(&self.data, &source) else {
             return;
         };
-        self.proxy.making.insert(media);
+        if !self.proxy.making.insert(media) {
+            return;
+        }
         let quitting = self.workers.quitting.clone();
         let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
         self.workers.proxying.push(move || {
@@ -303,6 +305,13 @@ impl App {
                 continue;
             }
             if m.video.is_some() {
+                if self.proxy.on
+                    && !m.is_still()
+                    && m.video.as_ref().is_some_and(|v| v.width.max(v.height) >= 1920)
+                    && proxy_path(&self.data, &m.path).is_some_and(|p| !p.exists())
+                {
+                    self.make_proxy(&ctx, m.id);
+                }
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
                 let (times, quitting) = (strip_times(m.duration), self.workers.quitting.clone());
                 self.workers.pictures.push(move || {

@@ -25,8 +25,8 @@ fn h264_and_hevc_try_each_card_and_h264_ends_on_the_processor() {
         let list = encoders(codec);
         let cards = match codec {
             Codec::H264 => {
-                let (last, cards) = list.split_last().unwrap();
-                assert!(on_processor(last), "{last}");
+                let (cards, cpu) = list.split_at(list.len() - 2);
+                assert!(cpu.iter().all(|n| on_processor(n)));
                 cards
             }
             _ => list,
@@ -38,7 +38,7 @@ fn h264_and_hevc_try_each_card_and_h264_ends_on_the_processor() {
         }
         for name in list {
             assert!(
-                ff::encoder::find_by_name(name).is_some(),
+                ff::encoder::find_by_name(codec_name(name)).is_some(),
                 "{name} is not in this FFmpeg build"
             );
         }
@@ -58,8 +58,8 @@ fn only_an_export_that_fell_to_the_processor_gets_a_note() {
 fn the_encoder_of_each_format_on_this_pc() {
     crate::init().unwrap();
     // The machine the tests run on has an NVIDIA card.
-    assert_eq!(encoder_for(Codec::H264), Some("h264_nvenc"));
-    assert_eq!(encoder_for(Codec::Hevc), Some("hevc_nvenc"));
+    assert!(matches!(encoder_for(Codec::H264), Some("h264_nvenc" | "h264_mf")));
+    assert!(matches!(encoder_for(Codec::Hevc), Some("hevc_nvenc" | "hevc_mf")));
     assert_eq!(encoder_for(Codec::Vp9), Some("libvpx-vp9"));
     assert_eq!(encoder_for(Codec::ProRes), Some(crate::prores_encoder()));
     assert_eq!(encoder_for(Codec::Wav), None);

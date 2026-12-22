@@ -67,6 +67,46 @@ fn a_proxy_of_the_open_project_counts_as_used_with_proxies_off() {
 }
 
 #[test]
+fn a_large_video_gets_a_preview_proxy_on_import() {
+    let data = crate::tests::support::data_dir("auto-proxy");
+    let source = data.join("portrait.mp4");
+    std::fs::create_dir_all(&data).unwrap();
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=1080x1920:d=0.5",
+                "-c:v",
+                "libx264"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    let info = one_media::probe(&source).unwrap();
+    let id = app.editor.project.add_media(source, info.duration, info.video, 0);
+    app.analyze(&ctx);
+    let start = std::time::Instant::now();
+    while app.proxy.making.contains(&id) {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+        app.analyze(&ctx);
+    }
+    let proxy = &app.proxy.ready[&id];
+    assert_eq!(one_media::probe(proxy).unwrap().video.unwrap().width, 720);
+    drop(app);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
 fn the_filmstrip_shows_the_frame_nearest_the_source_time() {
     for seconds in [1, 20, 95, 3600] {
         let duration = seconds * SECOND;

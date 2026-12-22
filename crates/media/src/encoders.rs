@@ -6,7 +6,14 @@ use ff::{Dictionary, codec, encoder, util::format::Pixel};
 use ffmpeg_next as ff;
 use std::sync::OnceLock;
 
-const H264: [&str; 5] = ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libopenh264"];
+const H264: [&str; 6] = [
+    "h264_nvenc",
+    "h264_amf",
+    "h264_qsv",
+    "h264_mf",
+    "h264_mf_cpu",
+    "libopenh264",
+];
 const HEVC: [&str; 4] = ["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf"];
 
 pub(crate) fn encoders(codec: Codec) -> &'static [&'static str] {
@@ -21,9 +28,16 @@ pub(crate) fn encoders(codec: Codec) -> &'static [&'static str] {
     }
 }
 
+pub(crate) fn codec_name(name: &str) -> &str {
+    name.strip_suffix("_cpu").unwrap_or(name)
+}
+
 /// Whether `name` is a software encoder.
 pub fn on_processor(name: &str) -> bool {
-    matches!(name, "libopenh264" | PRORES_ON_CPU | "libvpx-vp9" | "gif")
+    matches!(
+        name,
+        "h264_mf_cpu" | "libopenh264" | PRORES_ON_CPU | "libvpx-vp9" | "gif"
+    )
 }
 
 pub(crate) fn pixel(name: &str) -> Pixel {
@@ -50,6 +64,7 @@ pub(crate) fn tune(name: &str, v: &mut encoder::video::Video, use_for: EncoderUs
             options.set("preset", if quick { "p4" } else { "p5" });
             options.set("rc", "vbr");
         }
+        (_, "mf") => options.set("hw_encoding", "1"),
         (_, "amf") => options.set("quality", if quick { "speed" } else { "balanced" }),
         (_, "qsv") => options.set("preset", if quick { "veryfast" } else { "medium" }),
         ("libopenh264", _) => {
@@ -133,7 +148,7 @@ fn found(codec: Codec) -> Option<&'static OnceLock<Option<&'static str>>> {
 /// Whether the encoder writes a picture of `size` at `rate`. Starting is not enough: Windows' HEVC encoder on an
 /// NVIDIA card starts, then refuses the first picture.
 pub(crate) fn encodes(name: &'static str, size: (u32, u32), rate: ff::Rational) -> Result<()> {
-    let found = encoder::find_by_name(name).ok_or_else(|| anyhow!("not in this FFmpeg build"))?;
+    let found = encoder::find_by_name(codec_name(name)).ok_or_else(|| anyhow!("not in this FFmpeg build"))?;
     let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
     v.set_width(size.0);
     v.set_height(size.1);
