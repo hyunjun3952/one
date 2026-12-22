@@ -99,6 +99,16 @@ fn the_script_window_keeps_its_height_with_the_button_under_it() {
 }
 
 #[test]
+fn invalid_srt_times_leave_existing_subtitles_alone() {
+    let mut app = with_cues("invalid-times", &[(1, "기존")]);
+    let file = app.data.join("bad.srt");
+    std::fs::create_dir_all(&app.data).unwrap();
+    std::fs::write(&file, "1\n00:00:02,000 --> 00:00:01,000\nnew").unwrap();
+    app.import_srt(&file);
+    assert_eq!(app.editor.project.subtitles[0].text, "기존");
+}
+
+#[test]
 fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
     let mut app = app("cp949");
     let file = app.data.join("a.srt");

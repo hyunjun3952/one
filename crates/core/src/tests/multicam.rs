@@ -141,6 +141,28 @@ fn a_locked_picture_does_not_change_camera() {
 }
 
 #[test]
+fn alternate_camera_is_protected_and_missing_angles_cannot_be_selected() {
+    let mut p = made();
+    let b = p.multicams[0][1].media;
+    assert!(!p.remove_media(b));
+    p.media.retain(|m| m.id != b);
+    assert_eq!(p.angle_views(SECOND)[1].source, None);
+    assert!(!p.switch_angle(SECOND, 1));
+}
+
+#[test]
+fn nested_angle_switch_survives_reload() {
+    let mut p = made();
+    let id = pictures(&p)[0].id;
+    let g = p.nest(&[id]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    assert!(inner.switch_angle(SECOND, 1));
+    assert!(p.set_sequence(media, inner));
+    reads_back_unless("nested-angle", p, |p| p.multicams[0][0].lead = Time::MAX);
+}
+
+#[test]
 fn the_angles_are_kept_in_the_file_and_a_wild_one_is_refused() {
     let p = made();
     reads_back_unless("multicam", p, |p| p.multicams[0][1].lead = Time::MAX);

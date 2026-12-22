@@ -190,8 +190,12 @@ impl Project {
         let open: Vec<&Clip> = groups.iter().flat_map(|&g| self.open_group(g)).collect();
         let from = open.iter().map(|c| c.start).min()?;
         let to = open.iter().map(|c| c.end()).max()?;
-        let used: Vec<u32> = open.iter().map(|c| c.media).collect();
+        let mut used: std::collections::HashSet<u32> = open.iter().map(|c| c.media).collect();
+        let mut multicams = self.multicams.clone();
+        multicams.retain(|set| set.iter().any(|a| used.contains(&a.media)));
+        used.extend(multicams.iter().flatten().map(|a| a.media));
         let mut inner = Project {
+            multicams,
             media: self.media.iter().filter(|m| used.contains(&m.id)).cloned().collect(),
             tracks: Vec::new(),
             markers: Default::default(),
@@ -286,9 +290,20 @@ impl Project {
             track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
         }
         if silent && sound {
+            let existing: std::collections::HashSet<_> = self
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Audio)
+                .flat_map(|t| &t.clips)
+                .filter(|c| c.media == media)
+                .map(|c| c.group)
+                .collect();
             let pictures: Vec<Clip> = self
-                .clips()
-                .filter(|c| c.media == media && c.speed != 0 && !self.locked(c.id))
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Video && !t.locked)
+                .flat_map(|t| &t.clips)
+                .filter(|c| c.media == media && c.speed != 0 && !existing.contains(&c.group))
                 .cloned()
                 .collect();
             for mut clip in pictures {

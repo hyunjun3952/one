@@ -499,7 +499,7 @@ impl App {
         } else {
             ui.data_mut(|d| d.remove_temp::<String>(id));
         }
-        let used = self.editor.project.clips().any(|c| c.media == m.id);
+        let used = self.editor.project.media_in_use(m.id);
         if ui
             .add_enabled(!used, egui::Button::new("목록에서 제거"))
             .on_disabled_hover_text("타임라인의 클립이 쓰고 있습니다")

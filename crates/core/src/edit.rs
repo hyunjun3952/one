@@ -30,11 +30,20 @@ impl Project {
         id
     }
 
-    /// Takes a file out of the media list. Not while a clip uses it.
+    pub fn media_in_use(&self, media: u32) -> bool {
+        let angles = self.multicams.iter().find(|set| set.iter().any(|a| a.media == media));
+        self.clips()
+            .any(|c| c.media == media || angles.is_some_and(|set| set.iter().any(|a| a.media == c.media)))
+    }
+
     pub fn remove_media(&mut self, media: u32) -> bool {
-        if self.clips().any(|c| c.media == media) {
+        if self.media_in_use(media) {
             return false;
         }
+        for set in &mut self.multicams {
+            set.retain(|a| a.media != media);
+        }
+        self.multicams.retain(|set| set.len() > 1);
         let before = self.media.len();
         self.media.retain(|m| m.id != media);
         self.media.len() != before

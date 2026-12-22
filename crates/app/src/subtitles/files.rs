@@ -66,10 +66,15 @@ impl App {
 
     pub(crate) fn import_srt(&mut self, path: &std::path::Path) {
         match Self::read_srt(path) {
-            Ok(cues) => {
-                self.message = format!("자막 {}개를 가져왔습니다", cues.len());
+            Ok(mut cues) => {
+                cues.retain(|c| c.duration > 0);
+                if cues.is_empty() {
+                    self.fail("재생 시간이 올바른 자막이 없습니다".to_owned());
+                    return;
+                }
                 self.timeline.cue = None;
                 self.editor.edit(|p| p.set_cues(cues));
+                self.message = format!("자막 {}개를 가져왔습니다", self.editor.project.subtitles.len());
             }
             Err(e) => self.fail(format!("자막을 가져올 수 없습니다: {e:#}")),
         }

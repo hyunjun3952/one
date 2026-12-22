@@ -325,6 +325,19 @@ fn sound_added_to_a_silent_sequence_gets_a_clip_outside() {
 }
 
 #[test]
+fn restoring_nested_sound_reuses_the_outer_audio_clip() {
+    let (mut p, _, v) = one_recording();
+    let g = p.nest(&[v]).unwrap();
+    let media = p.group(g).next().unwrap().media;
+    let original = p.open_sequence(media).unwrap();
+    let mut silent = original.clone();
+    silent.tracks.retain(|t| t.kind != TrackKind::Audio);
+    assert!(p.set_sequence(media, silent));
+    assert!(p.set_sequence(media, original));
+    assert_eq!(p.group(g).count(), 2);
+}
+
+#[test]
 fn a_ramped_clip_of_a_shortened_sequence_stays_clear_of_its_neighbour() {
     let (mut p, _, v) = one_recording();
     let tracks = p.tracks.len();

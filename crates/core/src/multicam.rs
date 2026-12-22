@@ -212,7 +212,10 @@ impl Project {
             return false;
         };
         let source_in = c.source_in - from.lead + to.lead;
-        let filmed = source_in >= 0 && source_in + c.source_len() <= self.source_length(to.media);
+        let filmed = source_in >= 0
+            && self
+                .media(to.media)
+                .is_some_and(|m| source_in + c.source_len() <= m.duration);
         if to.media == c.media || !filmed {
             return false;
         }
@@ -290,7 +293,9 @@ impl Project {
                 let source = at + a.lead;
                 AngleView {
                     media: a.media,
-                    source: (0..self.source_length(a.media)).contains(&source).then_some(source),
+                    source: self
+                        .media(a.media)
+                        .and_then(|m| (0..m.duration).contains(&source).then_some(source)),
                     shown: a.media == c.media,
                 }
             })
