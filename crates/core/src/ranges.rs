@@ -91,7 +91,7 @@ impl Project {
                 continue;
             };
             for (from, to, peak) in heard_peaks(clip, peaks) {
-                if peak.is_some_and(|p| p >= threshold) {
+                if peak.is_none_or(|p| p >= threshold) {
                     continue;
                 }
                 match runs.last_mut() {
@@ -130,7 +130,8 @@ impl Project {
         length: Time,
         count: usize,
     ) -> Vec<(Time, Time)> {
-        let seconds = (self.duration() + SECOND - 1) / SECOND;
+        let duration = self.duration();
+        let seconds = (duration + SECOND - 1) / SECOND;
         let span = (length / SECOND).max(1);
         if seconds < span {
             return Vec::new();
@@ -155,12 +156,18 @@ impl Project {
         let above: Vec<f64> = loud.iter().map(|l| (l - usual).max(0.0)).collect();
         // Words said each second, a cue's words spread evenly over it.
         let mut words = vec![0.0; seconds as usize];
-        for c in self.subtitles.iter().filter(|c| c.duration > 0) {
+        for c in self
+            .subtitles
+            .iter()
+            .take_while(|c| c.start < duration)
+            .filter(|c| c.duration > 0)
+        {
             let each = c.text.split_whitespace().count() as f64 / c.duration as f64;
-            let (first, last) = (second(c.start), second(c.end() - 1));
+            let end = c.end().min(duration);
+            let (first, last) = (second(c.start), second(end - 1));
             for (s, said) in words.iter_mut().enumerate().take(last + 1).skip(first) {
                 let (a, b) = (s as Time * SECOND, (s as Time + 1) * SECOND);
-                *said += each * (b.min(c.end()) - a.max(c.start)) as f64;
+                *said += each * (b.min(end) - a.max(c.start)) as f64;
             }
         }
         let scaled = |v: &[f64]| {
@@ -187,7 +194,7 @@ impl Project {
                 _ => break,
             }
         }
-        let at = |s: usize| self.rate.snap((s as Time * SECOND).min(self.duration()));
+        let at = |s: usize| self.rate.snap((s as Time * SECOND).min(duration));
         found.into_iter().map(|s| (at(s), at(s + span))).collect()
     }
 
@@ -224,9 +231,7 @@ impl Project {
     pub fn word_ranges(&self, words: &[crate::Cue]) -> Vec<(Time, Time)> {
         let mut found: Vec<(Time, Time)> = Vec::new();
         for w in words.iter().filter(|w| w.duration > 0) {
-            let from = self
-                .rate
-                .frame_time(self.rate.frame_at(w.start + self.rate.frame_time(1) - 1));
+            let from = self.rate.frame_time(self.rate.frame_at(w.start - 1) + 1);
             let to = self.rate.frame_time(self.rate.frame_at(w.end()));
             match found.last_mut() {
                 Some(last) if last.1 >= from => last.1 = last.1.max(to),
