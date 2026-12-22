@@ -52,6 +52,7 @@ enum Drag {
     Trim {
         clip: u32,
         edge: Edge,
+        last: Option<(Time, Time, Time)>,
     },
     /// The next three keep the time under the pointer when grabbed.
     Roll {

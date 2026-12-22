@@ -350,28 +350,29 @@ impl Project {
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
     pub fn trim(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
-        let Some(target) = self.unlocked(clip).cloned() else {
+        let Some(target) = self.unlocked(clip) else {
             return false;
         };
         let at = |c: &Clip| match edge {
             Edge::Start => c.start,
             Edge::End => c.end(),
         };
+        let edge_at = at(target);
+        let sample = match edge {
+            Edge::Start => edge_at,
+            Edge::End => edge_at.saturating_sub(1),
+        };
         let frame = self.rate.frame_time(1);
-        let members: Vec<Clip> = self
-            .open_group(target.group)
-            .filter(|c| at(c) == at(&target))
-            .cloned()
-            .collect();
+        let mut members = Vec::new();
         // Allowed range for the edge: the tightest limit among all members.
         let (mut low, mut high) = (0, Time::MAX);
-        for c in &members {
-            // Its neighbours are the clips before and after it: a track's clips are in order and apart.
-            let (track, i) = self
-                .tracks
-                .iter()
-                .find_map(|t| Some((t, t.index_at(c.start).filter(|&i| t.clips[i].id == c.id)?)))
-                .unwrap();
+        for (track_index, track) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
+            let Some(i) = track.index_at(sample) else { continue };
+            let c = &track.clips[i];
+            if c.group != target.group || at(c) != edge_at {
+                continue;
+            }
+            members.push((track_index, i));
             let source = self.media(c.media).map_or(Time::MAX / 2, |m| m.duration);
             match edge {
                 Edge::Start => {
@@ -395,11 +396,11 @@ impl Project {
             return false;
         }
         let to = self.rate.snap(to).clamp(low, high);
-        if to == at(&target) {
+        if to == edge_at {
             return false;
         }
-        let members = &members;
-        for c in self.open_clips_where(move |c| members.iter().any(|m| m.id == c.id)) {
+        for (track, i) in members {
+            let c = &mut self.tracks[track].clips[i];
             match edge {
                 Edge::Start => c.cut_start(to - c.start),
                 Edge::End => c.cut_end(c.end() - to),

@@ -52,6 +52,9 @@ fn a_jump_ahead_inside_one_group_of_pictures_reads_on_instead_of_seeking() {
         assert!(!cursor.is_near(at(200)), "{extension}");
         assert_eq!(frame(cursor.frame_at(at(200)).unwrap().pts), 200, "{extension}");
         assert_eq!(cursor.seeks, seeks + 1, "{extension}");
+        // Within two seconds of the current frame, an indexed keyframe still makes a seek cheaper.
+        assert_eq!(frame(cursor.frame_at(at(250)).unwrap().pts), 250, "{extension}");
+        assert_eq!(cursor.seeks, seeks + 2, "{extension}");
         // Going back still seeks.
         assert!(!cursor.is_near(at(10)), "{extension}");
         drop(cursor);

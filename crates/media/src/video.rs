@@ -591,7 +591,12 @@ impl Cursor {
     /// `frame_at(t)`, unless `give_up` says so before one of the pictures on the way: then None, and the cursor
     /// stays where it got to, so that the next call for a time near `t` goes on from there.
     pub fn frame_until(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<Option<Arc<Frame>>> {
-        if !self.is_near(t) {
+        // A forward jump can skip most of a GOP even inside the usual read-ahead window.
+        let crosses_key = self.next.as_ref().is_some_and(|next| {
+            let worthwhile = next.pts() + SECOND / 4;
+            t > worthwhile && self.demux.indexed_key(t).is_some_and(|key| key > worthwhile)
+        });
+        if crosses_key || !self.is_near(t) {
             // A step back, not a jump to somewhere earlier: only then are the pictures before `t` wanted.
             let oldest = self.oldest();
             self.backwards = self.current.is_some() && t < oldest && oldest - t < SECOND;

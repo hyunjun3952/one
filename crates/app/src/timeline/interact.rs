@@ -415,7 +415,7 @@ impl Timeline {
             // Selected, but nothing to drag: not even what is linked to it.
             Some((clip, _)) if editor.project.locked(clip) => None,
             Some((clip, Some(edge))) if modifiers.command => Some(Drag::Roll { clip, edge }),
-            Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge }),
+            Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge, last: None }),
             Some((clip, None)) if modifiers.alt => Some(Drag::Slip { clip, from }),
             Some((clip, None)) if modifiers.command => Some(Drag::Slide { clip, from }),
             Some((clip, None)) => {
@@ -498,12 +498,20 @@ impl Timeline {
             Drag::Slide { clip, from } => editor.gesture(|project| {
                 project.slide(clip, t - from);
             }),
-            Drag::Trim { clip, edge } => {
+            Drag::Trim { clip, edge, last } => {
                 let head = *playhead;
+                if editor.dragging() && last == Some((t, near, head)) {
+                    return;
+                }
                 editor.gesture(|project| {
                     let group = project.clip(clip).map(|c| c.group);
                     let to = project.snap(t, near, group, &[head]);
                     project.trim(clip, edge, to);
+                });
+                self.drag = Some(Drag::Trim {
+                    clip,
+                    edge,
+                    last: Some((t, near, head)),
                 });
             }
         }
