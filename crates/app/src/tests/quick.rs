@@ -84,7 +84,7 @@ fn zooming_says_why_nothing_was_done() {
     let mut app = app("zoom-why");
     app.editor.edit(|p| p.tracks[0].locked = true);
     app.zoom_clip(Zoom::Punch);
-    assert!(crate::tests::probe::failure(&app).contains("잠기지 않은"));
+    assert!(crate::tests::probe::failure(&app).contains("잠금을 푸세요"));
     app.editor.edit(|p| *p = Default::default());
     app.zoom_clip(Zoom::Punch);
     assert!(crate::tests::probe::failure(&app).contains("클립이 없습니다"));
@@ -107,20 +107,20 @@ fn lining_up_sound_says_how_it_went() {
     let p = &app.editor.project;
     app.timeline.selected = [a, b].map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();
     app.sync_sound();
-    assert!(crate::tests::probe::failure(&app).contains("분석하는 중"));
+    assert!(crate::tests::probe::failure(&app).contains("분석 중"));
     app.library.peaks.insert((a, 0), noise.clone());
     app.library.peaks.insert((b, 0), vec![60; 3900]);
     app.sync_sound();
-    assert!(crate::tests::probe::failure(&app).contains("닮지 않았습니다"));
+    assert!(crate::tests::probe::failure(&app).contains("일치하지 않습니다"));
     // `b` was started a second after `a`.
     app.library.peaks.insert((b, 0), noise[100..].to_vec());
     app.sync_sound();
-    assert_eq!(app.message, "+1.000초 옮겨 맞췄습니다");
+    assert_eq!(app.message, "+1.000초 이동");
     app.sync_sound();
-    assert_eq!(app.message, "이미 맞아 있습니다");
+    assert_eq!(app.message, "이미 맞춰져 있습니다");
     app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.locked = true));
     app.sync_sound();
-    assert!(crate::tests::probe::failure(&app).contains("잠긴 트랙"));
+    assert!(crate::tests::probe::failure(&app).contains("잠금을 푸세요"));
 }
 
 #[test]
@@ -130,4 +130,12 @@ fn an_angle_key_away_from_any_multicam_says_so() {
     app.show_angle(1, false);
     assert!(app.message.contains("멀티캠 클립이 없습니다"), "{}", app.message);
     assert_eq!(app.editor.project, before);
+}
+
+#[test]
+fn zooming_a_sound_clip_asks_for_a_picture() {
+    let mut app = app("zoom-sound");
+    app.timeline.selected = vec![app.editor.project.tracks[1].clips[0].id];
+    app.zoom_clip(Zoom::SlowIn);
+    assert!(crate::tests::probe::failure(&app).contains("영상 클립을 선택하세요"));
 }

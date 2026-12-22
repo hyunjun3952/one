@@ -68,7 +68,7 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
             .width(90.0)
             .show_ui(ui, |ui| {
                 if names.is_empty() {
-                    ui.weak("저장한 프리셋이 없습니다");
+                    ui.weak("프리셋 없음");
                 }
                 for (i, n) in names.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -86,8 +86,8 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
         ui.add(egui::TextEdit::singleline(name).hint_text("이름").desired_width(80.0));
         if ui
             .add_enabled(!name.trim().is_empty(), egui::Button::new("저장"))
-            .on_hover_text("지금 값을 이 이름으로 저장합니다. 같은 이름이 있으면 바꿉니다")
-            .on_disabled_hover_text("이름을 먼저 적으세요")
+            .on_hover_text("같은 이름은 덮어씁니다")
+            .on_disabled_hover_text("이름을 입력하세요")
             .clicked()
         {
             choice = Some(Choice::Save(name.trim().to_owned()));
@@ -99,7 +99,7 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
 impl App {
     pub(crate) fn save_presets(&mut self) {
         if let Err(e) = self.presets.save(&self.data) {
-            self.fail(format!("프리셋을 저장하지 못했습니다: {e}"));
+            self.fail(format!("프리셋 저장 실패: {e}"));
         }
     }
 
@@ -120,7 +120,7 @@ impl App {
             Some(Choice::Save(name)) => {
                 self.presets.put_look(&name, current.clone());
                 self.save_presets();
-                self.message = format!("\"{name}\" 프리셋을 저장했습니다");
+                self.message = format!("\"{name}\" 프리셋 저장");
             }
             None => {}
         }
@@ -144,7 +144,7 @@ impl App {
                 let style = self.editor.project.style.clone();
                 self.presets.put_style(&name, style);
                 self.save_presets();
-                self.message = format!("\"{name}\" 프리셋을 저장했습니다");
+                self.message = format!("\"{name}\" 프리셋 저장");
             }
             None => {}
         }

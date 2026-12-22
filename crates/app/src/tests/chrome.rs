@@ -61,7 +61,7 @@ fn a_note_in_the_status_line_fades_after_a_few_seconds() {
 fn the_note_of_a_finished_export_does_not_fade() {
     let start = Instant::now();
     let mut seen = None;
-    let done = "내보냈습니다: C:\\video.mp4";
+    let done = "내보내기 완료: C:\\video.mp4";
     assert_eq!(note(done, &mut seen, start), done);
     assert_eq!(note(done, &mut seen, start + NOTE_FOR * 100), done);
     // Other notes keep their eight seconds.
@@ -135,7 +135,7 @@ fn entries_of_the_menu_bar_do_what_they_name() {
         ("보기", "스코프"),
         ("보기", "멀티캠 각도"),
         ("클립", "무음 삭제"),
-        ("파일", "버전 (이름 붙여 저장, 되돌리기)"),
+        ("파일", "버전 관리"),
         ("파일", "썸네일 만들기"),
     ] {
         choose(&mut app, menu, entry);
@@ -147,7 +147,7 @@ fn entries_of_the_menu_bar_do_what_they_name() {
     let media = app.view.media;
     choose(&mut app, "보기", "미디어 패널");
     assert_ne!(app.view.media, media);
-    choose(&mut app, "클립", "챕터 자동 제안 (긴 쉼 뒤)");
+    choose(&mut app, "클립", "챕터 자동 제안");
     assert!(app.message.contains("챕터"), "{}", app.message);
 }
 
@@ -166,18 +166,18 @@ fn every_greyed_out_menu_entry_says_what_to_do() {
             "클립",
             "clip",
             &[
-                "군말 삭제 (음, 어)",
-                "챕터 자동 제안 (긴 쉼 뒤)",
-                "하이라이트 추천 (큰 반응, 빠른 말)",
+                "군말 삭제",
+                "챕터 자동 제안",
+                "하이라이트 추천",
                 "대본으로 편집",
-                "소리로 맞추기 (클립 두 개 선택)",
+                "소리로 맞추기",
                 "천천히 확대",
             ][..],
         ),
         (
             "자막",
             "subtitle",
-            &["번역 자막 붙이기 (줄 수가 같은 SRT)", "자막 내보내기", "자동 자막"][..],
+            &["번역 자막 붙이기", "자막 내보내기", "자동 자막"][..],
         ),
     ] {
         for &entry in entries {
@@ -247,10 +247,10 @@ fn the_automatic_edits_stand_together_under_their_own_heading() {
     };
     let auto = [
         "무음 삭제",
-        "군말 삭제 (음, 어)",
+        "군말 삭제",
         "대본으로 편집",
-        "챕터 자동 제안 (긴 쉼 뒤)",
-        "하이라이트 추천 (큰 반응, 빠른 말)",
+        "챕터 자동 제안",
+        "하이라이트 추천",
     ];
     assert!(y("자동 편집") < y(auto[0]));
     for pair in auto.windows(2) {

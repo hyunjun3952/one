@@ -369,7 +369,7 @@ impl Timeline {
         if editor.project.duration() == 0 && !editor.project.media.is_empty() {
             let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + self.row / 2.0);
             let (font, ink) = (egui::FontId::proportional(13.0), ui.visuals().weak_text_color());
-            let hint = "미디어 목록에서 \"타임라인에 추가\"(소리 파일은 \"끝에 붙이기\")를 누르면 여기에 놓입니다";
+            let hint = "여기에 클립을 끌어다 놓기";
             ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, font, ink);
         }
     }

@@ -235,7 +235,7 @@ impl App {
                         }
                     }
                 });
-                ui.weak("누르면 재생 위치부터, Ctrl+누르면 이 구간 전체를 바꿉니다");
+                ui.weak("클릭: 재생 위치부터 · Ctrl+클릭: 구간 전체");
             });
         if let Some((angle, whole)) = picked {
             self.show_angle(angle, whole);
@@ -256,7 +256,7 @@ impl App {
             return;
         }
         self.section(ui, "멀티캠", "멀티캠", |app, ui| {
-            ui.weak("색·효과·화면 배치는 카메라마다 따로 기억합니다.");
+            ui.weak("색·효과·배치는 카메라별로 저장됩니다");
             if ui.button("같은 카메라의 모든 구간에 적용").clicked() {
                 app.grade_camera(id);
             }
@@ -271,7 +271,7 @@ impl App {
         self.editor.edit(|p| changed = p.grade_camera(clip));
         self.message = match changed {
             0 => "바꿀 다른 구간이 없습니다".to_owned(),
-            n => format!("같은 카메라의 구간 {n}곳에 적용했습니다"),
+            n => format!("구간 {n}곳에 적용"),
         };
     }
 }

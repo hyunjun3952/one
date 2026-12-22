@@ -112,7 +112,7 @@ pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<S
                 }
                 load_faces(ui.ctx(), &in_view);
             });
-        if ui.button("파일…").on_hover_text("다른 글꼴 파일 고르기").clicked()
+        if ui.button("파일…").on_hover_text("글꼴 파일 선택").clicked()
             && let Some(file) = rfd::FileDialog::new()
                 .add_filter("글꼴", &["ttf", "otf", "ttc"])
                 .pick_file()
@@ -121,7 +121,7 @@ pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<S
         }
     });
     if !font.is_empty() && !one_media::font_available(font) {
-        ui.colored_label(Color32::LIGHT_RED, "글꼴 파일이 없어 기본 글꼴로 보입니다");
+        ui.colored_label(Color32::LIGHT_RED, "글꼴 파일 없음, 기본 글꼴 사용 중");
     }
     chosen.filter(|c| c != font)
 }

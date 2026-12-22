@@ -197,3 +197,36 @@ fn an_edit_undone_inside_a_sequence_is_no_step_outside_and_its_ids_stay_used() {
     e.undo();
     assert_eq!(e.project.clips().count(), 0, "the step before is the nesting");
 }
+
+#[test]
+fn files_relinked_or_imported_inside_a_sequence_are_so_outside_it_too() {
+    let video = Some(one_core::VideoInfo {
+        width: 1920,
+        height: 1080,
+        rate: one_core::Rate { num: 60, den: 1 },
+    });
+    let mut project = Project::default();
+    let id = project.add_media("a.mp4".into(), 10 * one_core::SECOND, video.clone(), 1);
+    project.append(id);
+    let clips: Vec<u32> = project.clips().map(|c| c.id).collect();
+    project.nest(&clips);
+    let sequence = project.media.iter().find(|m| m.generated.is_some()).unwrap().id;
+    let mut editor = Editor::new(project, "unused".into());
+    assert!(editor.open_sequence(sequence));
+    editor.edit(|p| {
+        p.relink(id, "moved.mp4".into(), 10 * one_core::SECOND, video, 1)
+            .unwrap()
+    });
+    editor.edit(|p| {
+        p.add_media("new.mp4".into(), one_core::SECOND, None, 1);
+    });
+    // What is saved while the sequence is open, and what is left after closing it.
+    let saved = editor.root();
+    editor.close_sequence();
+    for p in [&saved, &editor.project] {
+        assert_eq!(p.media(id).unwrap().path, PathBuf::from("moved.mp4"));
+        assert!(p.media.iter().any(|m| m.path == Path::new("new.mp4")));
+    }
+    editor.undo();
+    assert_eq!(editor.project.media(id).unwrap().path, PathBuf::from("a.mp4"));
+}

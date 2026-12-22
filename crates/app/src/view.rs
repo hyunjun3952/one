@@ -45,14 +45,9 @@ impl App {
     pub(crate) fn next_step_ui(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {
         let Some(step) = self.next_step() else { return };
         let (text, note) = match step {
-            NextStep::Import if ui.input(|i| !i.raw.hovered_files.is_empty()) => {
-                ("놓으면 가져옵니다", "파일을 미디어 패널에 추가합니다")
-            }
-            NextStep::Import => ("미디어 가져오기", "또는 파일을 이 창에 끌어다 놓으세요"),
-            NextStep::Add(_) => (
-                "타임라인에 추가",
-                "미디어 패널에서 원하는 파일을 끌어다 놓을 수도 있습니다",
-            ),
+            NextStep::Import if ui.input(|i| !i.raw.hovered_files.is_empty()) => ("놓으면 가져옵니다", "미디어에 추가"),
+            NextStep::Import => ("미디어 가져오기", "또는 파일을 끌어다 놓기"),
+            NextStep::Add(_) => ("타임라인에 추가", "또는 미디어에서 끌어다 놓기"),
         };
         let button = egui::Button::new(egui::RichText::new(text).size(15.0).color(Color32::from_gray(24)))
             .fill(Color32::from_gray(232));

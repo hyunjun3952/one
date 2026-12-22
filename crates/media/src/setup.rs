@@ -84,7 +84,7 @@ pub fn download(
         // A cancelled try can still be waiting for its server when the next one starts: whichever writes the
         // part holds it, and one cancelled meanwhile leaves it as it is.
         let lock = Writing::start(dest);
-        ensure!(!cancelled(), "취소했습니다");
+        ensure!(!cancelled(), "취소됨");
         if std::fs::metadata(&part).map_or(0, |m| m.len()) != have {
             continue; // Another try wrote meanwhile: ask again from where it got to.
         }
@@ -109,7 +109,7 @@ pub fn download(
     let mut hash = Sha256::new();
     // Leaves the position at the end, where the rest goes.
     loop {
-        ensure!(!cancelled(), "취소했습니다");
+        ensure!(!cancelled(), "취소됨");
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -117,7 +117,7 @@ pub fn download(
         hash.update(&buf[..n]);
     }
     loop {
-        ensure!(!cancelled(), "취소했습니다");
+        ensure!(!cancelled(), "취소됨");
         let n = body.read(&mut buf)?;
         if n == 0 {
             break;

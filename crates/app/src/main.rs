@@ -352,7 +352,7 @@ fn run() -> anyhow::Result<()> {
         eprintln!("one is already running");
         rfd::MessageDialog::new()
             .set_title("one")
-            .set_description("one이 이미 실행 중입니다.")
+            .set_description("one이 이미 실행 중입니다")
             .show();
         return Ok(());
     };

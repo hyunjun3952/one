@@ -51,7 +51,7 @@ impl App {
             Action::LayerUp => self.shift_layer(group, 1),
             Action::LayerDown => self.shift_layer(group, -1),
             Action::AddVideoTrack | Action::AddAudioTrack if !self.can(action) => {
-                self.message = "트랙은 종류마다 16개까지입니다.".into()
+                self.message = "트랙은 종류별 16개까지입니다".into()
             }
             Action::AddVideoTrack => self.add_track(TrackKind::Video),
             Action::AddAudioTrack => self.add_track(TrackKind::Audio),
@@ -312,7 +312,7 @@ impl App {
 
     pub(crate) fn save_keys(&mut self) {
         if let Err(e) = self.shortcuts.map.save(&self.data) {
-            self.fail(format!("단축키를 저장하지 못했습니다: {e}"));
+            self.fail(format!("단축키 저장 실패: {e}"));
         }
     }
 
@@ -323,7 +323,7 @@ impl App {
         }
         let mut open = true;
         crate::chrome::dialog(ctx, "단축키").open(&mut open).show(ctx, |ui| {
-            ui.weak("버튼을 누른 뒤 새 키를 누르세요. Esc는 취소.");
+            ui.weak("버튼을 누른 뒤 새 키 입력, Esc 취소");
             ui.add(egui::TextEdit::singleline(&mut self.shortcuts.search).hint_text("기능 검색"));
             let wanted = self.shortcuts.search.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
@@ -351,7 +351,7 @@ impl App {
                     }
                 });
             });
-            if crate::chrome::footer(ui, |ui| ui.button("처음 값으로").clicked()) {
+            if crate::chrome::footer(ui, |ui| ui.button("초기화").clicked()) {
                 self.shortcuts.map = Keymap::default();
                 self.save_keys();
             }

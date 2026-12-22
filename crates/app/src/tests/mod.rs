@@ -171,7 +171,7 @@ fn the_two_volumes_and_the_two_cuts_are_told_apart() {
     assert!(drawn.iter().any(|t| t.0 == "클립 볼륨"), "{drawn:?}");
     assert!(!drawn.iter().any(|t| t.0 == "볼륨"), "{drawn:?}");
     // The picture's crop is not the split of the timeline.
-    assert!(drawn.iter().any(|t| t.0 == "화면 자르기 (크롭)"), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t.0 == "크롭"), "{drawn:?}");
     assert!(!drawn.iter().any(|t| t.0 == "자르기"), "{drawn:?}");
     app.view.mixer = true;
     let mut probe = crate::tests::probe::Probe::tall();
@@ -784,7 +784,7 @@ fn asking_to_type_in_a_subtitle_unfolds_its_section() {
     app.view.closed.push("자막".into());
     app.run(Action::AddSubtitle);
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
-    assert!(drawn.iter().any(|t| t.0 == "자막 지우기"), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t.0 == "자막 삭제"), "{drawn:?}");
 }
 
 #[test]

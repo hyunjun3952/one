@@ -11,14 +11,14 @@ impl App {
         let (mut open, mut save, mut restore) = (true, false, None);
         crate::chrome::dialog(ctx, "버전").open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut name).hint_text("이름 (비워도 됩니다)"));
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("이름 (선택)"));
                 save = ui.add(crate::chrome::primary("지금 상태 저장")).clicked();
             });
-            ui.weak("프로젝트 파일 옆의 .versions 폴더에 둡니다. 되돌려도 실행 취소로 돌아올 수 있습니다.");
+            ui.weak("프로젝트 옆 .versions 폴더에 저장");
             ui.separator();
             let versions = self.editor.versions();
             if versions.is_empty() {
-                ui.label("저장한 버전이 없습니다.");
+                ui.label("저장한 버전 없음");
             }
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for path in versions {
@@ -33,8 +33,8 @@ impl App {
         });
         if save {
             match self.editor.save_version(&name) {
-                Ok(path) => self.message = format!("버전을 저장했습니다: {}", path.display()),
-                Err(e) => self.fail(format!("버전을 저장하지 못했습니다: {e:#}")),
+                Ok(path) => self.message = format!("버전 저장: {}", path.display()),
+                Err(e) => self.fail(format!("버전 저장 실패: {e:#}")),
             }
             name.clear();
         }
@@ -55,9 +55,9 @@ impl App {
                 self.timeline.selected.clear();
                 self.timeline.cue = None;
                 self.playhead = self.editor.clamp(self.playhead);
-                self.message = "버전으로 되돌렸습니다. 실행 취소로 돌아올 수 있습니다".into();
+                self.message = "버전으로 되돌림".into();
             }
-            Err(e) => self.fail(format!("버전을 열지 못했습니다: {e:#}")),
+            Err(e) => self.fail(format!("버전 열기 실패: {e:#}")),
         }
     }
 }

@@ -29,8 +29,41 @@ struct Parent {
 /// `parent` with what was done inside its sequence, if anything was.
 fn put_back(parent: &mut Project, media: u32, inner: Project) {
     parent.keep_ids(&inner);
-    if parent.open_sequence(media).is_some_and(|was| was != inner) {
-        parent.set_sequence(media, inner);
+    let Some(was) = parent.open_sequence(media).filter(|was| *was != inner) else {
+        return;
+    };
+    let files = inner.media.iter().filter(|m| m.generated.is_none());
+    let changed: Vec<_> = files.filter(|m| was.media(m.id) != Some(*m)).cloned().collect();
+    parent.set_sequence(media, inner);
+    for new in changed {
+        let Some(old) = was.media(new.id) else {
+            // Imported inside. A file the list already has is not listed twice.
+            if parent.media.iter().all(|m| m.id != new.id && m.path != new.path) {
+                parent.media.push(new);
+            }
+            continue;
+        };
+        if old.path != new.path {
+            // Cannot be refused: `App::relink` checked the file against every clip of the project.
+            let _ = parent.relink(
+                new.id,
+                new.path.clone(),
+                new.duration,
+                new.video.clone(),
+                new.audio_streams,
+            );
+        }
+        if let Some(m) = parent.media.iter_mut().find(|m| m.id == new.id) {
+            if old.bin != new.bin {
+                m.bin = new.bin;
+            }
+            if old.tags != new.tags {
+                m.tags = new.tags;
+            }
+            if old.matte != new.matte {
+                m.matte = new.matte;
+            }
+        }
     }
 }
 

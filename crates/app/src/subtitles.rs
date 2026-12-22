@@ -69,7 +69,7 @@ impl App {
             if field.lost_focus() {
                 app.editor.finish_gesture();
             }
-            if ui.button("자막 지우기").clicked() {
+            if ui.button("자막 삭제").clicked() {
                 app.delete_cue();
             }
         });
@@ -110,7 +110,7 @@ impl App {
                 let mut on = style.highlight.is_some();
                 let toggled = ui
                     .checkbox(&mut on, "말하는 단어 강조")
-                    .on_hover_text("말하는 순서에 맞춰 단어 색을 바꿉니다. 글자 수로 시간을 나눠 추정합니다")
+                    .on_hover_text("단어별 시간은 글자 수로 추정")
                     .changed();
                 if toggled {
                     let highlight = on.then_some([255, 225, 60]);
@@ -157,7 +157,7 @@ impl App {
                 .filter(|&i| find.is_empty() || cues[i].text.to_lowercase().contains(&find))
                 .collect();
             if shown.is_empty() {
-                ui.weak("찾는 글이 든 자막이 없습니다.");
+                ui.weak("검색 결과 없음");
                 return;
             }
             let height = ui.spacing().interact_size.y;
@@ -230,7 +230,7 @@ impl App {
             Ok(Some(b)) => b,
             Ok(None) => return None,
             Err(e) => {
-                self.fail(format!("자막을 그릴 수 없습니다: {e:#}"));
+                self.fail(format!("자막 표시 실패: {e:#}"));
                 return None;
             }
         };

@@ -234,7 +234,7 @@ impl App {
         ui.label("마커");
         let field = ui.add(
             egui::TextEdit::singleline(&mut note)
-                .hint_text("메모 (챕터 이름이 됩니다)")
+                .hint_text("챕터 이름")
                 .desired_width(f32::INFINITY),
         );
         if field.changed() {
@@ -290,10 +290,10 @@ impl App {
                 })
                 .inner;
             // The row is off as a whole: the reason goes on its value.
-            let value = value.on_disabled_hover_text("정지 화면을 끄면 바꿀 수 있습니다");
+            let value = value.on_disabled_hover_text("정지 화면을 끄세요");
             let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
                 | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생"))
-                    .on_disabled_hover_text("정지 화면을 끄면 바꿀 수 있습니다")
+                    .on_disabled_hover_text("정지 화면을 끄세요")
                     .changed();
             if let Some(end) = ramp
                 && !toggled
@@ -412,7 +412,7 @@ impl App {
                 slider(ui, r, &mut t.y, -1.0..=1.0, "세로 %", 100.0);
                 slider(ui, r, &mut t.scale, 0.05..=4.0, "크기 %", 100.0);
                 slider(ui, r, &mut t.rotate, -180.0..=180.0, "회전 °", 1.0);
-                ui.collapsing("화면 자르기 (크롭)", |ui| {
+                ui.collapsing("크롭", |ui| {
                     for (i, name) in SIDES.into_iter().enumerate() {
                         slider(ui, r, &mut t.crop[i], 0.0..=0.9, &format!("{name} %"), 100.0);
                     }
@@ -427,7 +427,7 @@ impl App {
                 ui.label(format!("키프레임 {keys}개"));
                 let add = egui::Button::new("추가");
                 let why = if inside {
-                    "여기에는 이미 키프레임이 있습니다"
+                    "이미 키프레임이 있습니다"
                 } else {
                     OUTSIDE
                 };
@@ -439,10 +439,7 @@ impl App {
                     app.editor.edit(|p| p.set_key(id, now, t));
                 }
                 let remove = ui.add_enabled(at_key, egui::Button::new("삭제"));
-                if remove
-                    .on_disabled_hover_text("키프레임이 있는 위치로 옮기세요")
-                    .clicked()
-                {
+                if remove.on_disabled_hover_text("키프레임 위치로 이동하세요").clicked() {
                     app.editor.edit(|p| p.remove_key(id, now));
                 }
             });
@@ -535,12 +532,12 @@ impl App {
             slider(ui, r, &mut look.vignette, 0.0..=1.0, "비네트", 100.0);
             app.grading_controls(ui, r, &mut look);
             ui.horizontal(|ui| {
-                if ui.button("LUT 고르기").clicked()
+                if ui.button("LUT 선택").clicked()
                     && let Some(file) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
                 {
                     app.set_lut(id, file);
                 }
-                if lut.is_some() && ui.button("LUT 지우기").clicked() {
+                if lut.is_some() && ui.button("LUT 삭제").clicked() {
                     app.editor.edit(|p| {
                         let mut look = p.clip(id).unwrap().look.clone();
                         look.lut = None;
@@ -564,7 +561,7 @@ impl App {
                 let r = &mut responses;
                 slider(ui, r, &mut look.blur, 0.0..=1.0, "블러", 100.0);
                 slider(ui, r, &mut look.mosaic, 0.0..=1.0, "모자이크", 100.0);
-                ui.label("블러와 모자이크를 넣을 곳 (가장자리에서 뺄 만큼)");
+                ui.label("적용 영역 (가장자리 여백)");
                 for (i, name) in SIDES.into_iter().enumerate() {
                     slider(ui, r, &mut look.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);
                 }
@@ -609,8 +606,8 @@ impl App {
         let longest = c.duration as f32 / SECOND as f32;
         self.section(ui, "소리", &format!("소리 (A{number})"), |app, ui| {
             let loudest = decibels(MAX_CLIP_VOLUME);
-            let volume = number_slider(ui, "클립 볼륨", &mut db, SILENT_DB..=loudest, 1, " dB")
-                .on_hover_text("이 클립의 소리 크기(dB). 트랙 전체의 크기(%)는 믹서와 트랙 머리에서 바꿉니다");
+            let volume =
+                number_slider(ui, "클립 볼륨", &mut db, SILENT_DB..=loudest, 1, " dB").on_hover_text("이 클립만 조절");
             let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
             // The slider's number is rounded: only a change of it moves the volume.
             let now = if volume.changed() { level(db) } else { before };

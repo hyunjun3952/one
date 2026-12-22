@@ -10,7 +10,7 @@ impl App {
         self.copied = copied;
         // Ctrl+V reaches the app only while the system clipboard holds some text.
         self.ctx.copy_text("one 클립".to_owned());
-        self.message = "클립을 복사했습니다".to_owned();
+        self.message = "클립 복사됨".to_owned();
     }
 
     pub(crate) fn paste_at(&mut self, at: Time) {

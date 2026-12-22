@@ -48,12 +48,12 @@ impl App {
         crate::chrome::dialog(ctx, "썸네일 만들기")
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("재생 위치의 장면 위에 제목을 얹어 PNG로 저장합니다.");
+                ui.label("현재 장면 + 제목, PNG 저장");
                 if ui
                     .add(
                         egui::TextEdit::multiline(&mut thumbnail.title)
                             .desired_rows(2)
-                            .hint_text("제목 (줄바꿈 가능)"),
+                            .hint_text("제목"),
                     )
                     .changed()
                 {
@@ -71,7 +71,7 @@ impl App {
                     if let Some(texture) = &current.texture {
                         ui.add(egui::Image::new(texture).max_size(egui::vec2(360.0, 220.0)));
                     } else if let Some(error) = &current.error {
-                        ui.label(format!("미리보기를 만들지 못했습니다. {error}"));
+                        ui.label(format!("미리보기 실패: {error}"));
                     } else {
                         ui.spinner();
                     }

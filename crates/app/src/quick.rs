@@ -19,12 +19,17 @@ impl App {
     /// Animates the selected picture, or the one under the playhead.
     pub(crate) fn zoom_clip(&mut self, kind: Zoom) {
         let (Some(id), t) = (self.target(), self.playhead) else {
-            return self.fail("확대할 영상 클립이 없습니다".to_owned());
+            return self.fail("영상 클립이 없습니다".to_owned());
         };
         let mut done = false;
         self.editor.edit(|p| done = p.zoom(id, kind, t));
         if !done {
-            self.fail("잠기지 않은 영상 클립만 확대할 수 있습니다".to_owned());
+            let why = if self.editor.project.locked(id) {
+                "영상 클립의 트랙 잠금을 푸세요"
+            } else {
+                "영상 클립을 선택하세요"
+            };
+            self.fail(why.to_owned());
         }
     }
 
@@ -37,36 +42,30 @@ impl App {
                 .any(|t| t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.id == id))
         };
         let [still, mover] = self.timeline.selected[..] else {
-            return self
-                .fail("소리 클립 두 개를 고르세요. 먼저 고른 것이 기준이고, 나중에 고른 것이 움직입니다".to_owned());
+            return self.fail("소리 클립 두 개를 선택하세요. 먼저 선택한 클립이 기준입니다".to_owned());
         };
         if !sound(still) || !sound(mover) {
             return self.fail("소리 클립만 맞출 수 있습니다".to_owned());
         }
         if p.locked(mover) {
-            return self.fail("움직일 클립이 잠긴 트랙에 있습니다. 잠금을 풀고 다시 해 보세요".to_owned());
+            return self.fail("옮길 클립의 트랙 잠금을 푸세요".to_owned());
         }
         let ready = [still, mover].iter().all(|&id| {
             p.clip(id)
                 .is_some_and(|c| self.library.peaks.contains_key(&(c.media, c.stream)))
         });
         if !ready {
-            return self.fail("파형을 분석하는 중입니다. 잠시 뒤에 다시 해 보세요".to_owned());
+            return self.fail("파형 분석 중입니다".to_owned());
         }
         let peaks = &self.library.peaks;
         let mut result = None;
         self.editor
             .edit(|p| result = p.sync(still, mover, |m, s| peaks.get(&(m, s)).map(Vec::as_slice)));
         match result {
-            None => self
-                .fail("두 소리가 닮지 않았습니다. 같은 장면을 녹음한 클립인지, 속도가 100%인지 확인하세요".to_owned()),
-            Some((wanted, used)) if wanted != used => {
-                self.message = "맞추려는 자리가 비어 있지 않아 가장 가까운 곳에 두었습니다".to_owned()
-            }
-            Some((_, 0)) => self.message = "이미 맞아 있습니다".to_owned(),
-            Some((_, used)) => {
-                self.message = format!("{:+.3}초 옮겨 맞췄습니다", used as f64 / one_core::SECOND as f64)
-            }
+            None => self.fail("소리가 일치하지 않습니다. 같은 장면인지, 속도가 100%인지 확인하세요".to_owned()),
+            Some((wanted, used)) if wanted != used => self.message = "자리가 겹쳐 가장 가까운 곳에 배치".to_owned(),
+            Some((_, 0)) => self.message = "이미 맞춰져 있습니다".to_owned(),
+            Some((_, used)) => self.message = format!("{:+.3}초 이동", used as f64 / one_core::SECOND as f64),
         }
     }
 }
@@ -83,8 +82,7 @@ impl App {
             Ok(id) => {
                 let angles = self.editor.project.multicams.last().map_or(0, Vec::len);
                 self.timeline.selected = vec![id];
-                self.message =
-                    format!("각도 {angles}개로 멀티캠을 만들었습니다. 숫자 키로 재생 위치부터 각도를 바꿉니다");
+                self.message = format!("멀티캠 생성: 각도 {angles}개, 숫자 키로 전환");
             }
             Err(why) => self.fail(why.to_owned()),
         }
@@ -113,7 +111,7 @@ impl App {
         });
         if !done {
             self.message = format!(
-                "{}번 각도로 바꾸지 않았습니다. 이미 그 각도이거나, 그 카메라가 이 구간을 다 찍지 않았거나, 트랙이 잠겼습니다",
+                "{}번 각도로 전환 불가: 현재 각도, 촬영 안 된 구간, 잠긴 트랙 중 하나입니다",
                 angle + 1
             );
         }

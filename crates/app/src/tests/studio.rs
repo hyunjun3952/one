@@ -93,7 +93,7 @@ fn keying_and_masking_are_switched_on_with_their_usual_values() {
     let mut look = Look::default();
     let mut probe = crate::tests::probe::Probe::default();
     let mut responses = Vec::new();
-    for label in ["크로마키 (이 색을 투명하게)", "마스크 (일부만 보이기)"] {
+    for label in ["크로마키", "마스크"] {
         probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
     }
     assert_eq!((&look.key, &look.mask), (&Some(Key::default()), &Some(Mask::default())));
@@ -102,7 +102,7 @@ fn keying_and_masking_are_switched_on_with_their_usual_values() {
     }
     let mask = look.mask.unwrap();
     assert!(mask.ellipse && mask.invert);
-    for label in ["크로마키 (이 색을 투명하게)", "마스크 (일부만 보이기)"] {
+    for label in ["크로마키", "마스크"] {
         probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
     }
     assert_eq!((look.key, look.mask), (None, None));

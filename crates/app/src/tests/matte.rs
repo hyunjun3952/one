@@ -79,8 +79,8 @@ fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
     let job = running();
     let (worker, stage) = (job.work.worker(), job.stage.clone());
     app.matting = Some(job);
-    assert!(probe.shows("준비하고 있습니다", |ui| app.matting_ui(ui.ctx())));
-    *stage.lock().unwrap() = ("사람을 찾고 있습니다".to_owned(), 500);
+    assert!(probe.shows("준비 중", |ui| app.matting_ui(ui.ctx())));
+    *stage.lock().unwrap() = ("사람 찾는 중".to_owned(), 500);
     assert!(probe.shows("50%", |ui| app.matting_ui(ui.ctx())));
     probe.click("취소", |ui| app.matting_ui(ui.ctx()));
     assert!(app.matting.is_none() && worker.cancelled());
@@ -90,7 +90,7 @@ fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
     probe.words(|ui| app.matting_ui(ui.ctx()));
     assert!(app.matting.is_none());
     assert_eq!(app.editor.project.media[0].matte, Some(Matte::default()));
-    assert_eq!(app.message, "배경을 지웠습니다");
+    assert_eq!(app.message, "배경 제거 완료");
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn a_found_background_is_turned_off_and_on_again_and_kept() {
         };
         p.set_look(clip, look);
     });
-    let label = "배경 제거 (사람만 남기기)";
+    let label = "배경 제거";
     for on in [false, true] {
         let mut look = app.editor.project.clip(clip).unwrap().look.clone();
         let mut probe = crate::tests::probe::Probe::default();

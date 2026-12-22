@@ -126,9 +126,9 @@ impl App {
             // The next part goes after this one.
             let end = self.editor.project.group(group).map(|c| c.end()).max();
             self.playhead = end.unwrap_or(at);
-            self.message = "원본 구간을 재생 위치에 넣었습니다".to_owned();
+            self.message = "재생 위치에 삽입".to_owned();
         } else {
-            self.message = "원본 구간을 끝에 붙였습니다".to_owned();
+            self.message = "끝에 추가".to_owned();
         }
     }
 

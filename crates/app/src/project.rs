@@ -25,7 +25,7 @@ impl App {
         path: PathBuf,
         write: impl FnOnce(&Project, &Path) -> anyhow::Result<()> + Send + 'static,
     ) {
-        self.message = "그림을 저장하는 중".to_owned();
+        self.message = "그림 저장 중".to_owned();
         let (project, jobs, ctx) = (self.editor.snapshot.clone(), self.jobs.0.clone(), self.ctx.clone());
         // It holds video decoders, so it is waited for on exit.
         self.workers.keep(std::thread::spawn(move || {
@@ -51,7 +51,7 @@ impl App {
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
-            return self.fail(format!("저장하지 못해 프로젝트를 바꾸지 않았습니다: {e:#}"));
+            return self.fail(format!("저장에 실패해 프로젝트를 바꾸지 않았습니다: {e:#}"));
         }
         self.editor = editor;
         let (snapping, row) = (self.timeline.snapping, self.timeline.row);
@@ -108,6 +108,12 @@ impl App {
     }
 
     pub(crate) fn open_project_at(&mut self, path: PathBuf) {
+        // Written first: it may be the very file that is opened.
+        if self.editor.pending_save()
+            && let Err(e) = self.editor.save_now(&self.data)
+        {
+            return self.fail(format!("저장에 실패해 프로젝트를 바꾸지 않았습니다: {e:#}"));
+        }
         match load(&path) {
             Ok(p) => {
                 self.replace(Editor::new(p, path));
@@ -115,7 +121,7 @@ impl App {
                     self.fail(format!("{e:#}"));
                 }
             }
-            Err(e) => self.fail(format!("열 수 없습니다: {e:#}")),
+            Err(e) => self.fail(format!("열기 실패: {e:#}")),
         }
     }
 
@@ -129,9 +135,9 @@ impl App {
         let old = std::mem::replace(&mut self.editor.path, path);
         if let Err(e) = self.editor.save_now(&self.data) {
             self.editor.path = old;
-            self.fail(format!("저장하지 못했습니다: {e:#}"));
+            self.fail(format!("저장 실패: {e:#}"));
         } else {
-            self.message = format!("저장했습니다: {}", self.editor.path.display());
+            self.message = format!("저장: {}", self.editor.path.display());
         }
     }
 
@@ -144,8 +150,8 @@ impl App {
 
     pub(crate) fn save(&mut self) {
         match self.editor.save_now(&self.data) {
-            Ok(()) => self.message = format!("저장했습니다: {}", self.editor.path.display()),
-            Err(e) => self.fail(format!("저장하지 못했습니다: {e:#}")),
+            Ok(()) => self.message = format!("저장: {}", self.editor.path.display()),
+            Err(e) => self.fail(format!("저장 실패: {e:#}")),
         }
     }
 

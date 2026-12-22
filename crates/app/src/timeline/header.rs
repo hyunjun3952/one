@@ -7,30 +7,22 @@ impl Timeline {
         for (row, &(track, _)) in rows.iter().enumerate() {
             let t = &editor.project.tracks[track];
             let hint = match (t.kind, t.muted) {
-                (TrackKind::Video, false) => "이 트랙의 화면을 끕니다",
-                (TrackKind::Video, true) => "이 트랙의 화면을 다시 켭니다",
-                (TrackKind::Audio, false) => "이 트랙의 소리를 끕니다",
-                (TrackKind::Audio, true) => "이 트랙의 소리를 다시 켭니다",
+                (TrackKind::Video, false) => "화면 끄기",
+                (TrackKind::Video, true) => "화면 켜기",
+                (TrackKind::Audio, false) => "소리 끄기",
+                (TrackKind::Audio, true) => "소리 켜기",
             };
             let id = ui.scope_id().with(("switch", row));
             ui.interact(self.switch(area, row), id, Sense::hover())
                 .on_hover_text(hint);
-            let locking = if t.locked {
-                "잠금을 풉니다"
-            } else {
-                "이 트랙을 잠급니다. 잠근 트랙의 클립은 편집해도 그대로입니다"
-            };
+            let locking = if t.locked { "잠금 풀기" } else { "트랙 잠그기" };
             ui.interact(self.lock(area, row), ui.scope_id().with(("lock", row)), Sense::hover())
                 .on_hover_text(locking);
             if t.kind == TrackKind::Audio {
-                let solo = if t.solo {
-                    "솔로를 끕니다"
-                } else {
-                    "이 트랙만 듣습니다 (솔로)"
-                };
+                let solo = if t.solo { "솔로 끄기" } else { "솔로" };
                 ui.interact(self.solo(area, row), ui.scope_id().with(("solo", row)), Sense::hover())
                     .on_hover_text(solo);
-                let volume = format!("트랙 볼륨 {:.0}% (끌어서 조절, 100%에 붙습니다)", t.mix.volume * 100.0);
+                let volume = format!("트랙 볼륨 {:.0}%", t.mix.volume * 100.0);
                 ui.interact(
                     self.volume_bar(area, row),
                     ui.scope_id().with(("volume", row)),
@@ -40,7 +32,7 @@ impl Timeline {
             }
         }
         ui.interact(Self::master_bar(area), ui.scope_id().with("master"), Sense::hover())
-            .on_hover_text("전체 소리 크기 (재생 중)");
+            .on_hover_text("전체 음량");
     }
 
     /// Takes the peaks of what is heard now (none when nothing plays). A meter rises at once and falls slowly.

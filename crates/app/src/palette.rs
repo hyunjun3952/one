@@ -46,7 +46,7 @@ impl App {
             .show(ctx, |ui| {
                 let input = ui.add(
                     egui::TextEdit::singleline(&mut query)
-                        .hint_text("하려는 일을 입력 (예: 확대, 자막)")
+                        .hint_text("명령 검색")
                         .desired_width(f32::INFINITY),
                 );
                 input.request_focus();
@@ -75,7 +75,7 @@ impl App {
                     }
                 }
                 if found.is_empty() {
-                    ui.weak("맞는 동작이 없습니다");
+                    ui.weak("검색 결과 없음");
                 }
             });
         // A press anywhere else puts it away.

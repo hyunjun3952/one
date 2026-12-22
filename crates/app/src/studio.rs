@@ -120,7 +120,7 @@ impl App {
         if done {
             self.timeline.selected.clear();
         } else {
-            self.fail("속도를 바꾼 중첩은 풀 수 없습니다. 100%로 되돌린 뒤 풀어 주세요.".to_owned());
+            self.fail("속도를 100%로 되돌린 뒤 중첩을 푸세요".to_owned());
         }
     }
 
@@ -239,7 +239,7 @@ impl App {
 
     pub fn cut_out_controls(&mut self, ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
         let mut keyed = look.key.is_some();
-        let toggled = ui.checkbox(&mut keyed, "크로마키 (이 색을 투명하게)");
+        let toggled = ui.checkbox(&mut keyed, "크로마키");
         if toggled.changed() {
             look.key = keyed.then(Key::default);
         }
@@ -253,7 +253,7 @@ impl App {
             slider(ui, responses, &mut key.softness, 0.0..=0.5, "부드럽게", 100.0);
         }
         let mut masked = look.mask.is_some();
-        let toggled = ui.checkbox(&mut masked, "마스크 (일부만 보이기)");
+        let toggled = ui.checkbox(&mut masked, "마스크");
         if toggled.changed() {
             look.mask = masked.then(Mask::default);
         }
@@ -317,7 +317,7 @@ impl App {
                     }
                 }
             }
-            Err(e) => self.fail(format!("스코프를 그릴 수 없습니다: {e:#}")),
+            Err(e) => self.fail(format!("스코프 표시 실패: {e:#}")),
         }
     }
 

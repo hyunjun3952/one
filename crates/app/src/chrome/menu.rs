@@ -130,7 +130,7 @@ pub(super) fn menus() -> egui::MenuBar {
         })
 }
 
-const NOTHING_ON_THE_TIMELINE: &str = "타임라인에 영상을 올리세요";
+const NOTHING_ON_THE_TIMELINE: &str = "타임라인에 영상을 추가하세요";
 
 /// What keeps a menu entry from working: the first of these that holds. None when it works.
 fn blocked(reasons: &[(bool, &'static str)]) -> Option<&'static str> {
@@ -193,7 +193,7 @@ impl App {
         if item(ui, "다른 이름으로 저장", None) {
             self.save_as();
         }
-        if item(ui, "버전 (이름 붙여 저장, 되돌리기)", None) {
+        if item(ui, "버전 관리", None) {
             self.versions_name.get_or_insert_with(String::new);
         }
         ui.separator();
@@ -216,7 +216,7 @@ impl App {
 
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
         let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
-        let listening = (self.speech.listening.is_some(), "음성 인식이 끝나면 할 수 있습니다");
+        let listening = (self.speech.listening.is_some(), "음성 인식 중입니다");
         // The automatic edits come first: the menu is taller than a usual window and scrolls.
         ui.horizontal(|ui| {
             // In line with the entries' words, which sit inside the buttons' padding.
@@ -229,34 +229,31 @@ impl App {
                 None => Some(sound::Silence::default()),
             };
         }
-        if item(ui, "군말 삭제 (음, 어)", blocked(&[empty, listening])) {
+        if item(ui, "군말 삭제", blocked(&[empty, listening])) {
             self.find_fillers(ui.ctx());
         }
         if item(ui, "대본으로 편집", blocked(&[empty, listening])) {
             self.open_script(ui.ctx());
         }
-        if item(ui, "챕터 자동 제안 (긴 쉼 뒤)", blocked(&[empty])) {
+        if item(ui, "챕터 자동 제안", blocked(&[empty])) {
             self.suggest_chapters();
         }
-        if item(ui, "하이라이트 추천 (큰 반응, 빠른 말)", blocked(&[empty])) {
+        if item(ui, "하이라이트 추천", blocked(&[empty])) {
             self.suggest_highlights();
         }
         ui.separator();
         self.actions(ui, CLIP);
         ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
         ui.separator();
-        let two = (
-            self.timeline.selected.len() != 2,
-            "타임라인에서 클립을 정확히 둘 고르세요",
-        );
-        if item(ui, "소리로 맞추기 (클립 두 개 선택)", blocked(&[two])) {
+        let two = (self.timeline.selected.len() != 2, "클립 두 개를 선택하세요");
+        if item(ui, "소리로 맞추기", blocked(&[two])) {
             self.sync_sound();
         }
         ui.separator();
         for (label, kind) in [
             ("천천히 확대", Zoom::SlowIn),
             ("천천히 축소", Zoom::SlowOut),
-            ("강조 확대 (재생 위치부터)", Zoom::Punch),
+            ("강조 확대", Zoom::Punch),
         ] {
             if item(ui, label, blocked(&[empty])) {
                 self.zoom_clip(kind);
@@ -267,11 +264,8 @@ impl App {
     fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
         let nested = (self.editor.nested(), "자막은 중첩 밖에서 넣습니다");
         let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
-        let listening = (self.speech.listening.is_some(), "음성 인식이 끝나면 할 수 있습니다");
-        let no_subtitles = (
-            self.editor.project.subtitles.is_empty(),
-            "자막이 없습니다. 자동 자막이나 자막 가져오기로 만드세요",
-        );
+        let listening = (self.speech.listening.is_some(), "음성 인식 중입니다");
+        let no_subtitles = (self.editor.project.subtitles.is_empty(), "자막이 없습니다");
         if nested.0 {
             ui.disable();
         }
@@ -283,11 +277,7 @@ impl App {
         if item(ui, "자막 가져오기", blocked(&[nested])) {
             self.import_subtitles();
         }
-        if item(
-            ui,
-            "번역 자막 붙이기 (줄 수가 같은 SRT)",
-            blocked(&[nested, no_subtitles]),
-        ) {
+        if item(ui, "번역 자막 붙이기", blocked(&[nested, no_subtitles])) {
             self.import_translation();
         }
         if item(ui, "자막 내보내기", blocked(&[nested, no_subtitles])) {
@@ -323,10 +313,10 @@ impl App {
         }
         if ui
             .checkbox(&mut self.proxy.on, "프록시 보기")
-            .on_hover_text("긴 변이 1920px 이상인 영상을 불러올 때 미리보기용 프록시를 자동 생성합니다. 내보내기는 항상 원본을 씁니다.")
+            .on_hover_text("1920px 이상 영상은 프록시를 자동 생성. 내보내기는 원본 사용")
             .changed()
         {
-            self.refresh_proxies();
+            self.switch_proxies(ui.ctx());
         }
         ui.separator();
         self.workspace_menu(ui);
@@ -340,7 +330,7 @@ impl App {
         let export = primary("내보내기").min_size(size);
         let export = ui
             .add_enabled(filled, export)
-            .on_disabled_hover_text("타임라인에 영상을 올리면 내보낼 수 있습니다");
+            .on_disabled_hover_text("타임라인에 영상을 추가하세요");
         if export.clicked() {
             self.open_export();
         }

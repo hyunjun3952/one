@@ -31,7 +31,7 @@ pub struct AngleView {
     pub shown: bool,
 }
 
-pub const WAVEFORM: &str = "파형을 분석하는 중입니다. 잠시 뒤에 다시 해 보세요";
+pub const WAVEFORM: &str = "파형 분석 중입니다";
 
 /// One recording picked for a multicam: its group, and the picture and sound clips of it.
 struct Recording {

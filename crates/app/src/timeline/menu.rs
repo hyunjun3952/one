@@ -26,7 +26,7 @@ impl Timeline {
         const TRACKS: [Action; 3] = [AddVideoTrack, AddAudioTrack, RemoveEmptyTracks];
         match self.menu {
             Menu::Clip => self.clip_menu(ui),
-            Menu::Cue => self.item(ui, "자막 지우기", Pick::Do(Delete)),
+            Menu::Cue => self.item(ui, "자막 삭제", Pick::Do(Delete)),
             Menu::Ruler => self.actions_items(ui, &[Marker, MarkIn, MarkOut, ClearMarks, RippleMarks, ZoomFit]),
             Menu::Header(track) => {
                 let Some(t) = editor.project.tracks.get(track) else {
@@ -104,9 +104,9 @@ impl Timeline {
         ui.separator();
         self.item(ui, "천천히 확대", Pick::Zoom(Zoom::SlowIn));
         self.item(ui, "천천히 축소", Pick::Zoom(Zoom::SlowOut));
-        self.item(ui, "강조 확대 (재생 위치부터)", Pick::Zoom(Zoom::Punch));
+        self.item(ui, "강조 확대", Pick::Zoom(Zoom::Punch));
         ui.separator();
         self.item(ui, "중첩", Pick::Do(Action::Nest));
-        self.item(ui, "중첩 시퀀스 열어서 편집", Pick::Do(Action::OpenSequence));
+        self.item(ui, "중첩 열기", Pick::Do(Action::OpenSequence));
     }
 }

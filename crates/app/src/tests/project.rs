@@ -358,3 +358,13 @@ fn the_question_before_quitting_stays_or_goes() {
     probe.click("그래도 끝내기", |ui| app.quit_ui(&ui.ctx().clone()));
     assert!(app.quit_question.is_none() && app.quit_confirmed);
 }
+
+#[test]
+fn opening_the_open_project_again_keeps_an_edit_not_yet_saved() {
+    let data = crate::tests::support::data_dir("reopen");
+    let mut app = App::new(&eframe::egui::Context::default(), data);
+    app.save();
+    app.editor.edit(|p| p.toggle_marker(0));
+    app.open_project_at(app.editor.path.clone());
+    assert_eq!(app.editor.project.markers.len(), 1);
+}

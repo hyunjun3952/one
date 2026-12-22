@@ -27,7 +27,7 @@ fn only_a_processor_encoded_prores_gets_the_slow_note() {
 #[test]
 fn h264_on_the_processor_gets_the_slow_note_and_a_card_none() {
     let slow = encoder_note(Codec::H264, Some("libopenh264")).unwrap();
-    assert!(slow.contains("프로세서") && slow.contains("느릴"), "{slow}");
+    assert!(slow.contains("CPU") && slow.contains("느릴"), "{slow}");
     for card in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"] {
         assert!(encoder_note(Codec::H264, Some(card)).is_none(), "{card}");
     }
@@ -77,9 +77,9 @@ fn the_encoders_are_tried_behind_the_window_and_waited_for_on_exit() {
 #[test]
 fn a_passed_over_gpu_encoder_is_in_the_message_of_the_finished_export() {
     let path = Path::new("a.mov");
-    assert_eq!(exported_message(path, None), "내보냈습니다: a.mov");
+    assert_eq!(exported_message(path, None), "내보내기 완료: a.mov");
     let said = exported_message(path, Some("no memory"));
-    assert!(said.contains("a.mov") && said.contains("no memory") && said.contains("프로세서"));
+    assert!(said.contains("a.mov") && said.contains("no memory") && said.contains("CPU"));
 }
 
 #[test]
@@ -132,9 +132,9 @@ fn the_export_window_offers_what_the_format_can_do() {
     app.open_export_as(Codec::Mp3);
     let mut probe = crate::tests::probe::Probe::default();
     assert!(!probe.shows("비트레이트", |ui| show(ui, &mut app)));
-    assert!(probe.shows("구간만 내보내려면", |ui| show(ui, &mut app)));
+    assert!(probe.shows("구간 내보내기", |ui| show(ui, &mut app)));
     probe.click("챕터 복사", |ui| show(ui, &mut app));
-    assert_eq!(app.message, "챕터를 복사했습니다");
+    assert_eq!(app.message, "챕터 복사됨");
     for codec in Codec::ALL {
         app.exporting.window = None;
         app.open_export_as(codec);

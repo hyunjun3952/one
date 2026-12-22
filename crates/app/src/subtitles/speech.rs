@@ -96,9 +96,9 @@ impl App {
         .default_size([420.0, 320.0])
         .show(ctx, |ui| {
             ui.label(if fillers {
-                "후보를 누르면 그 자리에서 재생합니다. Ctrl+클릭으로 삭제할 후보를 고르세요."
+                "클릭: 재생 · Ctrl+클릭: 삭제 선택"
             } else {
-                "단어를 누르면 그 자리로 가고, 지울 단어는 Ctrl+클릭으로 표시합니다."
+                "클릭: 이동 · Ctrl+클릭: 삭제 선택"
             });
             egui::ScrollArea::vertical()
                 // Room for the footer: its gap and line, the button and the spacing between them.
@@ -128,13 +128,13 @@ impl App {
                 let text = format!("표시한 {count}개 삭제");
                 let button = crate::chrome::primary(&text);
                 ui.add_enabled(count > 0, button)
-                    .on_disabled_hover_text("지울 단어를 Ctrl+클릭으로 표시하세요")
+                    .on_disabled_hover_text("Ctrl+클릭으로 단어를 선택하세요")
                     .clicked()
             });
         });
         if let Some(t) = seek {
             if !same_timing(&script.heard, &self.editor.project) {
-                self.fail("대본을 만든 뒤 타임라인이 바뀌었습니다. 음성 인식을 다시 실행하세요".to_owned());
+                self.fail("타임라인이 바뀌었습니다. 음성 인식을 다시 실행하세요".to_owned());
             } else {
                 self.close_source();
                 if fillers {
@@ -160,7 +160,7 @@ impl App {
             return;
         };
         if !same_timing(&script.heard, &self.editor.project) {
-            return self.fail("대본을 만든 뒤 타임라인이 바뀌어 자르지 않았습니다. 다시 열어 주세요".to_owned());
+            return self.fail("타임라인이 바뀌어 자르지 않았습니다. 대본을 다시 여세요".to_owned());
         }
         let picked: Vec<Cue> = script
             .words
@@ -172,16 +172,13 @@ impl App {
         let ranges = script.heard.word_ranges(&picked);
         if ranges.is_empty() {
             self.speech.script = Some(script);
-            self.message = "자를 구간이 없습니다. 표시한 단어가 너무 짧습니다".to_owned();
+            self.message = "선택한 단어가 너무 짧아 자를 수 없습니다".to_owned();
             return;
         }
         let total: Time = ranges.iter().map(|r| r.1 - r.0).sum();
         self.cut_ranges(&ranges);
         let words = one_core::after_cut(&script.words, &ranges);
-        self.message = format!(
-            "{:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
-            total as f64 / one_core::SECOND as f64
-        );
+        self.message = format!("{:.1}초 삭제", total as f64 / one_core::SECOND as f64);
         if !words.is_empty() {
             self.speech.script = Some(Script {
                 heard: self.editor.snapshot.clone(),
@@ -224,7 +221,7 @@ impl App {
     /// then they are kept in a file, because they would be out of sync.
     pub(crate) fn recognised(&mut self, heard: &Project, cues: Vec<Cue>) {
         if same_timing(heard, &self.editor.project) {
-            self.message = format!("자막 {}개를 만들었습니다", cues.len());
+            self.message = format!("자막 {}개 생성", cues.len());
             self.timeline.cue = None;
             self.editor.edit(|p| p.set_cues(cues));
             return;
@@ -232,25 +229,22 @@ impl App {
         let path = self.data.join("speech.srt");
         let saved = std::fs::create_dir_all(&self.data).and_then(|()| std::fs::write(&path, srt::format(&cues)));
         self.fail(match saved {
-            Ok(()) => format!(
-                "인식하는 동안 타임라인이 바뀌어 자막을 넣지 않았습니다. {} 에 저장했습니다",
-                path.display()
-            ),
-            Err(e) => format!("인식하는 동안 타임라인이 바뀌었고, 자막을 저장하지 못했습니다: {e}"),
+            Ok(()) => format!("타임라인이 바뀌어 자막을 {} 에 따로 저장했습니다", path.display()),
+            Err(e) => format!("타임라인이 바뀌었고 자막 저장에 실패했습니다: {e}"),
         });
     }
 
     /// Opens the detected hesitations for review before they change the timeline.
     pub(crate) fn review_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
         if !same_timing(heard, &self.editor.project) {
-            return self.fail("찾는 동안 타임라인이 바뀌어 자르지 않았습니다. 다시 찾아 주세요".to_owned());
+            return self.fail("타임라인이 바뀌어 자르지 않았습니다. 다시 찾으세요".to_owned());
         }
         let found = heard.fillers(&words);
         if found.is_empty() {
-            self.message = "군말을 찾지 못했습니다".to_owned();
+            self.message = "군말 없음".to_owned();
             return;
         }
-        self.message = format!("군말 {}곳을 찾았습니다", found.len());
+        self.message = format!("군말 {}곳 발견", found.len());
         self.speech.script = Some(Script {
             heard: self.editor.snapshot.clone(),
             marked: vec![true; found.len()],
@@ -317,7 +311,7 @@ impl App {
         crate::chrome::dialog(ctx, "음성 인식 구성 요소")
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("음성 인식 프로그램과 모델을 한 번 받으면 작업을 이어서 실행합니다.");
+                ui.label("처음 한 번 음성 인식 프로그램과 모델을 받습니다");
                 crate::chrome::footer(ui, |ui| {
                     if ui.button("취소").clicked() {
                         download = Some(None);
@@ -347,9 +341,9 @@ impl App {
             match result {
                 Ok(()) => match then {
                     Some(request) => self.listen(ctx, request),
-                    None => self.message = "음성 인식 구성 요소를 받았습니다".to_owned(),
+                    None => self.message = "음성 인식 구성 요소 받음".to_owned(),
                 },
-                Err(e) => self.fail(format!("음성 인식 구성 요소를 받지 못했습니다: {e}")),
+                Err(e) => self.fail(format!("음성 인식 구성 요소 다운로드 실패: {e}")),
             }
             return;
         }
@@ -380,9 +374,7 @@ impl App {
                 Ok(cues) if cues.is_empty() => {
                     let language = crate::layout::LANGUAGES.iter().find(|l| l.0 == self.speech.language);
                     let language = language.map_or("", |l| l.1);
-                    self.message = format!(
-                        "알아들은 말이 없습니다. 말소리가 있는 트랙이 켜져 있는지, 인식 언어({language})가 맞는지 확인하세요 (자막 > 인식 언어)"
-                    );
+                    self.message = format!("인식된 말이 없습니다. 말소리 트랙과 인식 언어({language})를 확인하세요");
                 }
                 Ok(words) if purpose == Purpose::Script => {
                     self.speech.script = Some(Script {
@@ -394,20 +386,14 @@ impl App {
                 }
                 Ok(cues) if purpose == Purpose::Fillers => self.review_fillers(&heard, cues),
                 Ok(cues) => self.recognised(&heard, cues),
-                Err(e) => self.fail(format!("자동 자막을 만들지 못했습니다: {e}")),
+                Err(e) => self.fail(format!("자동 자막 실패: {e}")),
             }
             return;
         }
         let (title, text) = match job.purpose {
-            Purpose::Script => (
-                "대본으로 편집",
-                "말을 단어로 받아 적는 중입니다. 끝나면 대본 창이 열립니다.",
-            ),
-            Purpose::Fillers => (
-                "군말 삭제",
-                "군말을 찾는 중입니다. 끝나면 삭제할 후보를 확인할 수 있습니다.",
-            ),
-            Purpose::Subtitles => ("자동 자막", "음성을 인식하는 중입니다. 끝나면 지금 자막을 바꿉니다."),
+            Purpose::Script => ("대본으로 편집", "대본 생성 중"),
+            Purpose::Fillers => ("군말 삭제", "군말 찾는 중"),
+            Purpose::Subtitles => ("자동 자막", "음성 인식 중. 끝나면 현재 자막을 바꿉니다"),
         };
         let cancel = crate::chrome::progress(ctx, title, |ui| {
             let percent = job.progress.load(Relaxed);

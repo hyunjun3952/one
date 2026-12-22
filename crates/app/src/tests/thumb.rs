@@ -14,5 +14,5 @@ fn a_picture_is_written_off_the_ui_thread_and_reported() {
         thread.join().unwrap();
     }
     app.analyze(&ctx);
-    assert!(app.message.starts_with("저장했습니다"), "{}", app.message);
+    assert!(app.message.starts_with("저장:"), "{}", app.message);
 }

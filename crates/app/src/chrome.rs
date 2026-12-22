@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// How long a note stays in the status line.
 const NOTE_FOR: Duration = Duration::from_secs(8);
 /// How the note of a finished export begins. That note does not fade: see `note`.
-pub const EXPORTED: &str = "내보냈습니다: ";
+pub const EXPORTED: &str = "내보내기 완료: ";
 
 /// What the status line shows: `message` until it has been there for `NOTE_FOR`, then "준비됨".
 /// `seen` remembers when the message appeared.
@@ -351,7 +351,7 @@ impl App {
     /// What to do before a greyed out action works, the open source first.
     fn why(&self, action: Action) -> Option<&'static str> {
         if self.source.is_some() && !in_source(action) {
-            Some("원본 보기를 닫으면 쓸 수 있습니다 (Esc)")
+            Some("원본 보기를 닫으세요 (Esc)")
         } else {
             why_not(action)
         }
@@ -459,24 +459,24 @@ pub(crate) fn progress(ctx: &egui::Context, title: &'static str, body: impl FnOn
 /// What to do before a greyed out action works.
 fn why_not(action: Action) -> Option<&'static str> {
     match action {
-        RippleDelete | Delete => Some("지울 클립이나 자막을 먼저 고르세요"),
-        Link => Some("묶을 클립을 둘 이상 고르세요"),
-        Copy | Duplicate => Some("클립을 먼저 고르세요"),
-        Paste => Some("먼저 클립을 복사하세요"),
-        Unlink | LayerUp | LayerDown | Nest => Some("클립을 먼저 고르세요"),
-        Unnest | OpenSequence => Some("중첩 시퀀스 클립을 고르세요"),
+        RippleDelete | Delete => Some("삭제할 클립이나 자막을 선택하세요"),
+        Link => Some("클립을 두 개 이상 선택하세요"),
+        Copy | Duplicate => Some("클립을 선택하세요"),
+        Paste => Some("클립을 복사하세요"),
+        Unlink | LayerUp | LayerDown | Nest => Some("클립을 선택하세요"),
+        Unnest | OpenSequence => Some("중첩 클립을 선택하세요"),
         SelectAll | SelectAfter => Some("타임라인에 클립이 없습니다"),
-        RippleMarks => Some("I와 O로 구간을 먼저 표시하세요"),
-        CloseGap => Some("재생 위치를 뒤에 클립이 있는 빈자리로 옮기세요"),
-        MakeMulticam => Some("같은 장면을 찍은 녹화 클립을 둘 이상 고르세요"),
-        angle if angle.angle().is_some() => Some("재생 위치에 멀티캠 클립이 없습니다. 먼저 멀티캠을 만드세요"),
+        RippleMarks => Some("I와 O로 구간을 표시하세요"),
+        CloseGap => Some("재생 위치를 빈자리로 옮기세요"),
+        MakeMulticam => Some("같은 장면의 녹화를 두 개 이상 선택하세요"),
+        angle if angle.angle().is_some() => Some("재생 위치에 멀티캠 클립이 없습니다"),
         CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),
         Record => Some("마이크를 연결하세요"),
         AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
         AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
-        SaveFrame => Some("타임라인에 영상을 올리세요"),
-        OpenSource => Some("파일에서 온 영상이나 소리 클립을 고르세요"),
-        InsertSource | AppendSource | CloseSource => Some("원본 보기를 먼저 여세요"),
+        SaveFrame => Some("타임라인에 영상을 추가하세요"),
+        OpenSource => Some("영상이나 소리 클립을 선택하세요"),
+        InsertSource | AppendSource | CloseSource => Some("원본 보기를 여세요"),
         Split => Some("재생 위치를 클립 안으로 옮기세요"),
         Undo => Some("되돌릴 작업이 없습니다"),
         Redo => Some("다시 실행할 작업이 없습니다"),

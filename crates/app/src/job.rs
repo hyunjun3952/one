@@ -76,7 +76,7 @@ pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
             Some(text) => (*text).to_owned(),
             None => payload.downcast_ref::<String>().cloned().unwrap_or_default(),
         };
-        format!("프로그램 안의 오류로 작업이 멈췄습니다 ({said})")
+        format!("내부 오류로 작업 중단 ({said})")
     })
 }
 

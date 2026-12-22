@@ -130,7 +130,7 @@ impl App {
 /// Says that the slider and its buttons are the timeline's zoom.
 fn magnifier(ui: &mut egui::Ui) {
     let (rect, response) = ui.allocate_exact_size(vec2(14.0, 28.0), egui::Sense::hover());
-    response.on_hover_text("타임라인 확대, 축소");
+    response.on_hover_text("타임라인 확대/축소");
     let pen = Stroke::new(1.5, ui.visuals().weak_text_color());
     let c = rect.center() - vec2(1.5, 1.5);
     ui.painter().circle_stroke(c, 4.5, pen);

@@ -36,7 +36,7 @@ impl App {
             return;
         }
         let lines = [
-            "지금 있는 자막은 손본 것까지 모두 새 자막으로 바뀝니다.",
+            "직접 고친 내용을 포함해 현재 자막이 모두 새 자막으로 바뀝니다.",
             "바꾼 뒤에도 실행 취소로 되돌릴 수 있습니다.",
         ];
         if let Some(yes) = crate::chrome::ask(ctx, "자막 바꾸기", &lines, "바꾸기")
@@ -54,10 +54,7 @@ impl App {
             // Korean Windows tools write CP949, or UTF-16 with a mark at the start.
             Err(e) => {
                 let (text, _, broken) = encoding_rs::EUC_KR.decode(e.as_bytes());
-                anyhow::ensure!(
-                    !broken,
-                    "글자 인코딩을 알 수 없습니다 (UTF-8, UTF-16, CP949를 읽습니다)"
-                );
+                anyhow::ensure!(!broken, "지원하지 않는 인코딩 (UTF-8, UTF-16, CP949 지원)");
                 text.into_owned()
             }
         };
@@ -74,9 +71,9 @@ impl App {
                 }
                 self.timeline.cue = None;
                 self.editor.edit(|p| p.set_cues(cues));
-                self.message = format!("자막 {}개를 가져왔습니다", self.editor.project.subtitles.len());
+                self.message = format!("자막 {}개 가져옴", self.editor.project.subtitles.len());
             }
-            Err(e) => self.fail(format!("자막을 가져올 수 없습니다: {e:#}")),
+            Err(e) => self.fail(format!("자막 가져오기 실패: {e:#}")),
         }
     }
 
@@ -90,16 +87,16 @@ impl App {
     pub(crate) fn add_translation_from(&mut self, path: &std::path::Path) {
         let lines = match Self::read_srt(path) {
             Ok(lines) => lines,
-            Err(e) => return self.fail(format!("번역을 가져올 수 없습니다: {e:#}")),
+            Err(e) => return self.fail(format!("번역 가져오기 실패: {e:#}")),
         };
         // Checked on a copy first, so a wrong count leaves no undo step.
         if let Err(e) = self.editor.project.clone().add_translation(&lines) {
-            return self.fail(format!("번역을 붙일 수 없습니다: {e:#}"));
+            return self.fail(format!("번역 붙이기 실패: {e:#}"));
         }
         self.editor.edit(|p| {
             let _ = p.add_translation(&lines);
         });
-        self.message = "번역을 자막 아래 줄에 붙였습니다".into();
+        self.message = "번역 추가".into();
     }
 
     pub fn export_subtitles(&mut self) {
@@ -116,13 +113,13 @@ impl App {
     pub(crate) fn save_text(&mut self, path: &std::path::Path, text: &str) {
         let is_source = self.editor.project.media.iter().any(|m| m.path == path);
         let result = if is_source || load(path).is_ok() {
-            Err(std::io::Error::other("원본이나 프로젝트 파일입니다"))
+            Err(std::io::Error::other("원본이나 프로젝트 파일에는 저장할 수 없습니다"))
         } else {
             std::fs::write(path, text)
         };
         match result {
-            Ok(()) => self.message = format!("저장했습니다: {}", path.display()),
-            Err(e) => self.fail(format!("저장하지 못했습니다: {e}")),
+            Ok(()) => self.message = format!("저장: {}", path.display()),
+            Err(e) => self.fail(format!("저장 실패: {e}")),
         }
     }
 }

@@ -32,7 +32,7 @@ pub struct Recording {
 /// What the microphone stream reports while it runs.
 fn failed(errors: &crate::playback::Errors, e: cpal::Error) {
     if !crate::playback::plays_on(e.kind()) {
-        *errors.locked() = Some(format!("녹음이 끊겼습니다: {e}"));
+        *errors.locked() = Some(format!("녹음 중단: {e}"));
     }
 }
 
@@ -228,7 +228,7 @@ impl App {
                     }
                 }
                 Err(error) => {
-                    ui.label(format!("입력 장치를 읽을 수 없습니다. {error}"));
+                    ui.label(format!("입력 장치 읽기 실패: {error}"));
                 }
             }
         });
@@ -255,10 +255,10 @@ impl App {
             let (drained, finished) = running.end(Some(heard.flatten()));
             match finished {
                 Ok(()) => self.place_recording(path, start),
-                Err(e) => return self.fail(format!("녹음을 저장하지 못했습니다: {e:#}")),
+                Err(e) => return self.fail(format!("녹음 저장 실패: {e:#}")),
             }
             if let Err(e) = drained {
-                self.fail(format!("녹음 끝부분을 저장하지 못했습니다: {e:#}"));
+                self.fail(format!("녹음 끝부분 저장 실패: {e:#}"));
             }
             return;
         }
@@ -275,7 +275,7 @@ impl App {
                     self.play(1);
                 }
             }
-            Err(e) => self.fail(format!("녹음을 시작할 수 없습니다: {e:#}")),
+            Err(e) => self.fail(format!("녹음 시작 실패: {e:#}")),
         }
     }
 
@@ -301,7 +301,7 @@ impl App {
         let heard = self.heard();
         let Some(running) = &mut self.recording else { return };
         if let Err(e) = running.drain(heard) {
-            self.fail(format!("녹음을 저장하지 못했습니다: {e:#}"));
+            self.fail(format!("녹음 저장 실패: {e:#}"));
             return self.toggle_recording();
         }
         // The microphone keeps going when playback has stopped.

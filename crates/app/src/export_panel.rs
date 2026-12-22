@@ -45,10 +45,10 @@ pub fn ranged(project: &Project, (from, to): (Option<Time>, Option<Time>)) -> (T
 
 fn format_name(codec: Codec) -> &'static str {
     match codec {
-        Codec::H264 => "H.264 (MP4, MKV, MOV) · 유튜브",
+        Codec::H264 => "H.264 · MP4, MKV, MOV",
         Codec::Hevc => "HEVC (MP4, MKV, MOV)",
-        Codec::ProRes => "ProRes 422 (MOV) · 편집용 원본",
-        Codec::Vp9 => "VP9 (WebM) · 느림",
+        Codec::ProRes => "ProRes 422 · MOV",
+        Codec::Vp9 => "VP9 · WebM, 느림",
         Codec::Gif => "GIF · 640px, 15fps, 소리 없음",
         Codec::Mp3 => "MP3 · 소리만",
         Codec::Wav => "WAV · 소리만",
@@ -58,20 +58,20 @@ fn format_name(codec: Codec) -> &'static str {
 fn profile_name(profile: ProresProfile) -> &'static str {
     match profile {
         ProresProfile::Hq => "HQ · 최고 화질",
-        ProresProfile::Lt => "LT · 파일이 작고 약 1.3배 빠름",
-        ProresProfile::Proxy => "Proxy · 가장 가볍고 약 2.5배 빠름",
+        ProresProfile::Lt => "LT · 작은 파일, 1.3배 빠름",
+        ProresProfile::Proxy => "Proxy · 가장 작음, 2.5배 빠름",
     }
 }
 
 fn encoder_note(codec: Codec, encoder: Option<&str>) -> Option<&'static str> {
     match (codec, encoder) {
-        (Codec::ProRes, Some(name)) if name != "prores_ks_vulkan" => Some(
-            "이 PC에서는 GPU 인코더(Vulkan)를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다. 품질을 낮추면 빨라집니다.",
-        ),
-        (Codec::H264, Some(name)) if one_media::on_processor(name) => {
-            Some("이 PC에서는 그래픽카드 인코더를 쓸 수 없어 프로세서로 인코딩합니다. 실시간보다 느릴 수 있습니다.")
+        (Codec::ProRes, Some(name)) if name != "prores_ks_vulkan" => {
+            Some("GPU 인코더(Vulkan) 사용 불가. CPU 인코딩은 느릴 수 있으며, 품질을 낮추면 빨라집니다")
         }
-        (Codec::Hevc, None) => Some("이 PC의 그래픽카드로는 HEVC를 인코딩할 수 없습니다. H.264를 고르세요."),
+        (Codec::H264, Some(name)) if one_media::on_processor(name) => {
+            Some("GPU 인코더 사용 불가. CPU 인코딩은 느릴 수 있습니다")
+        }
+        (Codec::Hevc, None) => Some("이 GPU는 HEVC를 지원하지 않습니다. H.264를 선택하세요"),
         _ => None,
     }
 }
@@ -96,7 +96,7 @@ pub type Finished = Result<(PathBuf, Option<String>), String>;
 fn exported_message(path: &Path, note: Option<&str>) -> String {
     let done = format!("{}{}", crate::chrome::EXPORTED, path.display());
     match note {
-        Some(why) => format!("{done} (GPU 인코더가 시작하지 못해 프로세서로 인코딩했습니다: {why})"),
+        Some(why) => format!("{done} (CPU로 인코딩, GPU 인코더 실패: {why})"),
         None => done,
     }
 }
@@ -238,8 +238,8 @@ impl App {
         if let Some((result, cancelled)) = finished {
             match result {
                 Ok((path, note)) => self.message = exported_message(&path, note.as_deref()),
-                Err(e) if cancelled => self.message = format!("내보내기를 취소했습니다 ({e})"),
-                Err(e) => self.fail(format!("내보내지 못했습니다: {e}")),
+                Err(e) if cancelled => self.message = format!("내보내기 취소 ({e})"),
+                Err(e) => self.fail(format!("내보내기 실패: {e}")),
             }
             self.exporting.running = None;
             if self.exporting.queue.is_empty() {
@@ -346,18 +346,18 @@ impl App {
                     crate::inspector::labelled(ui, "비트레이트", slider);
                 }
                 if form.codec.has_sound() {
-                    ui.checkbox(&mut form.level, "음량을 유튜브 기준(-14 LUFS)에 맞추기");
+                    ui.checkbox(&mut form.level, "유튜브 음량(-14 LUFS)에 맞추기");
                 }
                 if marks == (None, None) {
                     form.marked_only = false;
-                    ui.weak("구간만 내보내려면 타임라인에서 I, O로 표시하세요.");
+                    ui.weak("구간 내보내기: 타임라인에서 I, O로 표시");
                 } else {
                     ui.checkbox(&mut form.marked_only, "표시한 구간만");
                 }
                 let label = if self.exporting.running.is_some() {
-                    "저장 위치 고르고 대기열에 추가"
+                    "대기열에 추가"
                 } else {
-                    "저장 위치 고르고 시작"
+                    "저장 위치 선택"
                 };
                 if let Some(problem) = project.chapter_problem() {
                     ui.weak(problem);
@@ -368,11 +368,11 @@ impl App {
                 start = ui.add_enabled(startable, crate::chrome::primary(label)).clicked();
                 chapters = ui
                     .button("챕터 텍스트 저장")
-                    .on_hover_text("마커 위치로 유튜브 설명란에 붙일 목차를 만듭니다")
+                    .on_hover_text("마커로 만든 유튜브 목차")
                     .clicked();
                 copy = ui
                     .button("챕터 복사")
-                    .on_hover_text("목차를 클립보드에 복사합니다. 설명란에 붙여 넣으세요")
+                    .on_hover_text("유튜브 목차를 클립보드에 복사")
                     .clicked();
             });
         });
@@ -388,7 +388,7 @@ impl App {
         }
         if copy {
             ctx.copy_text(project.chapters());
-            self.message = "챕터를 복사했습니다".to_owned();
+            self.message = "챕터 복사됨".to_owned();
         }
         if start && let Some(path) = save_dialog(form.codec) {
             self.queue_export(form, path);

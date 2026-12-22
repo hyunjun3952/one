@@ -128,7 +128,7 @@ impl Player {
         if speed != 0
             && let Err(e) = speaker.and_then(|speaker| player.open_audio(project, errors.clone(), speaker))
         {
-            *errors.locked() = Some(format!("소리를 재생할 수 없습니다: {e:#}"));
+            *errors.locked() = Some(format!("소리 재생 실패: {e:#}"));
         }
         player
     }
@@ -175,11 +175,11 @@ impl Player {
                         }
                     }
                     let stereo = mixed.unwrap_or_else(|e| {
-                        *errors.locked() = Some(format!("소리를 읽을 수 없습니다: {e:#}"));
+                        *errors.locked() = Some(format!("소리 읽기 실패: {e:#}"));
                         vec![0.0; 2048]
                     });
                     if let Some(failure) = mixer.take_failure() {
-                        *errors.locked() = Some(format!("소리를 읽을 수 없습니다: {failure}"));
+                        *errors.locked() = Some(format!("소리 읽기 실패: {failure}"));
                     }
                     block.clear();
                     for pair in stereo.chunks(2) {
@@ -293,7 +293,7 @@ fn lose_device(errors: &Errors, lost: &AtomicBool, e: cpal::Error) {
     if plays_on(e.kind()) {
         return;
     }
-    *errors.locked() = Some(format!("소리 장치가 끊겨 재생을 멈췄습니다: {e}"));
+    *errors.locked() = Some(format!("소리 장치 연결 끊김: {e}"));
     lost.store(true, Relaxed);
 }
 
@@ -762,7 +762,7 @@ impl Worker {
                     bail!("given up for a newer picture")
                 }
                 Err(e) => {
-                    *errors.locked() = Some(format!("영상을 읽을 수 없습니다: {e:#}"));
+                    *errors.locked() = Some(format!("영상 읽기 실패: {e:#}"));
                     Ok(None)
                 }
             }
@@ -773,14 +773,14 @@ impl Worker {
         }
         if let Some(problem) = self.renderer.problems.pop() {
             self.renderer.problems.clear();
-            *errors.locked() = Some(format!("색 보정을 적용할 수 없습니다: {problem}"));
+            *errors.locked() = Some(format!("색 보정 실패: {problem}"));
         }
         let shown = items.and_then(|items| match plain(&items) {
             Some(layers) => Ok(layers),
             None => self.flatten(r, &items),
         });
         Some(shown.unwrap_or_else(|e| {
-            *errors.locked() = Some(format!("화면을 그릴 수 없습니다: {e:#}"));
+            *errors.locked() = Some(format!("화면 표시 실패: {e:#}"));
             Layers::new()
         }))
     }

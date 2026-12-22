@@ -175,9 +175,9 @@ fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
     let mut probe = crate::tests::probe::Probe::default();
     let ten = 10 * one_core::SECOND;
     for (purpose, result, said) in [
-        (Subtitles, Ok(Vec::new()), "알아들은 말이 없습니다"),
+        (Subtitles, Ok(Vec::new()), "인식된 말이 없습니다"),
         (Subtitles, Ok(vec![cue(1, "안녕")]), "자막 1개"),
-        (Fillers, Ok(vec![cue(1, "안녕")]), "군말을 찾지 못했습니다"),
+        (Fillers, Ok(vec![cue(1, "안녕")]), "군말 없음"),
         (Fillers, Ok(vec![cue(2, "음")]), "군말 1곳"),
     ] {
         app.speech.listening = Some(heard(&app, purpose, Some(result)));
@@ -287,7 +287,7 @@ fn a_download_shows_how_far_it_is_and_ends_in_a_message() {
     assert!(probe.shows("모델 5 / 10 MB", |ui| app.fetching_ui(ui.ctx())));
     probe.click("취소", |ui| app.fetching_ui(ui.ctx()));
     assert!(app.speech.fetching.is_none() && worker.cancelled());
-    for (result, said) in [(Ok(()), "받았습니다"), (Err("끊김".to_owned()), "끊김")] {
+    for (result, said) in [(Ok(()), "구성 요소 받음"), (Err("끊김".to_owned()), "끊김")] {
         app.speech.fetching = Some(running(Some(result)));
         probe.words(|ui| app.fetching_ui(ui.ctx()));
         assert!(app.speech.fetching.is_none());
@@ -331,7 +331,7 @@ fn a_translation_goes_under_the_lines_and_text_is_not_written_over_a_source() {
     app.add_translation_from(&file);
     assert!(crate::tests::probe::failure(&app).contains("번역"));
     app.add_translation_from(&app.data.join("none.srt"));
-    assert!(crate::tests::probe::failure(&app).contains("가져올 수 없습니다"));
+    assert!(crate::tests::probe::failure(&app).contains("가져오기 실패"));
     let out = app.data.join("out.txt");
     app.save_text(&out, "글");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "글");

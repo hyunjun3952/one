@@ -81,12 +81,12 @@ impl App {
         let folder = parent.join(format!("{stem} 묶음"));
         if folder.exists() {
             return self.fail(format!(
-                "{} 폴더가 이미 있습니다. 지우거나 다른 곳을 고르세요",
+                "{} 폴더가 이미 있습니다. 다른 위치를 선택하세요",
                 folder.display()
             ));
         }
         if let Err(e) = std::fs::create_dir_all(&folder) {
-            return self.fail(format!("폴더를 만들지 못했습니다: {e}"));
+            return self.fail(format!("폴더 생성 실패: {e}"));
         }
         let (moved, copies) = self.editor.project.bundle(&folder);
         let job = Bundling {
@@ -106,11 +106,8 @@ impl App {
                     .and_then(|missing| {
                         save(&moved, &project_file).map_err(|e| format!("{e:#}"))?;
                         Ok(match missing.len() {
-                            0 => format!("묶었습니다: {}", folder.display()),
-                            n => format!(
-                                "묶었습니다. 파일 {n}개는 없어서 복사하지 못했습니다: {}",
-                                folder.display()
-                            ),
+                            0 => format!("모으기 완료: {}", folder.display()),
+                            n => format!("모으기 완료. 없는 파일 {n}개는 복사 안 됨: {}", folder.display()),
                         })
                     })
             })
@@ -133,7 +130,7 @@ impl App {
             self.bundling = None;
             match outcome {
                 Ok(text) => self.message = text,
-                Err(e) => self.fail(format!("묶지 못했습니다: {e}")),
+                Err(e) => self.fail(format!("모으기 실패: {e}")),
             }
             return;
         }

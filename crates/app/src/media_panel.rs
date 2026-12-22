@@ -150,7 +150,7 @@ impl App {
                 Ok(info) => self.editor.edit(|p| {
                     p.add_media(path, info.duration, info.video, info.audio_streams);
                 }),
-                Err(e) => self.fail(format!("가져올 수 없습니다: {e:#}")),
+                Err(e) => self.fail(format!("가져오기 실패: {e:#}")),
             }
         }
     }
@@ -173,7 +173,11 @@ impl App {
 
     fn relink(&mut self, media: u32, path: PathBuf) {
         let path = stored_path(path);
-        let mut result = one_media::probe(&path).map(|_| ());
+        // Clips outside an open sequence must be able to use the new file too.
+        let mut result = one_media::probe(&path).and_then(|i| {
+            let mut root = self.editor.root();
+            root.relink(media, path.clone(), i.duration, i.video, i.audio_streams)
+        });
         if result.is_ok() {
             self.pause();
             self.editor.edit(|p| {
@@ -184,9 +188,9 @@ impl App {
         match result {
             Ok(()) => {
                 self.forget(media);
-                self.message = format!("다시 연결했습니다: {}", path.display());
+                self.message = format!("다시 연결: {}", path.display());
             }
-            Err(e) => self.fail(format!("다시 연결할 수 없습니다: {e:#}")),
+            Err(e) => self.fail(format!("다시 연결 실패: {e:#}")),
         }
     }
 
@@ -203,6 +207,29 @@ impl App {
         });
         self.proxy.ready = Arc::new(found.collect());
         self.requested = None;
+    }
+
+    /// A large video gets a proxy by itself while proxies are shown.
+    fn auto_proxy(&mut self, ctx: &egui::Context, m: &Media) {
+        if self.proxy.on
+            && !m.is_still()
+            && m.video.as_ref().is_some_and(|v| v.width.max(v.height) >= 1920)
+            && m.path.exists()
+            && proxy_path(&self.data, &m.path).is_some_and(|p| !p.exists())
+        {
+            self.make_proxy(ctx, m.id);
+        }
+    }
+
+    /// The proxy view was switched.
+    pub(crate) fn switch_proxies(&mut self, ctx: &egui::Context) {
+        let media = self.editor.project.media.clone();
+        for m in media.iter() {
+            if m.generated.is_none() {
+                self.auto_proxy(ctx, m);
+            }
+        }
+        self.refresh_proxies();
     }
 
     pub(crate) fn make_proxy(&mut self, ctx: &egui::Context, media: u32) {
@@ -228,7 +255,7 @@ impl App {
             if let Err(e) = result
                 && !quitting.load(Relaxed)
             {
-                *errors.locked() = Some(format!("프록시를 만들지 못했습니다: {e}"));
+                *errors.locked() = Some(format!("프록시 생성 실패: {e}"));
             }
             let _ = jobs.send(Finished::Proxy(media, source));
             ctx.request_repaint();
@@ -305,13 +332,7 @@ impl App {
                 continue;
             }
             if m.video.is_some() {
-                if self.proxy.on
-                    && !m.is_still()
-                    && m.video.as_ref().is_some_and(|v| v.width.max(v.height) >= 1920)
-                    && proxy_path(&self.data, &m.path).is_some_and(|p| !p.exists())
-                {
-                    self.make_proxy(&ctx, m.id);
-                }
+                self.auto_proxy(&ctx, &m);
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
                 let (times, quitting) = (strip_times(m.duration), self.workers.quitting.clone());
                 self.workers.pictures.push(move || {
@@ -347,8 +368,8 @@ impl App {
                     self.library.peaks.insert((media, stream), peaks);
                     self.silences = None;
                 }
-                Finished::Saved(path, Ok(())) => self.message = format!("저장했습니다: {}", path.display()),
-                Finished::Saved(_, Err(e)) => self.fail(format!("저장하지 못했습니다: {e}")),
+                Finished::Saved(path, Ok(())) => self.message = format!("저장: {}", path.display()),
+                Finished::Saved(_, Err(e)) => self.fail(format!("저장 실패: {e}")),
                 Finished::Proxy(media, source) => {
                     self.proxy.making.remove(&(media, source));
                     new = true;
@@ -377,7 +398,7 @@ impl App {
                     && face
                         .response
                         .interact(egui::Sense::click())
-                        .on_hover_text("두 번 클릭해 원본 보기 · 끌어서 타임라인에 놓기")
+                        .on_hover_text("더블클릭: 원본 보기 · 드래그: 타임라인에 추가")
                         .double_clicked()
                 {
                     *click = Some(Click::Source(m.id));
@@ -431,16 +452,13 @@ impl App {
             let (append, overlay) = if m.video.is_some() {
                 (
                     ("타임라인에 추가", "타임라인 끝에 붙이기"),
-                    ("위에 겹치기", "재생 위치의 위 트랙에 올리기"),
+                    ("위에 겹치기", "재생 위치의 위 트랙에 추가"),
                 )
             } else {
                 (
                     ("끝에 붙이기", "소리 트랙의 끝에 붙이기"),
                     // Not "넣기": the source view's 넣기 pushes what follows, this lays over it.
-                    (
-                        "재생 위치에 겹치기",
-                        "재생 위치의 빈 소리 트랙에 놓기. 뒤의 클립은 밀리지 않습니다",
-                    ),
+                    ("재생 위치에 겹치기", "빈 소리 트랙에 추가. 뒤 클립은 밀리지 않음"),
                 )
             };
             if ui.button(append.0).on_hover_text(append.1).clicked() {
@@ -449,7 +467,7 @@ impl App {
             if ui.button(overlay.0).on_hover_text(overlay.1).clicked() {
                 *click = Some(Click::Overlay(m.id));
             }
-            if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked() {
+            if !m.is_still() && ui.button("원본 보기").on_hover_text("구간 선택해서 넣기").clicked() {
                 *click = Some(Click::Source(m.id));
             }
             if self.proxy.making.contains(&(m.id, m.path.clone())) {
@@ -470,7 +488,7 @@ impl App {
             ui.weak("프록시 있음");
         } else if ui
             .button("프록시 만들기")
-            .on_hover_text("탐색이 느린 영상을 위한 작은 복사본")
+            .on_hover_text("탐색이 느릴 때 쓰는 저해상도 사본")
             .clicked()
         {
             *click = Some(Click::Proxy(m.id));
@@ -502,7 +520,7 @@ impl App {
         let used = self.editor.project.media_in_use(m.id);
         if ui
             .add_enabled(!used, egui::Button::new("목록에서 제거"))
-            .on_disabled_hover_text("타임라인의 클립이 쓰고 있습니다")
+            .on_disabled_hover_text("타임라인에서 사용 중")
             .clicked()
         {
             *click = Some(Click::Remove(m.id));
@@ -514,18 +532,14 @@ impl App {
             ui.input(|i| !i.raw.hovered_files.is_empty()) && self.next_step() != Some(crate::view::NextStep::Import);
         ui.horizontal_wrapped(|ui| {
             ui.heading(if dropping { "미디어에 놓기" } else { "미디어" });
-            if ui
-                .button("가져오기")
-                .on_hover_text("프로젝트에 미디어 가져오기")
-                .clicked()
-            {
+            if ui.button("가져오기").on_hover_text("미디어 가져오기").clicked() {
                 self.import_dialog();
             }
         });
         // Or the panel shrinks to its heading while there is nothing in it.
         ui.take_available_width();
         if self.editor.project.media.is_empty() {
-            ui.weak("가져온 파일이 여기에 모입니다.");
+            ui.weak("가져온 파일 없음");
         }
         if !self.editor.project.media.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("이름 검색"));

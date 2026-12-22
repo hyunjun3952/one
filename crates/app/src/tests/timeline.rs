@@ -168,7 +168,7 @@ fn right_click(b: &mut Bench, pos: Pos2) -> Vec<String> {
 #[test]
 fn an_empty_timeline_only_points_at_the_media_list_once_there_is_media_in_it() {
     let mut b = Bench::new();
-    let hinted = |texts: Vec<String>| texts.iter().any(|t| t.contains("타임라인에 추가"));
+    let hinted = |texts: Vec<String>| texts.iter().any(|t| t.contains("클립을 끌어다 놓기"));
     b.editor = Editor::new(Project::default(), "unused".into());
     assert!(!hinted(b.frame(vec![])), "the preview already asks for an import");
     b.editor.edit(|p| {

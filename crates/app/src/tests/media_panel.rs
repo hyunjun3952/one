@@ -169,7 +169,7 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     draw(&mut app, "목록에서 제거");
     assert!(app.editor.project.media.is_empty());
     let mut probe = crate::tests::probe::Probe::default();
-    assert!(probe.shows("가져온 파일이 여기에 모입니다", |ui| app.media_list(ui)));
+    assert!(probe.shows("가져온 파일 없음", |ui| app.media_list(ui)));
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -311,4 +311,28 @@ fn media_tags_are_saved_and_deduplicated() {
     let loaded = one_core::load(&path).unwrap();
     assert_eq!(loaded.media(id).unwrap().tags, ["Interview", "B-roll"]);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn turning_proxies_on_makes_the_missing_ones() {
+    let data = crate::tests::support::data_dir("proxies-on");
+    let file = data.join("large.mp4");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(&file, "not a video").unwrap();
+    let ctx = eframe::egui::Context::default();
+    let mut app = App::new(&ctx, data);
+    app.proxy.on = false;
+    app.editor.edit(|p| {
+        let video = Some(one_core::VideoInfo {
+            width: 1920,
+            height: 1080,
+            rate: one_core::Rate { num: 60, den: 1 },
+        });
+        p.add_media(file, one_core::SECOND, video, 0);
+    });
+    app.switch_proxies(&ctx);
+    assert!(app.proxy.making.is_empty());
+    app.proxy.on = true;
+    app.switch_proxies(&ctx);
+    assert_eq!(app.proxy.making.len(), 1);
 }

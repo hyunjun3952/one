@@ -1,6 +1,6 @@
 //! The mixer window and removing silent stretches.
 /// What ducking does, in the mixer and in the menu of a track head.
-pub(crate) const DUCKING_HELP: &str = "배경음에 켜세요. 다른 트랙에서 말하는 동안 작아집니다.";
+pub(crate) const DUCKING_HELP: &str = "배경음용. 말하는 동안 작아짐";
 
 use crate::App;
 use crate::inspector::finished;
@@ -76,21 +76,18 @@ impl App {
             .resizable(false)
             .show(ctx, |ui| {
                 if tracks.is_empty() {
-                    ui.label("소리 트랙이 없습니다.");
+                    ui.label("소리 트랙 없음");
                 }
                 egui::Grid::new("mixer").striped(true).show(ui, |ui| {
                     ui.label("");
                     for (name, what) in [
-                        (
-                            "트랙 볼륨 %",
-                            "이 트랙 전체의 소리 크기. 클립 하나의 크기는 속성 패널의 클립 볼륨",
-                        ),
+                        ("트랙 볼륨 %", "트랙 전체 볼륨"),
                         ("좌우", ""),
                         ("저음 dB", ""),
                         ("중음 dB", ""),
                         ("고음 dB", ""),
-                        ("압축", "큰 소리는 누르고 작은 소리는 키워 크기를 고르게 합니다"),
-                        ("노이즈 제거", "배경의 지속적인 잡음(웅웅거림, 바람 소리)을 줄입니다"),
+                        ("압축", "큰 소리는 줄이고 작은 소리는 키움"),
+                        ("노이즈 제거", "웅웅거림, 바람 같은 잡음 감소"),
                         ("덕킹", DUCKING_HELP),
                     ] {
                         let label = ui.add(egui::Label::new(name).sense(egui::Sense::hover()));
@@ -122,7 +119,7 @@ impl App {
                         }
                     }
                 });
-                ui.weak("라우드니스(-14 LUFS)는 내보낼 때 맞춥니다.");
+                ui.weak("-14 LUFS는 내보낼 때 적용");
             });
         for (track, mix) in changes {
             self.adjust(|p| p.set_mix(track, mix));
@@ -184,14 +181,14 @@ impl App {
             ..Silence::default()
         };
         let Some(found) = self.found_silences(&pauses) else {
-            return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
+            return self.fail("파형 분석 중입니다".into());
         };
         let mut added = 0;
         self.editor.edit(|p| added = p.suggest_chapters(&found, 60 * SECOND));
         self.message = if added == 0 {
-            "챕터로 삼을 긴 쉼(2초 이상)을 찾지 못했습니다".into()
+            "챕터로 나눌 2초 이상의 쉼이 없습니다".into()
         } else {
-            format!("챕터 마커 {added}개를 넣었습니다. 메모에서 이름을 확인하고 고치세요")
+            format!("챕터 마커 {added}개 추가")
         };
     }
 
@@ -199,7 +196,7 @@ impl App {
     pub fn suggest_highlights(&mut self) {
         let p = &self.editor.project;
         if !p.highlight_tracks().all(|track| self.waveforms_ready(&track.clips)) {
-            return self.fail("파형을 분석하는 중입니다. 잠시 뒤 다시 해 보세요".into());
+            return self.fail("파형 분석 중입니다".into());
         }
         let found = p.highlights(
             |m, s| self.library.peaks.get(&(m, s)).map(Vec::as_slice),
@@ -209,9 +206,9 @@ impl App {
         let mut added = 0;
         self.editor.edit(|p| added = p.mark_highlights(&found));
         self.message = match (found.len(), added) {
-            (0, _) => "평소보다 큰 소리나 말이 몰린 구간을 찾지 못했습니다".into(),
-            (_, 0) => "추천 구간에 이미 마커가 있습니다".into(),
-            (n, _) => format!("하이라이트 {n}곳의 앞뒤에 빨간 마커를 넣었습니다. 확인하고 필요 없으면 실행 취소하세요"),
+            (0, _) => "하이라이트 구간이 없습니다".into(),
+            (_, 0) => "이미 마커가 있습니다".into(),
+            (n, _) => format!("하이라이트 {n}곳에 마커 추가"),
         };
     }
 
@@ -229,16 +226,12 @@ impl App {
     /// Cuts the quiet parts out of every track and says how much went.
     pub(crate) fn cut_silences(&mut self, found: &[(Time, Time)]) {
         if found.is_empty() {
-            self.message = "잘라낼 무음을 찾지 못했습니다".to_owned();
+            self.message = "무음 구간 없음".to_owned();
             return;
         }
         let total: Time = found.iter().map(|r| r.1 - r.0).sum();
         self.cut_ranges(found);
-        self.message = format!(
-            "무음 {}곳, {:.1}초를 잘랐습니다. 실행 취소로 되돌릴 수 있습니다",
-            found.len(),
-            to_seconds(total)
-        );
+        self.message = format!("무음 {}곳 삭제 ({:.1}초)", found.len(), to_seconds(total));
     }
 
     pub fn silence_ui(&mut self, ctx: &egui::Context) {
@@ -248,7 +241,7 @@ impl App {
         let mut cut = None;
         crate::chrome::dialog(ctx, "무음 삭제").open(&mut open).show(ctx, |ui| {
             if count == 0 {
-                ui.label("소리 트랙이 없습니다.");
+                ui.label("소리 트랙 없음");
                 return;
             }
             s.track = s.track.min(count - 1);
@@ -265,21 +258,21 @@ impl App {
                 egui::Slider::new(&mut s.threshold_db, -48.0..=-20.0),
             );
             labelled(ui, "긴 무음 (초)", egui::Slider::new(&mut s.shortest, 0.3..=3.0))
-                .on_hover_text("이보다 긴 무음만 잘라냅니다");
+                .on_hover_text("이 길이 이상만 삭제");
             labelled(ui, "남길 여유 (초)", egui::Slider::new(&mut s.keep, 0.0..=0.5))
-                .on_hover_text("잘라낼 구간 앞뒤로 남깁니다");
+                .on_hover_text("삭제 구간 앞뒤 여유");
             match self.found_silences(&s) {
                 None => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("파형을 분석하는 중");
+                        ui.label("파형 분석 중");
                     });
                 }
                 Some(found) => {
                     let total: Time = found.iter().map(|r| r.1 - r.0).sum();
                     ui.label(format!("{}곳, 모두 {:.1}초", found.len(), to_seconds(total)));
                     if count > 1 {
-                        ui.weak("선택한 트랙의 무음을 기준으로 자릅니다. 다른 트랙의 소리도 잘릴 수 있습니다.");
+                        ui.weak("다른 트랙의 소리도 잘릴 수 있습니다.");
                     }
                     let locked = self.editor.project.tracks.iter().any(|t| t.locked);
                     let button = crate::chrome::primary(if locked {
@@ -289,7 +282,7 @@ impl App {
                     });
                     if crate::chrome::footer(ui, |ui| {
                         ui.add_enabled(!found.is_empty(), button)
-                            .on_disabled_hover_text("잘라낼 무음이 없습니다. 값을 바꿔 보세요")
+                            .on_disabled_hover_text("무음 구간 없음")
                             .clicked()
                     }) {
                         cut = Some(found);

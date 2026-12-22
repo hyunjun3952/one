@@ -249,7 +249,7 @@ impl App {
         let now = self.prefs();
         if now != self.view.saved_prefs {
             if let Err(e) = now.save(&self.data) {
-                self.fail(format!("설정을 저장하지 못했습니다: {e}"));
+                self.fail(format!("설정 저장 실패: {e}"));
             }
             self.view.saved_prefs = now;
         }
@@ -288,7 +288,7 @@ impl App {
         if now != self.view.saved_layout {
             self.view.saved_layout = now;
             if let Err(e) = now.save(&self.data) {
-                self.fail(format!("화면 배치를 저장하지 못했습니다: {e}"));
+                self.fail(format!("화면 배치 저장 실패: {e}"));
             }
         }
     }
@@ -311,7 +311,7 @@ impl App {
             for quality in Quality::ALL {
                 if ui
                     .selectable_label(self.quality == quality, quality.label())
-                    .on_hover_text("제목, 블렌드, 조정 레이어처럼 합쳐서 그리는 장면을 재생할 때의 크기입니다")
+                    .on_hover_text("제목·블렌드·조정 레이어를 재생할 때의 해상도")
                     .clicked()
                 {
                     self.set_quality(quality);

@@ -59,13 +59,13 @@ impl App {
         let (id, playable, busy) = (clip.id, clip.speed != 0, self.motion.is_some());
         self.section(ui, "움직임", "움직임", |app, ui| {
             ui.weak(match kind {
-                Kind::Track => "클립 시작에서 블러·모자이크 영역을 대상에 맞추면, 아래 영상 속 대상을 따라 움직입니다.",
-                Kind::Stabilize => "흔들림을 줄이고, 가장자리가 보이지 않게 조금 확대합니다. 키프레임은 바뀝니다.",
+                Kind::Track => "클립 시작에서 영역을 대상에 맞추세요",
+                Kind::Stabilize => "화면이 조금 확대되고 키프레임이 바뀝니다",
             });
             let why = if busy {
-                "분석이 끝나면 할 수 있습니다"
+                "분석 중입니다"
             } else {
-                "정지 화면이 아닌 클립만 됩니다"
+                "정지 화면은 지원하지 않습니다"
             };
             let button = ui
                 .add_enabled(
@@ -121,7 +121,7 @@ impl App {
         }
         let (done, name) = (job.done.load(Relaxed), job.kind.name());
         let cancel = crate::chrome::progress(ctx, name, |ui| {
-            ui.label("영상을 분석하고 있습니다");
+            ui.label("영상 분석 중");
             ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
         });
         if cancel {
@@ -134,11 +134,11 @@ impl App {
         let keys = match outcome {
             Ok(Some(keys)) => keys,
             Ok(None) => return,
-            Err(e) => return self.fail(format!("{name}에 실패했습니다: {e}")),
+            Err(e) => return self.fail(format!("{name} 실패: {e}")),
         };
         let id = job.before.id;
         if job.kind == Kind::Track && !Arc::ptr_eq(&job.project, &self.editor.snapshot) {
-            return self.fail("분석하는 동안 프로젝트가 바뀌어서 대상 따라가기를 적용하지 않았습니다".to_owned());
+            return self.fail("분석 중 프로젝트가 바뀌어 대상 따라가기를 적용하지 않았습니다".to_owned());
         }
         if !self
             .editor
@@ -146,14 +146,14 @@ impl App {
             .clip(id)
             .is_some_and(|c| shows_the_same(c, &job.before))
         {
-            return self.fail(format!("분석하는 동안 클립이 바뀌어서 {name}을 적용하지 않았습니다"));
+            return self.fail(format!("분석 중 클립이 바뀌어 {name}을 적용하지 않았습니다"));
         }
         let kind = job.kind;
         self.editor.edit(|p| match kind {
             Kind::Stabilize => p.set_stabilized(id, keys),
             Kind::Track => p.set_keys(id, keys),
         });
-        self.message = format!("{name}을 적용했습니다");
+        self.message = format!("{name} 적용");
     }
 }
 

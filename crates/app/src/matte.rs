@@ -48,24 +48,24 @@ impl App {
         }
         let fetched = self.data.join("matting/modnet.onnx").is_file();
         let label = if fetched || analysed || !one_media::MATTING {
-            "배경 제거 (사람만 남기기)"
+            "배경 제거"
         } else {
-            "배경 제거 (사람만 남기기, 처음에 모델 26 MB를 받습니다)"
+            "배경 제거 (첫 실행 시 26 MB 다운로드)"
         };
         let toggled = ui.checkbox(&mut look.matte, label);
         // The box ticked now is not in the project yet.
         let missing = look.matte && !analysed;
         if !one_media::MATTING {
             if missing {
-                ui.weak("이 빌드에는 배경 제거 분석이 들어 있지 않습니다.");
+                ui.weak("이 빌드는 배경 분석을 지원하지 않습니다");
             }
         } else if toggled.changed() && missing && self.matting.is_none() {
             self.remove_background(clip);
         } else if missing {
-            ui.weak("찾지 않은 부분은 배경이 그대로 보입니다.");
+            ui.weak("분석하지 않은 구간은 배경이 남습니다");
             let button = ui
                 .add_enabled(self.matting.is_none(), egui::Button::new("사람 찾기"))
-                .on_disabled_hover_text("분석이 끝나면 할 수 있습니다");
+                .on_disabled_hover_text("분석 중입니다");
             if button.clicked() {
                 self.remove_background(clip);
             }
@@ -96,7 +96,7 @@ impl App {
                     let fetch = move || {
                         let mut fetching = |label: &str, done: u64, total: Option<u64>| {
                             let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
-                            *at.locked() = (format!("{label}을 받고 있습니다"), part);
+                            *at.locked() = (format!("{label} 받는 중"), part);
                             repaint.request_repaint();
                         };
                         one_media::install_matting(
@@ -106,8 +106,8 @@ impl App {
                             &|| stop.cancelled() || quit.load(Relaxed),
                         )
                     };
-                    let model = unless_cancelled(fetch, &cancelled).context("취소했습니다")??;
-                    *stage.locked() = ("사람을 찾고 있습니다".to_owned(), 0);
+                    let model = unless_cancelled(fetch, &cancelled).context("취소됨")??;
+                    *stage.locked() = ("사람 찾는 중".to_owned(), 0);
                     let net = one_media::Modnet::load(&model)?;
                     let mut progress = |part: f32| {
                         stage.locked().1 = (part * 1000.0) as u32;
@@ -143,11 +143,7 @@ impl App {
         }
         let (text, done) = job.stage.locked().clone();
         let cancel = crate::chrome::progress(ctx, "배경 제거", |ui| {
-            ui.label(if text.is_empty() {
-                "준비하고 있습니다"
-            } else {
-                &text
-            });
+            ui.label(if text.is_empty() { "준비 중" } else { &text });
             ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
         });
         if cancel {
@@ -158,15 +154,15 @@ impl App {
     fn finish_matte(&mut self, media: u32, path: &Path, outcome: Outcome) {
         match outcome {
             Ok(Some(_)) if self.editor.project.media(media).is_none_or(|m| m.path != path) => {
-                self.fail("분석하는 동안 파일이 바뀌어서 배경 제거를 적용하지 않았습니다".to_owned());
+                self.fail("분석 중 파일이 바뀌어 배경 제거를 적용하지 않았습니다".to_owned());
             }
             Ok(Some(found)) => {
                 let matte = found.settle();
                 self.editor.edit(|p| p.set_matte(media, matte));
-                self.message = "배경을 지웠습니다".to_owned();
+                self.message = "배경 제거 완료".to_owned();
             }
             Ok(None) => {}
-            Err(e) => self.fail(format!("배경을 지우지 못했습니다: {e}")),
+            Err(e) => self.fail(format!("배경 제거 실패: {e}")),
         }
     }
 }
