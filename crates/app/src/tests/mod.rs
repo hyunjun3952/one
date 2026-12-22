@@ -148,6 +148,8 @@ fn the_fold_under_a_file_names_what_it_holds() {
     let file = std::env::temp_dir().join(format!("one-fold-{}.mp4", std::process::id()));
     std::fs::write(&file, b"").unwrap();
     app.editor.project.media[0].path = file.clone();
+    app.timeline.selected.clear();
+    app.library.selected.insert(app.editor.project.media[0].id);
     let mut probe = crate::tests::probe::Probe::default();
     let drawn = probe.hover("더 보기", |ui| app.media_list(ui));
     assert!(drawn.iter().any(|t| t.0.contains("목록에서 제거")), "{drawn:?}");
@@ -647,7 +649,8 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
         std::fs::write(&file, b"x").unwrap();
         let duration = if still { one_core::SECOND } else { 3 * one_core::SECOND };
         app.editor.edit(|p| {
-            p.add_media(file.clone(), duration, None, 1);
+            let id = p.add_media(file.clone(), duration, None, 1);
+            app.library.selected.insert(id);
         });
         let ctx = egui::Context::default();
         let found = texts(&ctx, |ui| app.media_list(ui));

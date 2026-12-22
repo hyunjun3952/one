@@ -23,6 +23,30 @@ impl App {
         }
     }
 
+    /// The mouse tools, in a column at the left of the tracks.
+    pub fn tool_column(&mut self, ui: &mut egui::Ui) {
+        use crate::timeline::Tool;
+        // Little room at the sides, so that the two-letter names stay on one line.
+        ui.spacing_mut().button_padding.x = 4.0;
+        ui.vertical_centered_justified(|ui| {
+            for (tool, text, action) in [
+                (Tool::Select, "선택", ToolSelect),
+                (Tool::Razor, "칼날", ToolRazor),
+                (Tool::Hand, "이동", ToolHand),
+                (Tool::Zoom, "확대", ToolZoom),
+            ] {
+                let hint = format!("{} ({})", action.label(), self.keys_text(action));
+                if ui
+                    .selectable_label(self.timeline.tool == tool, text)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.run(action);
+                }
+            }
+        });
+    }
+
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
         // Air above and below, between the picture and the tracks.
@@ -30,6 +54,7 @@ impl App {
         // Wraps to a second row in a narrow window, instead of running off the edge.
         margin.show(ui, |ui| {
             let compact = ui.available_width() < 960.0;
+            let roomy = ui.available_width() >= 840.0;
             let caption = |text| if compact { "" } else { text };
             ui.horizontal_wrapped(|ui| {
                 // Arrows everyone knows: no names, so that the row stays one.
@@ -57,13 +82,16 @@ impl App {
                 self.recording_controls(ui);
                 ui.separator();
                 // In line with the rest: pinned to the right it would lie over them in a narrow window.
-                magnifier(ui);
-                self.tool(ui, "−", ZoomOut);
-                let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
-                    .logarithmic(true)
-                    .show_value(false);
-                ui.add(zoom);
-                self.tool(ui, "+", ZoomIn);
+                // A narrow row keeps only "show all", to stay one and leave the tracks their room.
+                if roomy {
+                    magnifier(ui);
+                    self.tool(ui, "−", ZoomOut);
+                    let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
+                        .logarithmic(true)
+                        .show_value(false);
+                    ui.add(zoom);
+                    self.tool(ui, "+", ZoomIn);
+                }
                 self.tool(ui, "전체 보기", ZoomFit);
             })
         });

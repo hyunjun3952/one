@@ -126,6 +126,12 @@ enum Click {
     Tags(u32, String),
     Remove(u32),
     Source(u32),
+    /// Picks one file, or with true adds it to the picked ones or takes it out.
+    Pick(u32, bool),
+    AppendPicked,
+    RemovePicked,
+    RemoveUnused,
+    Unpick,
 }
 
 impl App {
@@ -381,9 +387,40 @@ impl App {
         }
     }
 
+    /// The files the delete keys and the panel's buttons work on. A selection on the timeline comes first.
+    pub(crate) fn picked_media(&self) -> Vec<u32> {
+        if !self.view.media || !self.timeline.selected.is_empty() || self.timeline.cue.is_some() {
+            return Vec::new();
+        }
+        let listed = self.editor.project.media.iter().map(|m| m.id);
+        listed.filter(|id| self.library.selected.contains(id)).collect()
+    }
+
+    /// Takes files off the list as one undo step. The ones on the timeline stay.
+    pub(crate) fn remove_files(&mut self, ids: &[u32]) {
+        let mut gone = 0;
+        self.editor
+            .edit(|p| gone = ids.iter().filter(|&&id| p.remove_media(id)).count());
+        self.library.selected.clear();
+        self.message = match ids.len() - gone {
+            0 => format!("미디어 {gone}개 제거"),
+            used => format!("미디어 {gone}개 제거, {used}개는 타임라인에서 사용 중"),
+        };
+    }
+
+    fn unused_media(&self) -> Vec<u32> {
+        let p = &self.editor.project;
+        let files = p.media.iter().filter(|m| m.generated.is_none());
+        files.map(|m| m.id).filter(|&id| !p.media_in_use(id)).collect()
+    }
+
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         let mut frame = egui::Frame::group(ui.style());
-        if self.source.as_ref().is_some_and(|source| source.media == m.id) {
+        if self.library.selected.contains(&m.id) {
+            frame = frame
+                .stroke(egui::Stroke::new(2.0, crate::chrome::ACCENT))
+                .fill(crate::chrome::ACCENT.gamma_multiply(0.12));
+        } else if self.source.as_ref().is_some_and(|source| source.media == m.id) {
             frame = frame.stroke(egui::Stroke::new(1.0, crate::chrome::ACCENT));
         }
         frame.show(ui, |ui| {
@@ -391,35 +428,71 @@ impl App {
             // Drag the picture or the name onto the timeline to lay it there (see `Timeline::take_drop`).
             // Not the whole card: a hand that moves while clicking a button would drag instead.
             // A file that is gone cannot be laid on the timeline.
-            if m.path.exists() {
+            let face = if m.path.exists() {
                 let source = ui.scope_id().with(("media", m.id));
                 let face = ui.dnd_drag_source(source, m.id, |ui| self.media_face(ui, m));
-                if !m.is_still()
-                    && face
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_text("더블클릭: 원본 보기 · 드래그: 타임라인에 추가")
-                        .double_clicked()
-                {
-                    *click = Some(Click::Source(m.id));
-                }
+                face.response
+                    .interact(egui::Sense::click())
+                    .on_hover_text("더블클릭: 원본 보기 · Ctrl+클릭: 여러 개 선택")
             } else {
-                self.media_face(ui, m);
+                let face = ui.scope(|ui| self.media_face(ui, m));
+                face.response.interact(egui::Sense::click())
+            };
+            if face.double_clicked() && m.path.exists() && !m.is_still() {
+                *click = Some(Click::Source(m.id));
+            } else if face.clicked() {
+                *click = Some(Click::Pick(m.id, ui.input(|i| i.modifiers.command)));
+            } else if face.secondary_clicked() && !self.library.selected.contains(&m.id) {
+                *click = Some(Click::Pick(m.id, false));
             }
+            face.context_menu(|ui| self.media_menu(ui, m, click));
             if !m.tags.is_empty() {
                 ui.add(egui::Label::new(m.tags.join(", ")).wrap());
             }
-            self.media_buttons(ui, m, click);
+            // Only the picked file shows its buttons, so that many files fit. A missing one asks to be found.
+            if self.library.selected.contains(&m.id) || !m.path.exists() {
+                self.media_buttons(ui, m, click);
+            }
         });
+    }
+
+    /// The right-click menu of a file, or of all the picked ones when it is one of them.
+    fn media_menu(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
+        let count = self.library.selected.len();
+        let many = count > 1 && self.library.selected.contains(&m.id);
+        let mut entry = |ui: &mut egui::Ui, text: &str, what: Click| {
+            if ui.button(text).clicked() {
+                *click = Some(what);
+                ui.close();
+            }
+        };
+        if many {
+            entry(ui, &format!("{count}개 타임라인에 추가"), Click::AppendPicked);
+            entry(ui, &format!("{count}개 제거"), Click::RemovePicked);
+            return;
+        }
+        if m.path.exists() {
+            entry(ui, "타임라인에 추가", Click::Append(m.id));
+            entry(ui, "재생 위치에 겹치기", Click::Overlay(m.id));
+            if !m.is_still() {
+                entry(ui, "원본 보기", Click::Source(m.id));
+            }
+        } else {
+            entry(ui, "다시 연결", Click::Relink(m.id));
+        }
+        ui.separator();
+        entry(ui, "제거", Click::RemovePicked);
     }
 
     /// The picture, name and length of a file.
     fn media_face(&self, ui: &mut egui::Ui, m: &Media) {
         ui.horizontal(|ui| {
+            // The whole row takes the click, not only the words.
+            ui.set_min_width(ui.available_width());
             if let Some(t) = self.library.thumbnails.get(&m.id).and_then(|s| s.first()) {
                 ui.add(
                     egui::Image::new(t)
-                        .fit_to_exact_size(egui::vec2(56.0, 32.0))
+                        .fit_to_exact_size(egui::vec2(64.0, 36.0))
                         .corner_radius(4),
                 );
             }
@@ -541,9 +614,15 @@ impl App {
         if self.editor.project.media.is_empty() {
             ui.weak("가져온 파일 없음");
         }
-        if !self.editor.project.media.is_empty() {
+        // Searching and sorting are for a list too long to take in at once, and stay while they are in use.
+        let many = self.editor.project.media.len() > 4;
+        if many || !self.library.search.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("이름 검색"));
+        }
+        if !self.library.tag_filter.is_empty() || self.editor.project.media.iter().any(|m| !m.tags.is_empty()) {
             ui.add(egui::TextEdit::singleline(&mut self.library.tag_filter).hint_text("태그로 필터"));
+        }
+        if many || self.library.order != Order::Added {
             egui::ComboBox::from_id_salt("media-order")
                 .selected_text(self.library.order.label())
                 .show_ui(ui, |ui| {
@@ -553,6 +632,30 @@ impl App {
                 });
         }
         let mut click = None;
+        // Picking on the timeline drops the pick here, so that the delete keys have one target.
+        if !self.timeline.selected.is_empty() || self.timeline.cue.is_some() {
+            self.library.selected.clear();
+        }
+        let picked = self.picked_media().len();
+        if picked > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{picked}개 선택"));
+                for (text, what) in [
+                    ("추가", Click::AppendPicked),
+                    ("제거", Click::RemovePicked),
+                    ("해제", Click::Unpick),
+                ] {
+                    if ui.button(text).clicked() {
+                        click = Some(what);
+                    }
+                }
+            });
+        } else if self.editor.project.duration() > 0
+            && !self.unused_media().is_empty()
+            && ui.button("안 쓰는 파일 제거").clicked()
+        {
+            click = Some(Click::RemoveUnused);
+        }
         let mut open_bin = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();
@@ -631,6 +734,27 @@ impl App {
                 p.remove_media(id);
             }),
             Some(Click::Source(id)) => self.open_source(id),
+            Some(Click::Pick(id, more)) => {
+                self.timeline.selected.clear();
+                self.timeline.cue = None;
+                if !more {
+                    self.library.selected.clear();
+                    self.library.selected.insert(id);
+                } else if !self.library.selected.remove(&id) {
+                    self.library.selected.insert(id);
+                }
+            }
+            Some(Click::AppendPicked) => {
+                let ids = self.picked_media();
+                self.editor.edit(|p| {
+                    for id in ids {
+                        p.append(id);
+                    }
+                });
+            }
+            Some(Click::RemovePicked) => self.remove_files(&self.picked_media()),
+            Some(Click::RemoveUnused) => self.remove_files(&self.unused_media()),
+            Some(Click::Unpick) => self.library.selected.clear(),
             None => {}
         }
     }

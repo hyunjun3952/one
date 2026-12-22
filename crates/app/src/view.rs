@@ -15,6 +15,8 @@ pub(crate) const CENTRE_MIN: f32 = 320.0;
 
 pub(crate) const MEDIA_MIN: f32 = 160.0;
 pub(crate) const INSPECTOR_MIN: f32 = 200.0;
+/// The least width the tracks keep beside the project panel.
+const TRACKS_MIN: f32 = 600.0;
 
 /// The least height the picture and its transport keep above the timeline, and the timeline's own least:
 /// the tool strip, the ruler and one track.
@@ -49,8 +51,8 @@ impl App {
             NextStep::Import => ("미디어 가져오기", "또는 파일을 끌어다 놓기"),
             NextStep::Add(_) => ("타임라인에 추가", "또는 미디어에서 끌어다 놓기"),
         };
-        let button = egui::Button::new(egui::RichText::new(text).size(15.0).color(Color32::from_gray(24)))
-            .fill(Color32::from_gray(232));
+        let button =
+            egui::Button::new(egui::RichText::new(text).size(15.0).color(Color32::WHITE)).fill(chrome::PRIMARY);
         let at = egui::Rect::from_center_size(canvas.center(), vec2(200.0, 40.0));
         if ui.put(at, button).clicked() {
             match step {
@@ -144,7 +146,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(behind))
             .show(ui, |ui| {
-                if !self.view.fullscreen {
+                if !self.view.fullscreen && self.source.is_some() {
                     egui::Panel::top("monitor-header")
                         .frame(
                             egui::Frame::new()
@@ -194,10 +196,34 @@ impl App {
             ui.data_mut(|d| d.remove::<egui::PanelState>(id));
         }
         let timeline = egui::Panel::bottom("timeline")
+            // No margin of its own: the project panel starts on the same edge as the menus.
+            .frame(egui::Frame::new().fill(chrome::PANEL))
             .resizable(true)
-            .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)).clamp(*range.start(), *range.end()))
+            .default_size(size(0, (height * 0.45).clamp(260.0, 400.0)).clamp(*range.start(), *range.end()))
             .size_range(range)
             .show(ui, |ui| {
+                // Project files and mouse tools sit beside the tracks, as in other editors.
+                if self.view.media {
+                    let most = (width - TRACKS_MIN).max(MEDIA_MIN);
+                    let wanted = if saved[1] > 0 {
+                        f32::from(saved[1])
+                    } else {
+                        (width * 0.22).clamp(220.0, 300.0)
+                    };
+                    let media = egui::Panel::left("media")
+                        .default_size(wanted.min(most))
+                        .size_range(MEDIA_MIN..=most)
+                        .frame(chrome::side())
+                        .show(ui, |ui| self.media_list(ui));
+                    if still {
+                        self.view.sizes[1] = media.response.rect.width().round() as u16;
+                    }
+                }
+                egui::Panel::left("tools")
+                    .resizable(false)
+                    .exact_size(56.0)
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 12)))
+                    .show(ui, |ui| self.tool_column(ui));
                 self.tool_strip(ui);
                 self.timeline.actions = self.menu_state();
                 let before = self.playhead;
@@ -228,26 +254,13 @@ impl App {
         self.view.inspector |= self.timeline.type_cue;
         // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
         // window.
-        let (media_width, inspector_width) = side_panels(
+        let (_, inspector_width) = side_panels(
             width,
-            (self.view.media, size(1, (width * 0.2).clamp(240.0, 260.0))),
+            (false, 0.0),
             (self.view.inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
         );
-        if let Some(shown) = media_width {
-            // Dragging it wider stops before the middle gets too narrow.
-            let beside = if inspector_width.is_some() { INSPECTOR_MIN } else { 0.0 };
-            let media = egui::Panel::left("media")
-                .default_size(shown)
-                .size_range(MEDIA_MIN..=(width - CENTRE_MIN - beside).max(MEDIA_MIN))
-                .frame(chrome::side())
-                .show(ui, |ui| self.media_list(ui));
-            if still {
-                self.view.sizes[1] = media.response.rect.width().round() as u16;
-            }
-        }
         // Not hidden by a selection, so that the picture does not jump when something is selected.
         if let Some(shown) = inspector_width {
-            // What the media list, already laid out, left over.
             let most = (ui.available_width() - CENTRE_MIN).max(INSPECTOR_MIN);
             let inspector = egui::Panel::right("inspector")
                 .default_size(shown)

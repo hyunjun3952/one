@@ -133,22 +133,21 @@ impl App {
     }
 
     pub(crate) fn monitor_header(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = self.source.as_ref().map(|s| s.path.clone()) else {
+            return;
+        };
         ui.horizontal(|ui| {
-            if let Some(source) = &self.source {
-                ui.heading("원본 미리보기");
-                if ui
-                    .button("타임라인으로")
-                    .on_hover_text(self.keys_text(Action::CloseSource))
-                    .clicked()
-                {
-                    self.run(Action::CloseSource);
-                } else {
-                    let name = source.path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate())
-                        .on_hover_text(source.path.display().to_string());
-                }
+            ui.heading("원본 미리보기");
+            if ui
+                .button("타임라인으로")
+                .on_hover_text(self.keys_text(Action::CloseSource))
+                .clicked()
+            {
+                self.run(Action::CloseSource);
             } else {
-                ui.heading("타임라인 미리보기");
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate())
+                    .on_hover_text(path.display().to_string());
             }
         });
     }

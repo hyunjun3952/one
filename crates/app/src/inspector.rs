@@ -48,26 +48,6 @@ fn pick<T: Copy + PartialEq>(
         });
 }
 
-/// Summarizes the project when nothing is selected.
-fn summary(p: &Project) -> Vec<(&'static str, String)> {
-    let length = p.duration() / SECOND;
-    let count = |n: usize| format!("{n}개");
-    let mut lines = vec![
-        ("해상도", size_name(p.size)),
-        ("프레임", rate_name(p.rate)),
-        ("길이", crate::chrome::min_sec(length)),
-        ("클립", count(p.clips().count())),
-        ("트랙", count(p.tracks.len())),
-        ("미디어", count(p.media.len())),
-        ("마커", count(p.markers.len())),
-    ];
-    // Show only resolution and frame rate for an empty project.
-    if p.media.is_empty() && p.duration() == 0 {
-        lines.truncate(2);
-    }
-    lines
-}
-
 /// A part of the inspector that can be put back the way a new clip has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Section {
@@ -175,29 +155,23 @@ impl App {
         if !clip_selected && !subtitle_selected {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let p = &self.editor.project;
-                ui.weak("클립이나 자막을 고르면 여기에서 바꿉니다.");
-                ui.add_space(8.0);
                 let (mut size, mut rate) = (p.size, p.rate);
-                egui::Grid::new("summary")
+                egui::Grid::new("format")
                     .num_columns(2)
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
-                        for (name, value) in summary(p) {
-                            ui.weak(name);
-                            match name {
-                                "해상도" => pick(ui, name, value, &SIZES, size_name, &mut size),
-                                "프레임" => pick(ui, name, value, &RATES, rate_name, &mut rate),
-                                _ => {
-                                    ui.label(value);
-                                }
-                            }
-                            ui.end_row();
-                        }
+                        ui.weak("해상도");
+                        pick(ui, "해상도", size_name(p.size), &SIZES, size_name, &mut size);
+                        ui.end_row();
+                        ui.weak("프레임");
+                        pick(ui, "프레임", rate_name(p.rate), &RATES, rate_name, &mut rate);
+                        ui.end_row();
                     });
                 if (size, rate) != (p.size, p.rate) {
                     self.editor.edit(|p| p.set_format(size, rate));
                 }
                 if self.editor.project.duration() > 0 {
+                    self.auto_edits(ui);
                     self.subtitle_list(ui);
                 }
             });
@@ -221,6 +195,39 @@ impl App {
             self.sound_controls(ui);
             self.transition_controls(ui);
             self.look_controls(ui);
+            // Last, so that what the selected clip has comes first in a short window.
+            if !subtitle_selected {
+                self.auto_edits(ui);
+            }
+        });
+    }
+
+    /// The edits that work on the whole timeline by themselves, in sight and not only in the menu.
+    fn auto_edits(&mut self, ui: &mut egui::Ui) {
+        if self.source.is_some() {
+            return;
+        }
+        let idle = self.speech.listening.is_none();
+        let nested = self.editor.nested();
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("자동 편집").size(15.0).strong());
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("무음 삭제").clicked() {
+                self.silence_window.get_or_insert_with(Default::default);
+            }
+            let fillers = ui.add_enabled(idle, egui::Button::new("군말 삭제"));
+            if fillers.on_disabled_hover_text("음성 인식 중입니다").clicked() {
+                self.find_fillers(ui.ctx());
+            }
+            let why = if nested {
+                "자막은 중첩 밖에서 넣습니다"
+            } else {
+                "음성 인식 중입니다"
+            };
+            let subtitles = ui.add_enabled(idle && !nested, egui::Button::new("자동 자막"));
+            if subtitles.on_disabled_hover_text(why).clicked() {
+                self.recognise_speech(ui.ctx());
+            }
         });
     }
 
@@ -253,7 +260,7 @@ impl App {
                     self.editor.edit(|p| p.set_marker(at, color, &note));
                 }
             }
-            if ui.button("지우기").clicked() {
+            if ui.button("삭제").clicked() {
                 self.editor.edit(|p| p.toggle_marker(at));
             }
         });
@@ -733,7 +740,3 @@ fn fade(value: &mut f32, longest: f32) -> egui::DragValue<'_> {
         .speed(0.05)
         .suffix("초")
 }
-
-#[cfg(test)]
-#[path = "tests/summary.rs"]
-mod summary_tests;

@@ -808,3 +808,32 @@ fn timing_drawing_and_dragging_many_clips() {
         );
     }
 }
+
+#[test]
+fn the_razor_cuts_picture_and_sound_where_clicked_and_the_hand_moves_no_clip() {
+    let mut b = Bench::new();
+    b.timeline.tool = Tool::Razor;
+    b.drag(at(4.0), at(4.0));
+    let tracks = &b.editor.project.tracks;
+    assert_eq!((tracks[0].clips.len(), tracks[1].clips.len()), (2, 2));
+    assert_eq!(tracks[0].clips[1].start, 4 * SECOND);
+    b.editor.undo();
+    b.timeline.tool = Tool::Hand;
+    b.drag(at(8.0), at(5.0));
+    assert_eq!(b.video(), (0.0, 10.0));
+    assert!(b.timeline.selected.is_empty());
+}
+
+#[test]
+fn the_hand_over_a_subtitle_neither_selects_nor_moves_it() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        p.add_cue(SECOND, 2 * SECOND, "자막");
+    });
+    b.frame(Vec::new());
+    b.timeline.tool = Tool::Hand;
+    let row = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
+    b.drag(row(2.0), row(1.0));
+    assert_eq!(b.editor.project.subtitles[0].start, SECOND);
+    assert!(b.timeline.cue.is_none());
+}

@@ -217,7 +217,7 @@ fn silences_are_found_when_a_file_is_missing() {
 }
 
 #[test]
-fn shift_delete_that_windows_turns_into_a_cut_still_deletes() {
+fn ctrl_x_cuts_the_clip_and_shift_delete_that_arrives_as_a_cut_only_deletes() {
     let ctx = egui::Context::default();
     let cut = |app: &mut App, modifiers| {
         let events = vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Cut];
@@ -225,10 +225,14 @@ fn shift_delete_that_windows_turns_into_a_cut_still_deletes() {
     };
     let mut app = app("shift-delete");
     app.run(Action::SelectAtPlayhead);
-    cut(&mut app, egui::Modifiers::COMMAND);
-    assert_eq!(app.editor.project.clips().count(), 1, "Ctrl+X is not Shift+Delete");
     cut(&mut app, egui::Modifiers::SHIFT);
     assert_eq!(app.editor.project.clips().count(), 0);
+    assert!(app.copied.is_empty(), "Shift+Delete copies nothing");
+    app.editor.undo();
+    app.run(Action::SelectAtPlayhead);
+    cut(&mut app, egui::Modifiers::COMMAND);
+    assert_eq!(app.editor.project.clips().count(), 0);
+    assert!(!app.copied.is_empty());
 }
 
 #[test]

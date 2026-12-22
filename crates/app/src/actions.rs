@@ -1,5 +1,6 @@
 //! What a shortcut, a button or a menu item does.
 use super::*;
+use crate::timeline::Tool;
 
 impl App {
     /// Everything a shortcut or a button can do.
@@ -34,12 +35,22 @@ impl App {
             Action::TrimStart => self.trim_at_playhead(Edge::Start),
             Action::TrimEnd => self.trim_at_playhead(Edge::End),
             Action::SelectAtPlayhead => self.select_at_playhead(),
+            Action::RippleDelete | Action::Delete if !self.picked_media().is_empty() => {
+                self.remove_files(&self.picked_media())
+            }
             Action::RippleDelete => self.delete(true),
             Action::Delete => self.delete(false),
             Action::RippleMarks => self.ripple_marks(),
             Action::CloseGap => self.close_gap(t),
             Action::SelectAll => self.select_from(0),
             Action::SelectAfter => self.select_from(t),
+            // As in other editors, a cut leaves the gap. Nothing is deleted that was not copied.
+            Action::Cut => {
+                if self.selected_group().is_some() {
+                    self.copy();
+                    self.delete(false);
+                }
+            }
             Action::Copy => self.copy(),
             Action::Paste => self.paste_at(t),
             Action::Duplicate => self.duplicate(),
@@ -89,7 +100,17 @@ impl App {
                 self.pause();
                 self.editor.redo();
             }
+            Action::ToolSelect => self.timeline.tool = Tool::Select,
+            Action::ToolRazor => self.timeline.tool = Tool::Razor,
+            Action::ToolHand => self.timeline.tool = Tool::Hand,
+            Action::ToolZoom => self.timeline.tool = Tool::Zoom,
             Action::Save => self.save(),
+            Action::Import => self.import_dialog(),
+            Action::Export => {
+                if self.editor.project.duration() > 0 {
+                    self.open_export();
+                }
+            }
             Action::SaveFrame => self.save_frame(),
             Action::AddSubtitle => self.timeline.add_cue(&mut self.editor, t),
             Action::MarkIn => self.mark_in(rate.snap(t)),

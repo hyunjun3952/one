@@ -148,6 +148,7 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     app.editor.edit(|p| id = p.add_media(file.clone(), 2 * SECOND, None, 1));
     let mut probe = crate::tests::probe::Probe::default();
     let mut draw = |app: &mut App, label: &str| probe.click(label, |ui| app.media_list(ui));
+    app.library.selected.insert(id);
     draw(&mut app, "끝에 붙이기");
     assert_eq!(app.editor.project.duration(), 2 * SECOND);
     app.playhead = SECOND;
@@ -162,6 +163,8 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     media.double_click("clip.wav", |ui| app.media_list(ui));
     assert_eq!(app.source.as_ref().map(|source| source.media), Some(id));
     app.close_source();
+    app.timeline.selected.clear();
+    app.library.selected.insert(id);
     draw(&mut app, "더 보기");
     draw(&mut app, "목록에서 제거");
     assert_eq!(app.editor.project.media.len(), 1, "clips still use it");
@@ -191,6 +194,7 @@ fn a_sound_file_card_names_what_its_buttons_do_and_a_picture_file_keeps_its_name
         p.add_media(sound.clone(), 2 * SECOND, None, 1);
         p.add_media(picture.clone(), 2 * SECOND, Some(info), 1);
     });
+    app.library.selected = app.editor.project.media.iter().map(|m| m.id).collect();
     let mut probe = crate::tests::probe::Probe::tall();
     let words = probe.words(|ui| app.media_list(ui));
     let count = |text: &str| words.iter().filter(|w| w.0 == text).count();
@@ -335,4 +339,67 @@ fn turning_proxies_on_makes_the_missing_ones() {
     app.proxy.on = true;
     app.switch_proxies(&ctx);
     assert_eq!(app.proxy.making.len(), 1);
+}
+
+#[test]
+fn search_shows_only_for_a_long_list_and_the_tag_filter_only_with_tags() {
+    let data = crate::tests::support::data_dir("few-files");
+    let mut app = App::new(&egui::Context::default(), data);
+    let add = |app: &mut App, name: &str| {
+        let mut id = 0;
+        app.editor.edit(|p| id = p.add_media(name.into(), SECOND, None, 1));
+        id
+    };
+    let first = add(&mut app, "0.wav");
+    let mut probe = crate::tests::probe::Probe::tall();
+    assert!(!probe.shows("이름 검색", |ui| app.media_list(ui)));
+    assert!(!probe.shows("태그로 필터", |ui| app.media_list(ui)));
+    app.editor.edit(|p| p.set_media_tags(first, "a"));
+    assert!(probe.shows("태그로 필터", |ui| app.media_list(ui)));
+    for i in 1..5 {
+        add(&mut app, &format!("{i}.wav"));
+    }
+    assert!(probe.shows("이름 검색", |ui| app.media_list(ui)));
+}
+
+#[test]
+fn the_automatic_edits_in_the_side_panel_start_their_work() {
+    let data = crate::tests::support::data_dir("auto-edits");
+    let mut app = App::new(&egui::Context::default(), data);
+    app.editor.edit(|p| {
+        let id = p.add_media("a.wav".into(), SECOND, None, 1);
+        p.append(id);
+    });
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("무음 삭제", |ui| app.inspector(ui));
+    assert!(app.silence_window.is_some());
+    for label in ["군말 삭제", "자동 자막"] {
+        app.speech.ask_fetch = None;
+        probe.click(label, |ui| app.inspector(ui));
+        assert!(app.speech.ask_fetch.is_some(), "{label}");
+    }
+}
+
+#[test]
+fn picked_files_leave_together_by_the_delete_key_and_the_used_one_stays() {
+    let data = crate::tests::support::data_dir("pick-many");
+    let mut app = App::new(&egui::Context::default(), data);
+    let mut ids = Vec::new();
+    app.editor.edit(|p| {
+        ids = ["a.wav", "b.wav", "c.wav"]
+            .map(|n| p.add_media(n.into(), SECOND, None, 1))
+            .to_vec();
+        p.append(ids[0]);
+    });
+    app.library.selected = ids.iter().copied().collect();
+    assert!(app.can(crate::keys::Action::Delete));
+    app.run(crate::keys::Action::Delete);
+    let left: Vec<u32> = app.editor.project.media.iter().map(|m| m.id).collect();
+    assert_eq!(left, [ids[0]]);
+    assert_eq!(app.editor.project.clips().count(), 1, "the timeline is not touched");
+    app.editor.undo();
+    assert_eq!(app.editor.project.media.len(), 3, "one step brings both back");
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("안 쓰는 파일 제거", |ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media.len(), 1);
 }

@@ -5,10 +5,13 @@ pub(super) type Groups = &'static [&'static [Action]];
 
 use Action::*;
 pub(super) const FILE: Groups = &[&[Save, SaveFrame]];
+/// Among the file menu's own entries.
+const IMPORT: Groups = &[&[Import]];
+const EXPORT: Groups = &[&[Export]];
 pub(super) const EDIT: Groups = &[
     &[Undo, Redo],
     &[Split, TrimStart, TrimEnd, RippleDelete, Delete, RippleMarks, CloseGap],
-    &[Copy, Paste, Duplicate],
+    &[Cut, Copy, Paste, Duplicate],
     &[Roll, SlipBack, SlipForward, SlideBack, SlideForward],
     &[SelectAtPlayhead, SelectAll, SelectAfter],
     &[MarkIn, MarkOut, ClearMarks],
@@ -32,6 +35,7 @@ pub(super) const PLAY: Groups = &[
 pub(super) const MULTICAM: Groups = &[&[MakeMulticam], &keys::ANGLES, &keys::WHOLE_ANGLES];
 pub(super) const VIEW: Groups = &[
     &[Fullscreen],
+    &[ToolSelect, ToolRazor, ToolHand, ToolZoom],
     &[ZoomIn, ZoomOut, ZoomFit, Snap, Guides],
     &[UiLarger, UiSmaller, UiReset],
     &[Palette, Shortcuts],
@@ -90,7 +94,7 @@ pub fn in_source(action: Action) -> bool {
 }
 
 #[cfg(test)]
-pub(super) const MENUS: &[Groups] = &[FILE, EDIT, CLIP, MULTICAM, PLAY, VIEW];
+pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, PLAY, VIEW];
 
 /// The menu bar and the menus that drop from it.
 /// The bar's menu that `--open menu-<name>` shows open, for a picture of it.
@@ -197,9 +201,7 @@ impl App {
             self.versions_name.get_or_insert_with(String::new);
         }
         ui.separator();
-        if item(ui, "미디어 가져오기", None) {
-            self.import_dialog();
-        }
+        self.actions(ui, IMPORT);
         let empty = (!filled, NOTHING_ON_THE_TIMELINE);
         let why = blocked(&[empty, (self.bundling.is_some(), "파일을 모으는 중입니다")]);
         if item(ui, "프로젝트 파일 모으기", why) {
@@ -209,9 +211,7 @@ impl App {
             self.pause();
             self.thumbnail.get_or_insert_with(Default::default);
         }
-        if item(ui, "내보내기", blocked(&[empty])) {
-            self.open_export();
-        }
+        self.actions(ui, EXPORT);
     }
 
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
@@ -322,10 +322,9 @@ impl App {
         self.workspace_menu(ui);
     }
 
-    /// Export and import, at the right end of the menu bar.
+    /// Export, at the right end of the menu bar.
     fn menu_buttons(&mut self, ui: &mut egui::Ui) {
         let filled = self.filled();
-        ui.spacing_mut().item_spacing.x = 8.0;
         let size = vec2(92.0, 28.0);
         let export = primary("내보내기").min_size(size);
         let export = ui
@@ -333,13 +332,6 @@ impl App {
             .on_disabled_hover_text("타임라인에 영상을 추가하세요");
         if export.clicked() {
             self.open_export();
-        }
-        let fill = ui.ctx().global_style().visuals.widgets.inactive.weak_bg_fill;
-        if ui
-            .add(egui::Button::new("가져오기").fill(fill).min_size(size))
-            .clicked()
-        {
-            self.import_dialog();
         }
     }
 

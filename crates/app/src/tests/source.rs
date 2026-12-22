@@ -113,7 +113,19 @@ fn a_source_taken_out_of_the_list_is_closed() {
 #[test]
 fn the_match_frame_key_opens_the_file_of_the_clip() {
     let (mut app, media) = app("match");
-    press(&mut app, &egui::Context::default(), egui::Key::V);
+    let shift = egui::Modifiers::SHIFT;
+    let key = egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: shift,
+    };
+    crate::tests::support::send(
+        &mut app,
+        &egui::Context::default(),
+        vec![egui::Event::ModifiersChanged(shift), key],
+    );
     assert_eq!(app.source.as_ref().map(|s| s.media), Some(media));
 }
 

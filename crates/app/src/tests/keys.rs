@@ -9,7 +9,7 @@ fn every_name_a_settings_file_may_hold_still_finds_its_action() {
          SlideForward LayerUp LayerDown AddVideoTrack AddAudioTrack RemoveEmptyTracks Link Unlink \
          Marker PreviousMarker NextMarker ZoomIn ZoomOut Loop Guides Snap ZoomFit UiLarger UiSmaller \
          UiReset Undo Redo Save SaveFrame AddSubtitle MarkIn MarkOut ClearMarks AddTitle \
-         AddAdjustment Nest Unnest OpenSequence CloseSequence Record Fullscreen Shortcuts Palette \
+         AddAdjustment Nest Unnest OpenSequence CloseSequence Record Fullscreen Shortcuts Palette Cut Import Export ToolSelect ToolRazor ToolHand ToolZoom \
          OpenSource InsertSource AppendSource CloseSource MakeMulticam Angle1 Angle2 Angle3 Angle4 \
          Angle5 Angle6 Angle7 Angle8 Angle9 WholeAngle1 WholeAngle2 WholeAngle3 WholeAngle4 \
          WholeAngle5 WholeAngle6 WholeAngle7 WholeAngle8 WholeAngle9";
@@ -39,11 +39,17 @@ fn a_changed_shortcut_is_kept_and_takes_the_key_from_others() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut keys = Keymap::default();
     let s = (Modifiers::NONE, Key::S);
-    assert_eq!(keys.of(Action::Split), [s]);
+    assert_eq!(keys.of(Action::Split)[0], s);
     keys.bind(Action::Marker, s);
-    assert_eq!((keys.of(Action::Marker), keys.of(Action::Split)), (vec![s], vec![]));
+    assert_eq!(
+        (keys.of(Action::Marker), keys.of(Action::Split)),
+        (vec![s], vec![(Modifiers::COMMAND, Key::K)])
+    );
     keys.save(&dir).unwrap();
     assert_eq!(Keymap::load(&dir).of(Action::Marker), [s]);
+    assert_eq!(Keymap::load(&dir).of(Action::Split), [(Modifiers::COMMAND, Key::K)]);
+    keys.bind(Action::Marker, (Modifiers::COMMAND, Key::K));
+    keys.save(&dir).unwrap();
     assert!(
         Keymap::load(&dir).of(Action::Split).is_empty(),
         "an emptied action stays empty"
@@ -99,7 +105,8 @@ fn a_key_is_rebound_from_the_shortcut_window_kept_and_put_back() {
     let mut app = crate::App::new(&ctx, data.clone());
     app.shortcuts.window = true;
     app.shortcuts.search = Action::Split.label().to_owned();
-    let usual = shown(app.shortcuts.map.of(Action::Split)[0]);
+    let usual: Vec<String> = app.shortcuts.map.of(Action::Split).into_iter().map(shown).collect();
+    let usual = usual.join(", ");
     let mut probe = crate::tests::probe::Probe::default();
     probe.click(&usual, |ui| app.keys_ui(&ui.ctx().clone()));
     assert!(app.shortcuts.rebinding == Some(Action::Split));

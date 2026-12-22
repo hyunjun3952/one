@@ -43,6 +43,11 @@ const HANDLE: Color32 = Color32::from_rgb(236, 237, 240);
 #[derive(Clone, Copy)]
 enum Drag {
     Scrub,
+    /// The hand tool moving the tracks: where they stood and where it took hold.
+    Hand {
+        scroll: Time,
+        x: f32,
+    },
     /// The grabbed clip's start and its distance from the pointer when grabbed.
     Move {
         group: u32,
@@ -116,7 +121,18 @@ pub enum Pick {
 /// In and out points.
 pub type Marks = (Option<Time>, Option<Time>);
 
+/// What a press on the tracks does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Razor,
+    Hand,
+    Zoom,
+}
+
 pub struct Timeline {
+    pub tool: Tool,
     /// Chosen from the right-click menu, until the app takes it.
     pub picked: Option<Pick>,
     /// The time under the last right click on empty space.
@@ -164,6 +180,7 @@ impl Default for Timeline {
             clicked: -1,
             zoom: 40.0,
             scroll: 0,
+            tool: Tool::Select,
             snapping: true,
             selected: Vec::new(),
             cue: None,
@@ -314,6 +331,18 @@ impl Timeline {
         );
         let width = (area.width() - HEADER).max(1.0);
         self.width = width;
+        let cursor = match self.tool {
+            Tool::Select => None,
+            Tool::Razor => Some(egui::CursorIcon::Crosshair),
+            Tool::Hand => Some(egui::CursorIcon::Grab),
+            Tool::Zoom => Some(egui::CursorIcon::ZoomIn),
+        };
+        let over = response
+            .hover_pos()
+            .is_some_and(|p| p.x > area.left() + HEADER && p.y > area.top() + RULER);
+        if let Some(cursor) = cursor.filter(|_| over) {
+            ui.ctx().set_cursor_icon(cursor);
+        }
         self.take_drop(ui, &response, area, editor, *playhead);
 
         if response.hovered() {

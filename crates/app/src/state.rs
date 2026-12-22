@@ -28,6 +28,8 @@ pub(crate) struct Library {
     pub search: String,
     pub order: media_panel::Order,
     pub tag_filter: String,
+    /// Files picked in the list, to add or take off together.
+    pub selected: std::collections::BTreeSet<u32>,
     pub open_bins: std::collections::BTreeSet<String>,
     /// Media whose thumbnail and waveform were already asked for.
     pub analyzed: HashMap<u32, media_panel::Analyzed>,

@@ -90,6 +90,7 @@ impl Timeline {
         self.item(ui, "삭제하고 당기기", Pick::Do(Action::RippleDelete));
         self.item(ui, "빈자리 남기고 삭제", Pick::Do(Action::Delete));
         ui.separator();
+        self.item(ui, "잘라내기", Pick::Do(Action::Cut));
         self.item(ui, "복사", Pick::Do(Action::Copy));
         self.item(ui, "복제", Pick::Do(Action::Duplicate));
         self.item(ui, "재생 위치에 붙여넣기", Pick::Do(Action::Paste));

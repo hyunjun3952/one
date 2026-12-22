@@ -159,6 +159,10 @@ impl Timeline {
         }
         let height = self.row;
         let on_row = |p: Pos2| p.y >= top && p.y < top + height && p.x >= area.left() + HEADER;
+        // The hand and the zoom work on the subtitle row as on any other.
+        if matches!(self.tool, Tool::Hand | Tool::Zoom) {
+            return false;
+        }
         let pressed = ui.input(|i| i.pointer.press_origin());
         let pointer = response.interact_pointer_pos();
         if (response.drag_started() || response.clicked() || response.double_clicked())
@@ -391,6 +395,36 @@ impl Timeline {
         let hit = self.hit(area, rows, editor, p);
         let modifiers = ui.input(|i| i.modifiers);
         let in_header = p.x < area.left() + HEADER;
+        // The other tools neither select nor move what they are pressed on.
+        if !in_header && p.y >= area.top() + RULER {
+            match self.tool {
+                Tool::Select => {}
+                Tool::Razor => {
+                    let t = editor.project.snap(self.time(area, p.x), self.near(), None, &[]);
+                    if let Some(group) = hit.and_then(|h| editor.project.clip(h.0)).map(|c| c.group) {
+                        editor.edit(|project| {
+                            project.split(t, Some(group));
+                        });
+                    }
+                    self.drag = None;
+                    return false;
+                }
+                Tool::Zoom => {
+                    let at = self.time(area, p.x);
+                    self.zoom_by(if modifiers.alt { 0.5 } else { 2.0 });
+                    self.scroll = at - self.span(p.x - area.left() - HEADER);
+                    self.drag = None;
+                    return false;
+                }
+                Tool::Hand => {
+                    self.drag = response.drag_started().then_some(Drag::Hand {
+                        scroll: self.scroll,
+                        x: p.x,
+                    });
+                    return true;
+                }
+            }
+        }
         match hit {
             // Shift adds a clip to the selection or takes it out.
             Some((clip, _)) if modifiers.shift => {
@@ -481,6 +515,9 @@ impl Timeline {
                 self.selected = self.clips_in(area, rows, editor, boxed);
             }
             // Handled by `interact_cues`, `interact_bar` and `drag_height`.
+            Drag::Hand { scroll, x } => {
+                self.scroll = (scroll - self.span(p.x - x)).clamp(0, editor.project.duration());
+            }
             Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
             Drag::Volume { track } => {
                 if let Some(row) = rows.iter().position(|r| r.0 == track) {
