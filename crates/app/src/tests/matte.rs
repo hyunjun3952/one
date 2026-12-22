@@ -113,7 +113,7 @@ fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet(
         // Not offered without the model, but a switch another build turned on can be turned off.
         assert!(!probe.shows("배경", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
         look.matte = true;
-        assert!(probe.shows("들어 있지 않습니다", |ui| {
+        assert!(probe.shows("지원하지 않습니다", |ui| {
             app.matte_controls(ui, &mut Vec::new(), &mut look, clip)
         }));
         return;
