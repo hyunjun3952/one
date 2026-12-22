@@ -1,6 +1,6 @@
 //! The open project, its undo history and where it is kept on disk.
 use anyhow::Result;
-use one_core::{History, Project, Time, load, save};
+use one_core::{Edge, History, Project, Time, load, save};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -193,6 +193,27 @@ impl Editor {
             self.project = next;
             self.changed();
         }
+    }
+
+    pub fn drag_trim(&mut self, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
+        let before = self.gesture.get_or_insert_with(|| self.project.clone());
+        let group = before.clip(clip).map(|c| c.group);
+        let to = before.snap(t, near, group, &[head]);
+        let edits = before.trimmed(clip, edge, to);
+        if edits
+            .iter()
+            .all(|(track, i, c)| self.project.tracks[*track].clips[*i] == *c)
+        {
+            return;
+        }
+        // Release our snapshot's tracks before writing. Active readers still get copy-on-write.
+        if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
+            snapshot.tracks.clear();
+        }
+        for (track, i, c) in edits {
+            self.project.tracks[track].clips[i] = c;
+        }
+        self.changed();
     }
 
     pub fn dragging(&self) -> bool {

@@ -350,8 +350,20 @@ impl Project {
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
     pub fn trim(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
+        let mut changed = false;
+        for (track, i, c) in self.trimmed(clip, edge, to) {
+            if self.tracks[track].clips[i] != c {
+                self.tracks[track].clips[i] = c;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Trim results by track and clip index, including the originals when dragged back to the starting edge.
+    pub fn trimmed(&self, clip: u32, edge: Edge, to: Time) -> Vec<(usize, usize, Clip)> {
         let Some(target) = self.unlocked(clip) else {
-            return false;
+            return Vec::new();
         };
         let at = |c: &Clip| match edge {
             Edge::Start => c.start,
@@ -372,7 +384,7 @@ impl Project {
             if c.group != target.group || at(c) != edge_at {
                 continue;
             }
-            members.push((track_index, i));
+            members.push((track_index, i, c.clone()));
             let source = self.media(c.media).map_or(Time::MAX / 2, |m| m.duration);
             match edge {
                 Edge::Start => {
@@ -393,20 +405,19 @@ impl Project {
             }
         }
         if low > high {
-            return false;
+            return Vec::new();
         }
         let to = self.rate.snap(to).clamp(low, high);
         if to == edge_at {
-            return false;
+            return members;
         }
-        for (track, i) in members {
-            let c = &mut self.tracks[track].clips[i];
+        for (_, _, c) in &mut members {
             match edge {
                 Edge::Start => c.cut_start(to - c.start),
                 Edge::End => c.cut_end(c.end() - to),
             }
         }
-        true
+        members
     }
 
     pub fn set_sound(&mut self, clip: u32, volume: f32, fade_in: Time, fade_out: Time) {

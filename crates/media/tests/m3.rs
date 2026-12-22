@@ -38,6 +38,23 @@ fn rms(samples: &[f32]) -> f32 {
 }
 
 #[test]
+fn a_straight_cut_preserves_resampled_audio_but_a_repeat_restarts_it() {
+    let d = dir("cut");
+    let mut p = source(
+        &d,
+        "cut.wav",
+        "aevalsrc='if(lt(t,1),0.5*sin(2*PI*440*t),0)':s=44100:d=2",
+        false,
+    );
+    let whole = mix(&p, 0.0, 1.5);
+    assert!(p.split(SECOND, None));
+    assert!(mix(&p, 0.0, 1.5) == whole);
+    p.tracks[1].clips[1].source_in = 0;
+    assert!(rms(&mix(&p, 0.0, 1.5)[100_000..]) > 0.1);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn noise_reduction_quiets_hiss_and_keeps_the_timing() {
     let d = dir("noise");
     // Hiss all the way, with a tone from 2 s to 3 s.

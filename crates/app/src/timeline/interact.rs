@@ -503,11 +503,7 @@ impl Timeline {
                 if editor.dragging() && last == Some((t, near, head)) {
                     return;
                 }
-                editor.gesture(|project| {
-                    let group = project.clip(clip).map(|c| c.group);
-                    let to = project.snap(t, near, group, &[head]);
-                    project.trim(clip, edge, to);
-                });
+                editor.drag_trim(clip, edge, t, near, head);
                 self.drag = Some(Drag::Trim {
                     clip,
                     edge,

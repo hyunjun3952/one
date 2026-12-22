@@ -542,6 +542,21 @@ impl Mixer {
                     continue;
                 }
                 used.push(clip.id);
+                // A straight cut in a continuous recording can keep the decoder and its queued samples.
+                if begin == first
+                    && clip.speed == 100
+                    && clip.ramp.is_none()
+                    && let Some(prev) = track.clip_at(clip.start - 1)
+                    && prev.end() == clip.start
+                    && prev.media == clip.media
+                    && prev.stream == clip.stream
+                    && prev.speed == 100
+                    && prev.ramp.is_none()
+                    && prev.source_at(prev.duration) == clip.source_in
+                    && let Some(source) = self.sources.remove(&prev.id)
+                {
+                    self.sources.insert(clip.id, source);
+                }
                 let offset = (begin - from) as usize * CHANNELS;
                 if let Err(e) = self.add(project, clip, track.mix.denoise, (begin, end), &mut sound[offset..]) {
                     self.broken.insert(clip.id);

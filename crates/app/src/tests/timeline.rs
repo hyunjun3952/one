@@ -308,6 +308,26 @@ fn a_trim_released_on_the_subtitle_row_ends_there() {
 }
 
 #[test]
+fn dragging_back_restores_the_original_trim_without_changing_playback_snapshots() {
+    let mut b = Bench::new();
+    let id = b.editor.project.tracks[0].clips[0].id;
+    let original = b.editor.project.clone();
+    b.editor.drag_trim(id, Edge::End, 7 * SECOND, 0, 0);
+    let playing = b.editor.snapshot.clone();
+    b.editor.drag_trim(id, Edge::End, 5 * SECOND, 0, 0);
+    assert_eq!(b.video(), (0.0, 5.0));
+    assert_eq!(playing.tracks[0].clips[0].end(), 7 * SECOND);
+    b.editor.drag_trim(id, Edge::End, 10 * SECOND, 0, 0);
+    b.editor.finish_gesture();
+    assert_eq!(b.editor.project, original);
+    b.editor.undo();
+    assert!(
+        b.editor.project.clips().next().is_none(),
+        "only the original append was recorded"
+    );
+}
+
+#[test]
 fn dragging_an_edge_trims() {
     let mut b = Bench::new();
     b.drag(at(10.0) - vec2(2.0, 0.0), at(7.0));
