@@ -112,6 +112,7 @@ impl Project {
             video,
             audio_streams,
             bin: String::new(),
+            tags: Vec::new(),
             generated: Some(generated),
             matte: None,
         });

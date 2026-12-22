@@ -9,6 +9,7 @@ fn the_list_is_ordered_by_name_or_by_length_and_keeps_import_order_otherwise() {
         video: None,
         audio_streams: 1,
         bin: String::new(),
+        tags: Vec::new(),
         generated: None,
         matte: None,
     };
@@ -98,7 +99,7 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     draw(&mut app, "원본 보기");
     assert!(app.source.is_some());
     app.close_source();
-    draw(&mut app, "더 보기 (프록시, 폴더, 제거)");
+    draw(&mut app, "더 보기 (프록시, 폴더, 태그, 제거)");
     draw(&mut app, "목록에서 제거");
     assert_eq!(app.editor.project.media.len(), 1, "clips still use it");
     app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.clips.clear()));
@@ -218,6 +219,7 @@ fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() 
     app.editor.edit(|p| {
         let id = p.add_media("gone.mp4".into(), SECOND, None, 1);
         p.set_bin(id, "인터뷰");
+        p.set_media_tags(id, "Interview");
         p.add_media("other.mp4".into(), SECOND, None, 1);
     });
     let mut probe = crate::tests::probe::Probe::default();
@@ -227,4 +229,23 @@ fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() 
     app.library.search = "other".to_owned();
     assert!(probe.shows("other.mp4", |ui| app.media_list(ui)));
     assert!(!probe.shows("gone.mp4", |ui| app.media_list(ui)));
+    app.library.search.clear();
+    app.library.tag_filter = "view".to_owned();
+    assert!(probe.shows("gone.mp4", |ui| app.media_list(ui)));
+    assert!(!probe.shows("other.mp4", |ui| app.media_list(ui)));
+}
+
+#[test]
+fn media_tags_are_saved_and_deduplicated() {
+    let data = crate::tests::support::data_dir("media-tags");
+    std::fs::create_dir_all(&data).unwrap();
+    let path = data.join("project.one");
+    let mut project = one_core::Project::default();
+    let id = project.add_media("clip.wav".into(), SECOND, None, 1);
+    assert!(project.media(id).unwrap().tags.is_empty());
+    project.set_media_tags(id, " Interview, , interview, B-roll ");
+    one_core::save(&project, &path).unwrap();
+    let loaded = one_core::load(&path).unwrap();
+    assert_eq!(loaded.media(id).unwrap().tags, ["Interview", "B-roll"]);
+    std::fs::remove_dir_all(data).unwrap();
 }

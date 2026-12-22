@@ -27,6 +27,8 @@ impl Shortcuts {
 pub(crate) struct Library {
     pub search: String,
     pub order: media_panel::Order,
+    pub tag_filter: String,
+    pub open_bins: std::collections::BTreeSet<String>,
     /// Media whose thumbnail and waveform were already asked for.
     pub analyzed: HashMap<u32, media_panel::Analyzed>,
     /// Analyses started so far, to tell the results of an old one from a new one.

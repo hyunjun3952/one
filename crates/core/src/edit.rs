@@ -23,6 +23,7 @@ impl Project {
             video,
             audio_streams,
             bin: String::new(),
+            tags: Vec::new(),
             generated: None,
             matte: None,
         });
@@ -444,6 +445,18 @@ impl Project {
     pub fn set_bin(&mut self, media: u32, bin: &str) {
         if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
             m.bin = bin.trim().to_owned();
+        }
+    }
+
+    pub fn set_media_tags(&mut self, media: u32, tags: &str) {
+        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+            let mut seen = std::collections::HashSet::new();
+            m.tags = tags
+                .split(',')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase()))
+                .map(str::to_owned)
+                .collect();
         }
     }
 

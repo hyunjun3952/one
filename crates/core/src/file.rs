@@ -8,8 +8,8 @@ use std::{fs, io::Write, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
-/// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 8;
+/// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera, 9 media tags. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
+const VERSION: u32 = 9;
 
 #[derive(Serialize, Deserialize)]
 struct File<P> {

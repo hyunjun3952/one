@@ -162,6 +162,8 @@ pub struct Media {
     /// Folder in the media list. Empty means none.
     #[serde(default)]
     pub bin: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Set for media that is not a file: its `path` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<Generated>,

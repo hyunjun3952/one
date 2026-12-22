@@ -123,6 +123,7 @@ enum Click {
     Proxy(u32),
     Relink(u32),
     Bin(u32, String),
+    Tags(u32, String),
     Remove(u32),
     Source(u32),
 }
@@ -366,6 +367,9 @@ impl App {
             } else {
                 self.media_face(ui, m);
             }
+            if !m.tags.is_empty() {
+                ui.add(egui::Label::new(m.tags.join(", ")).wrap());
+            }
             self.media_buttons(ui, m, click);
         });
     }
@@ -436,7 +440,7 @@ impl App {
                 ui.spinner();
             }
         });
-        egui::CollapsingHeader::new("더 보기 (프록시, 폴더, 제거)")
+        egui::CollapsingHeader::new("더 보기 (프록시, 폴더, 태그, 제거)")
             .id_salt(("more", m.id))
             .show(ui, |ui| self.media_more(ui, m, click));
     }
@@ -465,6 +469,18 @@ impl App {
         } else {
             ui.data_mut(|d| d.remove_temp::<String>(id));
         }
+        let id = ui.scope_id().with(("tags", m.id));
+        let saved = m.tags.join(", ");
+        let mut tags = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
+        let field = ui.add(egui::TextEdit::singleline(&mut tags).hint_text("태그 (쉼표로 구분)"));
+        if field.lost_focus() && tags != saved {
+            *click = Some(Click::Tags(m.id, tags.clone()));
+        }
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, tags));
+        } else {
+            ui.data_mut(|d| d.remove_temp::<String>(id));
+        }
         let used = self.editor.project.clips().any(|c| c.media == m.id);
         if ui
             .add_enabled(!used, egui::Button::new("목록에서 제거"))
@@ -486,6 +502,7 @@ impl App {
         }
         if !self.editor.project.media.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("이름 검색"));
+            ui.add(egui::TextEdit::singleline(&mut self.library.tag_filter).hint_text("태그로 필터"));
             egui::ComboBox::from_id_salt("media-order")
                 .selected_text(self.library.order.label())
                 .show_ui(ui, |ui| {
@@ -495,9 +512,14 @@ impl App {
                 });
         }
         let mut click = None;
+        let mut open_bin = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();
+            let tag = self.library.tag_filter.trim().to_lowercase();
             for m in self.editor.project.search_media(&self.library.search) {
+                if !tag.is_empty() && !m.tags.iter().any(|label| label.to_lowercase().contains(&tag)) {
+                    continue;
+                }
                 bins.entry(&m.bin).or_default().push(m);
             }
             for (bin, mut media) in bins {
@@ -510,10 +532,42 @@ impl App {
                 if bin.is_empty() {
                     entries(ui);
                 } else {
-                    egui::CollapsingHeader::new(bin).default_open(true).show(ui, entries);
+                    egui::CollapsingHeader::new(bin).default_open(true).show(ui, |ui| {
+                        if ui.button("별도 창으로 열기").clicked() {
+                            open_bin = Some(bin.to_owned());
+                        }
+                        entries(ui);
+                    });
                 }
             }
         });
+        if let Some(bin) = open_bin {
+            self.library.open_bins.insert(bin);
+        }
+        let mut closed = Vec::new();
+        for bin in &self.library.open_bins {
+            let mut media: Vec<_> = self.editor.project.media.iter().filter(|m| &m.bin == bin).collect();
+            self.library.order.sort(&mut media);
+            let mut open = !media.is_empty();
+            if open {
+                egui::Window::new(bin)
+                    .id(egui::Id::unique(("media-bin", bin)))
+                    .open(&mut open)
+                    .vscroll(true)
+                    .default_width(300.0)
+                    .show(ui.ctx(), |ui| {
+                        for m in media {
+                            self.media_entry(ui, m, &mut click);
+                        }
+                    });
+            }
+            if !open {
+                closed.push(bin.clone());
+            }
+        }
+        for bin in closed {
+            self.library.open_bins.remove(&bin);
+        }
         match click {
             Some(Click::Append(id)) => self.editor.edit(|p| {
                 p.append(id);
@@ -531,6 +585,7 @@ impl App {
                 }
             }
             Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
+            Some(Click::Tags(id, tags)) => self.editor.edit(|p| p.set_media_tags(id, &tags)),
             Some(Click::Remove(id)) => self.editor.edit(|p| {
                 p.remove_media(id);
             }),
