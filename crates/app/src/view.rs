@@ -192,6 +192,12 @@ impl App {
         let size = |n: usize, fallback: f32| if saved[n] > 0 { saved[n] as f32 } else { fallback };
         let range = timeline_range(height, self.source.is_some());
         let max_timeline = *range.end();
+        // egui remembers a panel at the height it was cut to. Once there is room again, forget that.
+        let id = ui.scope_id().with_salt(egui::IdSalt::new("timeline"));
+        let wanted = f32::from(saved[0]).min(max_timeline);
+        if still && egui::PanelState::load(ui, id).is_some_and(|s| s.size().y < wanted - 1.0) {
+            ui.data_mut(|d| d.remove::<egui::PanelState>(id));
+        }
         let timeline = egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(size(0, (height * 0.4).clamp(200.0, 300.0)).clamp(*range.start(), *range.end()))

@@ -166,3 +166,26 @@ fn the_source_bar_marks_both_ends_of_the_clip() {
     probe.click("끝점", |ui| app.source_bar(ui));
     assert_eq!(app.marks(), (Some(SECOND), Some(2 * SECOND)));
 }
+
+#[test]
+fn the_timeline_gets_its_height_back_when_the_source_closes() {
+    let (mut app, media) = app("height");
+    app.view.sizes[0] = 300;
+    let ctx = egui::Context::default();
+    let draw = |app: &mut App| {
+        for _ in 0..15 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))),
+                ..Default::default()
+            };
+            crate::tests::support::frame(&ctx, input, |ui| app.workspace(ui));
+        }
+    };
+    draw(&mut app);
+    assert_eq!(app.view.sizes[0], 300);
+    app.open_source(media);
+    draw(&mut app);
+    app.close_source();
+    draw(&mut app);
+    assert_eq!(app.view.sizes[0], 300);
+}

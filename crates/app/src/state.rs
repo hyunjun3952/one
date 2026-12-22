@@ -69,7 +69,7 @@ pub(crate) struct ProxyUse {
     pub ready: Proxies,
     pub on: bool,
     /// Media whose proxy is being made.
-    pub making: std::collections::HashSet<u32>,
+    pub making: std::collections::HashSet<(u32, std::path::PathBuf)>,
 }
 
 impl Default for ProxyUse {

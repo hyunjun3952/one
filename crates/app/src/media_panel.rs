@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub enum Finished {
     Thumbnail(u32, u64, egui::ColorImage),
     Peaks(u32, u64, u32, Vec<u8>),
-    Proxy(u32),
+    Proxy(u32, PathBuf),
     /// A picture of the timeline was written, or why not.
     Saved(PathBuf, Result<(), String>),
 }
@@ -212,7 +212,7 @@ impl App {
         let Some(target) = proxy_path(&self.data, &source) else {
             return;
         };
-        if !self.proxy.making.insert(media) {
+        if !self.proxy.making.insert((media, source.clone())) {
             return;
         }
         let quitting = self.workers.quitting.clone();
@@ -230,7 +230,7 @@ impl App {
             {
                 *errors.locked() = Some(format!("프록시를 만들지 못했습니다: {e}"));
             }
-            let _ = jobs.send(Finished::Proxy(media));
+            let _ = jobs.send(Finished::Proxy(media, source));
             ctx.request_repaint();
         });
     }
@@ -349,8 +349,8 @@ impl App {
                 }
                 Finished::Saved(path, Ok(())) => self.message = format!("저장했습니다: {}", path.display()),
                 Finished::Saved(_, Err(e)) => self.fail(format!("저장하지 못했습니다: {e}")),
-                Finished::Proxy(media) => {
-                    self.proxy.making.remove(&media);
+                Finished::Proxy(media, source) => {
+                    self.proxy.making.remove(&(media, source));
                     new = true;
                 }
             }
@@ -452,7 +452,7 @@ impl App {
             if !m.is_still() && ui.button("원본 보기").on_hover_text("일부 구간만 골라 넣기").clicked() {
                 *click = Some(Click::Source(m.id));
             }
-            if self.proxy.making.contains(&m.id) {
+            if self.proxy.making.contains(&(m.id, m.path.clone())) {
                 ui.spinner();
             }
         });
@@ -465,7 +465,7 @@ impl App {
 
     /// The proxy and the folder of a file, which are not needed often.
     fn media_more(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        if m.video.is_none() || m.is_still() || self.proxy.making.contains(&m.id) {
+        if m.video.is_none() || m.is_still() || self.proxy.making.contains(&(m.id, m.path.clone())) {
         } else if proxy_path(&self.data, &m.path).is_some_and(|p| p.exists()) {
             ui.weak("프록시 있음");
         } else if ui

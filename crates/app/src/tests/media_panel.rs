@@ -95,7 +95,7 @@ fn a_large_video_gets_a_preview_proxy_on_import() {
     let id = app.editor.project.add_media(source, info.duration, info.video, 0);
     app.analyze(&ctx);
     let start = std::time::Instant::now();
-    while app.proxy.making.contains(&id) {
+    while !app.proxy.making.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(30));
         std::thread::sleep(Duration::from_millis(20));
         app.analyze(&ctx);
@@ -104,6 +104,23 @@ fn a_large_video_gets_a_preview_proxy_on_import() {
     assert_eq!(one_media::probe(proxy).unwrap().video.unwrap().width, 720);
     drop(app);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_relinked_file_gets_its_own_proxy_while_the_old_one_is_in_the_making() {
+    let data = crate::tests::support::data_dir("proxy-relink");
+    std::fs::create_dir_all(&data).unwrap();
+    let [old, new] = ["old.mp4", "new.mp4"].map(|name| data.join(name));
+    std::fs::write(&old, b"x").unwrap();
+    std::fs::write(&new, b"x").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    let id = app.editor.project.add_media(old, SECOND, None, 0);
+    app.make_proxy(&ctx, id);
+    app.editor.project.media[0].path = new;
+    app.make_proxy(&ctx, id);
+    assert_eq!(app.proxy.making.len(), 2);
+    eframe::App::on_exit(&mut app);
 }
 
 #[test]
