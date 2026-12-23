@@ -16,9 +16,11 @@ pub struct Bundling {
 }
 
 /// Copies a file beside its place and renames it when whole, so that no half file is left under the name.
-fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
-    one_core::write_aside(to, |part| {
-        let mut input = std::fs::File::open(from)?;
+/// False when `from` cannot be read; an error when `to` cannot be written or on a cancel.
+fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Result<bool> {
+    let mut unreadable = false;
+    let copied = one_core::write_aside(to, |part| {
+        let mut input = std::fs::File::open(from).inspect_err(|_| unreadable = true)?;
         #[allow(clippy::disallowed_methods)] // The part file of write_aside.
         let mut output = std::fs::File::create(part)?;
         let mut block = vec![0u8; 8 << 20];
@@ -26,14 +28,15 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
             if cancelled() {
                 return Err(std::io::Error::other("cancelled"));
             }
-            let n = input.read(&mut block)?;
+            let n = input.read(&mut block).inspect_err(|_| unreadable = true)?;
             if n == 0 {
                 break;
             }
             output.write_all(&block[..n])?;
         }
         output.sync_all()
-    })
+    });
+    if unreadable { Ok(false) } else { copied.map(|()| true) }
 }
 
 /// The name of a project without what its file adds to it.
@@ -57,10 +60,8 @@ pub fn copy_all(
 ) -> std::io::Result<Vec<PathBuf>> {
     let mut missing = Vec::new();
     for (from, to) in copies {
-        if !from.is_file() {
+        if !from.is_file() || !copy(from, to, cancelled)? {
             missing.push(from.clone());
-        } else {
-            copy(from, to, cancelled)?;
         }
         done.fetch_add(1, Relaxed);
     }

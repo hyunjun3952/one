@@ -76,3 +76,32 @@ fn the_bundle_window_shows_progress_cancels_and_reports_a_failure() {
     probe.words(|ui| app.bundle_ui(ui.ctx()));
     assert!(crate::tests::probe::failure(&app).contains("가득"));
 }
+
+/// A file another program holds is left out and named, like a missing one: the rest is still copied.
+#[test]
+#[cfg(windows)]
+fn a_file_that_cannot_be_read_does_not_stop_the_others() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = crate::tests::support::data_dir("bundle-held");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let copies: Vec<_> = ["a", "held", "c"]
+        .iter()
+        .map(|name| {
+            std::fs::write(dir.join(name), b"hello").unwrap();
+            (dir.join(name), dir.join("out").join(name))
+        })
+        .collect();
+    let _held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&copies[1].0)
+        .unwrap();
+    let missing = copy_all(&copies, &AtomicUsize::new(0), &|| false).unwrap();
+    assert_eq!(missing, [dir.join("held")]);
+    let mut left: Vec<_> = std::fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["a", "c"]);
+}
