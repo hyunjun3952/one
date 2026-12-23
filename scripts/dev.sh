@@ -8,8 +8,8 @@
 #   ci            format, lint and the tests that run without dedicated hardware (GitHub Actions)
 #   gpu           workspace and timing checks on an NVIDIA machine; writes a commit-bound summary
 #   audio         microphone checks on a machine with an input device
-#   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device and the
-#                 ffmpeg command. Writes results and a comparison to target/one-benchmarks.
+#   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device, jq
+#                 and the ffmpeg command. Writes results and a comparison to target/one-benchmarks.
 #   package       on Windows dist/one-<version>-windows.zip, and with Inno Setup (ISCC.exe)
 #                 dist/one-<version>-setup.exe from the same files; on Linux dist/one-<version>-linux.tar.gz.
 #                 Does not run tests.
@@ -19,6 +19,7 @@
 #   test-changed  tests `changed`; `check` runs it
 set -eu
 cd "$(dirname "$0")/.."
+gpu_tests=one/gpu-tests,one-media/gpu-tests
 
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) os=windows ;;
@@ -30,7 +31,7 @@ esac
 # they make their footage with.
 tools_on_path() {
     root=$PWD
-    # A bash started by a native program (bench-report.ps1) has $PWD as C:/..., whose colon would split PATH.
+    # A bash started by a native program (PowerShell) may have $PWD as C:/..., whose colon would split PATH.
     if [ $os = windows ]; then root=$(cygpath -u "$root"); fi
     PATH="$root/ffmpeg/cli:$root/ffmpeg/bin:$PATH"
 }
@@ -157,26 +158,30 @@ setup() {
     fi
 }
 
-check() {
+# What the Rust checks need first. The script's own tests are here so that every check runs them.
+prepare() {
     test_notes
     test_changed
     get_ffmpeg
     tools_on_path
     cargo fmt --all --check
+}
+
+quick() {
+    prepare
     cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
-    [ "${1:-}" = quick ] && return 0
-    suite workspace cargo test --locked --workspace --features one/gpu-tests,one-media/gpu-tests
+}
+
+check() {
+    quick
+    suite workspace cargo test --locked --workspace --features $gpu_tests
 }
 
 # Integration targets are discovered by Cargo. Hardware cases opt in via gpu-tests.
 # A runner also builds from little or nothing to run seconds of tests: dependencies are not optimised and no
 # debug information is made. One `cargo test`, so that each library is built for one set of features.
 ci() {
-    test_notes
-    test_changed
-    get_ffmpeg
-    tools_on_path
-    cargo fmt --all --check
+    prepare
     export CARGO_PROFILE_DEV_DEBUG=0
     set -- --config 'profile.dev.package."*".opt-level=0'
     # Every error at once: a system that only CI has gets one run per fix otherwise.
@@ -205,7 +210,7 @@ gpu() (
     report "GPU validation commit $sha"
     status=0
     start=$(date +%s)
-    cargo test --locked --workspace --features one/gpu-tests,one-media/gpu-tests -- --show-output >"$log" 2>&1 || status=$?
+    cargo test --locked --workspace --features $gpu_tests -- --show-output >"$log" 2>&1 || status=$?
     cat "$log"
     grep '^ENCODER_UNAVAILABLE: ' "$log" >> "$summary" || :
     if grep '^GPU_SKIP: ' "$log" >> "$summary"; then
@@ -308,12 +313,12 @@ find_iscc() {
 case "${1:-}" in
 setup) setup ;;
 check) check ;;
-quick) check quick ;;
+quick) quick ;;
 ci) ci ;;
 gpu) get_ffmpeg; tools_on_path; gpu ;;
 audio) get_ffmpeg; tools_on_path; cargo test --locked -p one audio_ -- --ignored --test-threads=1;;
 notes) notes "${2:?notes <version>}" ;;
-bench) powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bench-report.ps1 ;;
+bench) sh scripts/bench-report.sh ;;
 bench-run) bench_run ;;
 long-session) tools_on_path; cargo test --locked --release -p one a_long_session_levels_off -- --ignored --nocapture ;;
 package) package ;;

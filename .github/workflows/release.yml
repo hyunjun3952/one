@@ -67,11 +67,9 @@ jobs:
         env:
           ONE_REQUIRE_INSTALLER: 1
       - name: Smoke test packaged executable
-        shell: pwsh
-        run: ./scripts/smoke-package.ps1 -Zip "dist/one-${{ steps.version.outputs.version }}-windows.zip"
+        run: sh scripts/smoke-package.sh "dist/one-${{ steps.version.outputs.version }}-windows.zip"
       - name: Smoke test installer (install, upgrade, start, uninstall)
-        shell: pwsh
-        run: ./scripts/smoke-setup.ps1 -Setup "dist/one-${{ steps.version.outputs.version }}-setup.exe"
+        run: sh scripts/smoke-setup.sh "dist/one-${{ steps.version.outputs.version }}-setup.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: one-${{ steps.version.outputs.version }}-windows

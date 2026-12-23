@@ -38,7 +38,7 @@ For work that does not touch background removal (`matting`), add `--no-default-f
 - Integration tests go in `crates/*/tests/`. Gate GPU-only ones with `gpu-tests`.
 - Timing tests start with `timing_`, microphone tests with `audio_`.
 - Reproduce a random-edit failure with `ONE_FUZZ_SEED`. A failed render comparison keeps the reference, actual and difference PPMs.
-- Compare benchmarks against a clean working tree on the same machine and tool versions. For the long test alone, run `powershell -File scripts/bench-report.ps1 -LongSessionOnly`.
+- Compare benchmarks against a clean working tree on the same machine and tool versions. For the long test alone, run `sh scripts/bench-report.sh long-session`.
 
 ## Commits and changelog
 

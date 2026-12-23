@@ -51,7 +51,7 @@ jobs:
           key: long-session-${{ runner.name }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: long-session-${{ runner.name }}-
       - run: sh scripts/dev.sh gpu
-      - run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bench-report.ps1 -LongSessionOnly
+      - run: sh scripts/bench-report.sh long-session
       - uses: actions/upload-artifact@v7
         if: always()
         with:
