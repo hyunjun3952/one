@@ -59,6 +59,9 @@ pub use text::{Bitmap, Subtitles, default_font, font_available, font_bytes, set_
 pub use video::{Colour, Cursor, Frame, Reader, fit, pick, pooled, set_picture_max, thumbnails};
 pub use wav::Wav;
 
+#[cfg(windows)]
+mod mf;
+
 use anyhow::Result;
 use demux::{Demux, open};
 use ffmpeg_next as ff;
@@ -67,5 +70,7 @@ use probe::{is_picture, orientation, picture_stream, quarter_turns, square_width
 pub fn init() -> Result<()> {
     ff::init()?;
     ff::log::set_level(ff::log::Level::Error);
+    #[cfg(windows)]
+    mf::keep_started();
     Ok(())
 }
