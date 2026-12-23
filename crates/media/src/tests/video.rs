@@ -1,6 +1,6 @@
 use super::*;
 
-/// The pictures kept for stepping back take up to 256 MB of each file.
+/// The pictures kept for stepping back take up to 256 MB.
 #[test]
 fn pictures_kept_for_stepping_back_are_let_go_when_it_plays_on() {
     crate::init().unwrap();
@@ -24,9 +24,50 @@ fn pictures_kept_for_stepping_back_are_let_go_when_it_plays_on() {
     for n in 62..100 {
         cursor.frame_at(at(n)).unwrap();
     }
-    assert!(cursor.behind.is_empty() && !cursor.backwards);
+    assert!(cursor.behind.is_empty() && cursor.backwards.is_none());
     drop(cursor);
     std::fs::remove_file(path).unwrap();
+}
+
+/// The angles of a multicam are stepped through together, each from a file of its own.
+#[test]
+fn files_stepped_back_through_together_share_the_memory() {
+    crate::init().unwrap();
+    let path = std::env::temp_dir().join(format!("one-video-share-{}.mp4", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=3840x2160:r=30:d=1",
+        ])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success());
+    let at = |n: i64| n * SECOND / 30 + SECOND / 60;
+    let mut cursors = [(); 4].map(|()| Cursor::open(&path).unwrap());
+    let mut most = 0;
+    for n in (16..29).rev() {
+        for cursor in &mut cursors {
+            let pts = cursor.frame_at(at(n)).unwrap().pts;
+            assert!((pts - n * SECOND / 30).abs() < SECOND / 100, "picture {n} is at {pts}");
+        }
+        // The first to turn back has all of it until its next step.
+        if n < 27 {
+            most = most.max(cursors.iter().map(|c| c.behind.len()).sum());
+        }
+    }
+    let seeks: Vec<u32> = cursors.iter().map(|c| c.seeks).collect();
+    drop(cursors);
+    std::fs::remove_file(path).unwrap();
+    let picture = 3840 * 2160 * 3 / 2;
+    assert!(most > 4 && most * picture <= BEHIND, "{most} pictures");
+    assert!(seeks.iter().all(|&s| s <= 6), "a seek for some steps only: {seeks:?}");
 }
 
 /// FFmpeg lists AV1 decoders for the processor first, and those take no notice of the card.

@@ -14,6 +14,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 pub use still::set_picture_max;
 use still::still_frame;
@@ -76,7 +77,8 @@ pub struct Cursor {
     /// The pictures just before `current`, oldest first. Filled only while reading backwards, where each
     /// step would otherwise decode from a keyframe again.
     behind: VecDeque<Arc<Frame>>,
-    backwards: bool,
+    /// Held while reading backwards.
+    backwards: Option<Backwards>,
     /// Where the last seek started reading and the time it was for: a seek to any time between starts there too.
     landed: Option<(Time, Time)>,
     pub seeks: u32,
@@ -108,12 +110,34 @@ impl Picture {
             Self::Decoded { raw, .. } => (raw.width(), raw.height()),
             Self::Ready(f) => (f.nv12.width(), f.nv12.height()),
         };
-        BEHIND / (w as usize * h as usize * 3 / 2).max(1)
+        BEHIND / Backwards::readers() / (w as usize * h as usize * 3 / 2).max(1)
     }
 }
 
-/// Memory for `behind`: some 80 pictures of 1080p, 20 of 4K.
+/// Memory for the `behind` of all files together: some 80 pictures of 1080p, 20 of 4K.
 const BEHIND: usize = 256 << 20;
+
+/// One for each file being read backwards, which share `BEHIND`.
+struct Backwards;
+
+static READERS: AtomicUsize = AtomicUsize::new(0);
+
+impl Backwards {
+    fn begin() -> Self {
+        READERS.fetch_add(1, Relaxed);
+        Self
+    }
+
+    fn readers() -> usize {
+        READERS.load(Relaxed).max(1)
+    }
+}
+
+impl Drop for Backwards {
+    fn drop(&mut self) {
+        READERS.fetch_sub(1, Relaxed);
+    }
+}
 
 // SAFETY: the scaler is a raw pointer that this struct alone owns.
 unsafe impl Send for Cursor {}
@@ -197,7 +221,7 @@ impl Cursor {
             next: None,
             from: 0,
             behind: VecDeque::new(),
-            backwards: false,
+            backwards: None,
             landed: None,
             seeks: 0,
             fresh: true,
@@ -388,6 +412,9 @@ impl Cursor {
     /// `frame_at(t)`, unless `give_up` says so before one of the pictures on the way: then None, and the cursor
     /// stays where it got to, so that the next call for a time near `t` goes on from there.
     pub fn frame_until(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<Option<Arc<Frame>>> {
+        // Its share is smaller once other files are read backwards too.
+        let kept = self.current.as_ref().map_or(0, Picture::kept);
+        self.behind.drain(..self.behind.len().saturating_sub(kept));
         // A forward jump can skip most of a GOP even inside the usual read-ahead window.
         let crosses_key = self.next.as_ref().is_some_and(|next| {
             let worthwhile = next.pts() + SECOND / 4;
@@ -396,19 +423,20 @@ impl Cursor {
         if crosses_key || !self.is_near(t) {
             // A step back, not a jump to somewhere earlier: only then are the pictures before `t` wanted.
             let oldest = self.oldest();
-            self.backwards = self.current.is_some() && t < oldest && oldest - t < SECOND;
+            let back = self.current.is_some() && t < oldest && oldest - t < SECOND;
+            self.backwards = back.then(|| self.backwards.take().unwrap_or_else(Backwards::begin));
             self.restart(t)?;
         } else if t < self.from {
             let before = self.behind.partition_point(|f| f.pts <= t);
             return Ok(Some(self.behind[before - 1].clone()));
         } else if self.landed.is_some_and(|(_, to)| t > to + SECOND) {
             // Played on, not one step back and one on: the memory is needed for other files.
-            self.backwards = false;
+            self.backwards = None;
             self.behind.clear();
         }
         // Pictures well before `t` are never shown. Reading backwards, those that fit in `behind` are.
         let margin = match (&self.current, &self.next) {
-            (Some(c), Some(n)) if self.backwards => (n.pts() - c.pts()) * c.kept() as Time,
+            (Some(c), Some(n)) if self.backwards.is_some() => (n.pts() - c.pts()) * c.kept() as Time,
             _ => SECOND / 10,
         };
         self.demux.skip_before = t - margin;
@@ -433,7 +461,7 @@ impl Cursor {
     pub fn glimpse(&mut self, t: Time) -> Result<Arc<Frame>> {
         let past_a_key = self.key_before(t).is_some_and(|key| key > self.position());
         if !self.is_near(t) || past_a_key {
-            self.backwards = false;
+            self.backwards = None;
             self.restart(t)?;
             return self.shown();
         }
@@ -472,7 +500,7 @@ impl Cursor {
             if give_up() {
                 return Ok(false);
             }
-            if self.backwards
+            if self.backwards.is_some()
                 && let Some(passed) = self.current.take()
             {
                 // Pictures kept must follow each other with none left out.
