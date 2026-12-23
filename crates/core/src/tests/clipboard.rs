@@ -54,7 +54,7 @@ fn a_clip_pasted_elsewhere_brings_its_media() {
     let copied = p.copy_clips(&all(&p));
     let mut other = Project::default();
     assert_eq!(other.paste(&copied, 0).len(), 2);
-    assert_eq!(other.files(), p.files());
+    assert_eq!(other.files_read(), p.files_read());
     assert!(p.copy_clips(&[9999]).is_empty());
 }
 

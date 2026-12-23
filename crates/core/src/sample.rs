@@ -1,4 +1,5 @@
-//! Large made-up projects, for measuring how edits, playback and drawing scale with the number of clips.
+//! Large made-up projects, for measuring how edits, playback and drawing scale with the number of clips. Public,
+//! and in every build, because the tests of all three crates use it and a `cfg(test)` module stays in its own.
 
 use crate::{Clip, Project, Rate, SECOND, Time, Track, TrackKind, VideoInfo};
 use std::path::Path;
@@ -23,25 +24,8 @@ pub fn cut_up(path: &Path, clips: usize, tracks: usize) -> Project {
         let (track, at) = (n % tracks, (n / tracks) as Time * SECOND);
         let group = p.id();
         let clip = |id| Clip {
-            id,
-            media,
-            stream: 0,
-            group,
-            start: at,
             source_in: at,
-            duration: SECOND,
-            volume: 1.0,
-            fade_in: 0,
-            fade_out: 0,
-            transform: Default::default(),
-            speed: 100,
-            ramp: None,
-            enter: Default::default(),
-            blend: Default::default(),
-            transition: None,
-            keys: Vec::new(),
-            stabilized: false,
-            look: Default::default(),
+            ..Clip::new(id, media, 0, group, at, SECOND)
         };
         let picture = clip(group);
         p.tracks[track].clips.push(picture);

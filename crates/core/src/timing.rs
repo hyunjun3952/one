@@ -44,10 +44,14 @@ impl Project {
         true
     }
 
+    /// The groups of those of `clips` that edits may change, one for each clip.
+    pub(crate) fn open_groups(&self, clips: &[u32]) -> Vec<u32> {
+        clips.iter().filter_map(|&id| Some(self.unlocked(id)?.group)).collect()
+    }
+
     /// Joins the groups of these clips into one.
     pub fn link(&mut self, clips: &[u32]) -> bool {
-        let open = clips.iter().filter(|&&id| !self.locked(id));
-        let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let groups = self.open_groups(clips);
         let Some(&first) = groups.first() else { return false };
         if groups.iter().all(|&g| g == first) {
             return false;
@@ -165,13 +169,8 @@ impl Project {
             }
         }
         // Whole frames inside the limits, which come from source lengths that need not be.
-        let up = |t: Time| self.rate.frame_time(self.rate.frame_at(t - 1) + 1);
-        let low = if low == Time::MIN { low } else { up(low) };
-        let high = if high == Time::MAX {
-            high
-        } else {
-            self.rate.frame_time(self.rate.frame_at(high))
-        };
+        let low = if low == Time::MIN { low } else { self.rate.ceil(low) };
+        let high = if high == Time::MAX { high } else { self.rate.floor(high) };
         let delta = self.rate.snap(delta).clamp(low.min(0), high.max(0));
         if delta == 0 {
             return false;
@@ -257,7 +256,7 @@ impl Project {
     pub fn overlay(&mut self, media: u32, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
         let start = self.on_timeline(at);
-        let duration = self.whole_frames(m.new_clip().0);
+        let duration = self.rate.whole_frames(m.new_clip().0);
         let end = start + duration;
         if end >= crate::TIMELINE_LIMIT {
             return None;

@@ -80,7 +80,7 @@ impl Project {
     /// Like `append`, with only `from..to` of the source.
     pub fn append_range(&mut self, media: u32, from: Time, to: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let (from, length) = within(&m, from, to)?;
+        let (from, length) = inside(&m, from, to)?;
         self.take_format(&m);
         let start = self.end_frame();
         self.lay(&m, start, from, length)
@@ -90,9 +90,9 @@ impl Project {
     /// amount so they stay in sync.
     pub fn insert_range(&mut self, media: u32, from: Time, to: Time, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let (from, length) = within(&m, from, to)?;
+        let (from, length) = inside(&m, from, to)?;
         // The gap pushes everything after it back by its length: that must still be a time a project holds.
-        let gap = self.whole_frames(length);
+        let gap = self.rate.whole_frames(length);
         if self.reach().checked_add(gap).is_none_or(|end| end >= CUE_LIMIT) {
             return None;
         }
@@ -100,7 +100,7 @@ impl Project {
         let at = self.on_timeline(at);
         let start = if at >= self.duration() { self.end_frame() } else { at };
         self.split_at(start, None);
-        self.open_gap(start, self.whole_frames(length));
+        self.open_gap(start, self.rate.whole_frames(length));
         self.lay(&m, start, from, length)
     }
 
@@ -118,15 +118,7 @@ impl Project {
 
     /// The first picture on the timeline decides the output format.
     fn take_format(&mut self, m: &Media) {
-        let filmed = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Video)
-            .flat_map(|t| &t.clips)
-            .any(|c| {
-                self.media(c.media)
-                    .is_some_and(|m| m.generated.is_none() && !m.is_still())
-            });
+        let filmed = (self.pictures()).any(|c| self.media(c.media).is_some_and(Media::is_footage));
         if !self.format_chosen
             && !filmed
             && !m.is_still()
@@ -150,16 +142,7 @@ impl Project {
 
     /// The first frame boundary at or after the end: rounding to the nearest would overlap.
     fn end_frame(&self) -> Time {
-        match self.duration() {
-            0 => 0,
-            end => self.rate.frame_time(self.rate.frame_at(end - 1) + 1),
-        }
-    }
-
-    pub(crate) fn whole_frames(&self, length: Time) -> Time {
-        self.rate
-            .frame_time(self.rate.frame_at(length))
-            .max(self.rate.frame_time(1))
+        self.rate.ceil(self.duration())
     }
 
     /// A clip of one stream of a file, at the speed a new clip of it has.
@@ -170,7 +153,7 @@ impl Project {
     }
 
     fn lay(&mut self, m: &Media, start: Time, from: Time, length: Time) -> Option<u32> {
-        let duration = self.whole_frames(length);
+        let duration = self.rate.whole_frames(length);
         // Nothing is laid where the project could not hold it: its length is a sum of such times.
         if start
             .checked_add(duration)
@@ -446,7 +429,7 @@ impl Project {
                 continue;
             }
             members.push((track_index, i, c.clone()));
-            let source = self.media(c.media).map_or(Time::MAX / 2, |m| m.duration);
+            let source = self.source_length(c.media);
             match edge {
                 Edge::Start => {
                     let previous = i.checked_sub(1).map_or(0, |p| track.clips[p].end());
@@ -516,13 +499,13 @@ impl Project {
     }
 
     pub fn set_bin(&mut self, media: u32, bin: &str) {
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             m.bin = bin.trim().to_owned();
         }
     }
 
     pub fn set_media_tags(&mut self, media: u32, tags: &str) {
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             let mut seen = std::collections::HashSet::new();
             m.tags = tags
                 .split(',')
@@ -569,7 +552,7 @@ impl Project {
                 }
             }
         }
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             // Mattes are of the old pictures. A file that was only moved keeps them.
             if (m.duration, &m.video) != (duration, &video) {
                 m.matte = None;
@@ -612,7 +595,7 @@ fn extent(clips: &[(&Track, &Clip)]) -> Option<(Time, Time)> {
 
 /// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
 /// A still has no source time: any length of it will do.
-fn within(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
+fn inside(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
     let from = from.max(0);
     let to = if m.is_still() { to } else { to.min(m.duration) };
     (to > from).then_some((if m.is_still() { 0 } else { from }, to - from))

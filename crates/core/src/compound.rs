@@ -2,7 +2,6 @@
 use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Generated {
@@ -113,26 +112,11 @@ impl Project {
             .iter()
             .any(|t| t.locked && t.clips.iter().any(|c| c.media == media));
         if !held
-            && let Some(m) = self.media.iter_mut().find(|m| m.id == media)
+            && let Some(m) = self.media_mut(media)
             && matches!(m.generated, Some(Generated::Title(_)))
         {
             m.generated = Some(Generated::Title(title));
         }
-    }
-
-    /// Every file the project reads, nested sequences included.
-    pub fn files(&self) -> Vec<&Path> {
-        let mut files = Vec::new();
-        for m in &self.media {
-            match &m.generated {
-                None => files.push(m.path.as_path()),
-                Some(Generated::Sequence(inner)) => files.extend(inner.files()),
-                Some(_) => {}
-            }
-        }
-        files.sort_unstable();
-        files.dedup();
-        files
     }
 
     fn add_generated(&mut self, generated: Generated, audio_streams: u32) -> u32 {
@@ -224,8 +208,7 @@ impl Project {
     /// Moves the groups of these clips into a sequence of their own and puts one clip of it in their
     /// place. Returns its group. None without clips, or when sequences are too deep in each other already.
     pub fn nest(&mut self, clips: &[u32]) -> Option<u32> {
-        let open = clips.iter().filter(|&&id| !self.locked(id));
-        let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let groups = self.open_groups(clips);
         let picked = |c: &Clip| groups.contains(&c.group);
         let open: Vec<&Clip> = groups.iter().flat_map(|&g| self.open_group(g)).collect();
         let from = open.iter().map(|c| c.start).min()?;
@@ -250,11 +233,11 @@ impl Project {
             if self.tracks[i].locked {
                 continue;
             }
-            let mut track = self.tracks[i].clone();
-            track.clips.retain(|c| picked(c));
-            if track.clips.is_empty() {
+            if !self.tracks[i].clips.iter().any(picked) {
                 continue;
             }
+            let mut track = self.tracks[i].clone();
+            track.clips.retain(picked);
             track.muted = self.tracks[i].muted;
             // Solo belongs to the track it was set on: the track that takes the nested sound gets it.
             solo |= track.kind == TrackKind::Audio && track.solo && !track.muted;
@@ -357,7 +340,7 @@ impl Project {
                 self.put_sound(clip, false);
             }
         }
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             m.duration = length;
             m.audio_streams = sound as u32;
             m.video = Some(VideoInfo {
@@ -379,8 +362,11 @@ impl Project {
             .iter()
             .enumerate()
             .filter(|(_, t)| !t.locked)
-            .flat_map(|(i, t)| t.clips.iter().map(move |c| (c.clone(), t.kind, i, t.clone())))
-            .filter(|(c, ..)| c.group == group && self.sequence(c.media).is_some())
+            .flat_map(|(i, t)| {
+                let nested = |c: &&Clip| c.group == group && self.sequence(c.media).is_some();
+                let nested = t.clips.iter().filter(nested);
+                nested.map(move |c| (c.clone(), t.kind, i, t.clone()))
+            })
             .collect();
         if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != 100 || c.ramp.is_some()) {
             return false;
@@ -544,7 +530,7 @@ impl Project {
                     source: layer.source,
                 }),
                 Some(Generated::Sequence(inner)) => {
-                    let at = (layer.source - self.rate.frame_time(1) / 2).max(0);
+                    let at = self.sequence_time(layer.source);
                     files.extend(inner.file_layers(at).into_iter().map(|f| FileLayer {
                         speed: f.speed * speed / 100,
                         ..f

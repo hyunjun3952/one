@@ -1,4 +1,5 @@
 use super::*;
+use crate::SECOND;
 use crate::tests::support::noise;
 
 /// 40 s of quiet with a clap-like burst every 1.7 s, the first at bin `first`.

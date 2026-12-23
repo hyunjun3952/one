@@ -29,7 +29,7 @@ impl Matte {
         self
     }
 
-    pub fn covers(&self, (from, to): (Time, Time)) -> bool {
+    pub(crate) fn covers(&self, (from, to): (Time, Time)) -> bool {
         self.done.iter().any(|&(a, b)| a <= from && to <= b)
     }
 }
@@ -59,7 +59,7 @@ impl Project {
     }
 
     pub fn set_matte(&mut self, media: u32, matte: Matte) {
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             m.matte = Some(matte);
         }
     }

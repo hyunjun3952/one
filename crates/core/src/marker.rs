@@ -17,7 +17,7 @@ impl MarkerColor {
 }
 
 /// A note is one line and at most this many characters: it ends up in a chapter list.
-pub const NOTE_LIMIT: usize = 100;
+pub(crate) const NOTE_LIMIT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Stored", into = "Stored")]

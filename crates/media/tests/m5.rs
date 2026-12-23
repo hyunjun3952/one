@@ -145,7 +145,7 @@ fn a_three_camera_edit_with_external_audio_renders_after_moving_its_sources() {
     let info = one_media::probe(&path).unwrap();
     assert_eq!(info.audio_streams, 1);
     assert!((info.duration - 3 * SECOND).abs() < SECOND / 10);
-    assert!(project.files().iter().all(|path| path.starts_with(&moved)));
+    assert!(project.files_read().iter().all(|path| path.starts_with(&moved)));
     std::fs::remove_dir_all(d).unwrap();
 }
 

@@ -126,6 +126,17 @@ impl SubtitleStyle {
     }
 }
 
+impl Cue {
+    /// Puts its times, those of its words included, where `map` says.
+    pub(crate) fn remap(&mut self, map: impl Fn(Time) -> Time) {
+        let (start, end) = (map(self.start), map(self.end()));
+        for w in &mut self.words {
+            *w = map(self.start + *w) - start;
+        }
+        (self.start, self.duration) = (start, end - start);
+    }
+}
+
 impl Project {
     pub fn subtitle_at(&self, t: Time) -> Option<&Cue> {
         let i = self.subtitles.partition_point(|c| c.start <= t);

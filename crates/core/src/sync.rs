@@ -1,8 +1,6 @@
 //! Lining up two recordings of the same sound, such as a camera's own microphone and a separate one.
-use crate::{Clip, Project, SECOND, Time};
+use crate::{Clip, PEAK, Project, Time};
 
-/// The peaks are one per 10 ms.
-const BIN: Time = SECOND / 100;
 /// How much of each recording is compared (5 minutes), and how far apart they may be.
 const WINDOW: usize = 30_000;
 const MAX_LAG: isize = 30_000;
@@ -97,12 +95,12 @@ impl Project {
 /// missing or the two do not sound alike.
 pub(crate) fn offset<'a>(still: &Clip, mover: &Clip, peaks: &impl Fn(u32, u32) -> Option<&'a [u8]>) -> Option<Time> {
     // Both start at their first used sample, so that bins are comparable.
-    let from = |c: &Clip| (c.source_in / BIN) as usize;
+    let from = |c: &Clip| (c.source_in / PEAK) as usize;
     let slice = |c: &Clip| peaks(c.media, c.stream).map(|p| p.get(from(c)..).unwrap_or_default().to_vec());
     let (lag, _) = best_lag(&slice(still)?, &slice(mover)?)?;
     // Where bin 0 of each slice is on the timeline.
-    let origin = |c: &Clip| c.start + from(c) as Time * BIN - c.source_in;
-    Some(origin(still) + lag as Time * BIN - origin(mover))
+    let origin = |c: &Clip| c.start + from(c) as Time * PEAK - c.source_in;
+    Some(origin(still) + lag as Time * PEAK - origin(mover))
 }
 
 #[cfg(test)]
