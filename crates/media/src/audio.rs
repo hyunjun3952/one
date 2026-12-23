@@ -3,7 +3,7 @@ mod warp;
 
 use crate::dsp::{Ducker, Limiter, Strip};
 use anyhow::{Context as _, Result};
-use one_core::{Clip, Generated, Project, SECOND, Time, TrackKind};
+use one_core::{Clip, Generated, Project, SECOND, Time};
 use one_core::{tick_time, ticks_in};
 use source::Source;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -236,9 +236,7 @@ impl Mixer {
         self.levels.clear();
         // The clips near the block, a sample's rounding either way: a long film has many more.
         let (near_from, near_to) = (tick_time(from - 2, self.rate), tick_time(to + 2, self.rate));
-        let tracks = project.tracks.iter().enumerate();
-        let solo = project.tracks.iter().any(|t| t.kind == TrackKind::Audio && t.solo);
-        for (index, track) in tracks.filter(|(_, t)| t.kind == TrackKind::Audio && !t.muted && (t.solo || !solo)) {
+        for (index, track) in project.heard_tracks() {
             sound.fill(0.0);
             for clip in track.between(near_from, near_to) {
                 let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
@@ -301,7 +299,7 @@ impl Mixer {
 pub fn peaks(path: &Path, stream: u32) -> Result<Vec<u8>> {
     const RATE: u32 = 8000;
     let mut source = Source::open(path, stream, (RATE, 100), 0, false)?;
-    let step = (RATE / 100) as usize * CHANNELS;
+    let step = ticks_in(one_core::PEAK, RATE) as usize * CHANNELS;
     let mut peaks = Vec::new();
     let mut more = true;
     while more {

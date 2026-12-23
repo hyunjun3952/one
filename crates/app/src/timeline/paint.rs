@@ -237,7 +237,7 @@ impl Timeline {
         while x < rect.right().min(area.right()) {
             let t = self.time(area, x);
             // The source heard across this column, either way round.
-            let at = |t: Time| (c.source_at(t - c.start).max(0) / (SECOND / 100)) as usize;
+            let at = |t: Time| (c.source_at(t - c.start).max(0) / one_core::PEAK) as usize;
             let (a, b) = (at(t), at(t + self.span(1.0)));
             let (from, to) = (a.min(b), a.max(b).max(a.min(b) + 1));
             let loud = wave

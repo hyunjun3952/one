@@ -213,14 +213,11 @@ pub fn refuse_source(project: &Project, target: &Path) -> Result<()> {
 /// Checks direct sources over `from .. to`. The renderer and mixer report missing files when
 /// they read the used part of a nested sequence.
 fn check_sources(project: &Project, from: Time, to: Time, kind: TrackKind) -> Result<()> {
-    // A muted track is neither seen nor heard, and neither is a sound track that another's solo silences.
-    let solo = kind == TrackKind::Audio && project.tracks.iter().any(|t| t.kind == kind && t.solo);
-    let clips = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == kind && !t.muted && (t.solo || !solo))
-        .flat_map(|t| &t.clips);
-    for c in clips.filter(|c| c.start < to && c.end() > from) {
+    let tracks: Vec<_> = match kind {
+        TrackKind::Video => project.shown_tracks().collect(),
+        TrackKind::Audio => project.heard_tracks().map(|(_, t)| t).collect(),
+    };
+    for c in tracks.into_iter().flat_map(|t| t.between(from, to)) {
         if let Some(media) = project.media(c.media).filter(|m| m.generated.is_none()) {
             ensure!(media.path.exists(), "{} is missing", media.path.display());
         }
@@ -281,8 +278,7 @@ fn drain(
 /// The first of `frames` that shows anything. Nothing does before the first picture clip, so the search starts at
 /// its frame rather than walking a long stretch of sound only.
 fn first_shown(project: &Project, (from, to): (Time, Time), frames: std::ops::Range<i64>) -> Option<i64> {
-    let shown = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.muted);
-    let start = shown
+    let start = (project.shown_tracks())
         .filter_map(|t| t.between(from, to).first())
         .map(|c| c.start)
         .min()?;

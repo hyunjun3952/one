@@ -303,7 +303,7 @@ impl App {
                     labelled(
                         ui,
                         "속도",
-                        egui::DragValue::new(&mut percent).range(10..=800).suffix("%"),
+                        egui::DragValue::new(&mut percent).range(one_core::SPEEDS).suffix("%"),
                     )
                 })
                 .inner;
@@ -360,7 +360,11 @@ impl App {
         percent: i32,
     ) {
         let mut to = end;
-        let last = labelled(ui, "끝 속도", egui::DragValue::new(&mut to).range(10..=800).suffix("%"));
+        let last = labelled(
+            ui,
+            "끝 속도",
+            egui::DragValue::new(&mut to).range(one_core::SPEEDS).suffix("%"),
+        );
         if ui.button("일정한 속도로").clicked() {
             self.editor.edit(|p| {
                 p.set_speed(group, from);

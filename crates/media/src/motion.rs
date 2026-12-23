@@ -211,27 +211,19 @@ fn read(
     mut each: impl FnMut(Time, &Frame) -> Result<()>,
 ) -> Result<bool> {
     let media = project.media(clip.media).context("clip without media")?;
-    if media.generated.is_some() || media.is_still() {
+    if !media.is_footage() {
         bail!("영상 파일의 클립만 분석할 수 있습니다");
     }
     if clip.speed == 0 {
         bail!("정지 화면인 클립은 움직임이 없어 분석하지 않습니다");
     }
     let mut cursor = Cursor::open(&media.path)?;
-    let frame = project.rate.frame_time(1);
     for i in 0..frames {
         if !progress(i as f32 / frames as f32) {
             return Ok(false);
         }
         let offset = project.rate.frame_time(i as i64);
-        // Half a frame in, as `Project::layers` asks. A reversed clip is read backwards.
-        let source = clip.source_at(from + offset);
-        let source = if clip.speed > 0 {
-            source + frame / 2
-        } else {
-            (source - frame / 2).max(clip.source_in)
-        };
-        let picture = cursor.frame_at(source)?;
+        let picture = cursor.frame_at(clip.picture_at(from + offset, project.rate))?;
         each(offset, &picture)?;
     }
     Ok(true)
@@ -317,11 +309,7 @@ fn followed<'a>(project: &'a Project, adjust: &Clip) -> Result<Vec<&'a Clip>> {
         .iter()
         .position(|l| l.clip.id == adjust.id)
         .context("조정 레이어가 보이지 않습니다")?;
-    let filmed = |c: &Clip| {
-        project
-            .media(c.media)
-            .is_some_and(|m| m.generated.is_none() && !m.is_still())
-    };
+    let filmed = |c: &Clip| project.media(c.media).is_some_and(|m| m.is_footage());
     let first = layers[..mine]
         .iter()
         .rev()

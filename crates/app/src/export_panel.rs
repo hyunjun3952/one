@@ -176,11 +176,9 @@ impl App {
             bit_rate: (form.mbps * 1e6) as usize,
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
         };
-        // As Windows compares names.
-        let name = |p: &Path| p.to_string_lossy().to_lowercase();
         let running = self.exporting.running.iter().map(|r| &r.path);
         let mut taken = running.chain(self.exporting.queue.iter().map(|q| &q.settings.path));
-        if taken.any(|p| name(p) == name(&settings.path)) {
+        if taken.any(|p| one_core::same_path(p, &settings.path)) {
             return self.fail("같은 파일로 내보내는 작업이 이미 있습니다".to_owned());
         }
         self.exporting.queue.push_back(Queued { project, settings });

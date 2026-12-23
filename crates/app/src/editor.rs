@@ -54,7 +54,7 @@ fn put_back(parent: &mut Project, media: u32, inner: Project) {
                 new.audio_streams,
             );
         }
-        if let Some(m) = parent.media.iter_mut().find(|m| m.id == new.id) {
+        if let Some(m) = parent.media_mut(new.id) {
             if old.bin != new.bin {
                 m.bin = new.bin;
             }

@@ -24,7 +24,7 @@ fn project(name: &str, samples: &[f32]) -> (Project, u32, std::path::PathBuf) {
 fn each_sound_track_reports_its_peak_after_the_mix() {
     let (mut p, _, path) = project("levels", &vec![0.5; 48_000]);
     p.tracks[1].mix.volume = 0.5;
-    let other = p.add_track(TrackKind::Audio);
+    let other = p.add_track(one_core::TrackKind::Audio);
     let mut mixer = Mixer::new(48_000);
     mixer.mix(&p, 0, 4800).unwrap();
     let levels = mixer.levels();
@@ -110,7 +110,7 @@ fn a_solo_track_silences_the_others() {
         mix.iter().fold(0.0f32, |m, s| m.max(s.abs()))
     };
     assert!(loudest(&p) > 0.1);
-    let other = p.add_track(TrackKind::Audio);
+    let other = p.add_track(one_core::TrackKind::Audio);
     p.tracks[other].solo = true;
     assert_eq!(loudest(&p), 0.0, "A1 is not solo");
     p.tracks[1].solo = true;

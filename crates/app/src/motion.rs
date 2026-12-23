@@ -53,7 +53,7 @@ impl App {
             return;
         };
         let Some(media) = p.media(clip.media) else { return };
-        if kind == Kind::Stabilize && (media.generated.is_some() || media.is_still()) {
+        if kind == Kind::Stabilize && !media.is_footage() {
             return;
         }
         let (id, playable, busy) = (clip.id, clip.speed != 0, self.motion.is_some());
