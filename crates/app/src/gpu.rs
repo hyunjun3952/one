@@ -107,7 +107,6 @@ pub struct Nv12 {
     show: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     layers: Vec<Planes>,
-    shown: usize,
     mixed: Option<Mixed>,
 }
 
@@ -126,7 +125,6 @@ impl Nv12 {
             show,
             sampler,
             layers: Vec::new(),
-            shown: 0,
             mixed: None,
         }
     }
@@ -190,7 +188,8 @@ impl Nv12 {
     }
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layers: &[Layer], canvas: [f32; 2]) {
-        self.shown = layers.len();
+        // The textures and the last frame of a layer that is gone go with it.
+        self.layers.truncate(layers.len());
         for (i, (f, placement, opacity)) in layers.iter().enumerate() {
             let size = (f.nv12.width(), f.nv12.height());
             if self.layers.get(i).is_none_or(|p| p.size != size) {
@@ -292,7 +291,7 @@ impl Nv12 {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        for p in self.layers.iter().take(self.shown) {
+        for p in &self.layers {
             pass.set_bind_group(0, &p.bind, &[]);
             pass.draw(0..4, 0..1);
         }
