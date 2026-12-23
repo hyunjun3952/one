@@ -669,7 +669,8 @@ impl Project {
 
     /// Changes the speed of a group, keeping the source range: a clip that grows pushes what comes after
     /// it on every track, one that shrinks pulls it up as far as is safe, like a ripple delete. Subtitles and
-    /// markers over a picture whose speed changes keep their place in it.
+    /// markers over a picture whose speed changes keep their place in it. Not for a speed that leaves a clip less
+    /// than one frame.
     pub fn set_speed(&mut self, group: u32, percent: i32) -> bool {
         self.retime(group, clamp_speed(percent), None)
     }
@@ -683,7 +684,14 @@ impl Project {
             .filter(|c| c.speed != 0 && c.contains(at))
             .map(|c| {
                 let last = (self.source_length(c.media) - frame).max(0);
-                (c.id, c.source_at(at - c.start).min(last))
+                let shown = c.source_at(at - c.start);
+                // Backwards, the frame on the screen is the one that ends there, as in `layers`.
+                let shown = if c.speed < 0 {
+                    (shown - frame).max(c.source_in)
+                } else {
+                    shown
+                };
+                (c.id, shown.min(last))
             })
             .collect();
         if !self.set_speed(group, 0) {
@@ -719,6 +727,19 @@ impl Project {
             });
             !still && (c.speed, c.ramp) != (speed, ramp)
         };
+        let rate = self.rate;
+        let frame = rate.frame_time(1);
+        // A clip is never shorter than a frame: one with less to show would use footage that was cut away.
+        let vanishes = |c: &Clip| {
+            let span = match c.speed {
+                0 => self.source_length(c.media) - c.source_in,
+                _ => c.source_len(),
+            };
+            speed != 0 && moves(self, c) && rate.frame_at(scaled(span, num, den)) < 1
+        };
+        if self.open_group(group).any(vanishes) {
+            return false;
+        }
         let mut starts: Vec<Time> = self
             .open_group(group)
             .filter(|c| moves(self, c))
@@ -727,8 +748,6 @@ impl Project {
         // Latest first, so that moving what follows one member does not move the members still to go.
         starts.sort_unstable_by_key(|&s| std::cmp::Reverse(s));
         starts.dedup();
-        let rate = self.rate;
-        let frame = rate.frame_time(1);
         let whole = |t: Time| rate.frame_time(rate.frame_at(t)).max(frame);
         for &start in &starts {
             let sources: Vec<(u32, Time)> = self
