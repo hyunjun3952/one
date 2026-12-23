@@ -398,7 +398,8 @@ fn save_as_takes_the_versions_and_no_export_lands_twice() {
     let form = app.exporting.window.unwrap();
     app.queue_export(form, data.join("v.mp4"));
     app.queue_export(form, data.join("V.MP4"));
-    assert_eq!(app.exporting.queue.len(), 1);
+    // Only Windows ignores case in file names: elsewhere these are two files.
+    assert_eq!(app.exporting.queue.len(), if cfg!(windows) { 1 } else { 2 });
     std::fs::remove_dir_all(data).unwrap();
 }
 
