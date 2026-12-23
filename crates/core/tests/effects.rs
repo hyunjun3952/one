@@ -1,7 +1,7 @@
 //! Speed, freezing, overlays, zooms and mattes at their edges.
 mod common;
 use common::*;
-use one_core::SECOND;
+use one_core::{Project, SECOND, TrackKind};
 
 const FRAME: i64 = SECOND / 60;
 
@@ -45,4 +45,18 @@ fn a_clip_frozen_on_the_last_frame_does_not_run_past_the_file() {
     assert!(p.set_speed(group, 100));
     let c = &p.tracks[0].clips[0];
     assert!(c.source_in + c.source_len() <= 10 * S, "{c:?}");
+}
+
+/// S1-10: over what is there, as the name says.
+#[test]
+fn an_overlay_goes_over_every_picture_that_is_there() {
+    let mut p = Project::default();
+    let media = p.add_media("a.mkv".into(), 4 * S, video(640, 360), 0);
+    for _ in 0..2 {
+        p.add_track(TrackKind::Video);
+    }
+    let up = p.overlay(media, 0).unwrap();
+    assert!(p.shift_track(up, 1), "to V3, with V2 free");
+    let top = p.overlay(media, 0).unwrap();
+    assert_eq!(p.layers(S).last().unwrap().clip.group, top);
 }

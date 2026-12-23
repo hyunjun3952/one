@@ -160,15 +160,15 @@ impl Project {
         id
     }
 
-    /// The lowest video track free over `from .. to` with nothing above it there.
-    fn track_above(&mut self, from: Time, to: Time) -> usize {
+    /// The lowest video track free over `from .. to` with nothing above it there, the first `below` left out.
+    pub(crate) fn track_above(&mut self, from: Time, to: Time, below: usize) -> usize {
         let video = self.tracks_of(TrackKind::Video);
         let first_free = video
             .iter()
             .rposition(|&i| !self.free(i, from, to, 0))
             .map_or(0, |n| n + 1);
         video
-            .get(first_free..)
+            .get(first_free.max(below)..)
             .and_then(|above| {
                 above
                     .iter()
@@ -190,7 +190,7 @@ impl Project {
         let mut clip = Clip::new(id, media, 0, group, start, duration);
         // Frozen: there is no source to run out of, so either edge stretches without limit.
         clip.speed = 0;
-        let track = self.track_above(start, start + duration);
+        let track = self.track_above(start, start + duration, 0);
         self.insert(track, clip);
         Some(id)
     }
@@ -276,7 +276,7 @@ impl Project {
             let track = if !self.tracks[lowest].locked && self.free(lowest, from, to, group) {
                 lowest
             } else {
-                self.track_above(from, to)
+                self.track_above(from, to, 0)
             };
             let id = self.id();
             self.insert(track, Clip::new(id, media, 0, group, from, duration));

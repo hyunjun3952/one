@@ -253,7 +253,7 @@ impl Project {
         clips.insert(i, clip);
     }
 
-    /// Puts the media at `at` over what is there: picture on a free video track above V1.
+    /// Puts the media at `at` over what is there: picture on a free video track above V1 and every picture there.
     pub fn overlay(&mut self, media: u32, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
         let start = self.on_timeline(at);
@@ -266,12 +266,7 @@ impl Project {
         let clip = |p: &mut Project, stream| p.file_clip(&m, stream, group, start, duration);
         if m.video.is_some() {
             let c = clip(self, 0);
-            let track = self
-                .tracks_of(TrackKind::Video)
-                .into_iter()
-                .skip(1)
-                .find(|&i| self.open_for(i, start, end, group))
-                .unwrap_or_else(|| self.add_track(TrackKind::Video));
+            let track = self.track_above(start, end, 1);
             self.insert(track, c);
         }
         let mut used = Vec::new();
