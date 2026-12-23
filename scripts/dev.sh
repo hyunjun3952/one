@@ -28,7 +28,12 @@ esac
 
 # The DLLs the tests load on Windows (on Linux cargo finds the copies the build makes), and the ffmpeg command
 # they make their footage with.
-tools_on_path() { PATH="$PWD/ffmpeg/cli:$PWD/ffmpeg/bin:$PATH"; }
+tools_on_path() {
+    root=$PWD
+    # A bash started by a native program (bench-report.ps1) has $PWD as C:/..., whose colon would split PATH.
+    if [ $os = windows ]; then root=$(cygpath -u "$root"); fi
+    PATH="$root/ffmpeg/cli:$root/ffmpeg/bin:$PATH"
+}
 
 # FFmpeg from github.com/BtbN/FFmpeg-Builds, pinned to one monthly build (those are kept for two years):
 #   the LGPL shared build that one is linked and packaged with (include/, lib/, bin/),
