@@ -195,7 +195,7 @@ pub fn export(
 }
 
 /// Writing over a source would destroy the original recording.
-pub(crate) fn refuse_source(project: &Project, target: &Path) -> Result<()> {
+pub fn refuse_source(project: &Project, target: &Path) -> Result<()> {
     if let Ok(target) = target.canonicalize() {
         for path in project.files_read() {
             ensure!(

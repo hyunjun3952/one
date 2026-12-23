@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub struct Running {
+    pub path: PathBuf,
     pub done: Arc<AtomicI64>,
     pub total: Arc<AtomicI64>,
     pub cancel: Arc<AtomicBool>,
@@ -175,6 +176,13 @@ impl App {
             bit_rate: (form.mbps * 1e6) as usize,
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
         };
+        // As Windows compares names.
+        let name = |p: &Path| p.to_string_lossy().to_lowercase();
+        let running = self.exporting.running.iter().map(|r| &r.path);
+        let mut taken = running.chain(self.exporting.queue.iter().map(|q| &q.settings.path));
+        if taken.any(|p| name(p) == name(&settings.path)) {
+            return self.fail("같은 파일로 내보내는 작업이 이미 있습니다".to_owned());
+        }
         self.exporting.queue.push_back(Queued { project, settings });
     }
 
@@ -204,6 +212,7 @@ impl App {
             Arc::new(AtomicBool::new(false)),
         );
         let result = Arc::new(Mutex::new(None));
+        let path = settings.path.clone();
         let (d, t, c, r, ctx) = (done.clone(), total.clone(), cancel.clone(), result.clone(), ctx.clone());
         let thread = std::thread::spawn(move || {
             let outcome = caught(|| {
@@ -221,6 +230,7 @@ impl App {
             ctx.request_repaint();
         });
         self.exporting.running = Some(Running {
+            path,
             done,
             total,
             cancel,
@@ -236,13 +246,14 @@ impl App {
             .as_ref()
             .and_then(|r| Some((r.result.locked().take()?, r.cancel.load(Relaxed))));
         if let Some((result, cancelled)) = finished {
+            let failed = result.is_err() && !cancelled;
             match result {
                 Ok((path, note)) => self.message = exported_message(&path, note.as_deref()),
                 Err(e) if cancelled => self.message = format!("내보내기 취소 ({e})"),
                 Err(e) => self.fail(format!("내보내기 실패: {e}")),
             }
             self.exporting.running = None;
-            if self.exporting.queue.is_empty() {
+            if self.exporting.queue.is_empty() && !failed {
                 self.exporting.window = None;
             }
         }

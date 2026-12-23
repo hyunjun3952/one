@@ -82,10 +82,10 @@ impl Timeline {
         // The ruler stands on the panel colour, apart from the tracks.
         painter.rect_filled(area.with_max_y(area.top() + RULER), 0.0, crate::chrome::PANEL);
         // Pick a step that keeps labels about 80 pixels apart.
-        let step = [1, 2, 5, 10, 30, 60, 300, 600, 1800]
+        let step = [1, 2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 14400]
             .into_iter()
             .find(|&s| s as f32 * self.zoom >= 80.0)
-            .unwrap_or(3600);
+            .unwrap_or(28800);
         let mut second = self.scroll / SECOND / step * step;
         while self.x(area, second * SECOND) < area.right() {
             let x = self.x(area, second * SECOND);
@@ -115,7 +115,7 @@ impl Timeline {
         painter.text(
             pos2(area.left() + 8.0, master.center().y),
             egui::Align2::LEFT_CENTER,
-            "전체",
+            "마스터",
             egui::FontId::proportional(10.0),
             Color32::from_gray(150),
         );

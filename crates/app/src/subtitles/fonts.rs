@@ -121,7 +121,7 @@ pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<S
         }
     });
     if !font.is_empty() && !one_media::font_available(font) {
-        ui.colored_label(Color32::LIGHT_RED, "글꼴 파일 없음, 기본 글꼴 사용 중");
+        ui.colored_label(crate::chrome::DANGER, "글꼴 파일 없음, 기본 글꼴 사용 중");
     }
     chosen.filter(|c| c != font)
 }

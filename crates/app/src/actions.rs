@@ -234,9 +234,9 @@ impl App {
     fn toggle_snapping(&mut self) {
         self.timeline.snapping ^= true;
         let now = if self.timeline.snapping {
-            "자석 켬"
+            "스냅 켬"
         } else {
-            "자석 끔"
+            "스냅 끔"
         };
         self.message = now.into();
     }

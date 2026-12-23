@@ -22,17 +22,16 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let mut f = fs::File::create(&tmp).with_context(|| format!("create {tmp:?}"))?;
-    f.write_all(&serde_json::to_vec_pretty(&File {
+    let bytes = serde_json::to_vec_pretty(&File {
         version: VERSION,
         project,
-    })?)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
-    Ok(())
+    })?;
+    crate::write_aside(path, |part| {
+        let mut f = fs::File::create(part).with_context(|| format!("create {}", part.display()))?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })
 }
 
 pub fn load(path: &Path) -> Result<Project> {

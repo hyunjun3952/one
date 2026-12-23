@@ -63,6 +63,10 @@ impl App {
         self.preview.clear();
         // Revisions start over with the new editor.
         self.silences = None;
+        self.library.selected.clear();
+        self.library.open_bins.clear();
+        self.library.search.clear();
+        self.library.tag_filter.clear();
         self.library.thumbnails.clear();
         self.library.peaks.clear();
         self.library.analyzed.clear();
@@ -138,6 +142,9 @@ impl App {
             self.fail(format!("저장 실패: {e:#}"));
         } else {
             self.message = format!("저장: {}", self.editor.path.display());
+            if let Err(e) = self.editor.copy_versions(&old) {
+                self.fail(format!("버전 복사 실패: {e}"));
+            }
         }
     }
 
@@ -164,6 +171,16 @@ impl App {
         let mut why = Vec::new();
         if self.exporting.running.is_some() || !self.exporting.queue.is_empty() {
             why.push("내보내는 중입니다. 끝내면 내보내기가 취소됩니다.".to_owned());
+        }
+        for (running, what) in [
+            (self.bundling.is_some(), "파일을 모으는 중"),
+            (self.speech.listening.is_some(), "음성 인식 중"),
+            (self.matting.is_some(), "배경을 분석하는 중"),
+            (self.motion.is_some(), "영상을 분석하는 중"),
+        ] {
+            if running {
+                why.push(format!("{what}입니다. 끝내면 작업이 취소됩니다."));
+            }
         }
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)

@@ -825,6 +825,20 @@ fn the_razor_cuts_picture_and_sound_where_clicked_and_the_hand_moves_no_clip() {
 }
 
 #[test]
+fn the_razor_over_a_subtitle_neither_selects_nor_moves_it() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| {
+        p.add_cue(SECOND, 2 * SECOND, "자막");
+    });
+    b.frame(Vec::new());
+    b.timeline.tool = Tool::Razor;
+    let row = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
+    b.drag(row(2.0), row(1.0));
+    assert_eq!(b.editor.project.subtitles[0].start, SECOND);
+    assert!(b.timeline.cue.is_none());
+}
+
+#[test]
 fn the_hand_over_a_subtitle_neither_selects_nor_moves_it() {
     let mut b = Bench::new();
     b.editor.edit(|p| {
@@ -836,4 +850,29 @@ fn the_hand_over_a_subtitle_neither_selects_nor_moves_it() {
     b.drag(row(2.0), row(1.0));
     assert_eq!(b.editor.project.subtitles[0].start, SECOND);
     assert!(b.timeline.cue.is_none());
+}
+
+#[test]
+fn only_the_left_button_drags_clips() {
+    for other in [PointerButton::Secondary, PointerButton::Middle] {
+        let mut b = Bench::new();
+        b.frame(Vec::new());
+        let before = b.editor.project.clone();
+        b.frame(vec![Event::PointerMoved(at(1.0))]);
+        button(&mut b, other, at(1.0), true);
+        b.frame(vec![Event::PointerMoved(at(3.0))]);
+        b.frame(vec![Event::PointerMoved(at(5.0))]);
+        button(&mut b, other, at(5.0), false);
+        assert!(before == b.editor.project, "{other:?}");
+    }
+}
+
+#[test]
+fn a_three_hour_recording_fits_on_screen() {
+    let mut t = Timeline {
+        width: 800.0,
+        ..Timeline::default()
+    };
+    t.fit(3 * 3600 * SECOND);
+    assert!(t.span(t.width) >= 3 * 3600 * SECOND);
 }

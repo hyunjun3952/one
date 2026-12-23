@@ -4,7 +4,7 @@ use super::*;
 impl App {
     /// A button that runs an action, with its name and shortcut as the tooltip.
     fn tool(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
-        let hint = format!("{} ({})", action.label(), self.keys_text(action));
+        let hint = self.hint(action);
         let button = egui::Button::new(text);
         let response = ui.add_enabled(self.can(action), button).on_hover_text(hint);
         if self.with_reason(response, action).clicked() {
@@ -14,7 +14,7 @@ impl App {
 
     /// A tool button: a small picture and the name, the shortcut in the tooltip.
     fn tool_icon(&mut self, ui: &mut egui::Ui, text: &str, action: Action) {
-        let hint = format!("{} ({})", action.label(), self.keys_text(action));
+        let hint = self.hint(action);
         let enabled = self.can(action);
         let on = matches!(action, Record) && self.recording();
         let response = self.with_reason(icon_button(ui, text, action, enabled, on).on_hover_text(hint), action);
@@ -26,21 +26,22 @@ impl App {
     /// The mouse tools, in a column at the left of the tracks.
     pub fn tool_column(&mut self, ui: &mut egui::Ui) {
         use crate::timeline::Tool;
-        // Little room at the sides, so that the two-letter names stay on one line.
-        ui.spacing_mut().button_padding.x = 4.0;
-        ui.vertical_centered_justified(|ui| {
-            for (tool, text, action) in [
-                (Tool::Select, "선택", ToolSelect),
-                (Tool::Razor, "칼날", ToolRazor),
-                (Tool::Hand, "이동", ToolHand),
-                (Tool::Zoom, "확대", ToolZoom),
+        crate::chrome::flat(ui);
+        ui.vertical_centered(|ui| {
+            for (tool, action) in [
+                (Tool::Select, ToolSelect),
+                (Tool::Razor, ToolRazor),
+                (Tool::Hand, ToolHand),
+                (Tool::Zoom, ToolZoom),
             ] {
-                let hint = format!("{} ({})", action.label(), self.keys_text(action));
-                if ui
-                    .selectable_label(self.timeline.tool == tool, text)
-                    .on_hover_text(hint)
-                    .clicked()
-                {
+                let on = self.timeline.tool == tool;
+                let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+                let style = ui.style().interact_selectable(&response, on);
+                ui.painter().rect_filled(rect, style.corner_radius, style.weak_bg_fill);
+                tool_glyph(ui.painter(), rect.center(), action, false, style.fg_stroke.color);
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, action.label()));
+                let hint = self.hint(action);
+                if response.on_hover_text(hint).clicked() {
                     self.run(action);
                 }
             }
@@ -50,29 +51,33 @@ impl App {
     /// The edits used most, right above the tracks.
     pub fn tool_strip(&mut self, ui: &mut egui::Ui) {
         // Air above and below, between the picture and the tracks.
-        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12));
+        let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 12));
         // Wraps to a second row in a narrow window, instead of running off the edge.
         margin.show(ui, |ui| {
             // Names beside the icons come before the zoom slider: an icon alone does not say what it does.
-            let named = ui.available_width() >= 900.0;
+            let named = ui.available_width() >= 880.0;
             let zooms = ui.available_width() >= 1060.0;
             let caption = |text| if named { text } else { "" };
             ui.horizontal_wrapped(|ui| {
+                crate::chrome::flat(ui);
+                // Close within a group, apart between groups.
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let between = || egui::Separator::default().spacing(17.0);
                 // Arrows everyone knows: no names, so that the row stays one.
                 self.tool_icon(ui, "", Undo);
                 self.tool_icon(ui, "", Redo);
-                ui.separator();
+                ui.add(between());
                 self.tool_icon(ui, caption("자르기"), Split);
                 self.tool_icon(ui, caption("삭제하고 당기기"), RippleDelete);
                 self.tool_icon(ui, caption("마커"), Marker);
                 if ui
                     .selectable_label(self.timeline.snapping, "스냅")
-                    .on_hover_text(format!("{} ({})", Snap.label(), self.keys_text(Snap)))
+                    .on_hover_text(self.hint(Snap))
                     .clicked()
                 {
                     self.run(Snap);
                 }
-                ui.separator();
+                ui.add(between());
                 let title = icon_button(ui, caption("제목 추가"), AddTitle, self.can(AddTitle), false)
                     .on_hover_text(AddTitle.label());
                 let title = self.with_reason(title, AddTitle);
@@ -81,13 +86,13 @@ impl App {
                 let record = if self.recording() { "녹음 끝" } else { "녹음" };
                 self.tool_icon(ui, record, Record);
                 self.recording_controls(ui);
-                ui.separator();
+                ui.add(between());
                 // In line with the rest: pinned to the right it would lie over them in a narrow window.
                 // A narrow row keeps only "show all", to stay one and leave the tracks their room.
                 if zooms {
                     magnifier(ui);
                     self.tool(ui, "−", ZoomOut);
-                    let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)
+                    let zoom = egui::Slider::new(&mut self.timeline.zoom, crate::timeline::ZOOM)
                         .logarithmic(true)
                         .show_value(false);
                     ui.add(zoom);
@@ -135,8 +140,9 @@ impl App {
 
     fn playback_buttons(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) {
         ui.spacing_mut().item_spacing.x = gap;
+        crate::chrome::flat(ui);
         for action in [Home, StepBack, PlayPause, StepForward, End, Fullscreen] {
-            let hint = format!("{} ({})", action.label(), self.keys_text(action));
+            let hint = self.hint(action);
             let button = ui.add(egui::Button::new("").min_size(vec2(width, 28.0)));
             let color = ui.style().interact(&button).fg_stroke.color;
             let on = match action {
@@ -221,6 +227,35 @@ fn tool_glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, 
         line(vec![tip - d * 3.0 + side, tip, tip - d * 3.0 - side]);
     };
     match action {
+        // An arrow pointer.
+        ToolSelect => {
+            let points = [
+                (-4.0, -7.0),
+                (-4.0, 5.0),
+                (-1.0, 2.0),
+                (1.5, 7.0),
+                (3.5, 6.0),
+                (1.0, 1.0),
+                (5.0, 1.0),
+            ];
+            painter.add(egui::Shape::closed_line(points.map(|(x, y)| at(x, y)).to_vec(), pen));
+        }
+        // A razor blade with its slot.
+        ToolRazor => {
+            let blade = egui::Rect::from_center_size(c, vec2(14.0, 9.0));
+            painter.rect_stroke(blade, 1.0, pen, egui::StrokeKind::Inside);
+            line(vec![at(-3.5, 0.0), at(3.5, 0.0)]);
+        }
+        // Arrows both ways: the tracks are dragged along.
+        ToolHand => {
+            line(vec![at(-7.0, 0.0), at(7.0, 0.0)]);
+            line(vec![at(-4.0, -3.0), at(-7.0, 0.0), at(-4.0, 3.0)]);
+            line(vec![at(4.0, -3.0), at(7.0, 0.0), at(4.0, 3.0)]);
+        }
+        ToolZoom => {
+            painter.circle_stroke(at(-1.5, -1.5), 4.5, pen);
+            line(vec![at(1.7, 1.7), at(6.0, 6.0)]);
+        }
         Undo => turn(1.0),
         Redo => turn(-1.0),
         // Scissors: two blades crossing above their rings.

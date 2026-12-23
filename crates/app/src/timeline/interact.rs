@@ -84,7 +84,7 @@ impl Timeline {
             return false;
         };
         let per_pixel = (duration + self.span(self.width)) as f64 / bar.width() as f64;
-        if (response.drag_started() || response.clicked())
+        if (response.drag_started_by(PointerButton::Primary) || response.clicked())
             && let Some(from) = pressed.or(Some(p))
             && bar.contains(from)
         {
@@ -159,13 +159,13 @@ impl Timeline {
         }
         let height = self.row;
         let on_row = |p: Pos2| p.y >= top && p.y < top + height && p.x >= area.left() + HEADER;
-        // The hand and the zoom work on the subtitle row as on any other.
-        if matches!(self.tool, Tool::Hand | Tool::Zoom) {
+        // The hand and the zoom work on the subtitle row as on any other, and the razor moves nothing.
+        if self.tool != Tool::Select {
             return false;
         }
         let pressed = ui.input(|i| i.pointer.press_origin());
         let pointer = response.interact_pointer_pos();
-        if (response.drag_started() || response.clicked() || response.double_clicked())
+        if (response.drag_started_by(PointerButton::Primary) || response.clicked() || response.double_clicked())
             && let Some(p) = pressed.or(pointer)
         {
             if !on_row(p) {
@@ -179,7 +179,7 @@ impl Timeline {
                 Some((start, edge)) => {
                     self.cue = Some(start);
                     self.type_cue |= response.double_clicked();
-                    self.drag = response.drag_started().then_some(Drag::Cue {
+                    self.drag = response.drag_started_by(PointerButton::Primary).then_some(Drag::Cue {
                         start,
                         edge,
                         offset: from - start,
@@ -274,7 +274,7 @@ impl Timeline {
         // A drag starts where the button went down, not where egui noticed the movement.
         let pressed = ui.input(|i| i.pointer.press_origin());
         let pointer = response.interact_pointer_pos();
-        if response.drag_started() || response.clicked() {
+        if response.drag_started_by(PointerButton::Primary) || response.clicked() {
             let Some(p) = pressed.or(pointer) else { return };
             if !self.begin_drag(&at, editor, p) {
                 return;
@@ -320,7 +320,7 @@ impl Timeline {
             return true;
         }
         // The volume bar: the press sets the level, a drag goes on from there.
-        if (response.drag_started() || response.clicked())
+        if (response.drag_started_by(PointerButton::Primary) || response.clicked())
             && let Some(p) = ui
                 .input(|i| i.pointer.press_origin())
                 .or(response.interact_pointer_pos())
@@ -356,7 +356,7 @@ impl Timeline {
             ..
         } = *at;
         let pressed_at = ui.input(|i| i.pointer.press_origin());
-        if response.drag_started()
+        if response.drag_started_by(PointerButton::Primary)
             && let Some(row) = pressed_at.and_then(|p| self.divider(area, rows.len(), p))
         {
             editor.finish_gesture();
@@ -417,7 +417,7 @@ impl Timeline {
                     return false;
                 }
                 Tool::Hand => {
-                    self.drag = response.drag_started().then_some(Drag::Hand {
+                    self.drag = response.drag_started_by(PointerButton::Primary).then_some(Drag::Hand {
                         scroll: self.scroll,
                         x: p.x,
                     });
@@ -460,7 +460,9 @@ impl Timeline {
                     offset: from - c.start,
                 })
             }
-            None if response.drag_started() && p.y >= area.top() + RULER => Some(Drag::Marquee { from: p }),
+            None if response.drag_started_by(PointerButton::Primary) && p.y >= area.top() + RULER => {
+                Some(Drag::Marquee { from: p })
+            }
             None => Some(Drag::Scrub),
         };
         self.grabbed = self.drag.and_then(|drag| {

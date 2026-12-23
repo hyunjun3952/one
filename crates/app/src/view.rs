@@ -15,8 +15,6 @@ pub(crate) const CENTRE_MIN: f32 = 320.0;
 
 pub(crate) const MEDIA_MIN: f32 = 160.0;
 pub(crate) const INSPECTOR_MIN: f32 = 200.0;
-/// The least width the tracks keep beside the project panel.
-const TRACKS_MIN: f32 = 600.0;
 
 /// The least height the picture and its transport keep above the timeline, and the timeline's own least:
 /// the tool strip, the ruler and one track.
@@ -173,8 +171,8 @@ impl App {
         let margin = egui::Margin {
             left: 6,
             right: 16,
-            top: 12,
-            bottom: 12,
+            top: 8,
+            bottom: 8,
         };
         egui::Panel::top("menu")
             .frame(chrome::bar(chrome::PANEL).inner_margin(margin))
@@ -202,26 +200,10 @@ impl App {
             .default_size(size(0, (height * 0.45).clamp(260.0, 400.0)).clamp(*range.start(), *range.end()))
             .size_range(range)
             .show(ui, |ui| {
-                // Project files and mouse tools sit beside the tracks, as in other editors.
-                if self.view.media {
-                    let most = (width - TRACKS_MIN).max(MEDIA_MIN);
-                    let wanted = if saved[1] > 0 {
-                        f32::from(saved[1])
-                    } else {
-                        (width * 0.22).clamp(220.0, 300.0)
-                    };
-                    let media = egui::Panel::left("media")
-                        .default_size(wanted.min(most))
-                        .size_range(MEDIA_MIN..=most)
-                        .frame(chrome::side())
-                        .show(ui, |ui| self.media_list(ui));
-                    if still {
-                        self.view.sizes[1] = media.response.rect.width().round() as u16;
-                    }
-                }
+                // The mouse tools sit beside the tracks, as in other editors.
                 egui::Panel::left("tools")
                     .resizable(false)
-                    .exact_size(56.0)
+                    .exact_size(44.0)
                     .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 12)))
                     .show(ui, |ui| self.tool_column(ui));
                 self.tool_strip(ui);
@@ -254,9 +236,9 @@ impl App {
         self.view.inspector |= self.timeline.type_cue;
         // The panels may be hidden from the View menu, to give the picture the room, and give way in a narrow
         // window.
-        let (_, inspector_width) = side_panels(
+        let (media_width, inspector_width) = side_panels(
             width,
-            (false, 0.0),
+            (self.view.media, size(1, (width * 0.19).clamp(180.0, 300.0))),
             (self.view.inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
         );
         // Not hidden by a selection, so that the picture does not jump when something is selected.
@@ -271,6 +253,18 @@ impl App {
                 self.view.sizes[2] = inspector.response.rect.width().round() as u16;
             }
         }
+        // Files to the left of the picture and properties to its right, the tracks under all three.
+        if let Some(shown) = media_width {
+            let most = (ui.available_width() - CENTRE_MIN).max(MEDIA_MIN);
+            let media = egui::Panel::left("media")
+                .default_size(shown)
+                .size_range(MEDIA_MIN..=most)
+                .frame(chrome::side())
+                .show(ui, |ui| self.media_list(ui));
+            if still {
+                self.view.sizes[1] = media.response.rect.width().round() as u16;
+            }
+        }
     }
 
     // Only errors take a row of their own; other notes sit in the menu bar.
@@ -282,7 +276,7 @@ impl App {
                     if ui.button("닫기").clicked() {
                         dismiss(&self.errors, &e);
                     }
-                    ui.colored_label(Color32::LIGHT_RED, e);
+                    ui.colored_label(chrome::DANGER, e);
                 });
             });
         }

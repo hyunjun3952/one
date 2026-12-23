@@ -108,7 +108,7 @@ impl App {
                         for (i, w) in script.words.iter().enumerate() {
                             let text = egui::RichText::new(w.text.trim());
                             let text = if script.marked[i] {
-                                text.strikethrough().color(Color32::LIGHT_RED)
+                                text.strikethrough().color(crate::chrome::DANGER)
                             } else {
                                 text
                             };
@@ -406,6 +406,19 @@ impl App {
         });
         if cancel {
             self.speech.listening = None;
+        }
+    }
+}
+
+#[cfg(test)]
+impl Listening {
+    /// A job no thread works on.
+    pub(crate) fn idle(project: &Arc<Project>) -> Self {
+        Self {
+            heard: project.clone(),
+            work: Default::default(),
+            purpose: Purpose::Subtitles,
+            progress: Default::default(),
         }
     }
 }

@@ -344,9 +344,30 @@ impl Editor {
 
     /// Where the named versions of this project are kept: a folder beside the project file.
     fn versions_dir(&self) -> PathBuf {
-        let mut name = self.path.clone().into_os_string();
+        Self::versions_of(&self.path)
+    }
+
+    fn versions_of(project: &Path) -> PathBuf {
+        let mut name = project.as_os_str().to_owned();
         name.push(".versions");
         name.into()
+    }
+
+    /// Gives this project the versions of the one it was saved from, which keeps them too.
+    pub fn copy_versions(&self, from: &Path) -> std::io::Result<()> {
+        let (from, to) = (Self::versions_of(from), self.versions_dir());
+        if from == to || !from.is_dir() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if !target.exists() {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes the project as it is now under `name`, apart from the project file and from the undo history.

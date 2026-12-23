@@ -337,6 +337,7 @@ fn quitting_stops_the_export_before_waiting_for_the_rest() {
         let _ = told.send(seen.load(Relaxed));
     }));
     app.exporting.running = Some(crate::export_panel::Running {
+        path: Default::default(),
         done: Default::default(),
         total: Default::default(),
         cancel,
@@ -367,4 +368,46 @@ fn opening_the_open_project_again_keeps_an_edit_not_yet_saved() {
     app.editor.edit(|p| p.toggle_marker(0));
     app.open_project_at(app.editor.path.clone());
     assert_eq!(app.editor.project.markers.len(), 1);
+}
+
+#[test]
+fn another_project_starts_with_nothing_picked_or_filtered() {
+    let data = crate::tests::support::data_dir("carry-over");
+    let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
+    app.library.selected.insert(media);
+    app.library.search = "a".into();
+    app.replace(Editor::new(Project::default(), data.join("other.one.json")));
+    assert!(app.library.selected.is_empty() && app.library.search.is_empty());
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn save_as_takes_the_versions_and_no_export_lands_twice() {
+    let data = crate::tests::support::data_dir("save-as-versions");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    app.editor.path = data.join("a.one.json");
+    app.editor.save_version("first").unwrap();
+    app.save_as_at(data.join("b.one.json"));
+    assert_eq!(app.editor.versions().len(), 1);
+
+    app.open_export();
+    let form = app.exporting.window.unwrap();
+    app.queue_export(form, data.join("v.mp4"));
+    app.queue_export(form, data.join("V.MP4"));
+    assert_eq!(app.exporting.queue.len(), 1);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn closing_over_unfinished_analysis_asks_first() {
+    let data = crate::tests::support::data_dir("close-over-work");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.entry(input.viewport_id).or_default();
+    viewport.events.push(egui::ViewportEvent::Close);
+    crate::tests::support::frame(&ctx, input, |ui| app.ask_before_close(&ui.ctx().clone()));
+    assert!(app.quit_question.is_some_and(|q| q.contains("음성 인식")));
+    std::fs::remove_dir_all(data).unwrap();
 }

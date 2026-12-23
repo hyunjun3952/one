@@ -83,7 +83,7 @@ actions! {
     ZoomOut, "타임라인 축소", [(NONE, Key::Minus)];
     Loop, "구간 반복", [(SHIFT, Key::L)];
     Guides, "화면 가이드", [(NONE, Key::G)];
-    Snap, "자석 켜기/끄기", [(NONE, Key::N)];
+    Snap, "스냅 켜기/끄기", [(NONE, Key::N)];
     ZoomFit, "타임라인 전체 보기", [(SHIFT, Key::Z)];
     UiLarger, "화면 확대", [(CTRL, Key::Equals), (CTRL, Key::Plus)];
     UiSmaller, "화면 축소", [(CTRL, Key::Minus)];

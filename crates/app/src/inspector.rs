@@ -145,10 +145,14 @@ impl App {
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         let clip_selected = self.selected_group().is_some();
         let subtitle_selected = self.timeline.cue.is_some();
-        ui.heading(match (clip_selected, subtitle_selected) {
-            (_, true) => "자막 속성",
-            (true, false) => "클립 속성",
-            (false, false) => "프로젝트 속성",
+        // As high as the media list's heading with its button, so that the two line up.
+        ui.horizontal(|ui| {
+            ui.set_min_height(ui.spacing().interact_size.y);
+            ui.heading(match (clip_selected, subtitle_selected) {
+                (_, true) => "자막 속성",
+                (true, false) => "클립 속성",
+                (false, false) => "프로젝트 속성",
+            });
         });
         ui.separator();
         self.marker_controls(ui);
@@ -564,7 +568,7 @@ impl App {
                 if lut.is_file() {
                     ui.weak(name);
                 } else {
-                    ui.colored_label(egui::Color32::LIGHT_RED, format!("{name} 파일이 없습니다"));
+                    ui.colored_label(crate::chrome::DANGER, format!("{name} 파일이 없습니다"));
                 }
             }
             ui.collapsing("크로마키·마스크", |ui| {

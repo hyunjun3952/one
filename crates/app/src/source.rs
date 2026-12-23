@@ -140,7 +140,7 @@ impl App {
             ui.heading("원본 미리보기");
             if ui
                 .button("타임라인으로")
-                .on_hover_text(self.keys_text(Action::CloseSource))
+                .on_hover_text(self.hint(Action::CloseSource))
                 .clicked()
             {
                 self.run(Action::CloseSource);
@@ -173,13 +173,7 @@ impl App {
                 ("재생 위치에 넣기", Action::InsertSource),
                 ("끝에 붙이기", Action::AppendSource),
             ] {
-                let key = self.keys_text(action);
-                let hint = if key.is_empty() {
-                    action.label().to_owned()
-                } else {
-                    format!("{} ({key})", action.label())
-                };
-                if ui.button(text).on_hover_text(hint).clicked() {
+                if ui.button(text).on_hover_text(self.hint(action)).clicked() {
                     self.run(action);
                 }
             }

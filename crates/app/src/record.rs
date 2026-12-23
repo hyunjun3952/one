@@ -206,7 +206,7 @@ impl App {
                 .on_hover_text(format!("마이크 입력 {db:.0} dBFS"));
             return;
         }
-        ui.menu_button("입력", |ui| {
+        ui.menu_button("마이크", |ui| {
             if ui
                 .selectable_label(self.recording_input.is_none(), "시스템 기본 마이크")
                 .clicked()

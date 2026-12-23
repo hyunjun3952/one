@@ -79,7 +79,7 @@ impl Timeline {
     /// The master meter in the corner of the ruler: the whole mix, not one track.
     pub(super) fn master_bar(area: Rect) -> Rect {
         Rect::from_min_max(
-            pos2(area.left() + 32.0, area.top() + RULER / 2.0 - 2.0),
+            pos2(area.left() + 42.0, area.top() + RULER / 2.0 - 2.0),
             pos2(area.left() + HEADER - 8.0, area.top() + RULER / 2.0 + 2.0),
         )
     }

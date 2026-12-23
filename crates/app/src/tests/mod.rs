@@ -554,6 +554,7 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
 
 fn running() -> Running {
     Running {
+        path: Default::default(),
         done: Default::default(),
         total: Default::default(),
         cancel: Default::default(),
@@ -819,9 +820,9 @@ fn switches_of_the_view_flip_and_say_so() {
     app.run(Action::Guides);
     app.run(Action::Snap);
     assert_eq!((app.view.guides, app.timeline.snapping), (!guides, !snapping));
-    assert_eq!(app.message, "자석 끔");
+    assert_eq!(app.message, "스냅 끔");
     app.run(Action::Snap);
-    assert_eq!(app.message, "자석 켬");
+    assert_eq!(app.message, "스냅 켬");
     app.run(Action::Loop);
     assert_eq!((app.looping, app.message.as_str()), (true, "구간 반복 켬"));
     app.run(Action::Loop);

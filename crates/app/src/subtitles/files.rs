@@ -111,7 +111,9 @@ impl App {
 
     /// Writes a text export, never over a media file or a project.
     pub(crate) fn save_text(&mut self, path: &std::path::Path, text: &str) {
-        let is_source = self.editor.project.media.iter().any(|m| m.path == path);
+        // By name for a file that is gone, by what it is for one spelled another way.
+        let root = self.editor.root();
+        let is_source = root.files_read().iter().any(|f| f == path) || one_media::refuse_source(&root, path).is_err();
         let result = if is_source || load(path).is_ok() {
             Err(std::io::Error::other("원본이나 프로젝트 파일에는 저장할 수 없습니다"))
         } else {

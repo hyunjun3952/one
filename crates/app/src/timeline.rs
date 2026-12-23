@@ -3,7 +3,7 @@ use crate::chrome::{ACCENT, LINE, PLAYHEAD, WELL};
 use crate::editor::Editor;
 use crate::keys::Action;
 use crate::media_panel::{strip_index, strip_len};
-use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom};
 use one_core::{from_seconds, to_seconds};
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,8 @@ pub const ROW: f32 = 56.0;
 pub const ROW_MAX: f32 = 144.0;
 /// Height of the scroll bar under the tracks.
 const BAR: f32 = 10.0;
+/// Pixels per second, from a day on one screen to single frames.
+pub const ZOOM: std::ops::RangeInclusive<f32> = 0.01..=2000.0;
 /// Pointer distance that counts as grabbing a clip edge, and as snapping.
 const GRAB: f32 = 6.0;
 
@@ -282,11 +284,11 @@ impl Timeline {
             return;
         }
         let seconds = to_seconds(duration).max(1.0) as f32 * 1.05;
-        self.zoom = (self.width / seconds).clamp(0.2, 2000.0);
+        self.zoom = (self.width / seconds).clamp(*ZOOM.start(), *ZOOM.end());
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
-        self.zoom = (self.zoom * factor).clamp(0.2, 2000.0);
+        self.zoom = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
     }
 
     /// Tracks from top to bottom: upper video layers first, then audio.

@@ -46,10 +46,17 @@ fn a_version_is_saved_and_brought_back_from_the_window() {
     );
     let before = app.editor.project.clone();
     app.editor.edit(|p| p.markers.push(Marker::new(0)));
-    let label = saved[0].file_stem().unwrap().to_string_lossy().into_owned();
-    probe.click(&label, |ui| app.versions_ui(&ui.ctx().clone()));
+    probe.click("first · 방금", |ui| app.versions_ui(&ui.ctx().clone()));
     assert_eq!(app.editor.project.markers, before.markers);
     app.editor.undo();
     assert_eq!(app.editor.project.markers.len(), 1);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_version_is_listed_by_name_and_age() {
+    assert_eq!(super::label("1000-초안", 1030), "초안 · 방금");
+    assert_eq!(super::label("1000", 1000 + 7200), "2시간 전");
+    assert_eq!(super::label("1000-a-b", 1000 + 3 * 86400), "a-b · 3일 전");
+    assert_eq!(super::label("손으로 넣은 파일", 5000), "손으로 넣은 파일");
 }

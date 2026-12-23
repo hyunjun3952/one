@@ -117,6 +117,11 @@ impl Order {
     }
 }
 
+/// The largest size of the shape of `picture` that lies within `room`.
+fn fit(picture: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
+    picture * (room.x / picture.x).min(room.y / picture.y)
+}
+
 enum Click {
     Append(u32),
     Overlay(u32),
@@ -137,6 +142,7 @@ enum Click {
 impl App {
     /// Adds files to the media list so they can be reviewed before editing.
     pub fn import(&mut self, paths: Vec<PathBuf>) {
+        let (mut new, mut moved, mut errors) = (Vec::new(), Vec::new(), Vec::new());
         for path in paths {
             let path = stored_path(path);
             // A file rendered again under the same name is read again.
@@ -151,13 +157,25 @@ impl App {
                     if let Some((id, duration, video, streams)) = known
                         && (duration, &video, streams) != (info.duration, &info.video, info.audio_streams) =>
                 {
-                    self.relink(id, path);
+                    moved.push((id, path));
                 }
-                Ok(info) => self.editor.edit(|p| {
-                    p.add_media(path, info.duration, info.video, info.audio_streams);
-                }),
-                Err(e) => self.fail(format!("가져오기 실패: {e:#}")),
+                Ok(info) => new.push((path, info)),
+                Err(e) => errors.push(format!("{e:#}")),
             }
+        }
+        self.editor.edit(|p| {
+            for (path, info) in new {
+                p.add_media(path, info.duration, info.video, info.audio_streams);
+            }
+        });
+        // Each relink is its own step: it can be refused.
+        for (id, path) in moved {
+            self.relink(id, path);
+        }
+        match errors.as_slice() {
+            [] => {}
+            [e] => self.fail(format!("가져오기 실패: {e}")),
+            [first, ..] => self.fail(format!("가져오기 실패 {}개: {first}", errors.len())),
         }
     }
 
@@ -415,7 +433,8 @@ impl App {
     }
 
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        let mut frame = egui::Frame::group(ui.style());
+        // No box round a file that is not picked: the pictures and the space between them part the list.
+        let mut frame = egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT));
         if self.library.selected.contains(&m.id) {
             frame = frame
                 .stroke(egui::Stroke::new(2.0, crate::chrome::ACCENT))
@@ -489,12 +508,15 @@ impl App {
         ui.horizontal(|ui| {
             // The whole row takes the click, not only the words.
             ui.set_min_width(ui.available_width());
+            // The place is kept without a picture (sound only, or not made yet), so that no name jumps.
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(64.0, 36.0), egui::Sense::hover());
             if let Some(t) = self.library.thumbnails.get(&m.id).and_then(|s| s.first()) {
-                ui.add(
-                    egui::Image::new(t)
-                        .fit_to_exact_size(egui::vec2(64.0, 36.0))
-                        .corner_radius(4),
+                egui::Image::new(t).corner_radius(4).paint_at(
+                    ui,
+                    egui::Rect::from_center_size(slot.center(), fit(t.resolution_vec2(), slot.size())),
                 );
+            } else {
+                ui.painter().rect_filled(slot, 4.0, crate::chrome::WELL);
             }
             let name = m.path.file_name().unwrap_or_default().to_string_lossy();
             let seconds = m.duration / SECOND;
@@ -514,7 +536,7 @@ impl App {
 
     fn media_buttons(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         if !m.path.exists() {
-            ui.colored_label(Color32::LIGHT_RED, "파일 없음");
+            ui.colored_label(crate::chrome::DANGER, "파일 없음");
             if ui.button("다시 연결").clicked() {
                 *click = Some(Click::Relink(m.id));
             }

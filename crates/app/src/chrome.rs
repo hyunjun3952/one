@@ -51,7 +51,7 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
 /// The record button.
 const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
 /// Formats text as an error message.
-const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
+pub(crate) const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
 /// The hint colour of the theme: help, units, the name of an off track.
 pub const MEMO: Color32 = Color32::from_rgb(150, 152, 160);
 /// The fill of the switch of an off track.
@@ -114,6 +114,13 @@ pub fn bar(fill: Color32) -> egui::Frame {
 fn roomy(s: &mut egui::Style) {
     egui::containers::menu::menu_style(s);
     s.spacing.button_padding = vec2(10.0, 4.0);
+}
+
+/// Buttons of a tool row lie flat until pointed at: a fill behind every one of them is a row of boxes.
+pub fn flat(ui: &mut egui::Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
+    widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
 }
 
 /// The one button that goes ahead: filled, as on 내보내기.
@@ -343,6 +350,14 @@ impl App {
         ]
         .map(|a| (a, self.keys_text(a), self.can(a), self.why(a)))
         .to_vec()
+    }
+
+    /// The name of an action with its shortcut, if it has one.
+    pub(crate) fn hint(&self, action: Action) -> String {
+        match self.keys_text(action) {
+            keys if keys.is_empty() => action.label().to_owned(),
+            keys => format!("{} ({keys})", action.label()),
+        }
     }
 
     pub(crate) fn keys_text(&self, action: Action) -> String {
