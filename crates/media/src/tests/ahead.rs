@@ -10,7 +10,7 @@ fn clip(name: &str, rate: u32) -> PathBuf {
     let video = format!("testsrc2=s=640x360:r={rate}:d=2");
     let status = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", &video])
-        .args(["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"])
         .arg(&path)
         .status()
         .expect("ffmpeg command");
@@ -30,7 +30,6 @@ fn fingerprint(frame: &Frame) -> (Time, u64) {
 
 /// Whatever the times asked for, in whatever order, it answers as a decoder on its own does.
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn it_answers_as_a_plain_decoder_does() {
     let path = clip("same", 30);
     let tick = SECOND / 60;
@@ -76,7 +75,6 @@ fn the_next_picture_is_ready_when_it_is_asked_for() {
 
 /// A picture of a 30 fps file stands for two frames of a 60 fps timeline: the second needs no asking.
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_picture_answers_for_all_of_the_time_it_is_shown() {
     let path = clip("span", 30);
     let mut ahead = Ahead::new(Cursor::open(&path).unwrap());
@@ -97,7 +95,6 @@ fn a_picture_answers_for_all_of_the_time_it_is_shown() {
 
 /// A decoder holds the file and video memory: when the answerer goes, they go.
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn dropping_it_lets_go_of_the_file() {
     let path = clip("drop", 30);
     let mut ahead = Ahead::new(Cursor::open(&path).unwrap());
@@ -105,18 +102,5 @@ fn dropping_it_lets_go_of_the_file() {
     ahead.frame_at(SECOND / 30).unwrap();
     drop(ahead);
     // Windows does not delete a file that is still open.
-    std::fs::remove_file(path).unwrap();
-}
-
-/// Jumping about leaves it answering as before.
-#[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
-fn it_goes_on_answering_after_jumps() {
-    let path = clip("after", 30);
-    let mut ahead = Ahead::new(Cursor::open(&path).unwrap());
-    assert!(ahead.frame_at(0).is_ok());
-    assert!(ahead.frame_at(SECOND / 2).is_ok());
-    assert!(ahead.frame_at(SECOND / 3).is_ok());
-    drop(ahead);
     std::fs::remove_file(path).unwrap();
 }
