@@ -12,7 +12,7 @@ Run `sh scripts/dev.sh <command>` in Git Bash. Run `setup` once per clone.
 | Command | Use |
 | --- | --- |
 | `quick` | Format and lint; the pre-commit hook |
-| `check` | `quick` and all tests, including the NVIDIA ones; the pre-push hook |
+| `check` | `quick` and all tests, including the NVIDIA ones |
 | `ci` | What GitHub Actions runs: no dedicated hardware |
 | `gpu` / `audio` | GPU and timing checks / real microphone checks |
 | `bench` | Saves JSON and a comparison report to `target/one-benchmarks/` |
@@ -50,7 +50,8 @@ For work that does not touch background removal (`matting`), add `--no-default-f
 
 - Record the version in `Cargo.toml` and `CHANGELOG.md`. Pushing a `vX.Y.Z` tag builds, tests and publishes it.
 - pre-push skips the timing checks, so run `gpu` yourself before a release.
-- pre-push records passed commits in `.git/one-verified` and does not check the same commit again.
+- pre-push runs `check` on the tests the pushed files need (`sh scripts/dev.sh scope`), so run `check` yourself before a release.
+- pre-push records a commit in `.git/one-verified` only when every test passed, and does not check it again.
 - Release builds use a dependency cache saved only on main. If it looks wrong, change `shared-key` in `release.yml`.
 - Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, check tools in `.github/workflows/maintenance.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.
 - `ONE_GPU_RUNNER` (label of a Windows runner with an NVIDIA driver and an audio output) enables nightly checks and release validation. Restrict that runner to `gpu.yml` from the protected `main` ([runner groups](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)).

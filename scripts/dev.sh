@@ -4,6 +4,7 @@
 #                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM (on Linux
 #                 clang, pkg-config and the ALSA headers).
 #   check         format, lint and all tests. Everything must pass before a version is cut.
+#                 Arguments replace `--workspace`: the pre-push hook passes what `scope` prints.
 #   quick         format and lint only, for each commit; the tests run once, before a push
 #   ci            format, lint and the tests that run without dedicated hardware (GitHub Actions)
 #   gpu           workspace and timing checks on an NVIDIA machine; writes a commit-bound summary
@@ -16,7 +17,8 @@
 #   ffmpeg        downloads FFmpeg into ffmpeg/
 #   notes <x.y.z> prints that version's section of CHANGELOG.md, the text of its GitHub release
 #   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
-#   test-changed  tests `changed`; `check` runs it
+#   scope         reads changed file names on stdin; prints which tests they need
+#   test-changed  tests `changed` and `scope`; `check` runs it
 set -eu
 cd "$(dirname "$0")/.."
 gpu_tests=one/gpu-tests,one-media/gpu-tests
@@ -88,6 +90,31 @@ changed() {
     return 1
 }
 
+# Which tests the changed files need, as arguments of `cargo test`. No crate depends on app, and only app depends
+# on media. Anything else means every crate. The background removal tests take `tract`, a third of a clean build,
+# and run only when its files or the dependencies changed.
+scope() {
+    crates=app matting=
+    while IFS= read -r f; do
+        case "$f" in
+        Cargo.* | */Cargo.toml | rust-toolchain.toml | */matte* | */modnet.rs | */no_modnet.rs | */setup.rs) matting=1 ;;
+        esac
+        case "$f" in
+        DESIGN.md | crates/app/*) ;;
+        '' | *.md | assets/preview.png) ;;
+        crates/media/*) [ $crates = all ] || crates=media ;;
+        *) crates=all ;;
+        esac
+    done
+    case $crates in
+    app) printf '%s' '-p one' ;;
+    media) printf '%s' '-p one-media -p one' ;;
+    all) printf '%s' '--workspace' ;;
+    esac
+    [ -n "$matting" ] || printf ' --no-default-features'
+    echo
+}
+
 test_changed() {
     fail=0
     # expect <code|docs> <file names, one per line>
@@ -109,6 +136,22 @@ crates/app/src/tests/startup.rs"
     expect code "scripts/dev.sh"
     expect code ".husky/pre-push"
     expect code "packaging/one.manifest"
+    # scoped <arguments> <file names, one per line>
+    scoped() {
+        got=$(printf '%s\n' "$2" | scope)
+        [ "$got" = "$1" ] || { echo "scope: expected $1, got $got, for: $2" >&2; fail=1; }
+    }
+    scoped "-p one --no-default-features" "crates/app/src/main.rs
+README.md"
+    scoped "-p one --no-default-features" "DESIGN.md"
+    scoped "-p one-media -p one --no-default-features" "crates/media/src/lib.rs
+crates/app/src/main.rs"
+    scoped "-p one-media -p one" "crates/media/src/matte.rs"
+    scoped "--workspace --no-default-features" "crates/core/src/lib.rs
+crates/media/src/lib.rs"
+    scoped "--workspace --no-default-features" "scripts/dev.sh"
+    scoped "--workspace" "Cargo.lock"
+    scoped "-p one" "crates/app/Cargo.toml"
     return $fail
 }
 
@@ -174,7 +217,8 @@ quick() {
 
 check() {
     quick
-    suite workspace cargo test --locked --workspace --features $gpu_tests
+    [ $# -gt 0 ] || set -- --workspace
+    suite tests cargo test --locked "$@" --features $gpu_tests
 }
 
 # Integration targets are discovered by Cargo. Hardware cases opt in via gpu-tests.
@@ -312,7 +356,7 @@ find_iscc() {
 
 case "${1:-}" in
 setup) setup ;;
-check) check ;;
+check) shift; check "$@" ;;
 quick) quick ;;
 ci) ci ;;
 gpu) get_ffmpeg; tools_on_path; gpu ;;
@@ -324,6 +368,7 @@ long-session) tools_on_path; cargo test --locked --release -p one a_long_session
 package) package ;;
 ffmpeg) get_ffmpeg ;;
 changed) changed ;;
+scope) scope ;;
 test-changed) test_changed ;;
 *) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
 esac
