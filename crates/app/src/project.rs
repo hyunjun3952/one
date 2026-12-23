@@ -36,9 +36,6 @@ impl App {
     }
 
     pub(crate) fn replace(&mut self, editor: Editor) {
-        // Its media ids mean nothing in another project.
-        self.copied = Default::default();
-        self.returns.clear();
         // The take belongs to the project being left.
         if self.recording.is_some() {
             self.toggle_recording();
@@ -46,47 +43,139 @@ impl App {
         self.close_source();
         self.pause();
         self.close_angles();
-        self.thumbnail = None;
         // The old project is saved before it is let go.
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
             return self.fail(format!("저장에 실패해 프로젝트를 바꾸지 않았습니다: {e:#}"));
         }
-        self.editor = editor;
-        let (snapping, row) = (self.timeline.snapping, self.timeline.row);
-        self.timeline = Timeline::default();
-        (self.timeline.snapping, self.timeline.row) = (snapping, row);
-        self.playhead = 0;
-        self.requested = None;
-        // A file of the same name may have been rendered again, and the pictures kept are by id.
-        self.preview.clear();
-        // Revisions start over with the new editor.
-        self.silences = None;
-        self.library.selected.clear();
-        self.library.open_bins.clear();
-        self.library.search.clear();
-        self.library.tag_filter.clear();
-        self.library.thumbnails.clear();
-        self.library.peaks.clear();
-        self.library.analyzed.clear();
-        // Work still running for the old project answers to nobody: its media ids mean other files now.
-        self.jobs = channel();
-        self.proxy.ready = Default::default();
-        self.proxy.making.clear();
         // What still waits was for the last project.
         self.end_lines();
-        self.speech.listening = None;
-        // Their results would be put on whatever has the same ids in the next project.
-        self.motion = None;
-        self.matting = None;
-        self.speech.script = None;
-        self.speech.ask_fetch = None;
-        self.speech.ask_replace = None;
+        self.start_over(editor);
+    }
+
+    /// Puts `editor` in and empties everything that was about the last project. Every field is named, with no `..`,
+    /// so a new one does not compile until it is decided here whether it outlives the project. Work that runs in the
+    /// background also belongs in `unfinished`.
+    fn start_over(&mut self, next: Editor) {
+        let Self {
+            // Starts over.
+            editor,
+            timeline,
+            playhead,
+            requested,
+            preview,
+            silences,
+            jobs,
+            proxy,
+            library,
+            speech,
+            motion,
+            matting,
+            view,
+            copied,
+            returns,
+            thumbnail,
+            // Stays: the window, the machine and the settings.
+            data: _,
+            source: _,
+            player: _,
+            resume: _,
+            looping: _,
+            quality: _,
+            errors: _,
+            ctx: _,
+            message: _,
+            message_since: _,
+            workers: _,
+            exporting: _,
+            shortcuts: _,
+            palette: _,
+            palette_recent: _,
+            microphone: _,
+            recording_input: _,
+            microphone_asked: _,
+            recording: _,
+            overlay: _,
+            presets: _,
+            preset_name: _,
+            style_name: _,
+            bundling: _,
+            silence_window: _,
+            versions_name: _,
+            angles: _,
+            angle_grid: _,
+            quit_question: _,
+            quit_confirmed: _,
+        } = self;
+        let state::Library {
+            search,
+            order: _,
+            tag_filter,
+            selected,
+            open_bins,
+            analyzed,
+            analyses: _,
+            thumbnails,
+            peaks,
+        } = library;
+        let state::Speech {
+            language: _,
+            listening,
+            fetching,
+            ask_fetch,
+            ask_replace,
+            script,
+        } = speech;
+
+        *editor = next;
+        let (snapping, row) = (timeline.snapping, timeline.row);
+        *timeline = Timeline::default();
+        (timeline.snapping, timeline.row) = (snapping, row);
+        *playhead = 0;
+        *requested = None;
+        *thumbnail = None;
+        view.cue_find.clear();
+        // Media ids mean other files in another project, and a file of the same name may have been rendered again.
+        *copied = Default::default();
+        returns.clear();
+        preview.clear();
+        // Revisions start over with the new editor.
+        *silences = None;
+        search.clear();
+        tag_filter.clear();
+        selected.clear();
+        open_bins.clear();
+        analyzed.clear();
+        thumbnails.clear();
+        peaks.clear();
+        // Work still running for the old project answers to nobody, and its results would be put on whatever has the
+        // same ids in this one.
+        *jobs = channel();
+        proxy.ready = Default::default();
+        proxy.making.clear();
+        *listening = None;
+        *motion = None;
+        *matting = None;
+        *script = None;
+        *ask_fetch = None;
+        *ask_replace = None;
         // The download goes on, but what it was for was in the old project.
-        if let Some(job) = &mut self.speech.fetching {
+        if let Some(job) = fetching {
             job.then = None;
         }
+    }
+
+    /// The background work that closing the window would throw away, besides exports.
+    fn unfinished(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.bundling.is_some(), "파일을 모으는 중"),
+            (self.speech.listening.is_some(), "음성 인식 중"),
+            (self.matting.is_some(), "배경을 분석하는 중"),
+            (self.motion.is_some(), "영상을 분석하는 중"),
+        ]
+        .into_iter()
+        .filter_map(|(running, what)| running.then_some(what))
     }
 
     pub(crate) fn project_dialog(&self) -> rfd::FileDialog {
@@ -172,16 +261,10 @@ impl App {
         if self.exporting.running.is_some() || !self.exporting.queue.is_empty() {
             why.push("내보내는 중입니다. 끝내면 내보내기가 취소됩니다.".to_owned());
         }
-        for (running, what) in [
-            (self.bundling.is_some(), "파일을 모으는 중"),
-            (self.speech.listening.is_some(), "음성 인식 중"),
-            (self.matting.is_some(), "배경을 분석하는 중"),
-            (self.motion.is_some(), "영상을 분석하는 중"),
-        ] {
-            if running {
-                why.push(format!("{what}입니다. 끝내면 작업이 취소됩니다."));
-            }
-        }
+        why.extend(
+            self.unfinished()
+                .map(|what| format!("{what}입니다. 끝내면 작업이 취소됩니다.")),
+        );
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {

@@ -1,4 +1,6 @@
 use super::*;
+use crate::{Colour, Cursor};
+use ff::util::format::Pixel;
 use one_core::SECOND;
 use one_core::{Transition, TransitionKind, VideoInfo};
 
@@ -146,7 +148,8 @@ fn each_h26x_encoder_that_starts_writes_the_picture_it_was_given() {
             let mut video = match open_video(&p, &settings, &mut octx, (1280, 720), Colour::usual(720), name) {
                 Ok(video) => video,
                 Err(e) => {
-                    assert_ne!(name, "libopenh264", "{name}: {e:#}");
+                    // Only another maker's GPU may be missing: these tests run on an NVIDIA one.
+                    assert!(name.ends_with("_amf") || name.ends_with("_qsv"), "{name}: {e:#}");
                     eprintln!("ENCODER_UNAVAILABLE: {name}: {e:#}");
                     drop(octx);
                     let _ = std::fs::remove_file(&path);

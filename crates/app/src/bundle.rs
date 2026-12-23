@@ -19,6 +19,7 @@ pub struct Bundling {
 fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
     one_core::write_aside(to, |part| {
         let mut input = std::fs::File::open(from)?;
+        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
         let mut output = std::fs::File::create(part)?;
         let mut block = vec![0u8; 8 << 20];
         loop {

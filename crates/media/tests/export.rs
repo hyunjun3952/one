@@ -1,4 +1,5 @@
 //! Needs the ffmpeg command (to make sources) and an NVIDIA GPU (to export).
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{dir, ffmpeg, level};

@@ -27,6 +27,7 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
         project,
     })?;
     crate::write_aside(path, |part| {
+        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
         let mut f = fs::File::create(part).with_context(|| format!("create {}", part.display()))?;
         f.write_all(&bytes)?;
         f.sync_all()?;

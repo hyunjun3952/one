@@ -145,18 +145,13 @@ fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
     let preview = Preview::new(egui::Context::default(), Default::default());
     // Some 230 pictures from the keyframe before it, then one close to the start.
     let (far, t) = (project.rate.frame_time(480), project.rate.frame_time(30));
-    // A busy runner may not have begun the first before the second arrives, and then only the second is
-    // made: ask again until one was begun.
-    for _ in 0..50 {
-        preview.request(project.clone(), Default::default(), far, false);
-        std::thread::sleep(Duration::from_millis(20));
-        preview.request(project.clone(), Default::default(), t, false);
-        assert_eq!(shown(&preview, t), Some(t));
-        if preview.given_up() >= 1 {
-            break;
-        }
+    preview.request(project.clone(), Default::default(), far, false);
+    while preview.begun() == 0 {
+        std::thread::yield_now();
     }
-    assert!(preview.given_up() >= 1);
+    preview.request(project.clone(), Default::default(), t, false);
+    assert_eq!(shown(&preview, t), Some(t));
+    assert_eq!(preview.given_up(), 1);
     drop(preview);
     std::fs::remove_file(path).unwrap();
 }

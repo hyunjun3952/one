@@ -1,3 +1,4 @@
+use super::filters::{Shape, box_pass};
 use super::*;
 use crate::Colour;
 use crate::compose::blank;

@@ -1,4 +1,5 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};

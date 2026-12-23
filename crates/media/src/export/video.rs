@@ -1,0 +1,301 @@
+//! The picture side of a file being written: its encoder and what a composed picture goes through to reach it.
+use super::{Codec, Export, drain};
+use crate::Colour;
+use crate::compose::Scaler;
+use crate::encoders;
+use crate::vulkan;
+use anyhow::{Context as _, Result, ensure};
+use ff::{Dictionary, Rational, codec, color, encoder, filter, format, frame, software, util::format::Pixel};
+use ffmpeg_next as ff;
+use one_core::Project;
+
+/// The picture side of a file being written.
+pub(super) struct Video {
+    pub(super) encoder: encoder::video::Encoder,
+    pub(super) stream: usize,
+    /// Only every `step`th frame of the timeline is written.
+    pub(super) step: i64,
+    /// Made ready for the encoder on a thread of its own while the file is written; None once it was handed there.
+    pub(super) prep: Option<Prep>,
+    /// Why the GPU's encoder was passed over, when it was asked for and did not start.
+    pub(super) note: Option<String>,
+}
+
+/// What a composed picture goes through before the encoder: it takes the processor's cores to change the
+/// pixels, and the GPU's memory to copy them there.
+pub(super) struct Prep {
+    change: Change,
+    /// Where the pictures go before the encoder, if it reads them from the GPU.
+    pub(super) upload: Option<vulkan::Frames>,
+}
+
+// SAFETY: moved to the thread that does the work and used by it alone. The palette's filter graph is an FFmpeg
+// object with no one else holding it.
+unsafe impl Send for Prep {}
+
+impl Prep {
+    pub(super) fn apply(&mut self, picture: frame::Video, pts: i64) -> Result<frame::Video> {
+        let out = self.change.apply(picture, pts)?;
+        match &self.upload {
+            Some(frames) => frames.upload(&out).context(GpuShort),
+            None => Ok(out),
+        }
+    }
+}
+
+/// How a composed NV12 picture becomes what the encoder takes.
+pub(super) enum Change {
+    None,
+    Scale(Scaler),
+    /// Scales and picks a palette for each picture.
+    Palette(Box<filter::Graph>),
+}
+
+impl Change {
+    pub(super) fn apply(&mut self, picture: frame::Video, pts: i64) -> Result<frame::Video> {
+        let mut out = frame::Video::empty();
+        match self {
+            Self::None => out = picture,
+            Self::Scale(scaler) => out = scaler.run(&picture)?,
+            Self::Palette(graph) => {
+                let mut picture = picture;
+                picture.set_pts(Some(pts));
+                graph.get("in").context("filter")?.source().add(&picture)?;
+                graph.get("out").context("filter")?.sink().frame(&mut out)?;
+            }
+        }
+        out.set_pts(Some(pts));
+        Ok(out)
+    }
+}
+
+pub(super) fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational) -> Result<filter::Graph> {
+    let mut graph = filter::Graph::new();
+    let input = format!(
+        "video_size={}x{}:pix_fmt=nv12:time_base={}/{}:pixel_aspect=1/1",
+        from.0,
+        from.1,
+        time.numerator(),
+        time.denominator()
+    );
+    graph.add(&filter::find("buffer").context("buffer")?, "in", &input)?;
+    graph.add(&filter::find("buffersink").context("buffersink")?, "out", "")?;
+    let chain = format!(
+        "scale={}:{},split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1",
+        to.0, to.1
+    );
+    graph.output("in", 0)?.input("out", 0)?.parse(&chain)?;
+    graph.validate()?;
+    Ok(graph)
+}
+
+pub(crate) const PRORES_ON_CPU: &str = "prores_aw";
+pub(crate) const PRORES_ON_GPU: &str = "prores_ks_vulkan";
+
+/// The ProRes encoder an export uses on this machine: the GPU's when it has Vulkan and this FFmpeg the encoder,
+/// several times as quick as the processor's, which has the decoding and the picture composing to share its
+/// cores with. A file of the size Apple's HQ is, where `prores_aw` spends about a third more bits.
+pub fn prores_encoder() -> &'static str {
+    if vulkan::available() && encoder::find_by_name(PRORES_ON_GPU).is_some() {
+        PRORES_ON_GPU
+    } else {
+        PRORES_ON_CPU
+    }
+}
+
+/// Why the GPU's ProRes encoder did not start, for the note of an export that fell to the processor.
+///
+/// Out of memory is all FFmpeg says. Its usual cause is the memory the processor and the GPU share (the BAR):
+/// FFmpeg's encoder puts a table of 32 KB there and can put it nowhere else. Without Resizable BAR it is about
+/// 214 MB for the whole PC, and a browser left open takes all of it in time (measured on the development PC). Any
+/// other allocation of the GPU's can fail the same way, so the cause is said as likely, not as known.
+pub(super) fn gpu_start_failure(e: ff::Error) -> anyhow::Error {
+    match e {
+        ff::Error::Other { errno } if errno == ff::util::error::ENOMEM => anyhow::Error::new(GpuShort),
+        e => anyhow::Error::new(e).context(format!("{PRORES_ON_GPU} did not start")),
+    }
+}
+
+/// The GPU had no memory to give the encoder: a state of the PC at the time, not a fault of the encoder, so a
+/// test can tell the two apart.
+#[derive(Debug)]
+pub(crate) struct GpuShort;
+
+impl std::fmt::Display for GpuShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "GPU 메모리를 할당하지 못했습니다. 흔한 원인은 Resizable BAR가 꺼진 PC에서 프로세서와 GPU가 \
+             함께 쓰는 메모리(BAR)를 브라우저 같은 다른 프로그램이 다 쓴 경우입니다. 그런 프로그램을 \
+             닫거나 BIOS에서 Resizable BAR를 켜 보세요",
+        )
+    }
+}
+
+impl std::error::Error for GpuShort {}
+
+pub(super) fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export) -> Dictionary<'static> {
+    let codec = settings.codec;
+    let mut options = Dictionary::new();
+    match codec {
+        Codec::H264 | Codec::Hevc => return encoders::tune(name, v, encoders::EncoderUse::Export),
+        Codec::ProRes => options.set("profile", settings.prores.option()),
+        Codec::Vp9 => {
+            // Five times as quick as "good" at 4, for 0.15 dB at the same size.
+            options.set("deadline", "realtime");
+            options.set("cpu-used", "7");
+            options.set("row-mt", "1");
+            options.set("tile-columns", "2");
+        }
+        _ => {}
+    }
+    // FFmpeg encodes on one thread unless told otherwise, which made ProRes and VP9 take hours.
+    if encoders::on_processor(name) && matches!(codec, Codec::ProRes | Codec::Vp9) {
+        // A count of zero, the default, is one thread a core.
+        v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
+    }
+    options
+}
+
+pub(super) fn video_stream(
+    project: &Project,
+    settings: &Export,
+    octx: &mut format::context::Output,
+    size: (u32, u32),
+    colour: Colour,
+    on_cpu: bool,
+) -> Result<Video> {
+    let mut list = encoders::encoders(settings.codec);
+    if on_cpu && settings.codec == Codec::ProRes {
+        list = &[PRORES_ON_CPU];
+    }
+    ensure!(!list.is_empty(), "no picture in this format");
+    let opened = encoders::first_that_opens(list, |name| open_video(project, settings, octx, size, colour, name))?;
+    let mut video = opened.encoder;
+    video.note = encoders::processor_note(opened.name, opened.earlier_failures);
+    Ok(video)
+}
+
+pub(super) fn open_video(
+    project: &Project,
+    settings: &Export,
+    octx: &mut format::context::Output,
+    size: (u32, u32),
+    colour: Colour,
+    name: &'static str,
+) -> Result<Video> {
+    let rate = project.rate;
+    let codec = settings.codec;
+    let (on_gpu, pixel) = (name == PRORES_ON_GPU, encoders::pixel(name));
+    let found = encoder::find_by_name(encoders::codec_name(name))
+        .with_context(|| format!("{name} is not in this FFmpeg build"))?;
+    let fps = rate.num as f64 / rate.den as f64;
+    let step = if codec == Codec::Gif {
+        (fps / 15.0).ceil().max(1.0) as i64
+    } else {
+        1
+    };
+    let time = Rational(rate.den as i32 * step as i32, rate.num as i32);
+    let out_size = if codec == Codec::Gif && size.0 > 640 {
+        (640, (size.1 * 640 / size.0).max(2) & !1)
+    } else {
+        size
+    };
+    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
+    v.set_width(out_size.0);
+    v.set_height(out_size.1);
+    // The pictures the encoder reads are in the GPU's memory; they are copied there from `pixel`.
+    let upload = on_gpu.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
+    match &upload {
+        // SAFETY: the context is ours and not yet opened; `share` gives it a reference to the frames of its own.
+        Some(frames) => unsafe {
+            let context = v.as_mut_ptr();
+            (*context).pix_fmt = ff::ffi::AVPixelFormat::AV_PIX_FMT_VULKAN;
+            (*context).hw_frames_ctx = frames.share();
+        },
+        None => v.set_format(pixel),
+    }
+    v.set_time_base(time);
+    v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32 * step as i32)));
+    if codec.has_bit_rate() {
+        v.set_bit_rate(settings.bit_rate);
+        v.set_max_bit_rate(settings.bit_rate * 3 / 2);
+        v.set_gop((fps * 2.0).round() as u32);
+    }
+    // A GIF is RGB: nothing to tag.
+    if codec != Codec::Gif {
+        tag_colour(&mut v, colour);
+    }
+    if octx.format().flags().contains(format::Flags::GLOBAL_HEADER) {
+        v.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    if matches!(codec, Codec::H264 | Codec::Hevc) {
+        encoders::encodes(name, out_size, Rational(rate.num as i32, rate.den as i32))?;
+    }
+    let options = tune(name, &mut v, settings);
+    let encoder = match v.open_with(options) {
+        Ok(encoder) => encoder,
+        Err(e) if on_gpu => return Err(gpu_start_failure(e)),
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("{name} did not start"))),
+    };
+    let change = match codec {
+        Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time)?)),
+        _ if pixel == Pixel::NV12 && out_size == size => Change::None,
+        _ => Change::Scale(Scaler::to_format(
+            size,
+            out_size,
+            pixel,
+            software::scaling::Flags::BILINEAR,
+        )?),
+    };
+    let mut stream = octx.add_stream(found)?;
+    stream.set_parameters(&encoder);
+    Ok(Video {
+        stream: stream.index(),
+        encoder,
+        step,
+        prep: Some(Prep { change, upload }),
+        note: None,
+    })
+}
+
+impl Video {
+    pub(super) fn send(&mut self, picture: &frame::Video, octx: &mut format::context::Output) -> Result<()> {
+        self.encoder.send_frame(picture).context("send picture")?;
+        self.write_out(octx).context("encode picture")
+    }
+
+    pub(super) fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
+        self.encoder.send_eof().context("end pictures")?;
+        self.write_out(octx).context("flush pictures")
+    }
+
+    fn write_out(&mut self, octx: &mut format::context::Output) -> Result<()> {
+        let time = self.encoder.time_base();
+        drain(&mut self.encoder, octx, self.stream, time)
+    }
+}
+
+/// Says in the stream which colour matrix and range its frames are in.
+pub(crate) fn tag_colour(v: &mut ffmpeg_next::encoder::video::Video, colour: Colour) {
+    let Colour { bt709, full_range } = colour;
+    v.set_colorspace(if bt709 {
+        color::Space::BT709
+    } else {
+        color::Space::SMPTE170M
+    });
+    v.set_color_range(if full_range {
+        color::Range::JPEG
+    } else {
+        color::Range::MPEG
+    });
+    v.set_color_primaries(if bt709 {
+        color::Primaries::BT709
+    } else {
+        color::Primaries::SMPTE170M
+    });
+    v.set_color_transfer_characteristic(if bt709 {
+        color::TransferCharacteristic::BT709
+    } else {
+        color::TransferCharacteristic::SMPTE170M
+    });
+}

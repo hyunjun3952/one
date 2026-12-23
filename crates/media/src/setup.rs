@@ -151,6 +151,7 @@ pub fn unzip_flat(zip: &Path, dir: &Path) -> Result<()> {
         if name.is_empty() || name == ".." {
             bail!("zip 안의 파일 이름이 이상합니다");
         }
+        #[allow(clippy::disallowed_methods)] // A scratch folder, moved into place when complete.
         let mut out = std::fs::File::create(dir.join(name))?;
         std::io::copy(&mut entry, &mut out)?;
     }

@@ -1,5 +1,6 @@
 //! Recordings that are odd in one way: broadcast streams, open GOPs, HDR, turned photos, sound with a gap
 //! in its time stamps, files that do not say how long they are. Needs the ffmpeg command and an NVIDIA GPU.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{dir, ffmpeg, level, project_of};

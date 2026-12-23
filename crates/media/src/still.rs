@@ -57,7 +57,8 @@ fn still_with_text(project: &Project, t: Time, path: &Path, title: Option<(&str,
     enc.send_eof()?;
     let mut packet = Packet::empty();
     enc.receive_packet(&mut packet)?;
-    std::fs::write(path, packet.data().context("empty picture")?).with_context(|| format!("write {}", path.display()))
+    one_core::write_whole(path, packet.data().context("empty picture")?)
+        .with_context(|| format!("write {}", path.display()))
 }
 
 /// The same composed RGB pixels used when saving a thumbnail.

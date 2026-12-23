@@ -103,6 +103,8 @@ impl Whisper {
         let srt_file = out.with_extension("srt");
         let _ = std::fs::remove_file(&srt_file);
         let _ = std::fs::remove_file(out.with_extension("json"));
+        #[allow(clippy::disallowed_methods)] // A log.
+        let errors = File::create(log).context("create whisper error log")?;
         let mut command = Command::new(&self.program);
         command
             .arg("-m")
@@ -115,7 +117,7 @@ impl Whisper {
             .arg(out)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(File::create(log).context("create whisper error log")?);
+            .stderr(errors);
         if words {
             command.args(["-ml", "1", "-sow"]);
         }

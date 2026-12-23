@@ -165,15 +165,12 @@ fn the_others_are_sorted_by_their_names_without_regard_to_case() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Windows has these fonts; on another system the checks are skipped.
+/// Windows has these fonts.
+#[cfg(windows)]
 #[test]
 fn a_symbol_font_is_left_out_and_a_korean_one_has_its_korean_name() {
     let fonts = std::path::Path::new("C:/Windows/Fonts");
     let (symbols, korean) = (fonts.join("wingding.ttf"), fonts.join("malgun.ttf"));
-    if !symbols.is_file() || !korean.is_file() {
-        eprintln!("skipped: no Windows fonts");
-        return;
-    }
     let list = list(&[symbols, korean]);
     assert!(
         !list.iter().any(|f| f.file == "wingding.ttf"),

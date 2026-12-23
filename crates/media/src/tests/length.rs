@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a_long_streamed_file_gives_its_length_from_its_end() {
-    init().unwrap();
+    crate::init().unwrap();
     let path = std::env::temp_dir().join(format!("one-length-{}.mkv", std::process::id()));
     // Raw pictures, so that a short recording is larger than what is read of its end.
     let status = std::process::Command::new("ffmpeg")

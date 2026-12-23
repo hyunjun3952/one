@@ -135,6 +135,7 @@ pub(crate) fn save_window_and_close(ctx: egui::Context, file: PathBuf) {
         ctx.request_screenshot(move |image| {
             let mut ppm = format!("P6 {} {} 255\n", image.width(), image.height()).into_bytes();
             ppm.extend(image.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b()]));
+            #[allow(clippy::disallowed_methods)] // A picture for the developer.
             let _ = std::fs::write(&file, ppm);
             inner.send_viewport_cmd(egui::ViewportCommand::Close);
         });

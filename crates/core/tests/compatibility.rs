@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use one_core::{SECOND, load, save};
 
 #[test]

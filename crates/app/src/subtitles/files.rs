@@ -117,7 +117,7 @@ impl App {
         let result = if is_source || load(path).is_ok() {
             Err(std::io::Error::other("원본이나 프로젝트 파일에는 저장할 수 없습니다"))
         } else {
-            std::fs::write(path, text)
+            one_core::write_whole(path, text)
         };
         match result {
             Ok(()) => self.message = format!("저장: {}", path.display()),

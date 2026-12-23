@@ -1,0 +1,235 @@
+//! One audio stream of a file, resampled, and cleaned of noise when asked.
+use super::CHANNELS;
+use crate::{Demux, open};
+use anyhow::{Context as _, Result};
+use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
+use ffmpeg_next as ff;
+use one_core::{SECOND, Time};
+use one_core::{tick_time, ticks_in};
+use std::collections::VecDeque;
+use std::path::Path;
+
+/// One audio stream of a file as stereo f32 at a chosen rate, starting at a chosen time.
+pub(super) struct Source {
+    pub(super) demux: Demux,
+    decoder: decoder::Audio,
+    resampler: Option<software::resampling::Context>,
+    /// Noise reduction between the resampler and the queue.
+    denoise: Option<filter::Graph>,
+    /// Samples handed to the filter, its clock; and the file time of the first of them.
+    filtered: (i64, Option<Time>),
+    /// Output samples per second of file time: the output rate, fewer for a faster clip.
+    rate: u32,
+    /// The output rate and the clip's speed in percent, which the resampler needs exactly.
+    exact: (u32, u32),
+    /// Where the next block read must begin; samples before it are dropped, a late start is padded.
+    start: Option<Time>,
+    /// File time of the first block and the samples handed on since, which say when the next block is due.
+    pub(super) clock: Option<(Time, i64)>,
+    pub(super) fifo: VecDeque<f32>,
+}
+
+impl Source {
+    /// At a `speed` other than 100 the sound is resampled and played at `base`: the pitch follows.
+    pub(super) fn open(
+        path: &Path,
+        stream: u32,
+        (base, speed): (u32, u32),
+        start: Time,
+        denoise: bool,
+    ) -> Result<Self> {
+        let rate = (base as u64 * 100 / speed.max(1) as u64) as u32;
+        let input = open(path)?;
+        let index = input
+            .streams()
+            .filter(|s| s.parameters().medium() == Type::Audio)
+            .nth(stream as usize)
+            .context("audio stream is gone")?
+            .index();
+        let mut demux = Demux::new(input, index);
+        let decoder = demux.decoder()?.audio()?;
+        if start > 0 {
+            demux.seek(start)?;
+        }
+        Ok(Self {
+            demux,
+            decoder,
+            resampler: None,
+            denoise: denoise.then(|| noise_filter(rate)).transpose()?,
+            filtered: (0, None),
+            rate,
+            exact: (base, speed.max(1)),
+            start: Some(start),
+            clock: None,
+            fifo: VecDeque::new(),
+        })
+    }
+
+    /// Fills the queue with one more decoded block. False at the end of the stream.
+    pub(super) fn decode(&mut self) -> Result<bool> {
+        let mut raw = frame::Audio::empty();
+        let mut errors = 0;
+        loop {
+            if self.decoder.receive_frame(&mut raw).is_ok() {
+                break;
+            }
+            let fed = match self.demux.feed(&mut self.decoder) {
+                Ok(fed) => fed,
+                // A damaged packet in a long recording is skipped. Nothing but errors is a failure.
+                Err(e) => {
+                    errors += 1;
+                    if errors > 50 {
+                        return Err(e);
+                    }
+                    continue;
+                }
+            };
+            if !fed {
+                // What the filter still holds.
+                if let Some(graph) = &mut self.denoise
+                    && self.filtered.1.is_some()
+                {
+                    graph.get("in").context("filter")?.source().flush()?;
+                    self.drain_filter()?;
+                    self.denoise = None;
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+        }
+        if raw.channel_layout().is_empty() {
+            raw.set_channel_layout(ChannelLayout::default(raw.channels() as i32));
+        }
+        let format = ff::format::Sample::F32(sample::Type::Packed);
+        let resampler = match &mut self.resampler {
+            Some(r) => r,
+            None => self.resampler.insert(software::resampling::Context::get(
+                raw.format(),
+                raw.channel_layout(),
+                raw.rate() * self.exact.1,
+                format,
+                ChannelLayout::STEREO,
+                self.exact.0 * 100,
+            )?),
+        };
+        let capacity = raw.samples() * self.rate as usize / raw.rate().max(1) as usize + 256;
+        let mut out = frame::Audio::new(format, capacity, ChannelLayout::STEREO);
+        // The resampler is told the clip's speed through these two rates.
+        raw.set_rate(raw.rate() * self.exact.1);
+        out.set_rate(self.exact.0 * 100);
+        resampler.run(&raw, &mut out)?;
+        let (mut out, pts) = self.realign(out, raw.timestamp().map(|t| self.demux.time(t)));
+        let Some(graph) = &mut self.denoise else {
+            self.queue(&out, pts);
+            return Ok(true);
+        };
+        if out.samples() > 0 {
+            self.filtered.1.get_or_insert(pts);
+            out.set_rate(self.rate);
+            out.set_pts(Some(self.filtered.0));
+            self.filtered.0 += out.samples() as i64;
+            graph.get("in").context("filter")?.source().add(&out)?;
+            self.drain_filter()?;
+        }
+        Ok(true)
+    }
+
+    /// Keeps blocks back to back with the file's time stamps: a jump forward (sound the recorder lost) becomes
+    /// silence and sound stamped before the end of the last block is dropped, so what follows plays when the
+    /// file says. Returns the block and its time.
+    pub(super) fn realign(&mut self, block: frame::Audio, stamp: Option<Time>) -> (frame::Audio, Time) {
+        let Some((first, count)) = self.clock else {
+            let pts = stamp.or(self.start).unwrap_or(0);
+            self.clock = Some((pts, block.samples() as i64));
+            return (block, pts);
+        };
+        let rate = self.rate as i64;
+        let due = first + tick_time(count, rate);
+        let off = stamp.map_or(0, |pts| ticks_in(pts - due, rate));
+        // Stamps a little off are rounding or jitter; a jump of over a minute is a broken stamp, not lost sound.
+        let block = if off.abs() <= rate / 50 || off.abs() > rate * 60 {
+            block
+        } else {
+            let width = CHANNELS * 4;
+            let samples = (block.samples() as i64 + off).max(0) as usize;
+            let mut out = frame::Audio::new(block.format(), samples.max(1), ChannelLayout::STEREO);
+            out.set_rate(block.rate());
+            let (from, to) = (
+                &block.data(0)[..block.samples() * width],
+                &mut out.data_mut(0)[..samples * width],
+            );
+            if off > 0 {
+                let (silence, rest) = to.split_at_mut(off as usize * width);
+                silence.fill(0);
+                rest.copy_from_slice(from);
+            } else {
+                to.copy_from_slice(&from[from.len() - samples * width..]);
+            }
+            out.set_samples(samples);
+            out
+        };
+        self.clock = Some((first, count + block.samples() as i64));
+        (block, due)
+    }
+
+    fn drain_filter(&mut self) -> Result<()> {
+        let mut out = frame::Audio::empty();
+        while let Some(graph) = &mut self.denoise
+            && graph.get("out").context("filter")?.sink().frame(&mut out).is_ok()
+        {
+            let at = out.pts().unwrap_or(0);
+            let pts = self.filtered.1.unwrap_or(0) + tick_time(at, self.rate) - DENOISE_DELAY;
+            self.queue(&out, pts);
+        }
+        Ok(())
+    }
+
+    /// Appends a block of packed stereo that begins at file time `pts`, honouring the start position.
+    fn queue(&mut self, block: &frame::Audio, pts: Time) {
+        let bytes = &block.data(0)[..block.samples() * CHANNELS * 4];
+        let mut samples = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_ne_bytes(*b));
+        if let Some(start) = self.start {
+            let offset = (pts - start) as i128 * self.rate as i128 / SECOND as i128;
+            if offset < 0 {
+                let skip = (-offset) as usize * CHANNELS;
+                if skip >= block.samples() * CHANNELS {
+                    return; // entirely before the start, keep looking
+                }
+                samples.nth(skip - 1);
+            } else {
+                self.fifo.extend(std::iter::repeat_n(
+                    0.0,
+                    (offset as usize).min(self.rate as usize * 3600) * CHANNELS,
+                ));
+            }
+            self.start = None;
+        }
+        self.fifo.extend(samples);
+    }
+
+    /// Exactly `frames` stereo frames, silence after the end.
+    pub(super) fn read(&mut self, frames: usize) -> Result<std::collections::vec_deque::Drain<'_, f32>> {
+        let wanted = frames * CHANNELS;
+        while self.fifo.len() < wanted && self.decode()? {}
+        if self.fifo.len() < wanted {
+            self.fifo.resize(wanted, 0.0);
+        }
+        Ok(self.fifo.drain(..wanted))
+    }
+}
+
+/// afftdn hands its input back this much late, under unchanged time stamps.
+pub(super) const DENOISE_DELAY: Time = SECOND / 40;
+
+pub(super) fn noise_filter(rate: u32) -> Result<filter::Graph> {
+    let mut graph = filter::Graph::new();
+    let input = format!("sample_rate={rate}:sample_fmt=flt:channel_layout=stereo:time_base=1/{rate}");
+    graph.add(&filter::find("abuffer").context("abuffer")?, "in", &input)?;
+    graph.add(&filter::find("abuffersink").context("abuffersink")?, "out", "")?;
+    graph
+        .output("in", 0)?
+        .input("out", 0)?
+        .parse("afftdn=nr=20:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo")?;
+    graph.validate()?;
+    Ok(graph)
+}

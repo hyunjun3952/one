@@ -2,6 +2,7 @@
 //!
 //! Invariants, kept by every edit and checked on load:
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod bundle;
@@ -126,6 +127,14 @@ pub fn unique_part_path(target: &Path) -> PathBuf {
     let mut part = target.as_os_str().to_owned();
     part.push(format!(".{}-{n}.part", std::process::id()));
     part.into()
+}
+
+/// Writes `bytes` to a file that is either all there or as it was.
+pub fn write_whole(target: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    write_aside(target, |part| {
+        #[allow(clippy::disallowed_methods)] // The part file nobody else has.
+        std::fs::write(part, bytes)
+    })
 }
 
 /// `write_aside` through the file `part` instead of the usual name.

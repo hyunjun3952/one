@@ -490,6 +490,9 @@ pub struct Preview {
     /// Counts the pictures given up for a newer request, which tests look at.
     #[cfg(test)]
     given_up: Arc<AtomicU64>,
+    /// Counts the pictures started on, so that a test can tell when one is being made.
+    #[cfg(test)]
+    begun: Arc<AtomicU64>,
     decoder: Server<Request>,
     latest: Arc<Mutex<Layers>>,
 }
@@ -501,19 +504,21 @@ struct Shared {
     stale: Arc<AtomicU64>,
     asked: Arc<AtomicU64>,
     given_up: Arc<AtomicU64>,
+    begun: Arc<AtomicU64>,
 }
 
 impl Preview {
     pub fn new(ctx: egui::Context, errors: Errors) -> Self {
         let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
-        let [stale, asked, given_up] = [(); 3].map(|()| Arc::new(AtomicU64::new(0)));
+        let [stale, asked, given_up, begun] = [(); 4].map(|()| Arc::new(AtomicU64::new(0)));
         let quality = Arc::new(AtomicU8::new(0));
         let shared = Shared {
             quality: quality.clone(),
             stale: stale.clone(),
             asked: asked.clone(),
             given_up: Arc::clone(&given_up),
+            begun: Arc::clone(&begun),
         };
         let decoder = Server::new(move |inbox| Worker::new(shared).run(inbox, out, ctx, errors));
         Self {
@@ -522,6 +527,8 @@ impl Preview {
             asked,
             #[cfg(test)]
             given_up,
+            #[cfg(test)]
+            begun,
             decoder,
             latest,
         }
@@ -531,6 +538,12 @@ impl Preview {
     #[cfg(test)]
     pub fn given_up(&self) -> u64 {
         self.given_up.load(Relaxed)
+    }
+
+    /// Pictures started on so far.
+    #[cfg(test)]
+    pub fn begun(&self) -> u64 {
+        self.begun.load(Relaxed)
     }
 
     /// Drops the open decoders before the next picture: a file changed under its name.
@@ -673,6 +686,7 @@ impl Worker {
             while let Ok((path, cursor)) = self.prepared.1.try_recv() {
                 self.pool.extend(cursor.map(|c| (path, c)));
             }
+            self.shared.begun.fetch_add(1, Relaxed);
             match self.survive(&errors, |w| w.picture(&request, &errors)) {
                 // Given up for a newer one, which comes next.
                 Some(None) => {

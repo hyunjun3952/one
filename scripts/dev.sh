@@ -183,17 +183,15 @@ gpu() (
     cat "$log"
     grep '^ENCODER_UNAVAILABLE: ' "$log" >> "$summary" || :
     if grep '^GPU_SKIP: ' "$log" >> "$summary"; then
-        [ "${ONE_REQUIRE_GPU_COMPLETE:-0}" = 0 ] || status=1
+        [ "${ONE_REQUIRE_GPU_COMPLETE:-1}" = 0 ] || status=1
     fi
     report "Workspace result: exit $status in $(($(date +%s) - start)) s"
     [ "$status" = 0 ] || exit "$status"
     timing() { suite timing cargo test --locked --profile timing -p one timing_ -- --ignored --test-threads=1; }
     if timing; then
-        report "Timing: passed on first attempt"
-    elif timing; then
-        report "Timing: passed after retry"
+        report "Timing: passed"
     else
-        report "Timing: failed twice"
+        report "Timing: failed"
         exit 1
     fi
 )

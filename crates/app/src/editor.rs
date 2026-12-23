@@ -12,6 +12,7 @@ const RECENT: usize = 8;
 /// Writes a temporary file first, so a crash leaves either the old file or the new one.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     one_core::write_aside(path, |part| {
+        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
         let mut file = std::fs::File::create(part)?;
         file.write_all(bytes)?;
         // On disk before it takes the old file's place, or a power cut could leave it empty.

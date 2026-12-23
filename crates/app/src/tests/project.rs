@@ -376,8 +376,9 @@ fn another_project_starts_with_nothing_picked_or_filtered() {
     let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
     app.library.selected.insert(media);
     app.library.search = "a".into();
+    app.view.cue_find = "a".into();
     app.replace(Editor::new(Project::default(), data.join("other.one.json")));
-    assert!(app.library.selected.is_empty() && app.library.search.is_empty());
+    assert!(app.library.selected.is_empty() && app.library.search.is_empty() && app.view.cue_find.is_empty());
     std::fs::remove_dir_all(data).unwrap();
 }
 

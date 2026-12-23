@@ -227,7 +227,7 @@ impl App {
             return;
         }
         let path = self.data.join("speech.srt");
-        let saved = std::fs::create_dir_all(&self.data).and_then(|()| std::fs::write(&path, srt::format(&cues)));
+        let saved = std::fs::create_dir_all(&self.data).and_then(|()| one_core::write_whole(&path, srt::format(&cues)));
         self.fail(match saved {
             Ok(()) => format!("타임라인이 바뀌어 자막을 {} 에 따로 저장했습니다", path.display()),
             Err(e) => format!("타임라인이 바뀌었고 자막 저장에 실패했습니다: {e}"),
