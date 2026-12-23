@@ -18,8 +18,10 @@ const PUNCH_HOLD: Time = SECOND * 2;
 
 impl Project {
     /// Replaces the animation of a picture clip with `kind`, `t` being the timeline time of the playhead.
-    /// A punch multiplies the picture's size where it starts, and takes the place of punches it overlaps.
+    /// A punch multiplies the picture's size where it starts, and takes the place of punches it overlaps. On a
+    /// stabilized clip it multiplies the keys that hold the picture still.
     pub fn zoom(&mut self, clip: u32, kind: Zoom, t: Time) -> bool {
+        let frame = self.rate.frame_time(1);
         let on_picture = self
             .tracks
             .iter()
@@ -33,6 +35,10 @@ impl Project {
             _ => 0,
         };
         let until = from + 2 * PUNCH_RAMP + PUNCH_HOLD;
+        if kind == Zoom::Punch && c.stabilized {
+            punch_steady(c, from, until, frame);
+            return true;
+        }
         // A slow zoom replaces the animation: it starts from the least zoomed framing, or zooms add up.
         let base = match kind {
             Zoom::Punch => {
@@ -82,6 +88,58 @@ impl Project {
         }
         c.keys.sort_by_key(|k| k.at);
         true
+    }
+}
+
+/// The whole picture `by` times as large around the middle of the canvas, so that its moves grow with it.
+fn grow(t: &mut Transform, by: f32) {
+    *t = Transform {
+        x: t.x * by,
+        y: t.y * by,
+        scale: t.scale * by,
+        ..*t
+    }
+    .clamped();
+}
+
+/// A punch over keys that steady the picture: they stay, each made larger by as much as the punch is there.
+fn punch_steady(c: &mut Clip, from: Time, until: Time, frame: Time) {
+    // Stabilizing zooms in by one amount, so what is larger is an earlier punch. One that reaches into this one
+    // goes first.
+    let still = c.keys.iter().map(|k| k.transform.scale).fold(f32::INFINITY, f32::min);
+    let larger = |k: &Keyframe| k.transform.scale > still * 1.0001;
+    let (first, last) = (
+        c.keys.partition_point(|k| k.at < from),
+        c.keys.partition_point(|k| k.at <= until),
+    );
+    let start = c.keys[..first].iter().rposition(|k| !larger(k)).map_or(0, |i| i + 1);
+    let more = c.keys[last..].iter().take_while(|k| larger(k)).count();
+    let earlier = &mut c.keys[start..last + more];
+    let most = earlier.iter().map(|k| k.transform.scale).fold(still, f32::max);
+    // Another size is an animation of the user's, which the punch multiplies too.
+    if (most / still - PUNCH).abs() < 0.01 {
+        for k in earlier {
+            let by = still / k.transform.scale;
+            grow(&mut k.transform, by);
+        }
+    }
+    let (closer, back) = (from + PUNCH_RAMP, until - PUNCH_RAMP);
+    let steps = |from: Time, to: Time| (from..to).step_by(frame.max(1) as usize).chain([to]);
+    let new: Vec<Keyframe> = steps(from, closer)
+        .chain(steps(back, until))
+        .filter(|&at| at <= c.duration && c.keys.iter().all(|k| k.at != at))
+        .map(|at| Keyframe {
+            at,
+            transform: c.transform_at(at),
+            ease: Ease::Linear,
+        })
+        .collect();
+    c.keys.extend(new);
+    c.keys.sort_by_key(|k| k.at);
+    for k in c.keys.iter_mut().filter(|k| (from..=until).contains(&k.at)) {
+        let near = (k.at - from).min(until - k.at).min(PUNCH_RAMP);
+        let u = near as f32 / PUNCH_RAMP as f32;
+        grow(&mut k.transform, 1.0 + (PUNCH - 1.0) * u * u * (3.0 - 2.0 * u));
     }
 }
 

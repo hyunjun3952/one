@@ -126,6 +126,17 @@ impl SubtitleStyle {
     }
 }
 
+impl Cue {
+    /// Puts its times, those of its words included, where `map` says.
+    pub(crate) fn remap(&mut self, map: impl Fn(Time) -> Time) {
+        let (start, end) = (map(self.start), map(self.end()));
+        for w in &mut self.words {
+            *w = map(self.start + *w) - start;
+        }
+        (self.start, self.duration) = (start, end - start);
+    }
+}
+
 impl Project {
     pub fn subtitle_at(&self, t: Time) -> Option<&Cue> {
         let i = self.subtitles.partition_point(|c| c.start <= t);
@@ -135,11 +146,11 @@ impl Project {
     /// A new cue at `at`, cut short at the next one. None where there already is one.
     pub fn add_cue(&mut self, at: Time, duration: Time, text: &str) -> Option<usize> {
         let start = self.rate.snap(at.max(0));
-        if self.subtitle_at(start).is_some() {
+        if start >= CUE_LIMIT - 1 || self.subtitle_at(start).is_some() {
             return None;
         }
         let i = self.subtitles.partition_point(|c| c.start < start);
-        let room = self.subtitles.get(i).map_or(CUE_LIMIT, |c| c.start - start);
+        let room = self.subtitles.get(i).map_or(CUE_LIMIT - 1, |c| c.start) - start;
         let duration = self.rate.snap(duration).max(self.rate.frame_time(1)).min(room);
         self.subtitles.insert(
             i,
@@ -160,7 +171,7 @@ impl Project {
             return;
         }
         let low = index.checked_sub(1).map_or(0, |i| self.subtitles[i].end());
-        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start);
+        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT - 1, |c| c.start);
         let start = self.rate.snap(start).min(high - frame).max(low);
         let end = self.rate.snap(end).min(high).max(start + frame).min(high);
         let old = &self.subtitles[index];
@@ -182,7 +193,7 @@ impl Project {
     pub fn move_cue(&mut self, index: usize, to: Time) -> Option<Time> {
         let length = self.subtitles.get(index)?.duration;
         let low = index.checked_sub(1).map_or(0, |i| self.subtitles[i].end());
-        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start - length);
+        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT - 1, |c| c.start) - length;
         let start = self.rate.snap(to.max(0)).min(high).max(low);
         self.subtitles[index].start = start;
         Some(start)
@@ -239,32 +250,48 @@ pub mod srt {
     use anyhow::{Result, ensure};
 
     fn time(s: &str) -> Option<Time> {
-        let (clock, millis) = s.trim().split_once([',', '.'])?;
+        let s = s.trim();
+        let end = s.find(|c: char| !c.is_ascii_digit() && c != ':').unwrap_or(s.len());
+        let (clock, rest) = s.split_at(end);
         let mut parts = clock
             .split(':')
             .map(|p| p.parse::<i64>().ok().filter(|v| (0..100_000).contains(v)));
         let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
-        let millis = millis
-            .split_whitespace()
-            .next()?
-            .parse::<i64>()
-            .ok()
-            .filter(|v| (0..1000).contains(v))?;
+        // The digits after the point, as many as there are: ",5" is half a second.
+        let rest = rest.strip_prefix([',', '.']).unwrap_or_default().trim_start();
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let millis: i64 = format!("{digits:0<3.3}").parse().ok()?;
         Some((h * 3600 + m * 60 + s) * SECOND + millis * SECOND / 1000)
     }
 
     pub fn parse(text: &str) -> Result<Vec<Cue>> {
+        read(text).map(|(cues, _)| cues)
+    }
+
+    /// The cues, and how many entries had to be left out because their times cannot be read.
+    pub fn read(text: &str) -> Result<(Vec<Cue>, usize)> {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
         // A line of only spaces separates entries too.
         let lines: Vec<&str> = text.lines().map(|l| if l.trim().is_empty() { "" } else { l }).collect();
         let text = lines.join("\n");
         let mut cues: Vec<Cue> = Vec::new();
+        let mut skipped = 0;
+        // Whether text without a time of its own, after a blank line, still belongs to the last cue.
+        let mut open = false;
         for block in text.split("\n\n") {
             let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
             let Some((from, to)) = lines.next().and_then(|l| l.split_once("-->")) else {
+                let more = block.trim();
+                let number = more.chars().all(|c| c.is_ascii_digit());
+                if let Some(cue) = cues.last_mut().filter(|_| open && !number) {
+                    cue.text = format!("{}\n{more}", cue.text).trim().to_owned();
+                }
                 continue;
             };
-            let (Some(start), Some(end)) = (time(from), time(to)) else {
+            let times = time(from).zip(time(to));
+            open = times.is_some();
+            let Some((start, end)) = times else {
+                skipped += 1;
                 continue;
             };
             cues.push(Cue {
@@ -274,8 +301,8 @@ pub mod srt {
                 words: Vec::new(),
             });
         }
-        ensure!(!cues.is_empty(), "no subtitles in the file");
-        Ok(cues)
+        ensure!(!cues.is_empty(), "파일에 자막이 없습니다");
+        Ok((cues, skipped))
     }
 
     pub fn format(cues: &[Cue]) -> String {

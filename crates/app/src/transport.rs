@@ -5,8 +5,7 @@ impl App {
     pub(crate) fn pause(&mut self) {
         // The clock stops between two frames: stay on the one on screen, where a cut or a mark lands.
         if self.player.take().is_some() {
-            let rate = self.watched().rate;
-            let at = rate.frame_time(rate.frame_at(self.head()));
+            let at = self.watched().rate.floor(self.head());
             *self.head_mut() = at;
         }
         self.resume = None;

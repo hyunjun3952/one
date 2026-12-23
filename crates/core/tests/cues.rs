@@ -1,0 +1,120 @@
+//! Subtitles and markers stay with the pictures they are about when something over those is taken out or retimed.
+mod common;
+use common::*;
+use one_core::{Project, TrackKind};
+
+/// S1-4: the recording runs on under both titles, so the words on it do not move.
+#[test]
+fn ripple_deleting_a_title_over_one_recording_leaves_the_words_though_another_title_follows() {
+    let (mut p, _) = film(60);
+    let first = title(&mut p, 2, 2);
+    let second = title(&mut p, 10, 2);
+    say(&mut p, &[1, 2, 3, 11, 30]);
+    assert!(p.delete(first, true));
+    assert_eq!(said(&p), [1000, 2000, 3000, 11000, 30000]);
+    assert_eq!(marked(&p), said(&p));
+    assert_eq!(
+        p.group(second).next().unwrap().start,
+        8 * S,
+        "the titles still close up"
+    );
+}
+
+/// S1-4, further on: a second recording that closes up takes its own words along.
+#[test]
+fn words_on_a_recording_that_closes_up_go_with_it_and_those_before_it_stay() {
+    let (mut p, group) = film(60);
+    p.split(20 * S, None);
+    let later = p.tracks[0].clips[1].group;
+    p.move_group(later, 5 * S);
+    let first = title(&mut p, 2, 2);
+    title(&mut p, 10, 2);
+    say(&mut p, &[3, 19, 26, 40]);
+    assert!(p.delete(first, true));
+    assert_eq!(p.group(later).next().unwrap().start, 23 * S);
+    assert_eq!(p.group(group).next().unwrap().start, 0);
+    assert_eq!(said(&p), [3000, 19000, 24000, 38000]);
+}
+
+/// A recording on another track that starts where the first ends does not slide over it.
+#[test]
+fn recordings_on_alternate_tracks_stay_in_step_when_a_title_goes() {
+    let (mut p, _) = film(20);
+    let next = cover(&mut p, 20, 20);
+    let first = title(&mut p, 2, 2);
+    title(&mut p, 10, 2);
+    say(&mut p, &[3, 21]);
+    assert!(p.delete(first, true));
+    assert_eq!(p.group(next).next().unwrap().start, 20 * S);
+    assert_eq!(said(&p), [3000, 21000]);
+}
+
+/// What is cut out of the lowest picture still takes its words, whatever lies over it.
+#[test]
+fn words_follow_the_lowest_picture_under_a_longer_overlay() {
+    let (mut p, _) = film(60);
+    p.split(10 * S, None);
+    p.split(20 * S, None);
+    let middle = p.tracks[0].clips[1].group;
+    let camera = cover(&mut p, 0, 60);
+    say(&mut p, &[5, 15, 30]);
+    assert!(p.delete(middle, true));
+    assert_eq!(p.group(camera).next().unwrap().start, 0);
+    assert_eq!(said(&p), [5000, 20000]);
+}
+
+/// Music under a cut does not hold the ripple or the words back.
+#[test]
+fn music_under_a_cut_lets_the_words_close_up() {
+    let mut p = Project::default();
+    let media = p.add_media("silent.mkv".into(), 60 * S, video(1920, 1080), 0);
+    p.append(media).unwrap();
+    p.split(10 * S, None);
+    p.split(20 * S, None);
+    let music = p.add_media("music.mp3".into(), 100 * S, None, 1);
+    p.overlay(music, 0).unwrap();
+    say(&mut p, &[5, 15, 30]);
+    let middle = p.tracks[0].clips[1].group;
+    assert!(p.delete(middle, true));
+    assert_eq!(said(&p), [5000, 20000]);
+}
+
+/// S1-5: faster or slower, the overlay changes nothing about the words on the recording under it.
+#[test]
+fn a_new_speed_of_an_overlay_leaves_the_words_on_the_recording_under_it() {
+    for (percent, end) in [(200, 4), (50, 10), (-100, 6), (0, 6)] {
+        let (mut p, _) = film(60);
+        let overlay = cover(&mut p, 2, 4);
+        cover(&mut p, 20, 3);
+        say(&mut p, &[1, 3, 5, 7, 30]);
+        assert!(p.set_speed(overlay, percent));
+        assert_eq!(p.group(overlay).next().unwrap().end(), end * S, "{percent}");
+        assert_eq!(said(&p), [1000, 3000, 5000, 7000, 30000], "{percent}");
+        assert_eq!(marked(&p), said(&p), "{percent}");
+    }
+}
+
+/// S1-5 for a sound alone, and for a recording after the one that stays.
+#[test]
+fn a_new_speed_of_a_sound_moves_only_the_words_on_what_it_pushes() {
+    let (mut p, _) = film(60);
+    p.split(20 * S, None);
+    let sound = p.add_media("effect.wav".into(), 4 * S, None, 1);
+    let sound = p.overlay(sound, 2 * S).unwrap();
+    say(&mut p, &[3, 7, 30]);
+    assert!(p.set_speed(sound, 50));
+    let v1: Vec<_> = p.tracks[0].clips.iter().map(|c| c.start / S).collect();
+    assert_eq!(v1, [0, 24]);
+    assert_eq!(said(&p), [3000, 7000, 34000]);
+}
+
+/// The words over the retimed recording itself still keep their place in it.
+#[test]
+fn a_new_speed_of_the_lowest_picture_takes_its_words_along_under_an_overlay() {
+    let (mut p, group) = film(10);
+    cover(&mut p, 0, 60);
+    say(&mut p, &[4, 6]);
+    assert!(p.set_speed(group, 200));
+    assert_eq!(said(&p), [2000, 3000]);
+    assert_eq!(p.tracks_of(TrackKind::Video).len(), 2);
+}

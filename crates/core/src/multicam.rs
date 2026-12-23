@@ -31,7 +31,7 @@ pub struct AngleView {
     pub shown: bool,
 }
 
-pub const WAVEFORM: &str = "파형 분석 중입니다";
+pub(crate) const WAVEFORM: &str = "파형 분석 중입니다";
 
 /// One recording picked for a multicam: its group, and the picture and sound clips of it.
 struct Recording {
@@ -69,6 +69,7 @@ fn line_up<'a>(
     let (picture, moved) = program.expect("two cameras were found");
     Ok((angles, picture, moved))
 }
+
 impl Project {
     /// Makes the recordings of the picked clips one multicam, lined up by the sound of the first, which is
     /// the sound kept. The first recording with a picture stays as the picture, linked to that sound; the
@@ -116,11 +117,7 @@ impl Project {
             return Err("맞춘 영상이 타임라인 처음보다 앞에서 끝납니다");
         }
         picture.group = kept;
-        for track in &mut self.tracks {
-            track
-                .clips
-                .retain(|c| c.id != picture.id && (c.group == kept || !groups.contains(&c.group)));
-        }
+        self.remove_open(|c| c.id == picture.id || c.group != kept && groups.contains(&c.group));
         let (from, to) = (picture.start, picture.end());
         let track = home
             .into_iter()
@@ -142,10 +139,7 @@ impl Project {
         if self.group(group).count() != self.open_group(group).count() {
             return Err("잠긴 트랙에 있는 녹화는 쓸 수 없습니다");
         }
-        let filmed = |c: &&Clip| {
-            self.media(c.media)
-                .is_some_and(|m| m.generated.is_none() && !m.is_still() && m.video.is_some())
-        };
+        let filmed = |c: &&Clip| self.media(c.media).is_some_and(|m| m.is_footage() && m.video.is_some());
         let of = |kind| {
             let tracks = self.tracks.iter().filter(move |t| t.kind == kind);
             tracks.flat_map(|t| &t.clips).filter(move |c| c.group == group)
@@ -165,21 +159,21 @@ impl Project {
         Ok(Recording { group, picture, sound })
     }
 
-    fn angles(&self, media: u32) -> Option<&[Angle]> {
+    pub(crate) fn angles(&self, media: u32) -> Option<&[Angle]> {
         let set = self.multicams.iter().find(|set| set.iter().any(|a| a.media == media));
         set.map(Vec::as_slice)
     }
 
+    /// Whether the file is a camera of a multicam.
+    pub fn is_multicam(&self, media: u32) -> bool {
+        self.angles(media).is_some()
+    }
+
     /// The multicam picture at `t`: the one on the highest shown video track.
     pub fn multicam_at(&self, t: Time) -> Option<&Clip> {
-        let shown = self
-            .tracks
-            .iter()
-            .rev()
-            .filter(|tr| tr.kind == TrackKind::Video && !tr.muted);
-        shown
+        (self.shown_tracks().rev())
             .filter_map(|tr| tr.clip_at(t))
-            .find(|c| self.angles(c.media).is_some())
+            .find(|c| self.is_multicam(c.media))
     }
 
     /// Cuts the multicam picture at `t` and shows angle `angle` (0 is the first) from there to the end of
@@ -249,29 +243,22 @@ impl Project {
         true
     }
 
-    fn pictures(&self) -> impl Iterator<Item = &Clip> {
-        let video = self.tracks.iter().filter(|t| t.kind == TrackKind::Video);
-        video.flat_map(|t| &t.clips)
-    }
-
     /// Gives the look and framing of a multicam clip to every other part showing the same camera, except
     /// those on locked tracks. Returns how many changed.
     pub fn grade_camera(&mut self, clip: u32) -> usize {
-        let Some(c) = self.clip(clip).filter(|c| self.angles(c.media).is_some()) else {
+        let Some(c) = self.clip(clip).filter(|c| self.is_multicam(c.media)) else {
             return 0;
         };
         let (media, look, transform) = (c.media, c.look.clone(), c.transform);
+        let differs = |o: &Clip| o.media == media && (&o.look, o.transform) != (&look, transform);
         let mut changed = 0;
-        for track in self
-            .tracks
-            .iter_mut()
-            .filter(|t| t.kind == TrackKind::Video && !t.locked)
-        {
-            for other in track.clips.iter_mut().filter(|o| o.media == media) {
-                if (&other.look, other.transform) != (&look, transform) {
-                    (other.look, other.transform) = (look.clone(), transform);
-                    changed += 1;
-                }
+        for track in &mut self.tracks {
+            if track.kind != TrackKind::Video || track.locked || !track.clips.iter().any(differs) {
+                continue;
+            }
+            for other in track.clips.iter_mut().filter(|o| differs(o)) {
+                (other.look, other.transform) = (look.clone(), transform);
+                changed += 1;
             }
         }
         changed

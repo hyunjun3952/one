@@ -81,6 +81,13 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     app.style_name.clear();
     probe.click("크게", |ui| app.style_presets(ui));
     assert_eq!(app.editor.project.style.size, 0.11);
+    // One edited by hand past the limits: a project with it would save but not open again.
+    app.presets.styles[0].1.size = 0.9;
+    app.style_name.clear();
+    probe.click("프리셋", |ui| app.style_presets(ui));
+    probe.click("크게", |ui| app.style_presets(ui));
+    let style = &app.editor.project.style;
+    assert_eq!((style.size, style), (0.3, &style.clamped()));
     probe.click("프리셋", |ui| app.style_presets(ui));
     probe.click("삭제", |ui| app.style_presets(ui));
     assert!(Presets::load(&data).styles.is_empty());

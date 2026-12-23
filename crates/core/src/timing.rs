@@ -44,10 +44,14 @@ impl Project {
         true
     }
 
+    /// The groups of those of `clips` that edits may change, one for each clip.
+    pub(crate) fn open_groups(&self, clips: &[u32]) -> Vec<u32> {
+        clips.iter().filter_map(|&id| Some(self.unlocked(id)?.group)).collect()
+    }
+
     /// Joins the groups of these clips into one.
     pub fn link(&mut self, clips: &[u32]) -> bool {
-        let open = clips.iter().filter(|&&id| !self.locked(id));
-        let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let groups = self.open_groups(clips);
         let Some(&first) = groups.first() else { return false };
         if groups.iter().all(|&g| g == first) {
             return false;
@@ -165,13 +169,8 @@ impl Project {
             }
         }
         // Whole frames inside the limits, which come from source lengths that need not be.
-        let up = |t: Time| self.rate.frame_time(self.rate.frame_at(t - 1) + 1);
-        let low = if low == Time::MIN { low } else { up(low) };
-        let high = if high == Time::MAX {
-            high
-        } else {
-            self.rate.frame_time(self.rate.frame_at(high))
-        };
+        let low = if low == Time::MIN { low } else { self.rate.ceil(low) };
+        let high = if high == Time::MAX { high } else { self.rate.floor(high) };
         let delta = self.rate.snap(delta).clamp(low.min(0), high.max(0));
         if delta == 0 {
             return false;
@@ -253,11 +252,11 @@ impl Project {
         clips.insert(i, clip);
     }
 
-    /// Puts the media at `at` over what is there: picture on a free video track above V1.
+    /// Puts the media at `at` over what is there: picture on a free video track above V1 and every picture there.
     pub fn overlay(&mut self, media: u32, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let start = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
-        let duration = self.whole_frames(m.new_clip().0);
+        let start = self.on_timeline(at);
+        let duration = self.rate.whole_frames(m.new_clip().0);
         let end = start + duration;
         if end >= crate::TIMELINE_LIMIT {
             return None;
@@ -266,12 +265,7 @@ impl Project {
         let clip = |p: &mut Project, stream| p.file_clip(&m, stream, group, start, duration);
         if m.video.is_some() {
             let c = clip(self, 0);
-            let track = self
-                .tracks_of(TrackKind::Video)
-                .into_iter()
-                .skip(1)
-                .find(|&i| self.open_for(i, start, end, group))
-                .unwrap_or_else(|| self.add_track(TrackKind::Video));
+            let track = self.track_above(start, end, 1);
             self.insert(track, c);
         }
         let mut used = Vec::new();

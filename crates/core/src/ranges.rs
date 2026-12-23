@@ -1,7 +1,7 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
 use crate::to_seconds;
-use crate::{Clip, MarkerColor, Project, SECOND, Time, Track, TrackKind};
+use crate::{Clip, Generated, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind};
 
 impl Project {
     /// Takes `from .. to` out of the subtitles and markers; later ones move earlier.
@@ -15,18 +15,50 @@ impl Project {
                 t - (to - from)
             }
         };
-        self.markers.retain(|m| m.at < from || m.at >= to);
-        for m in &mut self.markers {
-            m.at = map(m.at);
-        }
-        for c in &mut self.subtitles {
-            let (start, end) = (map(c.start), map(c.end()));
-            for w in &mut c.words {
-                *w = map(c.start + *w) - start;
+        // Asked first: writing copies them, and a cut after the last one changes none.
+        if self.markers.last().is_some_and(|m| m.at >= from) {
+            self.markers.retain(|m| m.at < from || m.at >= to);
+            for m in &mut self.markers {
+                m.at = map(m.at);
             }
-            (c.start, c.duration) = (start, end - start);
         }
-        self.subtitles.retain(|c| c.duration > 0);
+        if self.subtitles.last().is_some_and(|c| c.end() > from) {
+            for c in &mut self.subtitles {
+                c.remap(map);
+            }
+            self.subtitles.retain(|c| c.duration > 0);
+        }
+    }
+
+    /// The lowest unlocked video track with a clip for which `is` holds.
+    pub(crate) fn lowest_picture(&self, is: impl Fn(&Clip) -> bool) -> Option<usize> {
+        self.tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Video && !t.locked && t.clips.iter().any(&is))
+    }
+
+    /// The words of a film belong to its lowest picture. For an edit of `from .. to` on video track `lowest` (None
+    /// for an edit of sound alone) that moves every clip starting at `to` or later: how far the pictures below
+    /// that track stay where they are, `from` when there are none, and where the first picture after that begins
+    /// which moves, on that track or below. Titles and adjustments say nothing, and stills only where there is no
+    /// film.
+    pub(crate) fn staying(&self, lowest: Option<usize>, from: Time, to: Time) -> (Time, Option<Time>) {
+        let own = lowest.unwrap_or(self.tracks.len());
+        let pictures = (self.tracks.iter().enumerate())
+            .filter(|(n, t)| *n <= own && t.kind == TrackKind::Video)
+            .flat_map(|(n, t)| t.clips.iter().map(move |c| (c, t.locked || c.start < to, n)))
+            .filter(|(c, stays, n)| c.end() > from && !(*stays && *n == own))
+            .map(|(c, stays, _)| (c, stays))
+            .filter(|(c, _)| {
+                self.media(c.media)
+                    .is_some_and(|m| !matches!(m.generated, Some(Generated::Title(_) | Generated::Adjustment)))
+            });
+        let film = pictures.clone().any(|(c, _)| c.speed != 0);
+        let pictures = pictures.filter(|(c, _)| c.speed != 0 || !film);
+        let stay = pictures.clone().filter(|p| p.1).map(|(c, _)| c.end());
+        let until = stay.max().unwrap_or(from);
+        let moving = pictures.filter(|p| !p.1).map(|(c, _)| c.start);
+        (until, moving.filter(|&start| start >= until).min())
     }
 
     /// The empty stretch around `t` that can be closed: no clip on an unlocked track and no subtitle is in it,
@@ -59,19 +91,18 @@ impl Project {
         for (from, to) in ranges {
             self.split_at(from, None);
             self.split_at(to, None);
-            for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-                track.clips.retain(|c| c.end() <= from || c.start >= to);
-                for c in track.clips.iter_mut().filter(|c| c.start >= to) {
-                    c.start -= to - from;
-                }
+            self.remove_open(|c| c.end() > from && c.start < to);
+            for c in self.open_clips_where(move |c| c.start >= to) {
+                c.start -= to - from;
             }
             self.cut_time(from, to);
         }
+        self.drop_unused();
         *self != before
     }
 
     /// Stretches of an audio track that stay below `threshold` (0..255) for at least `shortest`,
-    /// less `keep` on each side. `peaks(media, stream)` is the loudest sample of every 10 ms.
+    /// less `keep` on each side. `peaks(media, stream)` is the loudest sample of every [`PEAK`](crate::PEAK).
     pub fn silences<'a>(
         &self,
         track: usize,
@@ -103,8 +134,8 @@ impl Project {
         for (from, to) in runs {
             if to - from >= shortest {
                 // Inward to whole frames.
-                let from = self.rate.frame_time(self.rate.frame_at(from + keep - 1) + 1);
-                let to = self.rate.frame_time(self.rate.frame_at((to - keep).max(0)));
+                let from = self.rate.ceil(from + keep);
+                let to = self.rate.floor((to - keep).max(0));
                 if to > from {
                     found.push((from, to));
                 }
@@ -115,9 +146,7 @@ impl Project {
 
     /// Tracks whose waveforms contribute to highlight suggestions.
     pub fn highlight_tracks(&self) -> impl Iterator<Item = &Track> {
-        let audio = self.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
-        let solo = audio.clone().any(|t| t.solo);
-        audio.filter(move |t| !t.muted && !t.mix.duck && (t.solo || !solo))
+        self.heard_tracks().map(|(_, t)| t).filter(|t| !t.mix.duck)
     }
 
     /// The `count` stretches of `length` most likely to be highlights, best first and never overlapping: where
@@ -231,8 +260,7 @@ impl Project {
     pub fn word_ranges(&self, words: &[crate::Cue]) -> Vec<(Time, Time)> {
         let mut found: Vec<(Time, Time)> = Vec::new();
         for w in words.iter().filter(|w| w.duration > 0) {
-            let from = self.rate.frame_time(self.rate.frame_at(w.start - 1) + 1);
-            let to = self.rate.frame_time(self.rate.frame_at(w.end()));
+            let (from, to) = (self.rate.ceil(w.start), self.rate.floor(w.end()));
             match found.last_mut() {
                 Some(last) if last.1 >= from => last.1 = last.1.max(to),
                 _ if to > from => found.push((from, to)),
@@ -327,6 +355,7 @@ impl Project {
         let shared: f64 = before.iter().filter_map(|(k, v)| Some(v * after.get(k)?)).sum();
         1.0 - shared / both
     }
+
     /// YouTube chapter lines: the start, then every marker.
     pub fn chapters(&self) -> String {
         self.chapter_list()
@@ -354,22 +383,27 @@ fn stem(word: &str) -> Option<String> {
     let stem: String = letters.take(take).collect();
     (stem.chars().count() > 1).then_some(stem)
 }
+
 /// Every 10 ms of `clip`'s sound in the order it is heard: where on the timeline, and its loudest sample if the
 /// waveform reaches that far. A frozen clip is a picture put there on purpose and gives nothing.
 fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Time, Time, Option<u8>)> + 'a {
-    const BIN: Time = SECOND / 100;
     let end = clip.source_in + clip.source_len();
-    let bins = clip.source_in / BIN..(end + BIN - 1) / BIN;
-    let bins: Box<dyn Iterator<Item = Time>> = match (clip.audible(), clip.speed < 0) {
+    let backwards = clip.speed < 0;
+    let bins = clip.source_in / PEAK..(end + PEAK - 1) / PEAK;
+    let bins: Box<dyn Iterator<Item = Time>> = match (clip.audible(), backwards) {
         (false, _) => Box::new(std::iter::empty()),
         (true, true) => Box::new(bins.rev()),
         (true, false) => Box::new(bins),
     };
     // Where a source time is heard on the timeline, whichever way and however fast the clip runs.
     let heard = move |source: Time| clip.start + offset_of(clip, source);
+    // Each piece begins where the one before it ended: with a ramp, finding a place is a search.
+    let mut edge = None;
     bins.map(move |bin| {
-        let (a, b) = (heard(bin * BIN), heard((bin + 1) * BIN));
-        let (from, to) = (a.min(b).max(clip.start), a.max(b).min(clip.end()));
+        let (first, last) = if backwards { (bin + 1, bin) } else { (bin, bin + 1) };
+        let from = edge.unwrap_or_else(|| heard(first * PEAK));
+        let to = heard(last * PEAK);
+        edge = Some(to);
         (from, to, peaks.get(bin as usize).copied())
     })
 }
@@ -398,10 +432,6 @@ pub fn after_cut(words: &[crate::Cue], ranges: &[(Time, Time)]) -> Vec<crate::Cu
         .collect()
 }
 
-#[cfg(test)]
-#[path = "tests/ranges.rs"]
-mod tests;
-
 /// In a sorted line of spans that do not overlap: where the last one ending at or before `t` ends, and where
 /// the next one starts (at or before `t` if it covers `t`).
 fn around<T>(line: &[T], t: Time, span: impl Fn(&T) -> (Time, Time)) -> (Option<Time>, Option<Time>) {
@@ -409,3 +439,7 @@ fn around<T>(line: &[T], t: Time, span: impl Fn(&T) -> (Time, Time)) -> (Option<
     let before = at.checked_sub(1).map(|i| span(&line[i]).1);
     (before, line.get(at).map(|x| span(x).0))
 }
+
+#[cfg(test)]
+#[path = "tests/ranges.rs"]
+mod tests;

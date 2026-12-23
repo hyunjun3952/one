@@ -38,7 +38,7 @@ impl App {
         let Some(media) = p.clip(clip).and_then(|c| p.media(c.media)) else {
             return;
         };
-        if media.generated.is_some() || media.is_still() {
+        if !media.is_footage() {
             return;
         }
         let analysed = p.matte_analysed(clip);

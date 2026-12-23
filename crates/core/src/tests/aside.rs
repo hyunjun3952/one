@@ -57,17 +57,19 @@ fn a_writer_leaves_parts_it_did_not_make() {
 #[test]
 fn a_file_written_aside_takes_the_place_of_the_target_when_whole() {
     let dir = folder("whole");
-    let (target, part) = (dir.join("a.bin"), dir.join("a.bin.mine.part"));
+    let target = dir.join("a.bin");
+    let alone = || std::fs::read_dir(&dir).unwrap().count() == 1;
     std::fs::write(&target, b"old").unwrap();
-    write_aside_via::<std::io::Error>(&target, &part, |p| std::fs::write(p, b"new")).unwrap();
+    write_aside::<std::io::Error>(&target, |p| std::fs::write(p, b"new")).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"new");
-    assert!(!part.exists());
+    assert!(alone());
 
-    let failed = write_aside_via::<std::io::Error>(&target, &part, |p| {
+    let failed = write_aside::<std::io::Error>(&target, |p| {
         std::fs::write(p, b"half")?;
         Err(std::io::Error::other("stopped"))
     });
     assert!(failed.is_err());
     assert_eq!(std::fs::read(&target).unwrap(), b"new");
-    assert!(!part.exists());
+    assert!(alone());
+    std::fs::remove_dir_all(dir).unwrap();
 }

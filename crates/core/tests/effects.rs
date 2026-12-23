@@ -1,0 +1,122 @@
+//! Speed, freezing, overlays, zooms and mattes at their edges.
+mod common;
+use common::*;
+use one_core::{Keyframe, Project, SECOND, TrackKind, Transform, Transition, TransitionKind, Zoom};
+
+const FRAME: i64 = SECOND / 60;
+
+/// S1-8: the frame held is the one on the screen, whichever way the clip runs.
+#[test]
+fn a_freeze_holds_the_picture_on_the_screen() {
+    for speed in [100, 200, -100, -200, -50] {
+        for at in [0, FRAME, 2 * S, 2 * S + FRAME] {
+            let (mut p, group) = film(10);
+            p.set_speed(group, speed);
+            let shown = p.layers(at)[0].source;
+            assert!(p.freeze(group, at));
+            assert_eq!(p.layers(at)[0].source, shown, "{speed} at {at}");
+        }
+    }
+}
+
+/// S1-9: a speed that leaves less than a frame would use footage that was cut away.
+#[test]
+fn a_clip_of_a_few_frames_is_not_sped_up_past_one_frame() {
+    let (mut p, _) = film(10);
+    p.split(3 * FRAME, None);
+    let group = p.tracks[0].clips[0].group;
+    let before = p.clone();
+    assert!(!p.set_speed(group, 800));
+    assert!(!p.set_speed(group, -800));
+    assert!(!p.set_ramp(group, 400, 800));
+    assert_eq!(p, before);
+    assert!(p.set_speed(group, 300));
+    assert_eq!(p.tracks[0].clips[0].duration, FRAME);
+    assert!(p.set_speed(group, 100));
+    assert_eq!(p.tracks[0].clips[0].duration, 3 * FRAME);
+}
+
+/// S1-9 for a clip frozen near the end of its file: nothing past the end is used.
+#[test]
+fn a_clip_frozen_on_the_last_frame_does_not_run_past_the_file() {
+    let (mut p, group) = film(10);
+    assert!(p.freeze(group, 10 * S - FRAME));
+    assert!(!p.set_speed(group, 800));
+    assert!(p.set_speed(group, 100));
+    let c = &p.tracks[0].clips[0];
+    assert!(c.source_in + c.source_len() <= 10 * S, "{c:?}");
+}
+
+/// S1-10: over what is there, as the name says.
+#[test]
+fn an_overlay_goes_over_every_picture_that_is_there() {
+    let mut p = Project::default();
+    let media = p.add_media("a.mkv".into(), 4 * S, video(640, 360), 0);
+    for _ in 0..2 {
+        p.add_track(TrackKind::Video);
+    }
+    let up = p.overlay(media, 0).unwrap();
+    assert!(p.shift_track(up, 1), "to V3, with V2 free");
+    let top = p.overlay(media, 0).unwrap();
+    assert_eq!(p.layers(S).last().unwrap().clip.group, top);
+}
+
+/// A clip whose keys take a shake out: a new place every frame, a little zoomed in.
+fn steadied() -> (Project, u32) {
+    let (mut p, _) = film(10);
+    let clip = p.tracks[0].clips[0].id;
+    let keys = (0..600).map(|n| Keyframe {
+        at: n * FRAME,
+        transform: Transform {
+            x: if n % 2 == 0 { 0.02 } else { -0.02 },
+            scale: 1.1,
+            ..Default::default()
+        },
+        ease: Default::default(),
+    });
+    p.set_stabilized(clip, keys.collect());
+    (p, clip)
+}
+
+/// S1-11: the zoom multiplies what steadies the picture, moves included.
+#[test]
+fn a_punch_zoom_keeps_a_stabilized_picture_steady() {
+    let (mut p, clip) = steadied();
+    let before = p.clip(clip).unwrap().clone();
+    // The second one takes the place of the first, as on any clip.
+    for start in [3 * S, 4 * S] {
+        assert!(p.zoom(clip, Zoom::Punch, start));
+    }
+    let after = p.clip(clip).unwrap();
+    assert!(after.stabilized && after.keys.is_sorted_by(|a, b| a.at < b.at));
+    let mut most = 0.0f32;
+    for n in 0..600 {
+        let (was, now) = (before.transform_at(n * FRAME), after.transform_at(n * FRAME));
+        let zoom = now.scale / was.scale;
+        assert!((now.x - was.x * zoom).abs() < 1e-3, "frame {n}: {now:?} after {was:?}");
+        if !(240..=396).contains(&n) {
+            assert!((zoom - 1.0).abs() < 1e-3, "frame {n}: {zoom}");
+        }
+        most = most.max(zoom);
+    }
+    assert!((most - 1.3).abs() < 1e-3, "{most}");
+}
+
+/// S1-30: a clip that the next one dissolves from plays on past its end, and that has to be analysed too.
+#[test]
+fn a_matte_has_to_reach_as_far_as_the_dissolve_after_the_clip() {
+    let (mut p, group) = film(10);
+    p.split(4 * S, None);
+    let [first, second] = [0, 1].map(|i| p.tracks[0].clips[i].id);
+    let media = p.media[0].id;
+    p.set_matte(media, one_core::Matte::default().with((0, 4 * S)));
+    assert!(p.matte_analysed(first));
+    let kind = TransitionKind::Dissolve;
+    p.set_transition(second, Some(Transition { kind, duration: S }));
+    assert!(!p.matte_analysed(first));
+    assert_eq!(p.matte_range(first), Some((0, 5 * S)));
+    // Backwards it plays on towards the start of the file, and never past it.
+    p.slip(first, S / 2);
+    p.set_speed(group, -100);
+    assert_eq!(p.matte_range(first), Some((0, 9 * S / 2)));
+}

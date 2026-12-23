@@ -14,6 +14,7 @@ mod file;
 mod marker;
 mod matte;
 mod multicam;
+mod paths;
 mod ranges;
 pub mod sample;
 mod shared;
@@ -27,7 +28,7 @@ mod zoom;
 pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
-pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, Transition, TransitionKind, clamp_speed};
+pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
 pub use file::{History, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
@@ -40,7 +41,8 @@ pub use zoom::Zoom;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Per kind: more rows would not fit the timeline anyway.
+/// How many tracks of a kind can be added by hand: more rows would not fit the timeline. An edit that needs a free
+/// track, such as a paste, still gets one, for the clip has to go somewhere.
 pub const MAX_TRACKS: usize = 16;
 
 /// Flicks. One second holds a whole number of 24, 25, 30, 60, 1001-rate frames and 44.1/48 kHz samples.
@@ -49,6 +51,8 @@ pub const SECOND: Time = 705_600_000;
 /// No clip, cue or marker of a project reaches this far: a file that has one is refused, and an edit that would
 /// put one there is not made, so that adding two times can never overflow.
 pub(crate) const TIMELINE_LIMIT: Time = Time::MAX / 8;
+/// How long one value of a waveform is. Everything that takes `peaks` gets the loudest sample of every such piece.
+pub const PEAK: Time = SECOND / 100;
 /// The loudest a clip can be made: +20 dB.
 pub const MAX_CLIP_VOLUME: f32 = 10.0;
 
@@ -73,7 +77,22 @@ impl Rate {
 
     /// Nearest frame boundary.
     pub fn snap(self, t: Time) -> Time {
-        self.frame_time(self.frame_at(t + self.frame_time(1) / 2))
+        self.floor(t + self.frame_time(1) / 2)
+    }
+
+    /// The last frame boundary at or before `t`.
+    pub fn floor(self, t: Time) -> Time {
+        self.frame_time(self.frame_at(t))
+    }
+
+    /// The first frame boundary at or after `t`.
+    pub fn ceil(self, t: Time) -> Time {
+        self.frame_time(self.frame_at(t - 1) + 1)
+    }
+
+    /// The whole frames in `length`, and never none: how long a clip of that much is.
+    pub(crate) fn whole_frames(self, length: Time) -> Time {
+        self.floor(length).max(self.frame_time(1))
     }
 }
 
@@ -101,27 +120,49 @@ pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
     (n as i128 * SECOND as i128 / rate.into() as i128) as Time
 }
 
+/// Whether two paths name one file as far as their spelling tells: Windows ignores case.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    // Asked for every file of the list at once: most differ in length.
+    a == b || cfg!(windows) && a.as_os_str().len() == b.as_os_str().len() && lower(a) == lower(b)
+}
+
 /// The one name a download is written under until it is whole, so that the next try goes on from where it broke
-/// off. Anything else that writes aside takes a [`unique_part_path`].
+/// off. Anything else goes through [`write_aside`].
 pub fn part_path(target: &Path) -> PathBuf {
     let mut part = target.as_os_str().to_owned();
     part.push(".part");
     part.into()
 }
 
-/// Has `write` make the file beside `target` and moves it there when whole, so that no half file is left
-/// under the name: a failure leaves what was there. The file beside is a name of this call's own: a second
-/// writer of the same target, or a file someone left under the usual part name, is not touched.
+/// Has `write` make the file beside `target` and moves it there when whole and on the disk, so that no half file
+/// is left under the name, not even by a power cut: a failure leaves what was there. The file beside is a name of
+/// this call's own: a second writer of the same target, or a file someone left under the usual part name, is not
+/// touched. It is gone when this returns, and when `write` panics.
 pub fn write_aside<E: From<std::io::Error>>(
     target: &Path,
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-    write_aside_via(target, &unique_part_path(target), write)
+    let part = Part(unique_part_path(target));
+    write(&part.0)?;
+    // The data first: a file moved into place before it is on the disk is empty after a power cut.
+    std::fs::OpenOptions::new().write(true).open(&part.0)?.sync_all()?;
+    std::fs::rename(&part.0, target)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("완성한 파일을 옮기지 못했습니다: {e}")).into())
+}
+
+/// A file taken away when dropped, if it is still there.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A name beside `target` that no other call gets, for work that may run twice at once on the same target:
 /// two writers in one file would break it.
-pub fn unique_part_path(target: &Path) -> PathBuf {
+fn unique_part_path(target: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut part = target.as_os_str().to_owned();
@@ -137,22 +178,6 @@ pub fn write_whole(target: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()
     })
 }
 
-/// `write_aside` through the file `part` instead of the usual name.
-pub fn write_aside_via<E: From<std::io::Error>>(
-    target: &Path,
-    part: &Path,
-    write: impl FnOnce(&Path) -> Result<(), E>,
-) -> Result<(), E> {
-    let result = write(part).and_then(|()| {
-        std::fs::rename(part, target)
-            .map_err(|e| std::io::Error::new(e.kind(), format!("move the finished file into place: {e}")).into())
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(part);
-    }
-    result
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VideoInfo {
     pub width: u32,
@@ -163,6 +188,7 @@ pub struct VideoInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Media {
     pub id: u32,
+    #[serde(with = "paths")]
     pub path: PathBuf,
     pub duration: Time,
     pub video: Option<VideoInfo>,
@@ -182,12 +208,17 @@ pub struct Media {
 }
 
 /// How long a still picture is when it is put on the timeline.
-pub const STILL: Time = 5 * SECOND;
+pub(crate) const STILL: Time = 5 * SECOND;
 
 impl Media {
     /// A picture file: it has no length of its own, so its clips are frozen and can be any length.
     pub fn is_still(&self) -> bool {
         self.generated.is_none() && self.duration == 0
+    }
+
+    /// A film or a sound recording: not a picture, and not made here.
+    pub fn is_footage(&self) -> bool {
+        self.generated.is_none() && !self.is_still()
     }
 
     /// Length and speed of the clip that is made of it.
@@ -381,7 +412,7 @@ impl Track {
 
     /// Where the clip at `t` is in `clips`. A binary search: clips are sorted and do not overlap, so their ends
     /// are in order too.
-    pub fn index_at(&self, t: Time) -> Option<usize> {
+    pub(crate) fn index_at(&self, t: Time) -> Option<usize> {
         let i = self.clips.partition_point(|c| c.end() <= t);
         self.clips.get(i).filter(|c| c.contains(t)).map(|_| i)
     }
@@ -445,6 +476,34 @@ impl Project {
         self.media.iter().find(|m| m.id == id)
     }
 
+    pub fn media_mut(&mut self, id: u32) -> Option<&mut Media> {
+        // Asked first: taking the list for writing copies it.
+        let i = self.media.iter().position(|m| m.id == id)?;
+        Some(&mut self.media[i])
+    }
+
+    /// Every picture clip.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &Clip> {
+        let video = self.tracks.iter().filter(|t| t.kind == TrackKind::Video);
+        video.flat_map(|t| &t.clips)
+    }
+
+    /// The video tracks that are seen, bottom first.
+    pub fn shown_tracks(&self) -> impl DoubleEndedIterator<Item = &Track> {
+        self.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.muted)
+    }
+
+    /// The sound tracks that are heard, with their indices: a solo one silences those that are not.
+    pub fn heard_tracks(&self) -> impl Iterator<Item = (usize, &Track)> {
+        let audio = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == TrackKind::Audio);
+        let solo = audio.clone().any(|(_, t)| t.solo);
+        audio.filter(move |(_, t)| !t.muted && (t.solo || !solo))
+    }
+
     pub fn duration(&self) -> Time {
         self.tracks
             .iter()
@@ -492,13 +551,19 @@ impl Project {
         })
     }
 
+    /// Takes out the clips edits may change for which `gone` holds. Like [`Self::open_clips_where`], it leaves the
+    /// tracks without one shared.
+    pub(crate) fn remove_open(&mut self, gone: impl Fn(&Clip) -> bool) {
+        for track in &mut self.tracks {
+            if !track.locked && track.clips.iter().any(&gone) {
+                track.clips.retain(|c| !gone(c));
+            }
+        }
+    }
+
     /// The picture at `t`: the highest unmuted video track that has a clip there.
     pub fn visible(&self, t: Time) -> Option<&Clip> {
-        self.tracks
-            .iter()
-            .rev()
-            .filter(|tr| tr.kind == TrackKind::Video && !tr.muted)
-            .find_map(|tr| tr.clip_at(t))
+        self.shown_tracks().rev().find_map(|tr| tr.clip_at(t))
     }
 
     pub fn set_mix(&mut self, track: usize, mix: TrackMix) {

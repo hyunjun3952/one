@@ -105,8 +105,7 @@ impl Renderer {
                     Some(self.title(mine, title, project.size)?)
                 }
                 Some(Generated::Sequence(inner)) => {
-                    // `source` aims half a frame in, and so does the sequence's own `layers`.
-                    let at = (layer.source - project.rate.frame_time(1) / 2).max(0);
+                    let at = project.sequence_time(layer.source);
                     let below = self.collect(inner, at, fetch, slot)?;
                     let colour = Colour::usual(inner.size.1);
                     let size = smaller(inner.size, self.divide);

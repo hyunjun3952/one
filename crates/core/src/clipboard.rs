@@ -49,14 +49,7 @@ impl Project {
         if let Some(&(_, here)) = added.iter().find(|a| a.0 == id) {
             return Some(here);
         }
-        let here = match self.media.iter().find(|o| m.generated.is_none() && o.path == m.path) {
-            Some(file) => file.id,
-            None => {
-                let here = self.id();
-                self.media.push(Media { id: here, ..m.clone() });
-                here
-            }
-        };
+        let here = self.adopt(m);
         added.push((id, here));
         Some(here)
     }
@@ -67,7 +60,10 @@ impl Project {
         let Some(first) = copied.0.iter().map(|c| c.2.start).min() else {
             return Vec::new();
         };
-        let shift = self.rate.snap(at.max(0)) - first;
+        let shift = self.on_timeline(at) - first;
+        if copied.0.iter().any(|c| c.2.end() + shift >= crate::TIMELINE_LIMIT) {
+            return Vec::new();
+        }
         let mut groups: Vec<(u32, u32)> = Vec::new();
         let mut new = Vec::new();
         let mut medias: Vec<(u32, u32)> = Vec::new();

@@ -1,7 +1,7 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
 use crate::within;
-use crate::{Clip, Generated, Marker, Project, Time, TrackKind, Transform};
+use crate::{Clip, Generated, Marker, Project, Rate, Time, Transform};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -130,6 +130,7 @@ pub struct Look {
     /// 0 .. 1: darkened corners.
     pub vignette: f32,
     /// A `.cube` file.
+    #[serde(with = "crate::paths::option")]
     pub lut: Option<PathBuf>,
     /// Colour wheels, red green blue, -1 .. 1: shadows, midtones, highlights.
     pub lift: [f32; 3],
@@ -209,9 +210,12 @@ impl Look {
     }
 }
 
+/// The speeds of a clip that runs, in percent.
+pub const SPEEDS: std::ops::RangeInclusive<i32> = 10..=800;
+
 /// 0 is a freeze frame, negative plays backwards.
-pub fn clamp_speed(percent: i32) -> i32 {
-    percent.signum() * percent.saturating_abs().clamp(10, 800)
+pub(crate) fn clamp_speed(percent: i32) -> i32 {
+    percent.signum() * percent.saturating_abs().clamp(*SPEEDS.start(), *SPEEDS.end())
 }
 
 pub(crate) fn normal_speed() -> i32 {
@@ -267,7 +271,7 @@ impl Clip {
     }
 
     /// The speed `offset` after the clip's start, rounded down so that a cut never needs more source.
-    pub fn speed_at(&self, offset: Time) -> i32 {
+    pub(crate) fn speed_at(&self, offset: Time) -> i32 {
         match self.ramp {
             Some(end) if self.duration > 0 => {
                 let along = offset.clamp(0, self.duration) as i128;
@@ -297,6 +301,20 @@ impl Clip {
             1 => self.source_in.saturating_add(along).max(0),
             -1 => (self.source_in + self.source_len()).saturating_sub(along).max(0),
             _ => self.source_in,
+        }
+    }
+
+    /// The source time to ask a file for, for the picture `offset` after the clip's start in a project of `rate`:
+    /// half an output frame in, so that rounding in file time stamps cannot select the picture before. Preview,
+    /// export and analysis must agree on it.
+    pub fn picture_at(&self, offset: Time, rate: Rate) -> Time {
+        let half = rate.frame_time(1) / 2;
+        // After the speed scaling, or a fast clip would sample on the boundary between two source frames.
+        match self.speed.signum() {
+            1 => self.source_at(offset) + half,
+            // Past the end, where a transition plays it, it goes on towards the start of the file.
+            -1 => (self.source_at(offset) - half).max(if offset < self.duration { self.source_in } else { 0 }),
+            _ => self.source_in + half,
         }
     }
 
@@ -367,7 +385,7 @@ impl Clip {
         while low < high {
             let by = low + (high - low + 1) / 2;
             let (speed, used) = self.stretched(end, by, at_start);
-            if (10..=800).contains(&speed) && used <= spare {
+            if i32::try_from(speed).is_ok_and(|s| SPEEDS.contains(&s)) && used <= spare {
                 low = by;
             } else {
                 high = by - 1;
@@ -459,28 +477,32 @@ fn enter(anim: Anim, offset: Time, mut transform: Transform, mut opacity: f32) -
         Anim::Fade => opacity *= u,
         Anim::Rise => (transform.y, opacity) = (transform.y + 0.08 * (1.0 - eased), opacity * u),
         Anim::Pop => (transform.scale, opacity) = (transform.scale * (0.6 + 0.4 * eased), opacity * u),
-        Anim::Reveal => {
-            let [left, _, right, _] = transform.crop;
-            transform.crop[2] = 1.0 - (left + (1.0 - left - right) * u);
-        }
+        Anim::Reveal => transform = transform.uncovered(u),
     }
     (transform, opacity)
 }
 
+impl Transform {
+    /// The first `part` of the picture, from the left: a wipe under way.
+    fn uncovered(mut self, part: f32) -> Self {
+        let [left, _, right, _] = self.crop;
+        self.crop[2] = 1.0 - (left + (1.0 - left - right) * part);
+        self
+    }
+}
+
 impl Project {
+    /// The moment of a sequence nested in this project that a [`Layer`] of it shows: `source` aims half a frame in,
+    /// and so do the layers of the sequence.
+    pub fn sequence_time(&self, source: Time) -> Time {
+        (source - self.rate.frame_time(1) / 2).max(0)
+    }
+
     /// Every picture at `t`, bottom first.
     pub fn layers(&self, t: Time) -> Vec<Layer<'_>> {
-        // Half an output frame in, so rounding in file time stamps cannot select the previous picture.
-        let half = self.rate.frame_time(1) / 2;
         let layer = |clip: &'_ Clip, opacity| {
             let offset = t - clip.start;
-            // After the speed scaling, or a fast clip would sample on the boundary between two source frames.
-            let source = match clip.speed.signum() {
-                1 => clip.source_at(offset) + half,
-                // Past the end, where a transition plays it, it goes on towards the start of the file.
-                -1 => (clip.source_at(offset) - half).max(if offset < clip.duration { clip.source_in } else { 0 }),
-                _ => clip.source_in + half,
-            };
+            let source = clip.picture_at(offset, self.rate);
             let (transform, opacity) = enter(clip.enter, offset, clip.transform_at(offset), opacity);
             (source, transform, opacity)
         };
@@ -496,7 +518,7 @@ impl Project {
                 blend: clip.blend,
             });
         };
-        for track in self.tracks.iter().filter(|tr| tr.kind == TrackKind::Video && !tr.muted) {
+        for track in self.shown_tracks() {
             let Some(i) = track.index_at(t) else {
                 continue;
             };
@@ -528,10 +550,7 @@ impl Project {
             let (source, mut transform, mut opacity) = layer(clip, opacity);
             match kind {
                 TransitionKind::Dissolve => opacity *= progress,
-                TransitionKind::Wipe => {
-                    let [left, _, right, _] = transform.crop;
-                    transform.crop[2] = 1.0 - (left + (1.0 - left - right) * progress);
-                }
+                TransitionKind::Wipe => transform = transform.uncovered(progress),
             }
             push(clip, (source, transform, opacity));
         }
@@ -665,7 +684,8 @@ impl Project {
 
     /// Changes the speed of a group, keeping the source range: a clip that grows pushes what comes after
     /// it on every track, one that shrinks pulls it up as far as is safe, like a ripple delete. Subtitles and
-    /// markers over a picture whose speed changes keep their place in it.
+    /// markers over a picture whose speed changes keep their place in it. Not for a speed that leaves a clip less
+    /// than one frame.
     pub fn set_speed(&mut self, group: u32, percent: i32) -> bool {
         self.retime(group, clamp_speed(percent), None)
     }
@@ -679,7 +699,14 @@ impl Project {
             .filter(|c| c.speed != 0 && c.contains(at))
             .map(|c| {
                 let last = (self.source_length(c.media) - frame).max(0);
-                (c.id, c.source_at(at - c.start).min(last))
+                let shown = c.source_at(at - c.start);
+                // Backwards, the frame on the screen is the one that ends there, as in `layers`.
+                let shown = if c.speed < 0 {
+                    (shown - frame).max(c.source_in)
+                } else {
+                    shown
+                };
+                (c.id, shown.min(last))
             })
             .collect();
         if !self.set_speed(group, 0) {
@@ -695,14 +722,14 @@ impl Project {
 
     /// Like `set_speed`, with the speed changing evenly from `from` percent to `to` percent.
     pub fn set_ramp(&mut self, group: u32, from: i32, to: i32) -> bool {
-        let (from, to) = (from.clamp(10, 800), to.clamp(10, 800));
+        let [from, to] = [from, to].map(|s| s.clamp(*SPEEDS.start(), *SPEEDS.end()));
         self.retime(group, from, (from != to).then_some(to))
     }
 
     fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {
         // The slowest speed is ten times as long: a project of years, which no recording makes, could be
         // pushed past the times a file can hold.
-        if self.duration() > crate::TIMELINE_LIMIT / 16 {
+        if self.reach() > crate::subtitle::CUE_LIMIT / 16 {
             return false;
         }
         // The speed that takes the same time over the same source, as a fraction: halving an odd sum would
@@ -715,6 +742,19 @@ impl Project {
             });
             !still && (c.speed, c.ramp) != (speed, ramp)
         };
+        let rate = self.rate;
+        let frame = rate.frame_time(1);
+        // A clip is never shorter than a frame: one with less to show would use footage that was cut away.
+        let vanishes = |c: &Clip| {
+            let span = match c.speed {
+                0 => self.source_length(c.media) - c.source_in,
+                _ => c.source_len(),
+            };
+            speed != 0 && moves(self, c) && rate.frame_at(scaled(span, num, den)) < 1
+        };
+        if self.open_group(group).any(vanishes) {
+            return false;
+        }
         let mut starts: Vec<Time> = self
             .open_group(group)
             .filter(|c| moves(self, c))
@@ -723,9 +763,6 @@ impl Project {
         // Latest first, so that moving what follows one member does not move the members still to go.
         starts.sort_unstable_by_key(|&s| std::cmp::Reverse(s));
         starts.dedup();
-        let rate = self.rate;
-        let frame = rate.frame_time(1);
-        let whole = |t: Time| rate.frame_time(rate.frame_at(t)).max(frame);
         for &start in &starts {
             let sources: Vec<(u32, Time)> = self
                 .open_group(group)
@@ -743,9 +780,9 @@ impl Project {
                         c.source_in += (span - frame).max(0);
                     }
                 } else if c.speed == 0 {
-                    c.duration = old.min(whole(scaled(source - c.source_in, num, den)));
+                    c.duration = old.min(rate.whole_frames(scaled(source - c.source_in, num, den)));
                 } else {
-                    c.duration = whole(scaled(span, num, den));
+                    c.duration = rate.whole_frames(scaled(span, num, den));
                 }
                 (c.speed, c.ramp) = (speed, ramp);
                 // Keyframes follow the content.
@@ -761,26 +798,32 @@ impl Project {
                 std::mem::take(&mut self.subtitles).into_inner(),
                 std::mem::take(&mut self.markers).into_inner(),
             );
+            // A sound on its own, such as music, does not carry the words.
+            let lowest = self.lowest_picture(|c| c.group == group && c.start == start);
+            let (until, next) = self.staying(lowest, start, if grow > 0 { first_end } else { last_end });
             let mut moved = grow;
             if grow > 0 {
                 self.open_gap(first_end, grow);
             } else if grow < 0 {
-                moved = -self.close_gap(last_end + grow, last_end);
+                moved = -self.close_gap(last_end + grow, last_end, lowest);
             }
-            // A sound on its own, such as music, does not carry the words.
-            let pictured = self
-                .tracks
-                .iter()
-                .filter(|t| t.kind == TrackKind::Video)
-                .any(|t| t.clips.iter().any(|c| c.group == group && c.start == start));
             let (end, new_end) = (last_end, last_end + grow);
             let place = |t: Time| {
                 if t >= end {
                     t + moved
-                } else if pictured && t > start {
+                } else if lowest.is_some() && t > start {
                     start + ((t - start) as i128 * (new_end - start) as i128 / (end - start) as i128) as Time
                 } else {
                     t.min(new_end + (moved - grow))
+                }
+            };
+            // Those over a picture that stays under the retimed one stay with it, and so do later ones when no
+            // other picture follows.
+            let place = |t: Time| {
+                if t < until || next.is_none() && until >= end {
+                    t
+                } else {
+                    place(t).max(until)
                 }
             };
             self.markers = markers.into_iter().map(|m| Marker { at: place(m.at), ..m }).collect();
@@ -788,11 +831,7 @@ impl Project {
             self.subtitles = cues
                 .into_iter()
                 .map(|mut c| {
-                    let (from, to) = (place(c.start), place(c.end()));
-                    for w in &mut c.words {
-                        *w = place(c.start + *w) - from;
-                    }
-                    (c.start, c.duration) = (from, to - from);
+                    c.remap(place);
                     c
                 })
                 .filter(|c| c.duration > 0)

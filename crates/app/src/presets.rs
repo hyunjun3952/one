@@ -134,7 +134,7 @@ impl App {
         match choice {
             Some(Choice::Apply(i)) => {
                 let style = self.presets.styles[i].1.clone();
-                self.editor.edit(|p| p.style = style);
+                self.editor.edit(|p| p.style = style.clamped());
             }
             Some(Choice::Delete(i)) => {
                 self.presets.styles.remove(i);

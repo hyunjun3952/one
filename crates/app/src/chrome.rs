@@ -237,7 +237,7 @@ impl App {
             OpenSource => {
                 let clip = self.target().and_then(|id| self.editor.project.clip(id));
                 let media = clip.and_then(|c| self.editor.project.media(c.media));
-                self.recording.is_none() && media.is_some_and(|m| m.generated.is_none() && !m.is_still())
+                self.recording.is_none() && media.is_some_and(|m| m.is_footage())
             }
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
             Record => self.recording() || self.microphone || self.recording_input.is_some(),

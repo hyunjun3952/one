@@ -1,8 +1,7 @@
 //! Media that is not a file: titles, adjustment layers and nested sequences.
-use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo};
+use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Generated {
@@ -18,6 +17,9 @@ pub struct Title {
     pub text: String,
     pub style: SubtitleStyle,
 }
+
+/// The longest text of a title, in bytes.
+pub(crate) const TITLE_LENGTH: usize = 10_000;
 
 impl Default for Title {
     fn default() -> Self {
@@ -47,7 +49,45 @@ impl Title {
     }
 }
 
+/// Sequences inside each other that `nest` makes, and that a file can hold: JSON is read back only to a depth of
+/// 128, and each sequence takes four.
+const NEST_DEPTH: usize = 16;
+pub(crate) const FILE_DEPTH: usize = 28;
+
 impl Project {
+    /// How many sequences are inside each other.
+    pub(crate) fn depth(&self) -> usize {
+        let inside = self.media.iter().filter_map(|m| match &m.generated {
+            Some(Generated::Sequence(inner)) => Some(1 + inner.depth()),
+            _ => None,
+        });
+        inside.max().unwrap_or(0)
+    }
+
+    /// Forgets the titles, adjustment layers and sequences that no clip uses: nothing lists them, and what is in
+    /// them would hold files back. Undo has the state from before.
+    pub(crate) fn drop_unused(&mut self) {
+        let used: HashSet<u32> = self.clips().map(|c| c.media).collect();
+        let keep = |m: &Media| m.generated.is_none() || used.contains(&m.id);
+        if !self.media.iter().all(keep) {
+            self.media.retain(keep);
+        }
+    }
+
+    /// The entry of a file from another timeline: the one here with the same path, or a new one. Anything made up
+    /// gets a new one.
+    pub(crate) fn adopt(&mut self, m: &Media) -> u32 {
+        let known = |o: &&Media| o.generated.is_none() && same_path(&o.path, &m.path);
+        if m.generated.is_none()
+            && let Some(known) = self.media.iter().find(known)
+        {
+            return known.id;
+        }
+        let id = self.id();
+        self.media.push(Media { id, ..m.clone() });
+        id
+    }
+
     pub fn title(&self, media: u32) -> Option<&Title> {
         match &self.media(media)?.generated {
             Some(Generated::Title(t)) => Some(t),
@@ -64,7 +104,7 @@ impl Project {
 
     pub fn set_title(&mut self, media: u32, mut title: Title) {
         title.style = title.style.clamped();
-        while title.text.len() > 10_000 {
+        while title.text.len() > TITLE_LENGTH {
             title.text.pop();
         }
         let held = self
@@ -72,26 +112,11 @@ impl Project {
             .iter()
             .any(|t| t.locked && t.clips.iter().any(|c| c.media == media));
         if !held
-            && let Some(m) = self.media.iter_mut().find(|m| m.id == media)
+            && let Some(m) = self.media_mut(media)
             && matches!(m.generated, Some(Generated::Title(_)))
         {
             m.generated = Some(Generated::Title(title));
         }
-    }
-
-    /// Every file the project reads, nested sequences included.
-    pub fn files(&self) -> Vec<&Path> {
-        let mut files = Vec::new();
-        for m in &self.media {
-            match &m.generated {
-                None => files.push(m.path.as_path()),
-                Some(Generated::Sequence(inner)) => files.extend(inner.files()),
-                Some(_) => {}
-            }
-        }
-        files.sort_unstable();
-        files.dedup();
-        files
     }
 
     fn add_generated(&mut self, generated: Generated, audio_streams: u32) -> u32 {
@@ -119,15 +144,15 @@ impl Project {
         id
     }
 
-    /// The lowest video track free over `from .. to` with nothing above it there.
-    fn track_above(&mut self, from: Time, to: Time) -> usize {
+    /// The lowest video track free over `from .. to` with nothing above it there, the first `below` left out.
+    pub(crate) fn track_above(&mut self, from: Time, to: Time, below: usize) -> usize {
         let video = self.tracks_of(TrackKind::Video);
         let first_free = video
             .iter()
             .rposition(|&i| !self.free(i, from, to, 0))
             .map_or(0, |n| n + 1);
         video
-            .get(first_free..)
+            .get(first_free.max(below)..)
             .and_then(|above| {
                 above
                     .iter()
@@ -139,8 +164,7 @@ impl Project {
 
     /// A still picture of any length on top of what is there. Returns the clip.
     fn put_on_top(&mut self, generated: Generated, at: Time, duration: Time) -> Option<u32> {
-        // Within what a project can hold, whatever is asked for.
-        let start = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let start = self.on_timeline(at);
         let duration = self
             .rate
             .snap(duration.min(crate::TIMELINE_LIMIT / 4))
@@ -150,7 +174,7 @@ impl Project {
         let mut clip = Clip::new(id, media, 0, group, start, duration);
         // Frozen: there is no source to run out of, so either edge stretches without limit.
         clip.speed = 0;
-        let track = self.track_above(start, start + duration);
+        let track = self.track_above(start, start + duration, 0);
         self.insert(track, clip);
         Some(id)
     }
@@ -182,10 +206,9 @@ impl Project {
     }
 
     /// Moves the groups of these clips into a sequence of their own and puts one clip of it in their
-    /// place. Returns its group.
+    /// place. Returns its group. None without clips, or when sequences are too deep in each other already.
     pub fn nest(&mut self, clips: &[u32]) -> Option<u32> {
-        let open = clips.iter().filter(|&&id| !self.locked(id));
-        let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let groups = self.open_groups(clips);
         let picked = |c: &Clip| groups.contains(&c.group);
         let open: Vec<&Clip> = groups.iter().flat_map(|&g| self.open_group(g)).collect();
         let from = open.iter().map(|c| c.start).min()?;
@@ -202,16 +225,19 @@ impl Project {
             subtitles: Default::default(),
             ..self.clone()
         };
+        if inner.depth() >= NEST_DEPTH {
+            return None;
+        }
         let (mut video, mut sounds, mut solo) = (None, 0, false);
         for i in 0..self.tracks.len() {
             if self.tracks[i].locked {
                 continue;
             }
-            let mut track = self.tracks[i].clone();
-            track.clips.retain(|c| picked(c));
-            if track.clips.is_empty() {
+            if !self.tracks[i].clips.iter().any(picked) {
                 continue;
             }
+            let mut track = self.tracks[i].clone();
+            track.clips.retain(picked);
             track.muted = self.tracks[i].muted;
             // Solo belongs to the track it was set on: the track that takes the nested sound gets it.
             solo |= track.kind == TrackKind::Audio && track.solo && !track.muted;
@@ -233,7 +259,7 @@ impl Project {
             let track = if !self.tracks[lowest].locked && self.free(lowest, from, to, group) {
                 lowest
             } else {
-                self.track_above(from, to)
+                self.track_above(from, to, 0)
             };
             let id = self.id();
             self.insert(track, Clip::new(id, media, 0, group, from, duration));
@@ -242,6 +268,7 @@ impl Project {
             let id = self.id();
             self.put_sound(Clip::new(id, media, 0, group, from, duration), solo);
         }
+        self.drop_unused();
         Some(group)
     }
 
@@ -287,7 +314,9 @@ impl Project {
             .any(|t| t.kind == TrackKind::Audio && !t.clips.is_empty());
         // A locked clip is not cut back: it shows nothing past the new end.
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
+            if track.clips.iter().any(|c| c.media == media) {
+                track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
+            }
         }
         if silent && sound {
             let existing: std::collections::HashSet<_> = self
@@ -311,9 +340,7 @@ impl Project {
                 self.put_sound(clip, false);
             }
         }
-        if length == 0 && !self.clips().any(|c| c.media == media) {
-            self.media.retain(|m| m.id != media);
-        } else if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             m.duration = length;
             m.audio_streams = sound as u32;
             m.video = Some(VideoInfo {
@@ -323,6 +350,7 @@ impl Project {
             });
             m.generated = Some(Generated::Sequence(Box::new(inner)));
         }
+        self.drop_unused();
         true
     }
 
@@ -334,18 +362,18 @@ impl Project {
             .iter()
             .enumerate()
             .filter(|(_, t)| !t.locked)
-            .flat_map(|(i, t)| t.clips.iter().map(move |c| (c.clone(), t.kind, i, t.clone())))
-            .filter(|(c, ..)| c.group == group && self.sequence(c.media).is_some())
+            .flat_map(|(i, t)| {
+                let nested = |c: &&Clip| c.group == group && self.sequence(c.media).is_some();
+                let nested = t.clips.iter().filter(nested);
+                nested.map(move |c| (c.clone(), t.kind, i, t.clone()))
+            })
             .collect();
         if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != 100 || c.ramp.is_some()) {
             return false;
         }
-        for t in self.tracks.iter_mut().filter(|t| !t.locked) {
-            t.clips.retain(|c| !outer.iter().any(|o| o.0.id == c.id));
-        }
+        self.remove_open(|c| outer.iter().any(|o| o.0.id == c.id));
         let mut groups = HashMap::new();
         let mut medias = HashMap::new();
-        let mut used = Vec::new();
         for (clip, kind, home, around) in outer {
             let mut inner = self.sequence(clip.media).unwrap().clone();
             let (from, to) = (clip.source_in, clip.source_in + clip.duration);
@@ -391,28 +419,15 @@ impl Project {
                     // Files keep their ids from before; anything made up gets a new one.
                     let m = inner.media(c.media).unwrap().clone();
                     if m.generated.is_some() || self.media(m.id).is_none() {
-                        c.media = *medias.entry(m.id).or_insert_with(|| {
-                            // A file imported inside may be listed here already.
-                            let same = |o: &&Media| o.generated.is_none() && o.path == m.path;
-                            if m.generated.is_none()
-                                && let Some(known) = self.media.iter().find(same)
-                            {
-                                return known.id;
-                            }
-                            let id = self.id();
-                            self.media.push(Media { id, ..m.clone() });
-                            id
-                        });
+                        // A file imported inside may be listed here already.
+                        c.media = *medias.entry(m.id).or_insert_with(|| self.adopt(&m));
                     }
                     self.insert(index, c);
                 }
                 self.tracks[index].locked = lock;
             }
-            used.push(clip.media);
         }
-        // Drop the sequence once nothing refers to it any more.
-        let left: Vec<u32> = self.clips().map(|c| c.media).collect();
-        self.media.retain(|m| !used.contains(&m.id) || left.contains(&m.id));
+        self.drop_unused();
         true
     }
 }
@@ -453,6 +468,17 @@ pub struct FileLayer<'a> {
 /// The first offset into a clip at which it has reached `source`.
 pub(crate) fn offset_of(clip: &Clip, source: Time) -> Time {
     let forwards = clip.speed > 0;
+    if clip.ramp.is_none() && clip.speed != 0 {
+        // `source_at` the other way round, up to the first whole unit that gets there.
+        let gone = if forwards {
+            source - clip.source_in
+        } else {
+            clip.source_in + clip.source_len() - source
+        };
+        let speed = i128::from(clip.speed.unsigned_abs());
+        let offset = (i128::from(gone) * 100 + speed - 1).div_euclid(speed);
+        return offset.clamp(0, i128::from(clip.duration)) as Time;
+    }
     let (mut low, mut high) = (0, clip.duration);
     while low < high {
         let middle = low + (high - low) / 2;
@@ -504,7 +530,7 @@ impl Project {
                     source: layer.source,
                 }),
                 Some(Generated::Sequence(inner)) => {
-                    let at = (layer.source - self.rate.frame_time(1) / 2).max(0);
+                    let at = self.sequence_time(layer.source);
                     files.extend(inner.file_layers(at).into_iter().map(|f| FileLayer {
                         speed: f.speed * speed / 100,
                         ..f

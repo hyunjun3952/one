@@ -1,8 +1,11 @@
+use crate::file::SIDES;
+use crate::subtitle::CUE_LIMIT;
 use crate::{
-    Clip, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
+    Clip, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
+    same_path,
 };
 use anyhow::{Result, ensure};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edge {
@@ -12,7 +15,7 @@ pub enum Edge {
 
 impl Project {
     pub fn add_media(&mut self, path: PathBuf, duration: Time, video: Option<VideoInfo>, audio_streams: u32) -> u32 {
-        if let Some(m) = self.media.iter().find(|m| m.path == path) {
+        if let Some(m) = self.media.iter().find(|m| same_path(&m.path, &path)) {
             return m.id;
         }
         let id = self.id();
@@ -30,10 +33,24 @@ impl Project {
         id
     }
 
+    /// Whether a clip shows it or could be switched to it, here or in a nested sequence.
     pub fn media_in_use(&self, media: u32) -> bool {
-        let angles = self.multicams.iter().find(|set| set.iter().any(|a| a.media == media));
-        self.clips()
-            .any(|c| c.media == media || angles.is_some_and(|set| set.iter().any(|a| a.media == c.media)))
+        let file = self.media(media).filter(|m| m.generated.is_none());
+        self.uses(media, file.map(|m| m.path.as_path()))
+    }
+
+    /// `media_in_use` for a file at `path`: imported inside a sequence it has an id of its own there.
+    fn uses(&self, media: u32, path: Option<&Path>) -> bool {
+        self.media.iter().any(|m| {
+            if let Some(Generated::Sequence(inner)) = &m.generated
+                && inner.uses(media, path)
+            {
+                return true;
+            }
+            let angles = self.angles(m.id).unwrap_or_default();
+            (m.id == media || m.generated.is_none() && path.is_some_and(|p| same_path(&m.path, p)))
+                && (self.clips()).any(|c| c.media == m.id || angles.iter().any(|a| a.media == c.media))
+        })
     }
 
     pub fn remove_media(&mut self, media: u32) -> bool {
@@ -51,7 +68,7 @@ impl Project {
 
     /// Clips keep their times; only the picture they are shown and written as changes.
     pub fn set_format(&mut self, size: (u32, u32), rate: Rate) {
-        (self.size, self.rate, self.format_chosen) = (size, rate, true);
+        (self.size, self.rate, self.format_chosen) = (canvas(size), rate, true);
     }
 
     /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
@@ -63,7 +80,7 @@ impl Project {
     /// Like `append`, with only `from..to` of the source.
     pub fn append_range(&mut self, media: u32, from: Time, to: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let (from, length) = within(&m, from, to)?;
+        let (from, length) = inside(&m, from, to)?;
         self.take_format(&m);
         let start = self.end_frame();
         self.lay(&m, start, from, length)
@@ -73,21 +90,17 @@ impl Project {
     /// amount so they stay in sync.
     pub fn insert_range(&mut self, media: u32, from: Time, to: Time, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let (from, length) = within(&m, from, to)?;
+        let (from, length) = inside(&m, from, to)?;
         // The gap pushes everything after it back by its length: that must still be a time a project holds.
-        let gap = self.whole_frames(length);
-        if self
-            .duration()
-            .checked_add(gap)
-            .is_none_or(|end| end >= crate::TIMELINE_LIMIT)
-        {
+        let gap = self.rate.whole_frames(length);
+        if self.reach().checked_add(gap).is_none_or(|end| end >= CUE_LIMIT) {
             return None;
         }
         self.take_format(&m);
-        let at = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let at = self.on_timeline(at);
         let start = if at >= self.duration() { self.end_frame() } else { at };
         self.split_at(start, None);
-        self.open_gap(start, self.whole_frames(length));
+        self.open_gap(start, self.rate.whole_frames(length));
         self.lay(&m, start, from, length)
     }
 
@@ -105,37 +118,31 @@ impl Project {
 
     /// The first picture on the timeline decides the output format.
     fn take_format(&mut self, m: &Media) {
-        let filmed = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Video)
-            .flat_map(|t| &t.clips)
-            .any(|c| {
-                self.media(c.media)
-                    .is_some_and(|m| m.generated.is_none() && !m.is_still())
-            });
+        let filmed = (self.pictures()).any(|c| self.media(c.media).is_some_and(Media::is_footage));
         if !self.format_chosen
             && !filmed
             && !m.is_still()
             && let Some(v) = &m.video
         {
             self.rate = v.rate;
-            self.size = (v.width & !1, v.height & !1);
+            self.size = canvas((v.width & !1, v.height & !1));
         }
+    }
+
+    /// The frame boundary nearest to `at` where something new can be put, whatever is asked for.
+    pub(crate) fn on_timeline(&self, at: Time) -> Time {
+        self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2))
+    }
+
+    /// Where the last clip, subtitle or marker ends: what an edit that pushes everything back must leave in range.
+    pub(crate) fn reach(&self) -> Time {
+        let cues = self.subtitles.last().map_or(0, Cue::end);
+        self.duration().max(cues).max(self.markers.last().map_or(0, |m| m.at))
     }
 
     /// The first frame boundary at or after the end: rounding to the nearest would overlap.
     fn end_frame(&self) -> Time {
-        match self.duration() {
-            0 => 0,
-            end => self.rate.frame_time(self.rate.frame_at(end - 1) + 1),
-        }
-    }
-
-    pub(crate) fn whole_frames(&self, length: Time) -> Time {
-        self.rate
-            .frame_time(self.rate.frame_at(length))
-            .max(self.rate.frame_time(1))
+        self.rate.ceil(self.duration())
     }
 
     /// A clip of one stream of a file, at the speed a new clip of it has.
@@ -146,7 +153,7 @@ impl Project {
     }
 
     fn lay(&mut self, m: &Media, start: Time, from: Time, length: Time) -> Option<u32> {
-        let duration = self.whole_frames(length);
+        let duration = self.rate.whole_frames(length);
         // Nothing is laid where the project could not hold it: its length is a sum of such times.
         if start
             .checked_add(duration)
@@ -250,20 +257,20 @@ impl Project {
             return false;
         };
         let to = self.open_group(group).map(Clip::end).max().unwrap();
-        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            track.clips.retain(|c| c.group != group);
+        let lowest = self.lowest_picture(|c| c.group == group);
+        self.remove_open(|c| c.group == group);
+        self.drop_unused();
+        if ripple {
+            self.close_gap(from, to, lowest);
         }
-        if !ripple {
-            return true;
-        }
-        self.close_gap(from, to);
         true
     }
 
     /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for.
-    /// Nothing moves when no clip comes after `to`: the subtitles and markers stay with the pictures under them
-    /// (a title deleted over a longer recording leaves the words on that recording as they were).
-    pub(crate) fn close_gap(&mut self, from: Time, to: Time) -> Time {
+    /// Nothing moves when no clip comes after `to`. Subtitles and markers stay with the pictures under `lowest`, the
+    /// track the gap was made on (a title deleted over a longer recording leaves the words on that recording as
+    /// they were), see [`Self::staying`].
+    pub(crate) fn close_gap(&mut self, from: Time, to: Time, lowest: Option<usize>) -> Time {
         let mut shift = to - from;
         let mut later_any = false;
         for track in self.tracks.iter().filter(|t| !t.locked) {
@@ -280,8 +287,18 @@ impl Project {
                 .unwrap_or(0);
             shift = shift.min(later.start - floor.max(from));
         }
+        let (until, next) = self.staying(lowest, from, to);
+        if let Some(next) = next {
+            shift = shift.min(next - until);
+        }
         let shift = if later_any { shift.max(0) } else { 0 };
-        self.cut_time(to - shift, to);
+        if until <= to - shift {
+            self.cut_time(to - shift, to);
+        } else if next.is_some() {
+            self.cut_time(until, until + shift);
+        } else if until < to {
+            self.cut_time(until, to);
+        }
         for clip in self.open_clips_where(move |c| c.start >= to) {
             clip.start -= shift;
         }
@@ -293,16 +310,21 @@ impl Project {
         for clip in self.open_clips_where(move |c| c.start >= at) {
             clip.start += by;
         }
-        for m in self.markers.iter_mut().filter(|m| m.at >= at) {
-            m.at += by;
+        // Asked first: writing copies them, and most edits near the end move none.
+        if self.markers.last().is_some_and(|m| m.at >= at) {
+            for m in self.markers.iter_mut().filter(|m| m.at >= at) {
+                m.at += by;
+            }
         }
-        for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
-            c.start += by;
+        if self.subtitles.last().is_some_and(|c| c.start >= at) {
+            for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
+                c.start += by;
+            }
         }
     }
 
     pub fn toggle_marker(&mut self, t: Time) {
-        let t = self.rate.snap(t.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let t = self.on_timeline(t);
         // A marker need not stand on a frame: speed and rate changes move them.
         match self.marker_at(t) {
             Some(i) => drop(self.markers.remove(i)),
@@ -313,46 +335,59 @@ impl Project {
         }
     }
 
-    fn fits(&self, group: u32, delta: Time) -> bool {
-        self.tracks.iter().filter(|t| !t.locked).all(|track| {
-            track.clips.iter().filter(|c| c.group == group).all(|c| {
-                // `checked_add`: a delta that no timeline could hold is refused, not overflowed.
-                c.start.checked_add(delta).is_some_and(|start| start >= 0)
-                    && c.end()
-                        .checked_add(delta)
-                        .is_some_and(|end| end < crate::TIMELINE_LIMIT)
-                    && track
-                        .clips
-                        .iter()
-                        .filter(|o| o.group != group)
-                        .all(|o| c.end() + delta <= o.start || c.start + delta >= o.end())
-            })
-        })
+    /// The first free place for `clips` (each with its track) at `delta` or further `later` or earlier. Each step
+    /// goes past what is in the way, so a track without a gap is walked once.
+    fn free_place(&self, clips: &[(&Track, &Clip)], delta: Time, later: bool) -> Option<Time> {
+        let (start, end) = extent(clips)?;
+        let (low, high) = (-start, crate::TIMELINE_LIMIT - 1 - end);
+        let mut delta = delta;
+        while (low..=high).contains(&delta) {
+            let past = clips.iter().filter_map(|(track, c)| {
+                let mut there = track.between(c.start + delta, c.end() + delta).iter();
+                // What is between two clips in the way is too short, so the furthest of them counts.
+                if later {
+                    there.rfind(|o| o.group != c.group).map(|o| o.end() - c.start)
+                } else {
+                    there.find(|o| o.group != c.group).map(|o| o.start - c.end())
+                }
+            });
+            match if later { past.max() } else { past.min() } {
+                Some(next) => delta = next,
+                None => return Some(delta),
+            }
+        }
+        None
     }
 
     /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
     pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
-        if self.open_group(group).next().is_none() {
-            return 0;
-        }
-        let mut candidates = vec![delta];
-        for track in self.tracks.iter().filter(|t| !t.locked) {
-            for c in track.clips.iter().filter(|c| c.group == group) {
-                candidates.push(-c.start);
-                for o in track.clips.iter().filter(|o| o.group != group) {
-                    candidates.push(o.start - c.end());
-                    candidates.push(o.end() - c.start);
+        let open = self.tracks.iter().filter(|t| !t.locked);
+        let clips: Vec<(&Track, &Clip)> = open
+            .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+            .filter(|(_, c)| c.group == group)
+            .collect();
+        let Some((start, end)) = extent(&clips) else { return 0 };
+        // Further than a project can hold is right after everything.
+        let delta = if delta < crate::TIMELINE_LIMIT - end {
+            delta.max(-start)
+        } else {
+            self.duration() - start
+        };
+        let places = [false, true].map(|later| self.free_place(&clips, delta, later));
+        let best = places
+            .into_iter()
+            .flatten()
+            .min_by_key(|d| (d - delta).abs())
+            .unwrap_or(0);
+        if best != 0 {
+            for track in &mut self.tracks {
+                if !track.locked && track.clips.iter().any(|c| c.group == group) {
+                    for c in track.clips.iter_mut().filter(|c| c.group == group) {
+                        c.start += best;
+                    }
+                    track.clips.sort_by_key(|c| c.start);
                 }
             }
-        }
-        // Nearest first: checking whether one fits reads every clip, and a long video has thousands.
-        candidates.sort_by_key(|&d| (d - delta).abs());
-        let best = candidates.into_iter().find(|&d| self.fits(group, d)).unwrap_or(0);
-        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            for c in track.clips.iter_mut().filter(|c| c.group == group) {
-                c.start += best;
-            }
-            track.clips.sort_by_key(|c| c.start);
         }
         best
     }
@@ -394,7 +429,7 @@ impl Project {
                 continue;
             }
             members.push((track_index, i, c.clone()));
-            let source = self.media(c.media).map_or(Time::MAX / 2, |m| m.duration);
+            let source = self.source_length(c.media);
             match edge {
                 Edge::Start => {
                     let previous = i.checked_sub(1).map_or(0, |p| track.clips[p].end());
@@ -431,7 +466,7 @@ impl Project {
 
     pub fn set_sound(&mut self, clip: u32, volume: f32, fade_in: Time, fade_out: Time) {
         if let Some(c) = self.clip_mut(clip) {
-            c.volume = volume.clamp(0.0, MAX_CLIP_VOLUME);
+            c.volume = crate::within(volume, 1.0, 0.0, MAX_CLIP_VOLUME);
             c.fade_in = fade_in.clamp(0, c.duration);
             c.fade_out = fade_out.clamp(0, c.duration);
         }
@@ -464,13 +499,13 @@ impl Project {
     }
 
     pub fn set_bin(&mut self, media: u32, bin: &str) {
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             m.bin = bin.trim().to_owned();
         }
     }
 
     pub fn set_media_tags(&mut self, media: u32, tags: &str) {
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             let mut seen = std::collections::HashSet::new();
             m.tags = tags
                 .split(',')
@@ -509,15 +544,15 @@ impl Project {
             for c in track.clips.iter().filter(|c| c.media == media) {
                 ensure!(
                     c.source_in.saturating_add(c.source_len()) <= duration,
-                    "the file is shorter than the clips"
+                    "파일이 클립보다 짧습니다"
                 );
                 match track.kind {
-                    TrackKind::Video => ensure!(video.is_some(), "the file has no picture"),
-                    TrackKind::Audio => ensure!(c.stream < audio_streams, "the file has fewer sound streams"),
+                    TrackKind::Video => ensure!(video.is_some(), "파일에 영상이 없습니다"),
+                    TrackKind::Audio => ensure!(c.stream < audio_streams, "파일의 소리 트랙이 모자랍니다"),
                 }
             }
         }
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             // Mattes are of the old pictures. A file that was only moved keeps them.
             if (m.duration, &m.video) != (duration, &video) {
                 m.matte = None;
@@ -546,9 +581,21 @@ impl Project {
     }
 }
 
+/// The nearest size a project file may hold.
+fn canvas(size: (u32, u32)) -> (u32, u32) {
+    let side = |v: u32| v.clamp(*SIDES.start(), *SIDES.end());
+    (side(size.0), side(size.1))
+}
+
+/// Where the first of `clips` starts and the last one ends.
+fn extent(clips: &[(&Track, &Clip)]) -> Option<(Time, Time)> {
+    let start = clips.iter().map(|(_, c)| c.start).min()?;
+    Some((start, clips.iter().map(|(_, c)| c.end()).max()?))
+}
+
 /// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
 /// A still has no source time: any length of it will do.
-fn within(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
+fn inside(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
     let from = from.max(0);
     let to = if m.is_still() { to } else { to.min(m.duration) };
     (to > from).then_some((if m.is_still() { 0 } else { from }, to - from))

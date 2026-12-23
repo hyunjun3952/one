@@ -2,6 +2,16 @@
 use crate::sample::cut_up;
 use crate::{Clip, Project, SECOND, Time, Track, TrackKind};
 
+#[test]
+fn a_file_spelled_in_another_case_is_the_same_on_windows_only() {
+    let same = |a: &str, b: &str| crate::same_path(a.as_ref(), b.as_ref());
+    assert!(same("C:/Rec/a.mkv", "C:/Rec/a.mkv") && !same("a.mkv", "b.mkv"));
+    assert_eq!(same("C:/Rec/A.mkv", "C:/rec/a.MKV"), cfg!(windows));
+    let mut p = Project::default();
+    let ids = ["Rec/A.mkv", "rec/a.mkv"].map(|f| p.add_media(f.into(), SECOND, None, 1));
+    assert_eq!(ids[0] == ids[1], cfg!(windows));
+}
+
 /// A track with gaps: clips at 0..1, 1..3, 5..6 and 6.5..9 seconds.
 fn gappy() -> Track {
     let mut p = cut_up("a.mp4".as_ref(), 4, 1);

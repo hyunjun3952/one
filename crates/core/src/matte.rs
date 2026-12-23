@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Matte {
+    #[serde(with = "crate::paths")]
     pub path: PathBuf,
     /// Source times analysed, sorted and apart.
     pub done: Vec<(Time, Time)>,
@@ -28,23 +29,37 @@ impl Matte {
         self
     }
 
-    pub fn covers(&self, (from, to): (Time, Time)) -> bool {
+    pub(crate) fn covers(&self, (from, to): (Time, Time)) -> bool {
         self.done.iter().any(|&(a, b)| a <= from && to <= b)
     }
 }
 
 impl Project {
+    /// The part of the source that `clip` shows, with what it plays past its end under the transition of the clip
+    /// after it.
+    pub fn matte_range(&self, clip: u32) -> Option<(Time, Time)> {
+        let track = self.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == clip))?;
+        let c = track.clips.iter().find(|c| c.id == clip)?;
+        let next = track.clip_at(c.end()).filter(|n| n.start == c.end());
+        let past = next.and_then(|n| Some(n.transition?.duration.min(n.duration)));
+        let beyond = c.source_at(c.duration + past.unwrap_or(0));
+        let (from, to) = (c.source_in, c.source_in + c.source_len());
+        let end = self.source_length(c.media).max(to);
+        Some((from.min(beyond), to.max(beyond).min(end)))
+    }
+
     /// Whether the person has been found in every part of the source that `clip` shows.
     pub fn matte_analysed(&self, clip: u32) -> bool {
-        let Some(c) = self.clip(clip) else { return false };
-        let range = (c.source_in, c.source_in + c.source_len());
+        let Some((c, range)) = self.clip(clip).zip(self.matte_range(clip)) else {
+            return false;
+        };
         self.media(c.media)
             .and_then(|m| m.matte.as_ref())
             .is_some_and(|m| m.covers(range))
     }
 
     pub fn set_matte(&mut self, media: u32, matte: Matte) {
-        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media_mut(media) {
             m.matte = Some(matte);
         }
     }

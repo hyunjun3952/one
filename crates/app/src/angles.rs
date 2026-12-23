@@ -249,9 +249,7 @@ impl App {
             return;
         };
         let p = &self.editor.project;
-        let multicam = p
-            .clip(id)
-            .is_some_and(|c| p.multicams.iter().flatten().any(|a| a.media == c.media));
+        let multicam = p.clip(id).is_some_and(|c| p.is_multicam(c.media));
         if !multicam {
             return;
         }
