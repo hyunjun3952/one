@@ -106,10 +106,8 @@ fn export_and_still_show_the_picture_in_picture() {
     let png = dir.join("still.png");
     still(&p, half, &png).unwrap();
     assert_eq!(&std::fs::read(&png).unwrap()[..4], b"\x89PNG");
-    let info = probe(&png).map(|i| i.video.map(|v| (v.width, v.height)));
-    if let Ok(size) = info {
-        assert_eq!(size, Some((640, 360)));
-    }
+    let info = probe(&png).unwrap().video.unwrap();
+    assert_eq!((info.width, info.height), (640, 360));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

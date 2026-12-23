@@ -10,12 +10,7 @@ use ffmpeg_next as ff;
 /// Only this frame is read, so a picture looks the same however it was reached, by playing or by a jump, in
 /// the preview and in the export.
 pub(super) fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result<()> {
-    // The decoder may still be predicting other pictures from this one.
-    ensure!(
-        // SAFETY: `nv12` is a frame of our own with its buffers.
-        unsafe { ff::ffi::av_frame_make_writable(nv12.as_mut_ptr()) } >= 0,
-        "out of memory"
-    );
+    own(nv12)?;
     for plane in 0..2 {
         let stride = nv12.stride(plane);
         let height = nv12.plane_height(plane) as usize;
@@ -56,6 +51,16 @@ pub(super) fn keep_one_field(nv12: &mut frame::Video, top_first: bool) -> Result
             (last, mine, next) = (mine, next, last);
         }
     }
+    Ok(())
+}
+
+/// Makes the picture's memory its own: the decoder may still be predicting other pictures from it.
+pub(super) fn own(picture: &mut frame::Video) -> Result<()> {
+    ensure!(
+        // SAFETY: `picture` is a frame of our own with its buffers.
+        unsafe { ff::ffi::av_frame_make_writable(picture.as_mut_ptr()) } >= 0,
+        "out of memory"
+    );
     Ok(())
 }
 

@@ -28,3 +28,32 @@ fn hevc_pictures_go_only_when_nothing_in_a_higher_layer_can_use_them() {
     ));
     assert!(!unreferenced(&packet(&[&[0x44, 0x01, 0x01]]), hevc(0)));
 }
+
+#[test]
+fn h264_pictures_go_only_when_every_slice_says_nothing_uses_it() {
+    let [length, codes] = [Some(4), None].map(|length| Framing {
+        length,
+        top_layer: None,
+    });
+    // Slices of type 1 with nal_ref_idc 0 and 2, and an access unit delimiter.
+    let (free, used, delimiter): (&[u8], &[u8], &[u8]) = (&[0x01, 0xaa], &[0x41, 0xaa], &[0x09, 0x10]);
+    let coded = |units: &[&[u8]]| {
+        units
+            .iter()
+            .flat_map(|u| [&[0, 0, 0, 1][..], u].concat())
+            .collect::<Vec<u8>>()
+    };
+    for (units, goes) in [
+        (&[delimiter, free][..], true),
+        (&[free, free], true),
+        (&[free, used], false),
+        (&[used], false),
+        (&[delimiter], false),
+    ] {
+        assert_eq!(unreferenced(&packet(units), length), goes, "{units:?} with lengths");
+        assert_eq!(unreferenced(&coded(units), codes), goes, "{units:?} with start codes");
+    }
+    // Cut off in the middle of a unit: what is missing may be used, so it stays.
+    let whole = packet(&[free, free]);
+    assert!(!unreferenced(&whole[..whole.len() - 1], length));
+}

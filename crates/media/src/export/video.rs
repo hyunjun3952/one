@@ -1,5 +1,5 @@
 //! The picture side of a file being written: its encoder and what a composed picture goes through to reach it.
-use super::{Codec, Export, drain};
+use super::{Codec, Export, write_packets};
 use crate::Colour;
 use crate::compose::Scaler;
 use crate::encoders;
@@ -29,15 +29,11 @@ pub(super) struct Prep {
     pub(super) upload: Option<vulkan::Frames>,
 }
 
-// SAFETY: moved to the thread that does the work and used by it alone. The palette's filter graph is an FFmpeg
-// object with no one else holding it.
-unsafe impl Send for Prep {}
-
 impl Prep {
     pub(super) fn apply(&mut self, picture: frame::Video, pts: i64) -> Result<frame::Video> {
         let out = self.change.apply(picture, pts)?;
         match &self.upload {
-            Some(frames) => frames.upload(&out).context(GpuShort),
+            Some(frames) => frames.upload(&out).map_err(gpu_copy_failure),
             None => Ok(out),
         }
     }
@@ -47,8 +43,8 @@ impl Prep {
 pub(super) enum Change {
     None,
     Scale(Scaler),
-    /// Scales and picks a palette for each picture.
-    Palette(Box<filter::Graph>),
+    /// Scales and picks a palette for each picture, which is in these colours.
+    Palette(Box<filter::Graph>, Colour),
 }
 
 impl Change {
@@ -57,8 +53,10 @@ impl Change {
         match self {
             Self::None => out = picture,
             Self::Scale(scaler) => out = scaler.run(&picture)?,
-            Self::Palette(graph) => {
+            Self::Palette(graph, colour) => {
                 let mut picture = picture;
+                picture.set_color_space(matrix(*colour));
+                picture.set_color_range(range(*colour));
                 picture.set_pts(Some(pts));
                 graph.get("in").context("filter")?.source().add(&picture)?;
                 graph.get("out").context("filter")?.sink().frame(&mut out)?;
@@ -69,14 +67,16 @@ impl Change {
     }
 }
 
-pub(super) fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational) -> Result<filter::Graph> {
+pub(super) fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational, colour: Colour) -> Result<filter::Graph> {
     let mut graph = filter::Graph::new();
     let input = format!(
-        "video_size={}x{}:pix_fmt=nv12:time_base={}/{}:pixel_aspect=1/1",
+        "video_size={}x{}:pix_fmt=nv12:time_base={}/{}:pixel_aspect=1/1:colorspace={}:range={}",
         from.0,
         from.1,
         time.numerator(),
-        time.denominator()
+        time.denominator(),
+        if colour.bt709 { "bt709" } else { "smpte170m" },
+        if colour.full_range { "pc" } else { "tv" },
     );
     graph.add(&filter::find("buffer").context("buffer")?, "in", &input)?;
     graph.add(&filter::find("buffersink").context("buffersink")?, "out", "")?;
@@ -116,6 +116,26 @@ pub(super) fn gpu_start_failure(e: ff::Error) -> anyhow::Error {
     }
 }
 
+/// Why a picture did not get to the GPU after its encoder had started.
+pub(super) fn gpu_copy_failure(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast_ref() {
+        Some(ff::Error::Other { errno }) if *errno == ff::util::error::ENOMEM => e.context(GpuShort),
+        _ => e.context(GpuLost),
+    }
+}
+
+/// The GPU failed at a picture for another reason than its memory.
+#[derive(Debug)]
+pub(crate) struct GpuLost;
+
+impl std::fmt::Display for GpuLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GPU로 화면을 옮기지 못했습니다")
+    }
+}
+
+impl std::error::Error for GpuLost {}
+
 /// The GPU had no memory to give the encoder: a state of the PC at the time, not a fault of the encoder, so a
 /// test can tell the two apart.
 #[derive(Debug)]
@@ -134,10 +154,9 @@ impl std::fmt::Display for GpuShort {
 impl std::error::Error for GpuShort {}
 
 pub(super) fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export) -> Dictionary<'static> {
-    let codec = settings.codec;
-    let mut options = Dictionary::new();
-    match codec {
-        Codec::H264 | Codec::Hevc => return encoders::tune(name, v, encoders::EncoderUse::Export),
+    // Among them the threads: FFmpeg encodes on one unless told otherwise, which made ProRes and VP9 take hours.
+    let mut options = encoders::tune(name, v, encoders::EncoderUse::Export);
+    match settings.codec {
         Codec::ProRes => options.set("profile", settings.prores.option()),
         Codec::Vp9 => {
             // Five times as quick as "good" at 4, for 0.15 dB at the same size.
@@ -147,11 +166,6 @@ pub(super) fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export)
             options.set("tile-columns", "2");
         }
         _ => {}
-    }
-    // FFmpeg encodes on one thread unless told otherwise, which made ProRes and VP9 take hours.
-    if encoders::on_processor(name) && matches!(codec, Codec::ProRes | Codec::Vp9) {
-        // A count of zero, the default, is one thread a core.
-        v.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
     }
     options
 }
@@ -186,8 +200,6 @@ pub(super) fn open_video(
     let rate = project.rate;
     let codec = settings.codec;
     let (on_gpu, pixel) = (name == PRORES_ON_GPU, encoders::pixel(name));
-    let found = encoder::find_by_name(encoders::codec_name(name))
-        .with_context(|| format!("{name} is not in this FFmpeg build"))?;
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
         (fps / 15.0).ceil().max(1.0) as i64
@@ -200,22 +212,18 @@ pub(super) fn open_video(
     } else {
         size
     };
-    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
-    v.set_width(out_size.0);
-    v.set_height(out_size.1);
+    let frame_rate = Rational(rate.num as i32, rate.den as i32 * step as i32);
+    let (mut v, found) = encoders::unopened(name, out_size, time, frame_rate)?;
     // The pictures the encoder reads are in the GPU's memory; they are copied there from `pixel`.
     let upload = on_gpu.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
-    match &upload {
+    if let Some(frames) = &upload {
         // SAFETY: the context is ours and not yet opened; `share` gives it a reference to the frames of its own.
-        Some(frames) => unsafe {
+        unsafe {
             let context = v.as_mut_ptr();
             (*context).pix_fmt = ff::ffi::AVPixelFormat::AV_PIX_FMT_VULKAN;
             (*context).hw_frames_ctx = frames.share();
-        },
-        None => v.set_format(pixel),
+        }
     }
-    v.set_time_base(time);
-    v.set_frame_rate(Some(Rational(rate.num as i32, rate.den as i32 * step as i32)));
     if codec.has_bit_rate() {
         v.set_bit_rate(settings.bit_rate);
         v.set_max_bit_rate(settings.bit_rate * 3 / 2);
@@ -238,7 +246,7 @@ pub(super) fn open_video(
         Err(e) => return Err(anyhow::Error::new(e).context(format!("{name} did not start"))),
     };
     let change = match codec {
-        Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time)?)),
+        Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time, colour)?), colour),
         _ if pixel == Pixel::NV12 && out_size == size => Change::None,
         _ => Change::Scale(Scaler::to_format(
             size,
@@ -271,23 +279,32 @@ impl Video {
 
     fn write_out(&mut self, octx: &mut format::context::Output) -> Result<()> {
         let time = self.encoder.time_base();
-        drain(&mut self.encoder, octx, self.stream, time)
+        // A tick is one frame.
+        write_packets(&mut self.encoder, octx, self.stream, time, 1)
+    }
+}
+
+fn matrix(colour: Colour) -> color::Space {
+    if colour.bt709 {
+        color::Space::BT709
+    } else {
+        color::Space::SMPTE170M
+    }
+}
+
+fn range(colour: Colour) -> color::Range {
+    if colour.full_range {
+        color::Range::JPEG
+    } else {
+        color::Range::MPEG
     }
 }
 
 /// Says in the stream which colour matrix and range its frames are in.
 pub(crate) fn tag_colour(v: &mut ffmpeg_next::encoder::video::Video, colour: Colour) {
-    let Colour { bt709, full_range } = colour;
-    v.set_colorspace(if bt709 {
-        color::Space::BT709
-    } else {
-        color::Space::SMPTE170M
-    });
-    v.set_color_range(if full_range {
-        color::Range::JPEG
-    } else {
-        color::Range::MPEG
-    });
+    let bt709 = colour.bt709;
+    v.set_colorspace(matrix(colour));
+    v.set_color_range(range(colour));
     v.set_color_primaries(if bt709 {
         color::Primaries::BT709
     } else {

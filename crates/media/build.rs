@@ -36,9 +36,8 @@ fn main() {
 fn copy(dll: &Path, to: &Path) {
     let Some(name) = dll.file_name() else { return };
     let target = to.join(name);
-    let size = |p: &Path| p.metadata().map(|m| m.len()).ok();
-    // A running program holds its DLLs: one already there is left alone.
-    if size(&target) != size(dll)
+    // A running program holds its DLLs: the same one already there is left alone. Two builds may be of one size.
+    if std::fs::read(&target).ok() != std::fs::read(dll).ok()
         && let Err(e) = std::fs::copy(dll, &target)
     {
         println!("cargo:warning={}: {e}", target.display());

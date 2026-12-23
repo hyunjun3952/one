@@ -6,12 +6,12 @@ use one_core::{Project, SECOND};
 use one_media::{Canvas, Colour, Cursor, Frame, probe, rgb, still};
 use std::path::{Path, PathBuf};
 
-/// One picture of `filter`, in the format its name asks for.
 const COLOUR: Colour = Colour {
     bt709: true,
     full_range: false,
 };
 
+/// One picture of `filter`, in the format its name asks for.
 fn picture(dir: &Path, name: &str, filter: &str) -> PathBuf {
     let out = dir.join(name);
     ffmpeg(&["-f", "lavfi", "-i", filter, "-frames:v", "1", out.to_str().unwrap()]);
@@ -76,6 +76,7 @@ fn a_picture_file_is_media_without_a_length() {
             "{name}"
         );
     }
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -95,6 +96,7 @@ fn a_picture_is_read_at_any_time_in_its_colours() {
             );
         }
     }
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -106,6 +108,7 @@ fn a_clear_part_of_a_picture_stays_clear() {
         .unwrap();
     assert!(near(drawn(&f, 8, 8), [255, 0, 0]), "{:?}", drawn(&f, 8, 8));
     assert!(near(drawn(&f, 56, 8), [0, 0, 0]), "{:?}", drawn(&f, 56, 8));
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -116,6 +119,7 @@ fn a_picture_of_odd_size_can_be_read() {
         .frame_at(0)
         .unwrap();
     assert!(near(drawn(&f, 30, 20), [255, 0, 0]));
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -139,6 +143,7 @@ fn a_picture_on_the_timeline_is_exported() {
     );
 
     still(&p, SECOND, &d.join("frame.png")).unwrap();
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// A 4K timeline zoomed in on a camera photo shows more of its pixels than 4096 across; past what the GPU
@@ -154,4 +159,32 @@ fn a_large_photo_keeps_the_pixels_a_zoom_shows() {
     assert_eq!((read(6000), read(10_000)), (6000, 8192));
     one_media::set_picture_max(16384);
     assert_eq!(read(10_000), 10_000);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Video stored as RGB, grey or full range Y'CbCr is converted for showing: what it is then marked as must be what
+/// the conversion made.
+#[test]
+fn video_in_an_unusual_pixel_format_keeps_its_colours() {
+    let d = dir("pixel-formats");
+    for (name, filter, format, range, want) in [
+        ("rgb.mkv", "color=red:s=1280x720", "bgr0", "pc", [254, 0, 0]),
+        ("rgb-small.mkv", "color=red:s=64x48", "bgr0", "pc", [254, 0, 0]),
+        ("j440.mkv", "color=white:s=64x48", "yuv440p", "pc", [255; 3]),
+        ("j444.mkv", "color=white:s=64x48", "yuv444p", "pc", [255; 3]),
+        ("j411.mkv", "color=black:s=64x48", "yuv411p", "pc", [0; 3]),
+        ("grey.mkv", "color=white:s=64x48", "gray", "pc", [255; 3]),
+        ("grey-black.mkv", "color=black:s=64x48", "gray", "pc", [0; 3]),
+    ] {
+        let out = d.join(name);
+        // MJPEG in Matroska is what gives the J formats; it takes neither RGB nor grey.
+        let codec = if format.starts_with("yuv4") { "mjpeg" } else { "ffv1" };
+        let filter = format!("{filter}:r=30:d=0.2,scale=out_range={range},format={format}");
+        let encode = ["-c:v", codec, "-color_range", range, "-strict", "-1", "-q:v", "1"];
+        ffmpeg(&[&["-f", "lavfi", "-i", &filter][..], &encode, &[out.to_str().unwrap()]].concat());
+        let frame = Cursor::open(&out).unwrap().frame_at(0).unwrap();
+        let got = drawn(&frame, 20, 20);
+        assert!(near(got, want), "{name}: {got:?}, not {want:?}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
 }

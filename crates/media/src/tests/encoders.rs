@@ -84,3 +84,23 @@ fn the_processor_encoders_take_planar_pictures_and_the_cards_nv12() {
         assert_eq!(pixel(name), Pixel::NV12, "{name}");
     }
 }
+
+/// An encoder that fails has not finished: the file would lack all that was to come.
+#[test]
+fn an_encoder_that_fails_does_not_pass_for_one_that_is_done() {
+    crate::init().unwrap();
+    // One that was never opened gives an error that is neither "send more" nor "that was the last".
+    let mut encoder = codec::context::Context::new().encoder();
+    let failed = drain(&mut encoder, |_| Ok(())).unwrap_err();
+    assert!(format!("{failed:#}").contains("the encoder failed"), "{failed:#}");
+}
+
+/// The card may only have been busy, with a recorder on all its sessions: that must not hold for the whole run.
+#[test]
+fn an_encoder_that_was_not_found_is_looked_for_again_and_a_found_one_is_not() {
+    let slot = Search::default();
+    assert_eq!(look_for(&slot, || None), None);
+    assert_eq!(*slot.lock().unwrap(), Some(None), "known to be none for now");
+    assert_eq!(look_for(&slot, || Some("hevc_nvenc")), Some("hevc_nvenc"));
+    assert_eq!(look_for(&slot, || panic!("looked again")), Some("hevc_nvenc"));
+}

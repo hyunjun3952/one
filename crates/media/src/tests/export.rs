@@ -204,3 +204,30 @@ fn a_sound_left_out_by_solo_is_not_needed() {
     p.tracks[other].solo = true;
     check_sources(&p, 0, SECOND, TrackKind::Audio).unwrap();
 }
+
+/// Only a GPU short of memory is said to be that; whatever else stops the copy is another failure.
+#[test]
+fn a_failed_copy_to_the_gpu_says_short_of_memory_only_when_it_was() {
+    let failed = |e: ff::Error| gpu_copy_failure(anyhow::Error::new(e).context("the copy to the GPU failed"));
+    let short = failed(ff::Error::Other {
+        errno: ff::util::error::ENOMEM,
+    });
+    assert!(short.is::<GpuShort>() && !short.is::<GpuLost>());
+    let lost = failed(ff::Error::External);
+    assert!(lost.is::<GpuLost>() && !lost.is::<GpuShort>());
+    assert!(!format!("{lost:#}").contains("메모리"), "{lost:#}");
+}
+
+#[test]
+fn sixteen_bit_sound_is_rounded_to_the_nearest_step() {
+    let format = ff::format::Sample::I16(ff::format::sample::Type::Packed);
+    let steps = [0.6, -0.6, 0.4, -0.4, 1.0e6, -1.0e6].map(|s: f32| s / 32767.0);
+    let made = audio::sound(format, &steps);
+    let got: Vec<i16> = made.data(0)[..12]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_ne_bytes(*b))
+        .collect();
+    assert_eq!(got, [1, -1, 0, 0, 32767, -32767]);
+}

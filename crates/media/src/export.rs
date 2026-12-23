@@ -3,10 +3,10 @@ mod audio;
 mod picture;
 mod video;
 
-use crate::{Canvas, Loudness, Mixer};
-use anyhow::{Context as _, Result, bail, ensure};
+use crate::{Canvas, Loudness, Mixer, encoders};
+use anyhow::{Context as _, Result, ensure};
 use audio::audio_stream;
-use ff::{Dictionary, Packet, Rational, encoder, format, frame};
+use ff::{Dictionary, Rational, encoder, format, frame};
 use ffmpeg_next as ff;
 use one_core::{Project, Time, TrackKind, ticks_in, write_aside};
 pub(crate) use picture::Picture;
@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 pub use video::prores_encoder;
 use video::video_stream;
-pub(crate) use video::{GpuShort, PRORES_ON_CPU, PRORES_ON_GPU, tag_colour};
+pub(crate) use video::{GpuLost, GpuShort, PRORES_ON_CPU, PRORES_ON_GPU, tag_colour};
 #[cfg(test)]
-use video::{gpu_start_failure, open_video};
+use video::{gpu_copy_failure, gpu_start_failure, open_video};
 
+pub(crate) const CANCELLED: &str = "취소됨";
 /// Composed pictures waiting for the encoder.
 const AHEAD: usize = 3;
 const AUDIO_RATE: u32 = 48_000;
@@ -171,7 +172,7 @@ pub fn export(
     mut progress: impl FnMut(i64, i64) -> bool,
 ) -> Result<Option<String>> {
     let (from, to) = settings.span(project);
-    ensure!(to > from, "the timeline is empty");
+    ensure!(to > from, "타임라인이 비어 있습니다");
     refuse_source(project, &settings.path)?;
     for (kind, enabled) in [
         (TrackKind::Video, settings.codec.has_picture()),
@@ -184,8 +185,8 @@ pub fn export(
     let mut note = None;
     write_aside(&settings.path, |part| {
         note = match write(project, settings, part, false, &mut progress) {
-            // The GPU ran out of memory for a picture after its encoder had started: once more, without it.
-            Err(e) if e.downcast_ref::<GpuShort>().is_some() => {
+            // The GPU took no picture any more after its encoder had started: once more, without it.
+            Err(e) if e.is::<GpuShort>() || e.is::<GpuLost>() => {
                 write(project, settings, part, true, &mut progress)?;
                 Some(format!("{PRORES_ON_GPU}: {e:#}"))
             }
@@ -202,7 +203,7 @@ pub fn refuse_source(project: &Project, target: &Path) -> Result<()> {
         for path in project.files_read() {
             ensure!(
                 path.canonicalize().ok() != Some(target.clone()),
-                "{} is a source file",
+                "원본 파일에는 저장할 수 없습니다: {}",
                 target.display()
             );
         }
@@ -219,7 +220,7 @@ fn check_sources(project: &Project, from: Time, to: Time, kind: TrackKind) -> Re
     };
     for c in tracks.into_iter().flat_map(|t| t.between(from, to)) {
         if let Some(media) = project.media(c.media).filter(|m| m.generated.is_none()) {
-            ensure!(media.path.exists(), "{} is missing", media.path.display());
+            ensure!(media.path.exists(), "파일이 없습니다: {}", media.path.display());
         }
     }
     Ok(())
@@ -235,13 +236,12 @@ fn levelled(
     let Some(target) = target else {
         return Ok(Mixer::new(AUDIO_RATE));
     };
-    let mut mixer = Mixer::new(AUDIO_RATE);
+    // Without a ceiling, as the gain goes on before it: what a limiter took off here would come out too loud.
+    let mut mixer = Mixer::with_master(AUDIO_RATE, 1.0, f32::MAX);
     let mut meter = Loudness::new(AUDIO_RATE);
     let mut sample = 0;
     while sample < total {
-        if !go_on(sample) {
-            bail!("cancelled");
-        }
+        ensure!(go_on(sample), CANCELLED);
         let count = (total - sample).min(AUDIO_RATE as i64) as usize;
         meter.add(&mixer.whole(project, first + sample, count)?);
         sample += count as i64;
@@ -254,25 +254,25 @@ fn levelled(
     Ok(Mixer::with_master(AUDIO_RATE, gain, 0.89))
 }
 
-fn drain(
+/// Writes the packets `encoder` has ready to `stream`. Some encoders (NVENC) leave a packet's length out: it is
+/// then `length`, in ticks of `from`. Without one the MP4 edit list ends a frame early and players drop the last
+/// picture.
+pub(crate) fn write_packets(
     encoder: &mut encoder::Encoder,
     octx: &mut format::context::Output,
     stream: usize,
     from: Rational,
+    length: i64,
 ) -> Result<()> {
-    let to = octx.stream(stream).unwrap().time_base();
-    let mut packet = Packet::empty();
-    while encoder.receive_packet(&mut packet).is_ok() {
+    let to = octx.stream(stream).context("no such stream")?.time_base();
+    encoders::drain(encoder, |packet| {
         packet.set_stream(stream);
-        // NVENC leaves the length out. A video tick is one frame; without it the last packet has none, the
-        // MP4 edit list ends a frame early and players drop the last picture.
-        if packet.duration() == 0 && encoder.medium() == ff::media::Type::Video {
-            packet.set_duration(1);
+        if packet.duration() == 0 {
+            packet.set_duration(length);
         }
         packet.rescale_ts(from, to);
-        packet.write_interleaved(octx)?;
-    }
-    Ok(())
+        Ok(packet.write_interleaved(octx)?)
+    })
 }
 
 /// The first of `frames` that shows anything. Nothing does before the first picture clip, so the search starts at
@@ -303,6 +303,7 @@ fn write(
     let fps = rate.num as f64 / rate.den as f64;
     let mut picture = Picture::default();
 
+    crate::demux::check_name(part)?;
     let mut octx = format::output_as(part, codec.muxer(&settings.path))?;
     let mut video = None;
     let mut canvas = None;
@@ -317,6 +318,8 @@ fn write(
 
     let mut options = Dictionary::new();
     options.set("movflags", "faststart");
+    // Past 4 GB, some 6 hours, a plain WAV cannot say how long it is.
+    options.set("rf64", "auto");
     octx.write_header_with(options)?;
 
     let sample_at = |t: Time| ticks_in(t, AUDIO_RATE);
@@ -367,9 +370,7 @@ fn write(
         // Owned here, so that leaving early lets the threads go.
         let prepared = prepared;
         for n in 0..total {
-            if !progress(lead + n, lead + total) {
-                bail!("cancelled");
-            }
+            ensure!(progress(lead + n, lead + total), CANCELLED);
             if let Some(video) = &mut video
                 && n % video.step == 0
             {
@@ -388,14 +389,16 @@ fn write(
         Ok(())
     });
     encoded?;
+    // The end takes a while too: `faststart` moves the whole file.
+    ensure!(progress(lead + total, lead + total), CANCELLED);
     if let Some(video) = &mut video {
         video.finish(&mut octx)?;
     }
     if let Some(audio) = &mut audio {
         audio.finish(&mut octx)?;
     }
+    ensure!(progress(lead + total, lead + total), CANCELLED);
     octx.write_trailer().context("finish the file")?;
-    progress(lead + total, lead + total);
     Ok(note)
 }
 

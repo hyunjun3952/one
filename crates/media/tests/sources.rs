@@ -317,3 +317,172 @@ fn a_matroska_file_without_a_length_is_measured() {
     assert!((length - 3.0).abs() < 0.1, "{length}");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// A broadcast that goes from one programme to the next may change its picture size on the way.
+#[test]
+fn a_stream_that_changes_its_size_shows_each_part_in_its_own() {
+    one_media::init().unwrap();
+    let d = dir("size-change");
+    let mut stream = Vec::new();
+    // The middle part has pixels wider than high: 360 stored for 480 shown.
+    let parts = [("640x360", "1"), ("360x360", "4/3"), ("320x180", "1")];
+    for (n, (size, sar)) in parts.into_iter().enumerate() {
+        let part = d.join(format!("part{n}.ts"));
+        let video = format!("color=black:s={size}:r=30:d=2,format=yuv420p,geq=lum=80:cb=128:cr=128,setsar={sar}");
+        let offset = (n * 2).to_string();
+        let codec = ["-c:v", "libx264", "-g", "30", "-output_ts_offset", &offset];
+        ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &codec, &[part.to_str().unwrap()]].concat());
+        stream.extend(std::fs::read(part).unwrap());
+    }
+    let src = d.join("programmes.ts");
+    std::fs::write(&src, stream).unwrap();
+    let mut cursor = Cursor::open(&src).unwrap();
+    // Through both changes, then back over them.
+    for (t, size) in [
+        (1, (640, 360)),
+        (3, (480, 360)),
+        (5, (320, 180)),
+        (3, (480, 360)),
+        (1, (640, 360)),
+    ] {
+        let f = cursor
+            .frame_at(t * SECOND)
+            .unwrap_or_else(|e| panic!("at {t} s: {e:#}"));
+        assert_eq!((f.nv12.width(), f.nv12.height()), size, "at {t} s");
+        let last = (size.1 as usize - 1) * f.nv12.stride(0) + size.0 as usize - 1;
+        assert!(f.nv12.data(0)[last].abs_diff(80) <= 2, "at {t} s");
+    }
+    drop(cursor);
+    let p = project_of(&src).0;
+    let out = common::exported(&p, &d);
+    assert_eq!(
+        center(&mut Cursor::open(&out).unwrap(), 5 * SECOND).0.abs_diff(80) / 4,
+        0
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Without an index and with a keyframe only every 30 s, the way back to one is longer than any guess.
+#[test]
+fn a_broadcast_stream_with_keyframes_far_apart_jumps_to_the_right_frame() {
+    one_media::init().unwrap();
+    let d = dir("ts-far-keys");
+    let out = d.join("far.ts");
+    let video = COUNTING.replace("d=10", "d=40");
+    let codec = [
+        "-c:v",
+        "libx264",
+        "-g",
+        "900",
+        "-keyint_min",
+        "900",
+        "-sc_threshold",
+        "0",
+        "-qp",
+        "5",
+    ];
+    ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &codec, &[out.to_str().unwrap()]].concat());
+    assert_eq!(wrong_frames(&out, &[600, 890, 10, 1190, 899, 900]), vec![]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// An AAC file on its own says only its bit rate, which a stretch of silence makes a bad guess at the length.
+#[test]
+fn a_sound_file_without_a_length_is_measured() {
+    one_media::init().unwrap();
+    let d = dir("adts");
+    let src = d.join("silence-then-noise.aac");
+    let sound = "anoisesrc=r=48000:d=10,volume='gte(t,5)':eval=frame";
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        sound,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        src.to_str().unwrap(),
+    ]);
+    let length = probe(&src).unwrap().duration as f64 / SECOND as f64;
+    assert!((length - 10.0).abs() < 0.1, "{length}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Some phones mark what the front camera films as mirrored: a flip, not a turn.
+#[test]
+fn a_mirrored_recording_is_shown_mirrored_and_upright() {
+    one_media::init().unwrap();
+    let d = dir("mirrored");
+    let flat = d.join("flat.mp4");
+    // White in the top left quarter, blue in the bottom right one.
+    let quarters = "color=black:s=64x32:r=30:d=1,format=yuv420p,geq=lum='if(lt(X,32)*lt(Y,16),235,16)':\
+                    cb='if(gte(X,16)*gte(Y,8),240,128)':cr=128";
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        quarters,
+        "-c:v",
+        "libx264",
+        "-qp",
+        "5",
+        flat.to_str().unwrap(),
+    ]);
+    for (flags, size, white, blue) in [
+        (&["-display_hflip"][..], (64, 32), (48, 8), (16, 24)),
+        (&["-display_vflip"], (64, 32), (16, 24), (48, 8)),
+        // Turned a quarter counterclockwise (the top left goes to the bottom left), then mirrored.
+        (
+            &["-display_rotation", "90", "-display_hflip"],
+            (32, 64),
+            (24, 48),
+            (8, 16),
+        ),
+    ] {
+        let out = d.join("turned.mp4");
+        let copy = ["-i", flat.to_str().unwrap(), "-c", "copy", out.to_str().unwrap()];
+        ffmpeg(&[flags, &copy].concat());
+        let v = probe(&out).unwrap().video.unwrap();
+        assert_eq!((v.width, v.height), size, "{flags:?}");
+        let mut p = project_of(&out).0;
+        p.size = size;
+        let png = d.join("shown.png");
+        one_media::still(&p, 0, &png).unwrap();
+        let shown = Cursor::open(&png).unwrap().frame_at(0).unwrap();
+        let luma = |(x, y): (usize, usize)| shown.nv12.data(0)[y * shown.nv12.stride(0) + x];
+        let cb = |(x, y): (usize, usize)| shown.nv12.data(1)[y / 2 * shown.nv12.stride(1) + x / 2 * 2];
+        assert!(luma(white) > 200, "{flags:?}: white {}", luma(white));
+        assert!(cb(blue) > 180 && cb(white) < 140, "{flags:?}: blue {}", cb(blue));
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A thumbnail strip keeps its places: what the app shows for a moment is found by its position.
+#[test]
+fn a_damaged_middle_leaves_the_thumbnails_after_it() {
+    one_media::init().unwrap();
+    let d = dir("thumbnails");
+    let (whole, broken) = (d.join("whole.mkv"), d.join("broken.mkv"));
+    let codec = ["-c:v", "libx264", "-g", "30", "-bf", "0", "-qp", "5"];
+    ffmpeg(&[&["-f", "lavfi", "-i", COUNTING][..], &codec, &[whole.to_str().unwrap()]].concat());
+    // More pictures in a row than are passed over.
+    let noise = "noise=amount='between(n,90,179)'";
+    let copy = ["-c", "copy", "-bsf:v", noise, broken.to_str().unwrap()];
+    ffmpeg(&[&["-i", whole.to_str().unwrap()][..], &copy].concat());
+    let times: Vec<Time> = [1, 4, 8].iter().map(|s| s * SECOND + SECOND / 60).collect();
+    let mut seen = Vec::new();
+    one_media::thumbnails(&broken, &times, |w, h, rgb| {
+        assert_eq!(rgb.len(), (w * h * 3) as usize);
+        seen.push(rgb[rgb.len() / 2]);
+        true
+    })
+    .unwrap();
+    assert_eq!(seen.len(), 3);
+    let want = |n: i64| ((level(n) - 16) * 255 / 219) as u8;
+    assert!(
+        seen[0].abs_diff(want(30)) <= 6 && seen[2].abs_diff(want(240)) <= 6,
+        "{seen:?}"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}

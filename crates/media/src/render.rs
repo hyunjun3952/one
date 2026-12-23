@@ -21,8 +21,8 @@ pub struct Renderer {
     text: Subtitles,
     /// By slot: the last title drawn there.
     titles: HashMap<usize, Drawn>,
-    /// By slot: the canvas of a nested sequence.
-    canvases: HashMap<usize, Canvas>,
+    /// By slot: the canvas of a nested sequence and the colours it was made for.
+    canvases: HashMap<usize, (Canvas, Colour)>,
     /// The slots of titles, nested sequences and mattes in the call to `items` under way.
     used: [HashSet<usize>; 3],
     /// Nested sequences are composed at their size divided by this: playback trades detail for speed.
@@ -110,10 +110,12 @@ impl Renderer {
                     let colour = Colour::usual(inner.size.1);
                     let size = smaller(inner.size, self.divide);
                     self.used[1].insert(mine);
-                    let canvas = self.canvases.entry(mine).or_insert_with(|| Canvas::new(size, colour));
-                    if canvas.size() != size {
-                        *canvas = Canvas::new(size, colour);
+                    let made = || (Canvas::new(size, colour), colour);
+                    let kept = self.canvases.entry(mine).or_insert_with(made);
+                    if (kept.0.size(), kept.1) != (size, colour) {
+                        *kept = made();
                     }
+                    let canvas = &mut kept.0;
                     let (nv12, alpha) = canvas.compose_items(&below, &mut self.grader, true)?;
                     Some(Arc::new(Frame {
                         pts: at,

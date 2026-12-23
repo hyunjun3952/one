@@ -67,7 +67,7 @@ fn the_encoders_are_tried_behind_the_window_and_waited_for_on_exit() {
     for thread in app.workers.decoding.drain(..) {
         thread.join().unwrap();
     }
-    for codec in [Codec::H264, Codec::Hevc] {
+    for codec in [Codec::H264, Codec::Hevc, Codec::ProRes] {
         assert!(one_media::encoder_known(codec).is_some(), "{codec:?}");
     }
     drop(app);

@@ -2,11 +2,10 @@
 use crate::compose::Scaler;
 use crate::encoders::{self, EncoderUse};
 use crate::{Canvas, Cursor};
-use anyhow::{Context as _, Result, bail};
-use ff::{Packet, Rational, codec, encoder, format, software, util::format::Pixel};
+use anyhow::{Context as _, Result, ensure};
+use ff::{Rational, codec, format, software, util::format::Pixel};
 use ffmpeg_next as ff;
-use one_core::{Time, Transform};
-use one_core::{ticks_in, write_aside};
+use one_core::{Time, Transform, ticks_in, write_aside};
 use std::path::Path;
 
 const HEIGHT: u32 = 720;
@@ -35,6 +34,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
     );
     let colour = first.colour;
 
+    crate::demux::check_name(part)?;
     let mut octx = format::output_as(part, "mp4")?;
     let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
     let time = Rational(1, CLOCK as i32);
@@ -43,14 +43,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
         .map_or(Rational(30, 1), |v| Rational(v.rate.num as i32, v.rate.den as i32));
     let opened = encoders::first_that_opens(names, |name| {
         encoders::encodes(name, size, rate)?;
-        let found = encoder::find_by_name(encoders::codec_name(name))
-            .with_context(|| format!("{name} is not in this FFmpeg build"))?;
-        let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
-        v.set_width(size.0);
-        v.set_height(size.1);
-        v.set_format(encoders::pixel(name));
-        v.set_time_base(time);
-        v.set_frame_rate(Some(rate));
+        let (mut v, found) = encoders::unopened(name, size, time, rate)?;
         v.set_bit_rate(8_000_000);
         v.set_gop(15);
         v.set_max_b_frames(0);
@@ -73,14 +66,11 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
 
     let frame_ticks = (CLOCK * rate.denominator() as i64 / rate.numerator().max(1) as i64).max(1);
     let mut canvas = Canvas::new(size, colour);
-    let mut packet = Packet::empty();
     let mut last = -1;
     loop {
         match &frame {
             Some(f) => {
-                if !progress(f.pts) {
-                    bail!("cancelled");
-                }
+                ensure!(progress(f.pts), crate::export::CANCELLED);
                 let mut out = canvas.compose(&[(f, Transform::default(), 1.0)])?;
                 if let Some(scaler) = &mut convert {
                     out = scaler.run(&out)?;
@@ -91,16 +81,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
             }
             None => venc.send_eof()?,
         }
-        while venc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(0);
-            // Some encoders leave the length out. Without it the MP4 edit list ends a frame early, and the last
-            // picture is dropped.
-            if packet.duration() == 0 {
-                packet.set_duration(frame_ticks);
-            }
-            packet.rescale_ts(time, octx.stream(0).unwrap().time_base());
-            packet.write_interleaved(&mut octx)?;
-        }
+        crate::export::write_packets(&mut venc, &mut octx, 0, time, frame_ticks)?;
         if frame.is_none() {
             break;
         }

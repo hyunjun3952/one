@@ -1,5 +1,5 @@
 //! The sound side of a file being written.
-use super::{AUDIO_RATE, AUDIO_TIME, Codec, drain};
+use super::{AUDIO_RATE, AUDIO_TIME, Codec, write_packets};
 use crate::Mixer;
 use anyhow::{Context as _, Result, bail};
 use ff::{codec, encoder, format, frame, util::channel_layout::ChannelLayout};
@@ -61,7 +61,7 @@ pub(super) fn sound(format: ff::format::Sample, mixed: &[f32]) -> frame::Audio {
         Sample::I16(_) => {
             let bytes = mixed
                 .iter()
-                .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_ne_bytes());
+                .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_ne_bytes());
             f.data_mut(0).iter_mut().zip(bytes).for_each(|(out, b)| *out = b);
         }
         f32_format if f32_format.is_packed() => {
@@ -85,12 +85,12 @@ impl Audio {
         let mut f = sound(self.format, mixed);
         f.set_pts(Some(at));
         self.encoder.send_frame(&f)?;
-        drain(&mut self.encoder, octx, self.stream, AUDIO_TIME)
+        write_packets(&mut self.encoder, octx, self.stream, AUDIO_TIME, 0)
     }
 
     pub(super) fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
         self.encoder.send_eof()?;
-        drain(&mut self.encoder, octx, self.stream, AUDIO_TIME)
+        write_packets(&mut self.encoder, octx, self.stream, AUDIO_TIME, 0)
     }
 
     /// Encodes the mix from `sample` up to `reached` of the `total` samples of the file, which starts `first`

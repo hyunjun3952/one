@@ -38,6 +38,7 @@ fn audio_only_export_ignores_a_missing_picture() {
         assert!(error.to_string().contains("missing.mp4"), "{error}");
         assert!(!settings.path.exists());
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -71,6 +72,7 @@ fn gif_export_ignores_missing_sound() {
     let error = export(&project, &settings, |_, _| true).unwrap_err();
     assert!(error.to_string().contains("missing.wav"), "{error}");
     assert!(!settings.path.exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -99,6 +101,7 @@ fn export_of_a_trimmed_sequence_only_needs_the_sound_it_uses() {
     export(&project, &settings, |_, _| true).unwrap();
     assert_eq!(one_media::probe(&output).unwrap().duration, kept);
     assert!(one_media::peaks(&output, 0).unwrap().iter().any(|&peak| peak > 0));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -167,6 +170,39 @@ fn each_format_holds_the_streams_it_promises() {
             .unwrap();
         assert!((seconds - 1.0).abs() < 0.15, "{name}: {seconds}");
         assert_eq!(p.duration(), SECOND);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A GIF is RGB: the project's colours are converted here, not by the player, and by the right matrix.
+#[test]
+fn a_gif_has_the_colours_of_the_project() {
+    one_media::init().unwrap();
+    let dir = dir("gif-colours");
+    for (size, colour, want) in [("1280x720", "red", [254, 0, 0]), ("320x180", "lime", [0, 255, 0])] {
+        let source = dir.join(format!("{colour}.mkv"));
+        let matrix = if size == "1280x720" { "bt709" } else { "smpte170m" };
+        let video =
+            format!("color={colour}:s={size}:r=30:d=0.5,scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p");
+        let tags = ["-c:v", "ffv1", "-colorspace", matrix, "-color_range", "tv"];
+        ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &tags, &[source.to_str().unwrap()]].concat());
+        let (p, _) = project_of(&source);
+        let out = dir.join("out.gif");
+        let mut settings = Export::youtube(&p, out.clone());
+        settings.codec = Codec::Gif;
+        export(&p, &settings, |_, _| true).unwrap();
+        let shown = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&out)
+            .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        let got = &shown[..3];
+        assert!(
+            got.iter().zip(want).all(|(&g, w)| i32::from(g).abs_diff(w) <= 8),
+            "{colour}: {got:?}"
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

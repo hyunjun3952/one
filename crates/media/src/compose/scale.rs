@@ -1,8 +1,9 @@
 //! Resizing and converting frames with libswscale.
 use super::*;
 
-/// A scaler of NV12 on all cores, which `software::scaling::Context` cannot be told to do.
+/// A scaler on all cores, which `software::scaling::Context` cannot be told to do.
 pub(crate) struct Scaler {
+    source: Pixel,
     format: Pixel,
     pub(super) from: (u32, u32),
     pub(super) to: (u32, u32),
@@ -24,17 +25,32 @@ impl Scaler {
         format: Pixel,
         filter: software::scaling::Flags,
     ) -> Result<Self> {
+        Self::between((Pixel::NV12, from), (format, to), filter)
+    }
+
+    /// Whether it was made for pictures like `from` and makes them `to`.
+    pub(crate) fn is_for(&self, from: (Pixel, (u32, u32)), to: (Pixel, (u32, u32))) -> bool {
+        (self.source, self.from) == from && (self.format, self.to) == to
+    }
+
+    /// Reads pictures of one format and size and writes them in another.
+    pub(crate) fn between(
+        (source, from): (Pixel, (u32, u32)),
+        (format, to): (Pixel, (u32, u32)),
+        filter: software::scaling::Flags,
+    ) -> Result<Self> {
         // SAFETY: a fresh context, set up and initialised before use; dropping frees it on any path.
         unsafe {
             let context = ffi::sws_alloc_context();
             ensure!(!context.is_null(), "no memory for a scaler");
             let scaler = Self {
+                source,
                 format,
                 from,
                 to,
                 context,
             };
-            let source = ffi::AVPixelFormat::from(Pixel::NV12) as i64;
+            let source = ffi::AVPixelFormat::from(source) as i64;
             let target = ffi::AVPixelFormat::from(format) as i64;
             for (name, value) in [
                 (c"srcw", from.0 as i64),
