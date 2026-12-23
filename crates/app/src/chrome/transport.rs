@@ -174,7 +174,7 @@ fn magnifier(ui: &mut egui::Ui) {
 
 fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on: bool) -> egui::Response {
     let font = egui::FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let (icon, pad) = (14.0, 10.0);
     let gap = if text.is_empty() { 0.0 } else { 6.0 };
     // Drawn, not written: the arrow character comes out wrong with some system fonts.
@@ -190,7 +190,7 @@ fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on:
     let ink = if enabled {
         style.fg_stroke.color
     } else {
-        ui.visuals().weak_text_color().gamma_multiply(0.6)
+        ui.visuals().weak_text_color()
     };
     ui.painter().rect_filled(rect, style.corner_radius, style.weak_bg_fill);
     let centre = egui::pos2(rect.left() + pad + icon / 2.0, rect.center().y);

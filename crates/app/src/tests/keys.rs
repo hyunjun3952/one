@@ -40,7 +40,12 @@ fn a_changed_shortcut_is_kept_and_takes_the_key_from_others() {
     let mut keys = Keymap::default();
     let s = (Modifiers::NONE, Key::S);
     assert_eq!(keys.of(Action::Split)[0], s);
-    keys.bind(Action::Marker, s);
+    assert_eq!(
+        keys.bind(Action::Marker, s),
+        Some(Action::Split),
+        "says who lost the key"
+    );
+    assert_eq!(keys.bind(Action::Marker, s), None, "its own key is no loss");
     assert_eq!(
         (keys.of(Action::Marker), keys.of(Action::Split)),
         (vec![s], vec![(Modifiers::COMMAND, Key::K)])

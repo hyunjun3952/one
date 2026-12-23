@@ -52,7 +52,7 @@ impl App {
         } else {
             "배경 제거 (첫 실행 시 26 MB 다운로드)"
         };
-        let toggled = ui.checkbox(&mut look.matte, label);
+        let toggled = crate::chrome::check(ui, &mut look.matte, label);
         // The box ticked now is not in the project yet.
         let missing = look.matte && !analysed;
         if !one_media::MATTING {

@@ -83,7 +83,7 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
                     });
                 }
             });
-        ui.add(egui::TextEdit::singleline(name).hint_text("이름").desired_width(80.0));
+        ui.add(egui::TextEdit::singleline(name).hint_text("이름").desired_width(72.0));
         if ui
             .add_enabled(!name.trim().is_empty(), egui::Button::new("저장"))
             .on_hover_text("같은 이름은 덮어씁니다")

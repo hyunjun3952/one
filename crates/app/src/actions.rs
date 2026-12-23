@@ -274,7 +274,9 @@ impl App {
                 ctx.input_mut(|i| i.consume_key(modifiers, key));
                 self.shortcuts.rebinding = None;
                 if key != egui::Key::Escape {
-                    self.shortcuts.map.bind(action, (modifiers, key));
+                    if let Some(lost) = self.shortcuts.map.bind(action, (modifiers, key)) {
+                        self.message = format!("단축키 해제: {}", lost.label());
+                    }
                     self.save_keys();
                 }
             }
@@ -345,7 +347,11 @@ impl App {
         let mut open = true;
         crate::chrome::dialog(ctx, "단축키").open(&mut open).show(ctx, |ui| {
             ui.weak("버튼을 누른 뒤 새 키 입력, Esc 취소");
-            ui.add(egui::TextEdit::singleline(&mut self.shortcuts.search).hint_text("기능 검색"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.shortcuts.search)
+                    .hint_text("기능 검색")
+                    .desired_width(f32::INFINITY),
+            );
             let wanted = self.shortcuts.search.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 egui::Grid::new("keys").striped(true).show(ui, |ui| {

@@ -20,6 +20,7 @@ When you change a colour, change it here too: a test reads this file.
 | Tool row | no fill | Timeline tool row, mouse tools and playback buttons at rest. Control colour on hover |
 | Open | 38,40,44 | Title bar of the front window, open combo boxes and menus. Lifts only slightly from `PANEL` |
 | `LINE` | 48,50,55 | 1px borders and dividers |
+| `CHECK_EDGE` | 110,113,122 | 1px edge of a checkbox (`chrome::check`) |
 
 ### Text
 
@@ -63,7 +64,8 @@ Never dim text below 4.5:1.
 - Widget gap 8px, height 28px, number fields at least 48×28px.
 - Button padding 12×4px, panels and dialogs 16px, 12px above and below the tool row.
 - Track height at least 56px.
-- The inspector has a 104px name column and collapsible sections.
+- The inspector has a 104px name column and collapsible sections, 12px apart.
+- Selecting something does not change a panel's width.
 
 ## Elevation & Depth
 

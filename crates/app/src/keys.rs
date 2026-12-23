@@ -245,11 +245,17 @@ impl Keymap {
         self.bindings.iter().filter(|b| b.0 == action).map(|b| b.1).collect()
     }
 
-    /// The one shortcut of `action` from now on. Whatever had it before loses it.
-    pub fn bind(&mut self, action: Action, (modifiers, key): Shortcut) {
+    /// The one shortcut of `action` from now on. Whatever had it before loses it, and is returned.
+    pub fn bind(&mut self, action: Action, (modifiers, key): Shortcut) -> Option<Action> {
         let shortcut = (plain(modifiers), key);
+        let lost = self
+            .bindings
+            .iter()
+            .find(|b| b.1 == shortcut && b.0 != action)
+            .map(|b| b.0);
         self.bindings.retain(|b| b.0 != action && b.1 != shortcut);
         self.bindings.push((action, shortcut));
+        lost
     }
 
     /// In the order to test them: a shortcut with Shift or Alt also matches without, so those go first.

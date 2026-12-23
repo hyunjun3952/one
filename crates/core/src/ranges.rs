@@ -292,14 +292,11 @@ impl Project {
     pub fn chapter_problem(&self) -> Option<String> {
         let starts: Vec<Time> = self.chapter_list().into_iter().map(|c| c.0).collect();
         if starts.len() < 3 {
-            return Some("챕터가 3개 이상이어야 유튜브가 목차로 인식합니다. 마커를 더 넣으세요".to_owned());
+            return Some("유튜브 목차에는 챕터가 3개 이상 필요합니다".to_owned());
         }
         let ends = starts.iter().skip(1).copied().chain([self.duration()]);
         let short = starts.iter().zip(ends).position(|(&a, b)| b - a < 10 * SECOND)?;
-        Some(format!(
-            "챕터 {}이(가) 10초보다 짧습니다. 유튜브는 챕터를 10초 이상으로 봅니다",
-            short + 1
-        ))
+        Some(format!("챕터 {}이(가) 유튜브 최소 길이 10초보다 짧습니다", short + 1))
     }
 
     /// Puts a marker where speech resumes after the `pauses` (start, end) most likely to change the subject,

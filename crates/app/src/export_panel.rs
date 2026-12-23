@@ -47,7 +47,7 @@ pub fn ranged(project: &Project, (from, to): (Option<Time>, Option<Time>)) -> (T
 fn format_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264 · MP4, MKV, MOV",
-        Codec::Hevc => "HEVC (MP4, MKV, MOV)",
+        Codec::Hevc => "HEVC · MP4, MKV, MOV",
         Codec::ProRes => "ProRes 422 · MOV",
         Codec::Vp9 => "VP9 · WebM, 느림",
         Codec::Gif => "GIF · 640px, 15fps, 소리 없음",
@@ -357,33 +357,38 @@ impl App {
                     crate::inspector::labelled(ui, "비트레이트", slider);
                 }
                 if form.codec.has_sound() {
-                    ui.checkbox(&mut form.level, "유튜브 음량(-14 LUFS)에 맞추기");
+                    crate::chrome::check(ui, &mut form.level, "유튜브 음량(-14 LUFS)에 맞추기");
                 }
                 if marks == (None, None) {
                     form.marked_only = false;
                     ui.weak("구간 내보내기: 타임라인에서 I, O로 표시");
                 } else {
-                    ui.checkbox(&mut form.marked_only, "표시한 구간만");
+                    crate::chrome::check(ui, &mut form.marked_only, "표시한 구간만");
                 }
                 let label = if self.exporting.running.is_some() {
                     "대기열에 추가"
                 } else {
                     "저장 위치 선택"
                 };
-                if let Some(problem) = project.chapter_problem() {
+                if !project.markers.is_empty()
+                    && let Some(problem) = project.chapter_problem()
+                {
                     ui.weak(problem);
                 }
                 (label, startable)
             });
             crate::chrome::footer(ui, |ui| {
                 start = ui.add_enabled(startable, crate::chrome::primary(label)).clicked();
+                let marked = !project.markers.is_empty();
                 chapters = ui
-                    .button("챕터 텍스트 저장")
+                    .add_enabled(marked, egui::Button::new("챕터 텍스트 저장"))
                     .on_hover_text("마커로 만든 유튜브 목차")
+                    .on_disabled_hover_text("마커를 추가하세요")
                     .clicked();
                 copy = ui
-                    .button("챕터 복사")
+                    .add_enabled(marked, egui::Button::new("챕터 복사"))
                     .on_hover_text("유튜브 목차를 클립보드에 복사")
+                    .on_disabled_hover_text("마커를 추가하세요")
                     .clicked();
             });
         });

@@ -244,7 +244,7 @@ impl App {
 
     pub fn cut_out_controls(&mut self, ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
         let mut keyed = look.key.is_some();
-        let toggled = ui.checkbox(&mut keyed, "크로마키");
+        let toggled = crate::chrome::check(ui, &mut keyed, "크로마키");
         if toggled.changed() {
             look.key = keyed.then(Key::default);
         }
@@ -258,7 +258,7 @@ impl App {
             slider(ui, responses, &mut key.softness, 0.0..=0.5, "부드럽게", 100.0);
         }
         let mut masked = look.mask.is_some();
-        let toggled = ui.checkbox(&mut masked, "마스크");
+        let toggled = crate::chrome::check(ui, &mut masked, "마스크");
         if toggled.changed() {
             look.mask = masked.then(Mask::default);
         }
@@ -267,7 +267,7 @@ impl App {
             ui.horizontal(|ui| {
                 responses.push(ui.radio_value(&mut mask.ellipse, false, "사각형"));
                 responses.push(ui.radio_value(&mut mask.ellipse, true, "타원"));
-                responses.push(ui.checkbox(&mut mask.invert, "반전"));
+                responses.push(crate::chrome::check(ui, &mut mask.invert, "반전"));
             });
             for (i, name) in ["왼쪽", "위", "오른쪽", "아래"].into_iter().enumerate() {
                 slider(ui, responses, &mut mask.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);

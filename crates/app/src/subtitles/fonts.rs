@@ -96,7 +96,8 @@ pub(crate) fn font_picker(
         load_faces(ui.ctx(), &[font.to_owned()]);
         egui::ComboBox::from_id_salt(salt)
             .selected_text(face_label(ui, font, font_label(font)))
-            .width(180.0)
+            .width((ui.available_width() - 65.0).clamp(60.0, 180.0))
+            .truncate()
             .height(320.0)
             .show_ui(ui, |ui| {
                 // The rows in view are written in their own font, loaded together once the list is drawn;

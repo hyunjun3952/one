@@ -237,7 +237,7 @@ impl App {
         let (media_width, inspector_width) = side_panels(
             width,
             (self.view.media, size(1, (width * 0.19).clamp(180.0, 300.0))),
-            (self.view.inspector, size(2, (width * 0.22).clamp(240.0, 300.0))),
+            (self.view.inspector, size(2, (width * 0.23).clamp(240.0, 300.0))),
         );
         // Not hidden by a selection, so that the picture does not jump when something is selected.
         if let Some(shown) = inspector_width {
@@ -265,7 +265,7 @@ impl App {
         }
     }
 
-    // Only errors take a row of their own; other notes sit in the menu bar.
+    // Only errors take a row of their own; other notes sit in the status bar.
     pub(crate) fn error_bar(&mut self, ui: &mut egui::Ui) {
         let error = self.errors.locked().clone();
         if let Some(e) = error {

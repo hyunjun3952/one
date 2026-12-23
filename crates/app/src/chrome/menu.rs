@@ -299,8 +299,8 @@ impl App {
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         self.actions(ui, VIEW);
         ui.separator();
-        ui.checkbox(&mut self.view.media, "미디어 패널");
-        ui.checkbox(&mut self.view.inspector, "속성 패널");
+        crate::chrome::check(ui, &mut self.view.media, "미디어 패널");
+        crate::chrome::check(ui, &mut self.view.inspector, "속성 패널");
         ui.separator();
         if item(ui, "믹서", None) {
             self.view.mixer ^= true;

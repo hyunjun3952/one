@@ -134,6 +134,9 @@ fn the_export_window_offers_what_the_format_can_do() {
     assert!(!probe.shows("비트레이트", |ui| show(ui, &mut app)));
     assert!(probe.shows("구간 내보내기", |ui| show(ui, &mut app)));
     probe.click("챕터 복사", |ui| show(ui, &mut app));
+    assert_eq!(app.message, "", "no markers, no chapters to copy");
+    app.editor.edit(|p| p.toggle_marker(one_core::SECOND));
+    probe.click("챕터 복사", |ui| show(ui, &mut app));
     assert_eq!(app.message, "챕터 복사됨");
     for codec in Codec::ALL {
         app.exporting.window = None;

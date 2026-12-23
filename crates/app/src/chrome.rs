@@ -54,6 +54,7 @@ const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
 pub(crate) const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
 /// The hint colour of the theme: help, units, the name of an off track.
 pub const MEMO: Color32 = Color32::from_rgb(150, 152, 160);
+pub const CHECK_EDGE: Color32 = Color32::from_rgb(110, 113, 122);
 /// The fill of the switch of an off track.
 pub const OFF_SWITCH: Color32 = Color32::from_rgb(150, 60, 55);
 pub const PANEL: Color32 = Color32::from_rgb(30, 31, 34);
@@ -170,6 +171,16 @@ pub fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.add_space(4.0);
     ui.separator();
     ui.horizontal(add).inner
+}
+
+/// A checkbox with an edge: its fill alone hardly shows on a panel. Not in the theme, where the edge would go
+/// around every button too.
+pub fn check<'a>(ui: &mut egui::Ui, on: &'a mut bool, text: impl egui::IntoAtoms<'a>) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, CHECK_EDGE);
+        ui.checkbox(on, text)
+    })
+    .inner
 }
 
 /// The frame of the side panels: the same edge as the bars.

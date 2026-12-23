@@ -41,6 +41,7 @@ fn pick<T: Copy + PartialEq>(
 ) {
     egui::ComboBox::from_id_salt(name)
         .selected_text(current)
+        .width(112.0)
         .show_ui(ui, |ui| {
             for &o in offered {
                 ui.selectable_value(value, o, text(o));
@@ -81,7 +82,7 @@ impl App {
         heading: &str,
         add: impl FnOnce(&mut Self, &mut egui::Ui),
     ) {
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         let open = !self.view.closed.iter().any(|c| c == name);
         let header = egui::CollapsingHeader::new(egui::RichText::new(heading).size(15.0).strong())
             .id_salt(name)
@@ -160,17 +161,12 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let p = &self.editor.project;
                 let (mut size, mut rate) = (p.size, p.rate);
-                egui::Grid::new("format")
-                    .num_columns(2)
-                    .spacing([16.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.weak("해상도");
-                        pick(ui, "해상도", size_name(p.size), &SIZES, size_name, &mut size);
-                        ui.end_row();
-                        ui.weak("프레임");
-                        pick(ui, "프레임", rate_name(p.rate), &RATES, rate_name, &mut rate);
-                        ui.end_row();
-                    });
+                row(ui, "해상도", |ui| {
+                    pick(ui, "해상도", size_name(p.size), &SIZES, size_name, &mut size)
+                });
+                row(ui, "프레임", |ui| {
+                    pick(ui, "프레임", rate_name(p.rate), &RATES, rate_name, &mut rate)
+                });
                 if (size, rate) != (p.size, p.rate) {
                     self.editor.edit(|p| p.set_format(size, rate));
                 }
@@ -212,7 +208,7 @@ impl App {
         }
         let idle = self.speech.listening.is_none();
         let nested = self.editor.nested();
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         // One closed line above a clip's own properties, open when nothing else is to be shown.
         let clip = !self.timeline.selected.is_empty();
         egui::CollapsingHeader::new(egui::RichText::new("자동 편집").size(15.0).strong())
@@ -309,7 +305,7 @@ impl App {
                 .inner;
             // The row is off as a whole: the reason goes on its value.
             let value = value.on_disabled_hover_text("정지 화면을 끄세요");
-            let toggled = ui.checkbox(&mut freeze, "정지 화면").changed()
+            let toggled = crate::chrome::check(ui, &mut freeze, "정지 화면").changed()
                 | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생"))
                     .on_disabled_hover_text("정지 화면을 끄세요")
                     .changed();

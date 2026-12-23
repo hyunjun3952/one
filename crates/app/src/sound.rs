@@ -110,9 +110,9 @@ impl App {
                         for band in [&mut mix.low, &mut mix.mid, &mut mix.high] {
                             responses.push(ui.add(egui::DragValue::new(band).range(-12.0..=12.0).speed(0.2)));
                         }
-                        responses.push(ui.checkbox(&mut mix.compress, ""));
-                        responses.push(ui.checkbox(&mut mix.denoise, ""));
-                        responses.push(ui.checkbox(&mut mix.duck, "").on_hover_text(DUCKING_HELP));
+                        responses.push(crate::chrome::check(ui, &mut mix.compress, ""));
+                        responses.push(crate::chrome::check(ui, &mut mix.denoise, ""));
+                        responses.push(crate::chrome::check(ui, &mut mix.duck, "").on_hover_text(DUCKING_HELP));
                         ui.end_row();
                         if mix != before {
                             changes.push((track, mix));
@@ -258,13 +258,17 @@ impl App {
             use crate::inspector::labelled;
             labelled(
                 ui,
-                "무음 기준 dB",
-                egui::Slider::new(&mut s.threshold_db, -48.0..=-20.0),
+                "무음 기준",
+                egui::Slider::new(&mut s.threshold_db, -48.0..=-20.0)
+                    .fixed_decimals(0)
+                    .suffix(" dB"),
             );
-            labelled(ui, "긴 무음 (초)", egui::Slider::new(&mut s.shortest, 0.3..=3.0))
-                .on_hover_text("이 길이 이상만 삭제");
-            labelled(ui, "남길 여유 (초)", egui::Slider::new(&mut s.keep, 0.0..=0.5))
-                .on_hover_text("삭제 구간 앞뒤 여유");
+            let shortest = egui::Slider::new(&mut s.shortest, 0.3..=3.0)
+                .fixed_decimals(2)
+                .suffix("초");
+            labelled(ui, "긴 무음", shortest).on_hover_text("이 길이 이상만 삭제");
+            let keep = egui::Slider::new(&mut s.keep, 0.0..=0.5).fixed_decimals(2).suffix("초");
+            labelled(ui, "남길 여유", keep).on_hover_text("삭제 구간 앞뒤 여유");
             match self.found_silences(&s) {
                 None => {
                     ui.horizontal(|ui| {
@@ -274,7 +278,7 @@ impl App {
                 }
                 Some(found) => {
                     let total: Time = found.iter().map(|r| r.1 - r.0).sum();
-                    ui.label(format!("{}곳, 모두 {:.1}초", found.len(), to_seconds(total)));
+                    ui.label(format!("무음 {}곳, 모두 {:.1}초", found.len(), to_seconds(total)));
                     if count > 1 {
                         ui.weak("다른 트랙의 소리도 잘릴 수 있습니다.");
                     }
