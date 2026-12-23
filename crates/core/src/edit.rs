@@ -250,20 +250,22 @@ impl Project {
             return false;
         };
         let to = self.open_group(group).map(Clip::end).max().unwrap();
+        let lowest = self.lowest_picture(|c| c.group == group);
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
             track.clips.retain(|c| c.group != group);
         }
         if !ripple {
             return true;
         }
-        self.close_gap(from, to);
+        self.close_gap(from, to, lowest);
         true
     }
 
     /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for.
-    /// Nothing moves when no clip comes after `to`: the subtitles and markers stay with the pictures under them
-    /// (a title deleted over a longer recording leaves the words on that recording as they were).
-    pub(crate) fn close_gap(&mut self, from: Time, to: Time) -> Time {
+    /// Nothing moves when no clip comes after `to`. Subtitles and markers stay with the pictures under `lowest`, the
+    /// track the gap was made on (a title deleted over a longer recording leaves the words on that recording as
+    /// they were), see [`Self::staying`].
+    pub(crate) fn close_gap(&mut self, from: Time, to: Time, lowest: Option<usize>) -> Time {
         let mut shift = to - from;
         let mut later_any = false;
         for track in self.tracks.iter().filter(|t| !t.locked) {
@@ -280,8 +282,18 @@ impl Project {
                 .unwrap_or(0);
             shift = shift.min(later.start - floor.max(from));
         }
+        let (until, next) = self.staying(lowest, from, to);
+        if let Some(next) = next {
+            shift = shift.min(next - until);
+        }
         let shift = if later_any { shift.max(0) } else { 0 };
-        self.cut_time(to - shift, to);
+        if until <= to - shift {
+            self.cut_time(to - shift, to);
+        } else if next.is_some() {
+            self.cut_time(until, until + shift);
+        } else if until < to {
+            self.cut_time(until, to);
+        }
         for clip in self.open_clips_where(move |c| c.start >= to) {
             clip.start -= shift;
         }

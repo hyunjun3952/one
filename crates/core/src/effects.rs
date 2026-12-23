@@ -761,26 +761,32 @@ impl Project {
                 std::mem::take(&mut self.subtitles).into_inner(),
                 std::mem::take(&mut self.markers).into_inner(),
             );
+            // A sound on its own, such as music, does not carry the words.
+            let lowest = self.lowest_picture(|c| c.group == group && c.start == start);
+            let (until, next) = self.staying(lowest, start, if grow > 0 { first_end } else { last_end });
             let mut moved = grow;
             if grow > 0 {
                 self.open_gap(first_end, grow);
             } else if grow < 0 {
-                moved = -self.close_gap(last_end + grow, last_end);
+                moved = -self.close_gap(last_end + grow, last_end, lowest);
             }
-            // A sound on its own, such as music, does not carry the words.
-            let pictured = self
-                .tracks
-                .iter()
-                .filter(|t| t.kind == TrackKind::Video)
-                .any(|t| t.clips.iter().any(|c| c.group == group && c.start == start));
             let (end, new_end) = (last_end, last_end + grow);
             let place = |t: Time| {
                 if t >= end {
                     t + moved
-                } else if pictured && t > start {
+                } else if lowest.is_some() && t > start {
                     start + ((t - start) as i128 * (new_end - start) as i128 / (end - start) as i128) as Time
                 } else {
                     t.min(new_end + (moved - grow))
+                }
+            };
+            // Those over a picture that stays under the retimed one stay with it, and so do later ones when no
+            // other picture follows.
+            let place = |t: Time| {
+                if t < until || next.is_none() && until >= end {
+                    t
+                } else {
+                    place(t).max(until)
                 }
             };
             self.markers = markers.into_iter().map(|m| Marker { at: place(m.at), ..m }).collect();
