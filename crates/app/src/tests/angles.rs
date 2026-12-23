@@ -210,14 +210,18 @@ fn the_look_of_a_camera_goes_to_its_other_parts_in_one_undo_step() {
 /// A camera whose picture breaks the reader once must not freeze the grid.
 #[test]
 fn the_grid_draws_on_after_a_panic() {
+    let (breaks, broke) = std::sync::mpsc::channel();
     let mut broken = true;
     let draw = move |wanted: &[Want], _: &AtomicBool| {
-        assert!(!std::mem::take(&mut broken), "a broken camera");
+        if std::mem::take(&mut broken) {
+            breaks.send(()).unwrap();
+            panic!("a broken camera");
+        }
         Some(vec![None; wanted.len()])
     };
     let mut grid = Grid::drawing(egui::Context::default(), draw);
     grid.request(vec![want("a")]);
-    std::thread::sleep(Duration::from_millis(100));
+    broke.recv().unwrap();
     grid.request(vec![want("b")]);
     drawn(&grid);
 }
