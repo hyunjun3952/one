@@ -115,7 +115,7 @@ pub fn find_person(
     if media.generated.is_some() || media.is_still() {
         bail!("영상 파일의 클립만 배경을 지울 수 있습니다");
     }
-    let range = (c.source_in, c.source_in + c.source_len());
+    let range = project.matte_range(clip).context("no such clip")?;
     // An earlier analysis whose file is gone is started over.
     let old = media
         .matte

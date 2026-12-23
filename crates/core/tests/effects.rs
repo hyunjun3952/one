@@ -1,7 +1,7 @@
 //! Speed, freezing, overlays, zooms and mattes at their edges.
 mod common;
 use common::*;
-use one_core::{Keyframe, Project, SECOND, TrackKind, Transform, Zoom};
+use one_core::{Keyframe, Project, SECOND, TrackKind, Transform, Transition, TransitionKind, Zoom};
 
 const FRAME: i64 = SECOND / 60;
 
@@ -100,4 +100,23 @@ fn a_punch_zoom_keeps_a_stabilized_picture_steady() {
         most = most.max(zoom);
     }
     assert!((most - 1.3).abs() < 1e-3, "{most}");
+}
+
+/// S1-30: a clip that the next one dissolves from plays on past its end, and that has to be analysed too.
+#[test]
+fn a_matte_has_to_reach_as_far_as_the_dissolve_after_the_clip() {
+    let (mut p, group) = film(10);
+    p.split(4 * S, None);
+    let [first, second] = [0, 1].map(|i| p.tracks[0].clips[i].id);
+    let media = p.media[0].id;
+    p.set_matte(media, one_core::Matte::default().with((0, 4 * S)));
+    assert!(p.matte_analysed(first));
+    let kind = TransitionKind::Dissolve;
+    p.set_transition(second, Some(Transition { kind, duration: S }));
+    assert!(!p.matte_analysed(first));
+    assert_eq!(p.matte_range(first), Some((0, 5 * S)));
+    // Backwards it plays on towards the start of the file, and never past it.
+    p.slip(first, S / 2);
+    p.set_speed(group, -100);
+    assert_eq!(p.matte_range(first), Some((0, 9 * S / 2)));
 }
