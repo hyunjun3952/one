@@ -1,7 +1,7 @@
 //! Speed, freezing, overlays, zooms and mattes at their edges.
 mod common;
 use common::*;
-use one_core::{Project, SECOND, TrackKind};
+use one_core::{Keyframe, Project, SECOND, TrackKind, Transform, Zoom};
 
 const FRAME: i64 = SECOND / 60;
 
@@ -59,4 +59,45 @@ fn an_overlay_goes_over_every_picture_that_is_there() {
     assert!(p.shift_track(up, 1), "to V3, with V2 free");
     let top = p.overlay(media, 0).unwrap();
     assert_eq!(p.layers(S).last().unwrap().clip.group, top);
+}
+
+/// A clip whose keys take a shake out: a new place every frame, a little zoomed in.
+fn steadied() -> (Project, u32) {
+    let (mut p, _) = film(10);
+    let clip = p.tracks[0].clips[0].id;
+    let keys = (0..600).map(|n| Keyframe {
+        at: n * FRAME,
+        transform: Transform {
+            x: if n % 2 == 0 { 0.02 } else { -0.02 },
+            scale: 1.1,
+            ..Default::default()
+        },
+        ease: Default::default(),
+    });
+    p.set_stabilized(clip, keys.collect());
+    (p, clip)
+}
+
+/// S1-11: the zoom multiplies what steadies the picture, moves included.
+#[test]
+fn a_punch_zoom_keeps_a_stabilized_picture_steady() {
+    let (mut p, clip) = steadied();
+    let before = p.clip(clip).unwrap().clone();
+    // The second one takes the place of the first, as on any clip.
+    for start in [3 * S, 4 * S] {
+        assert!(p.zoom(clip, Zoom::Punch, start));
+    }
+    let after = p.clip(clip).unwrap();
+    assert!(after.stabilized && after.keys.is_sorted_by(|a, b| a.at < b.at));
+    let mut most = 0.0f32;
+    for n in 0..600 {
+        let (was, now) = (before.transform_at(n * FRAME), after.transform_at(n * FRAME));
+        let zoom = now.scale / was.scale;
+        assert!((now.x - was.x * zoom).abs() < 1e-3, "frame {n}: {now:?} after {was:?}");
+        if !(240..=396).contains(&n) {
+            assert!((zoom - 1.0).abs() < 1e-3, "frame {n}: {zoom}");
+        }
+        most = most.max(zoom);
+    }
+    assert!((most - 1.3).abs() < 1e-3, "{most}");
 }
