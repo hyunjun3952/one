@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run it replaces. Runs on main and for a release each finish.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   check:
     strategy:

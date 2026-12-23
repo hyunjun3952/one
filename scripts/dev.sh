@@ -174,8 +174,9 @@ ci() {
     cargo fmt --all --check
     export CARGO_PROFILE_DEV_DEBUG=0
     set -- --config 'profile.dev.package."*".opt-level=0'
-    cargo clippy --locked "$@" --workspace --all-features --all-targets -- -D warnings
-    suite cpu cargo test --locked "$@" --workspace --no-default-features
+    # Every error at once: a system that only CI has gets one run per fix otherwise.
+    cargo clippy --locked "$@" --workspace --all-features --all-targets --keep-going -- -D warnings
+    suite cpu cargo test --locked "$@" --workspace --no-default-features --no-fail-fast
 }
 
 suite() {
