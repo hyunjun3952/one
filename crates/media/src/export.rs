@@ -238,7 +238,8 @@ fn levelled(
     let Some(target) = target else {
         return Ok(Mixer::new(AUDIO_RATE));
     };
-    let mut mixer = Mixer::new(AUDIO_RATE);
+    // Without a ceiling, as the gain goes on before it: what a limiter took off here would come out too loud.
+    let mut mixer = Mixer::with_master(AUDIO_RATE, 1.0, f32::MAX);
     let mut meter = Loudness::new(AUDIO_RATE);
     let mut sample = 0;
     while sample < total {

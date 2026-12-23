@@ -187,3 +187,34 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     assert!(whisper.transcribe(&p, &d.join("work"), || true).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// Loud clips on top of each other go far over full scale: what the limiter would take off is part of the level.
+#[test]
+fn a_mix_over_full_scale_is_brought_to_the_level_too() {
+    one_media::init().unwrap();
+    let d = dir("over");
+    let tone = d.join("loud.wav");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=f=997:r=48000:d=4,volume=8",
+        "-ac",
+        "2",
+        tone.to_str().unwrap(),
+    ]);
+    let (mut p, _) = common::project_of(&tone);
+    for clip in p.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        clip.volume = 4.0;
+    }
+    let out = d.join("out.wav");
+    let mut settings = Export::youtube(&p, out.clone());
+    settings.codec = one_media::Codec::Wav;
+    export(&p, &settings, |_, _| true).unwrap();
+    let (result, _) = common::project_of(&out);
+    let mut meter = Loudness::new(48_000);
+    meter.add(&mix(&result, 0.0, 3.9));
+    let lufs = meter.integrated().unwrap();
+    assert!((lufs + 14.0).abs() < 1.0, "{lufs} LUFS");
+    std::fs::remove_dir_all(d).unwrap();
+}
