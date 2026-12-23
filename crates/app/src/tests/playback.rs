@@ -671,9 +671,13 @@ fn held() -> (u64, u64, u64) {
         .output()
         .expect("pwsh");
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut it = text.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
-    let mut next = || it.next().unwrap_or(0);
-    (next() >> 20, next(), next() >> 20)
+    // Nothing measured must not pass for nothing held.
+    let held: Vec<u64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let [private, handles, video] = held[..] else {
+        panic!("not measured: {text:?} {}", String::from_utf8_lossy(&out.stderr));
+    };
+    assert!(private > 0 && handles > 0, "not measured: {text:?}");
+    (private >> 20, handles, video >> 20)
 }
 
 /// A long session in little: 4K layers come and go, with looks, and projects are switched. What the process
