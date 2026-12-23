@@ -134,6 +134,15 @@ pub(super) fn menus() -> egui::MenuBar {
         })
 }
 
+/// A checkbox among the entries of a menu, in line with their words, which sit inside the buttons' padding.
+fn switch(ui: &mut egui::Ui, on: &mut bool, name: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().button_padding.x);
+        crate::chrome::check(ui, on, name)
+    })
+    .inner
+}
+
 const NOTHING_ON_THE_TIMELINE: &str = "타임라인에 영상을 추가하세요";
 
 /// What keeps a menu entry from working: the first of these that holds. None when it works.
@@ -299,8 +308,8 @@ impl App {
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         self.actions(ui, VIEW);
         ui.separator();
-        crate::chrome::check(ui, &mut self.view.media, "미디어 패널");
-        crate::chrome::check(ui, &mut self.view.inspector, "속성 패널");
+        switch(ui, &mut self.view.media, "미디어 패널");
+        switch(ui, &mut self.view.inspector, "속성 패널");
         ui.separator();
         if item(ui, "믹서", None) {
             self.view.mixer ^= true;
@@ -311,8 +320,7 @@ impl App {
         if item(ui, "멀티캠 각도", None) {
             self.angles ^= true;
         }
-        if ui
-            .checkbox(&mut self.proxy.on, "프록시 보기")
+        if switch(ui, &mut self.proxy.on, "프록시 보기")
             .on_hover_text("1920px 이상 영상은 프록시를 자동 생성. 내보내기는 원본 사용")
             .changed()
         {
