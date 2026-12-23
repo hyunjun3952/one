@@ -49,7 +49,6 @@ fn the_meter_shows_the_block_being_heard_not_the_ones_queued_ahead() {
 
 use super::*;
 
-/// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
 /// Plays `ticks` of the timeline at 60 a second: the worst number of frames the picture was behind the
 /// source time `want` gives, and how many ticks it was more than one frame behind.
 fn keeping_up(
@@ -88,6 +87,7 @@ fn cpu_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
     )
 }
 
+/// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
 fn pattern(name: &str, seconds: u32, encoder: &[&str]) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
     let source = format!("testsrc2=s=1920x1080:r=60:d={seconds}");
@@ -154,6 +154,94 @@ fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
     assert_eq!(preview.given_up(), 1);
     drop(preview);
     std::fs::remove_file(path).unwrap();
+}
+
+/// Closing the window gives up the picture being made, also one of playback, and leaves the ones still waiting.
+#[test]
+fn quitting_gives_up_the_picture_being_made() {
+    one_media::init().unwrap();
+    let path = cpu_pattern("quit", 10);
+    let project = whole(&path);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    let (begun, given_up) = (preview.begun.clone(), preview.given_up.clone());
+    preview.request(project.clone(), Default::default(), project.rate.frame_time(480), true);
+    while preview.begun() == 0 {
+        std::thread::yield_now();
+    }
+    preview.request(project.clone(), Default::default(), 0, true);
+    drop(preview);
+    assert_eq!((begun.load(Relaxed), given_up.load(Relaxed)), (1, 1));
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The project is switched after the picture was made and before it is put up.
+#[test]
+fn a_picture_finished_while_the_project_is_cleared_is_not_shown() {
+    let (out, stale) = (Mutex::new(Layers::new()), AtomicU64::new(0));
+    let request = Request {
+        project: Default::default(),
+        proxies: Default::default(),
+        t: 0,
+        playing: false,
+        scrubbing: false,
+        generation: 0,
+        number: 1,
+    };
+    let picture = || {
+        let frame = Frame {
+            pts: 0,
+            nv12: Canvas::new((16, 16), Colour::usual(18)).compose(&[]).unwrap(),
+            colour: Colour::usual(18),
+            turn: 0,
+            alpha: None,
+        };
+        vec![(Arc::new(frame), Transform::default(), 1.0)]
+    };
+    std::thread::scope(|scope| {
+        let clearing = out.lock().unwrap();
+        let worker = scope.spawn(|| show(&out, &stale, &request, picture()));
+        // Long enough to get to the lock.
+        std::thread::sleep(Duration::from_millis(100));
+        stale.fetch_add(1, Relaxed);
+        drop(clearing);
+        assert!(!worker.join().unwrap());
+    });
+    assert!(out.lock().unwrap().is_empty());
+    stale.store(0, Relaxed);
+    assert!(show(&out, &stale, &request, picture()));
+    assert_eq!(out.lock().unwrap().len(), 1);
+}
+
+/// A file whose drive went away: every read of the open file fails from then on, a new one works.
+struct Unplugged(bool);
+
+impl Reader for Unplugged {
+    fn is_near(&self, _: Time) -> bool {
+        true
+    }
+
+    fn position(&self) -> Time {
+        0
+    }
+
+    fn frame_at(&mut self, _: Time) -> Result<Arc<Frame>> {
+        unreachable!("the test reads by itself")
+    }
+}
+
+#[test]
+fn a_decoder_that_failed_is_opened_again() {
+    let mut pool = vec![("other".into(), Unplugged(false)), ("a".into(), Unplugged(true))];
+    let mut read = || {
+        let open = |_: &Path| Ok(Unplugged(false));
+        read_from(&mut pool, "a".into(), open, 0, 0, |r| {
+            anyhow::ensure!(!r.0, "the drive is gone");
+            Ok(())
+        })
+    };
+    assert!(read().is_err());
+    assert!(read().is_ok());
+    assert_eq!(pool.len(), 2, "the decoder of the other file stays");
 }
 
 /// Plays across a cut at 60 Hz and reports how far the picture fell behind.

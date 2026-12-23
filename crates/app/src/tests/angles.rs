@@ -120,7 +120,7 @@ fn a_picture_drawn_for_other_cameras_is_not_shown() {
         // Not for ever: a failing test drops the grid, which waits for this.
         let _ = wait.recv_timeout(Duration::from_secs(5));
         let colour = |w: &Want| {
-            if w.path == Path::new("a") {
+            if w.path == std::path::Path::new("a") {
                 [255, 0, 0]
             } else {
                 [0, 0, 255]

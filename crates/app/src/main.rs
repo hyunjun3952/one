@@ -305,6 +305,7 @@ impl eframe::App for App {
         }
         // Everything is told to stop before anything is waited for.
         self.workers.quitting.store(true, Relaxed);
+        self.preview.quit();
         self.close_angles();
         self.exporting.queue.clear();
         let export = self.exporting.running.take().and_then(|mut running| {

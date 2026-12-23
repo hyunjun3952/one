@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, vec2};
 use one_core::{AngleView, Time};
 use one_media::{Cursor, shrunk};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -135,19 +135,15 @@ impl Grid {
 fn picture(cursors: &mut HashMap<PathBuf, Cursor>, want: &Want) -> Option<egui::ColorImage> {
     let source = want.source?;
     if !cursors.contains_key(&want.path) {
-        cursors.insert(want.path.clone(), open(&want.path, want.proxy)?);
+        cursors.insert(want.path.clone(), crate::playback::open(&want.path, want.proxy).ok()?);
     }
-    let frame = cursors.get_mut(&want.path)?.frame_at(source).ok()?;
+    let Ok(frame) = cursors.get_mut(&want.path)?.frame_at(source) else {
+        // It would fail for good, also once the drive is back.
+        cursors.remove(&want.path);
+        return None;
+    };
     let (width, height, pixels) = shrunk(&frame, CELL, true).ok()?;
     Some(egui::ColorImage::from_rgb([width as usize, height as usize], &pixels))
-}
-
-fn open(path: &Path, proxy: bool) -> Option<Cursor> {
-    if proxy {
-        Cursor::open_proxy(path).ok()
-    } else {
-        Cursor::open(path).ok()
-    }
 }
 
 impl App {
