@@ -1,5 +1,5 @@
 //! The GPU's ProRes encoder reads frames from Vulkan memory.
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
 
@@ -70,21 +70,17 @@ impl Frames {
         // frame, which is only read.
         unsafe {
             let f = out.as_mut_ptr();
-            ensure!(
-                ffi::av_hwframe_get_buffer(self.0, f, 0) >= 0,
-                "no Vulkan picture to copy to"
-            );
-            ensure!(
-                ffi::av_hwframe_transfer_data(f, picture.as_ptr(), 0) >= 0,
-                "the copy to the GPU failed"
-            );
-            ensure!(
-                ffi::av_frame_copy_props(f, picture.as_ptr()) >= 0,
-                "the copy to the GPU failed"
-            );
+            done(ffi::av_hwframe_get_buffer(self.0, f, 0)).context("no Vulkan picture to copy to")?;
+            done(ffi::av_hwframe_transfer_data(f, picture.as_ptr(), 0)).context("the copy to the GPU failed")?;
+            done(ffi::av_frame_copy_props(f, picture.as_ptr())).context("the copy to the GPU failed")?;
         }
         Ok(out)
     }
+}
+
+/// What FFmpeg says of a call by its number.
+fn done(code: i32) -> Result<(), ff::Error> {
+    if code < 0 { Err(code.into()) } else { Ok(()) }
 }
 
 impl Drop for Frames {

@@ -4,7 +4,7 @@ mod picture;
 mod video;
 
 use crate::{Canvas, Loudness, Mixer, encoders};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use audio::audio_stream;
 use ff::{Dictionary, Rational, encoder, format, frame};
 use ffmpeg_next as ff;
@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 pub use video::prores_encoder;
 use video::video_stream;
-pub(crate) use video::{GpuShort, PRORES_ON_CPU, PRORES_ON_GPU, tag_colour};
+pub(crate) use video::{GpuLost, GpuShort, PRORES_ON_CPU, PRORES_ON_GPU, tag_colour};
 #[cfg(test)]
-use video::{gpu_start_failure, open_video};
+use video::{gpu_copy_failure, gpu_start_failure, open_video};
 
+pub(crate) const CANCELLED: &str = "취소됨";
 /// Composed pictures waiting for the encoder.
 const AHEAD: usize = 3;
 const AUDIO_RATE: u32 = 48_000;
@@ -171,7 +172,7 @@ pub fn export(
     mut progress: impl FnMut(i64, i64) -> bool,
 ) -> Result<Option<String>> {
     let (from, to) = settings.span(project);
-    ensure!(to > from, "the timeline is empty");
+    ensure!(to > from, "타임라인이 비어 있습니다");
     refuse_source(project, &settings.path)?;
     for (kind, enabled) in [
         (TrackKind::Video, settings.codec.has_picture()),
@@ -184,8 +185,8 @@ pub fn export(
     let mut note = None;
     write_aside(&settings.path, |part| {
         note = match write(project, settings, part, false, &mut progress) {
-            // The GPU ran out of memory for a picture after its encoder had started: once more, without it.
-            Err(e) if e.downcast_ref::<GpuShort>().is_some() => {
+            // The GPU took no picture any more after its encoder had started: once more, without it.
+            Err(e) if e.is::<GpuShort>() || e.is::<GpuLost>() => {
                 write(project, settings, part, true, &mut progress)?;
                 Some(format!("{PRORES_ON_GPU}: {e:#}"))
             }
@@ -202,7 +203,7 @@ pub fn refuse_source(project: &Project, target: &Path) -> Result<()> {
         for path in project.files_read() {
             ensure!(
                 path.canonicalize().ok() != Some(target.clone()),
-                "{} is a source file",
+                "원본 파일에는 저장할 수 없습니다: {}",
                 target.display()
             );
         }
@@ -222,7 +223,7 @@ fn check_sources(project: &Project, from: Time, to: Time, kind: TrackKind) -> Re
         .flat_map(|t| &t.clips);
     for c in clips.filter(|c| c.start < to && c.end() > from) {
         if let Some(media) = project.media(c.media).filter(|m| m.generated.is_none()) {
-            ensure!(media.path.exists(), "{} is missing", media.path.display());
+            ensure!(media.path.exists(), "파일이 없습니다: {}", media.path.display());
         }
     }
     Ok(())
@@ -243,9 +244,7 @@ fn levelled(
     let mut meter = Loudness::new(AUDIO_RATE);
     let mut sample = 0;
     while sample < total {
-        if !go_on(sample) {
-            bail!("cancelled");
-        }
+        ensure!(go_on(sample), CANCELLED);
         let count = (total - sample).min(AUDIO_RATE as i64) as usize;
         meter.add(&mixer.whole(project, first + sample, count)?);
         sample += count as i64;
@@ -375,9 +374,7 @@ fn write(
         // Owned here, so that leaving early lets the threads go.
         let prepared = prepared;
         for n in 0..total {
-            if !progress(lead + n, lead + total) {
-                bail!("cancelled");
-            }
+            ensure!(progress(lead + n, lead + total), CANCELLED);
             if let Some(video) = &mut video
                 && n % video.step == 0
             {
@@ -396,14 +393,16 @@ fn write(
         Ok(())
     });
     encoded?;
+    // The end takes a while too: `faststart` moves the whole file.
+    ensure!(progress(lead + total, lead + total), CANCELLED);
     if let Some(video) = &mut video {
         video.finish(&mut octx)?;
     }
     if let Some(audio) = &mut audio {
         audio.finish(&mut octx)?;
     }
+    ensure!(progress(lead + total, lead + total), CANCELLED);
     octx.write_trailer().context("finish the file")?;
-    progress(lead + total, lead + total);
     Ok(note)
 }
 

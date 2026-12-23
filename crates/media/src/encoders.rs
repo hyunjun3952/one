@@ -4,7 +4,7 @@ use crate::export::{Codec, PRORES_ON_CPU, PRORES_ON_GPU, prores_encoder};
 use anyhow::{Context as _, Result, anyhow};
 use ff::{Dictionary, Packet, codec, encoder, util::error::EAGAIN, util::format::Pixel};
 use ffmpeg_next as ff;
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 
 const H264: [&str; 6] = [
     "h264_nvenc",
@@ -47,6 +47,23 @@ pub(crate) fn pixel(name: &str) -> Pixel {
         "gif" => Pixel::PAL8,
         _ => Pixel::NV12,
     }
+}
+
+/// The encoder `name` set up for pictures of `size`, to be tuned and opened, and what a stream of it is made with.
+pub(crate) fn unopened(
+    name: &str,
+    size: (u32, u32),
+    time: ff::Rational,
+    rate: ff::Rational,
+) -> Result<(encoder::video::Video, ff::Codec)> {
+    let found = encoder::find_by_name(codec_name(name)).ok_or_else(|| anyhow!("not in this FFmpeg build"))?;
+    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
+    v.set_width(size.0);
+    v.set_height(size.1);
+    v.set_format(pixel(name));
+    v.set_time_base(time);
+    v.set_frame_rate(Some(rate));
+    Ok((v, found))
 }
 
 pub(crate) enum EncoderUse {
@@ -110,39 +127,56 @@ pub(crate) fn processor_note(name: &str, passed: Option<String>) -> Option<Strin
     passed.filter(|_| on_processor(name))
 }
 
-/// The encoder that will write `codec` on this PC, found once by encoding a picture with each in turn; None when
-/// none can (HEVC without a card that encodes it, or a format without pictures). The export tries the list again
-/// at its own size, so this only tells the window what to expect.
+/// The encoder that will write `codec` on this PC, found by encoding a picture with each in turn; None when none
+/// can (HEVC without a card that encodes it, or a format without pictures). One that was found is kept. None is
+/// looked for again at the next call: the card may only have been busy. The export tries the list again at its own
+/// size, so this only tells the window what to expect.
 ///
-/// The trial encodes take about 0.4 s a format: call it off the UI thread, and let the window ask
-/// [`encoder_known`], which does not wait.
+/// The trial encodes take about 0.4 s a format, and ProRes makes a Vulkan device: call it off the UI thread, and let
+/// the window ask [`encoder_known`], which does not wait.
 pub fn encoder_for(codec: Codec) -> Option<&'static str> {
     let Some(slot) = found(codec) else {
         return encoders(codec).first().copied();
     };
-    *slot.get_or_init(|| {
-        first_that_opens(encoders(codec), |name| encodes(name, (1280, 720), ff::Rational(30, 1)))
+    look_for(slot, || match codec {
+        Codec::ProRes => encoders(codec).first().copied(),
+        _ => first_that_opens(encoders(codec), |name| encodes(name, (1280, 720), ff::Rational(30, 1)))
             .ok()
-            .map(|opened| opened.name)
+            .map(|opened| opened.name),
     })
 }
 
-/// What [`encoder_for`] would say, without waiting for it: None while H.264 or HEVC has not been found yet.
+/// What [`encoder_for`] said last, without waiting for it: None while it was not asked for a format that takes time.
 pub fn encoder_known(codec: Codec) -> Option<Option<&'static str>> {
     match found(codec) {
-        Some(slot) => slot.get().copied(),
+        Some(slot) => *slot.lock().unwrap_or_else(PoisonError::into_inner),
         None => Some(encoders(codec).first().copied()),
     }
 }
 
-/// Where the encoder of a format that has to be tried is kept once found.
-fn found(codec: Codec) -> Option<&'static OnceLock<Option<&'static str>>> {
-    static FOUND: [OnceLock<Option<&'static str>>; 2] = [OnceLock::new(), OnceLock::new()];
+/// What the last search for an encoder came to; None before the first.
+type Search = Mutex<Option<Option<&'static str>>>;
+
+/// Where the search for the encoder of a format that takes time is kept.
+fn found(codec: Codec) -> Option<&'static Search> {
+    static FOUND: [Search; 3] = [const { Mutex::new(None) }; 3];
     match codec {
         Codec::H264 => Some(&FOUND[0]),
         Codec::Hevc => Some(&FOUND[1]),
+        Codec::ProRes => Some(&FOUND[2]),
         _ => None,
     }
+}
+
+/// The encoder found before, else the outcome of another `search`, during which the slot stays free to be asked.
+fn look_for(slot: &Search, search: impl FnOnce() -> Option<&'static str>) -> Option<&'static str> {
+    let kept = || slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(Some(name)) = *kept() {
+        return Some(name);
+    }
+    let name = search();
+    *kept() = Some(name);
+    name
 }
 
 /// Hands `each` the packets the encoder has ready. Only "send more first" and "that was the last" end it well:
@@ -161,13 +195,7 @@ pub(crate) fn drain(encoder: &mut encoder::Encoder, mut each: impl FnMut(&mut Pa
 /// Whether the encoder writes a picture of `size` at `rate`. Starting is not enough: Windows' HEVC encoder on an
 /// NVIDIA card starts, then refuses the first picture.
 pub(crate) fn encodes(name: &'static str, size: (u32, u32), rate: ff::Rational) -> Result<()> {
-    let found = encoder::find_by_name(codec_name(name)).ok_or_else(|| anyhow!("not in this FFmpeg build"))?;
-    let mut v = codec::context::Context::new_with_codec(found).encoder().video()?;
-    v.set_width(size.0);
-    v.set_height(size.1);
-    v.set_format(pixel(name));
-    v.set_time_base(rate.invert());
-    v.set_frame_rate(Some(rate));
+    let (mut v, _) = unopened(name, size, rate.invert(), rate)?;
     v.set_bit_rate(8_000_000);
     let options = tune(name, &mut v, EncoderUse::Export);
     let mut encoder = v.open_with(options)?;

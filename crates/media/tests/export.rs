@@ -197,6 +197,7 @@ fn a_missing_file_on_a_muted_track_does_not_stop_an_export() {
     }
     let out = dir.join("out.mp4");
     one_media::export(&p, &one_media::Export::youtube(&p, out), |_, _| true).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -211,8 +212,9 @@ fn an_export_does_not_write_over_a_font_or_a_lut() {
     p.add_title(0, one_core::SECOND, title);
     let settings = one_media::Export::youtube(&p, file.clone());
     let error = one_media::export(&p, &settings, |_, _| true).unwrap_err();
-    assert!(error.to_string().contains("source"), "{error}");
+    assert!(error.to_string().contains("원본 파일"), "{error}");
     assert_eq!(std::fs::read(file).unwrap(), b"font");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Without the space for it a file past 4 GB (some 6 hours) could not say how long it is.
@@ -230,5 +232,17 @@ fn a_wav_file_leaves_room_for_a_length_past_4_gb() {
     let bytes = std::fs::read(&out).unwrap();
     assert!(bytes.starts_with(b"RIFF") && bytes[..100].windows(4).any(|w| w == b"JUNK"));
     assert_eq!(probe(&out).unwrap().duration, SECOND);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The end of an export takes a while on a big file, and can still be called off.
+#[test]
+fn an_export_cancelled_after_its_last_frame_leaves_nothing() {
+    one_media::init().unwrap();
+    let dir = dir("cancel-at-the-end");
+    let (p, _) = common::project_of(&common::grey_clip(&dir, &[]));
+    let out = dir.join("out.mp4");
+    let cancelled = export(&p, &Export::youtube(&p, out.clone()), |done, total| done < total);
+    assert!(cancelled.is_err() && !out.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

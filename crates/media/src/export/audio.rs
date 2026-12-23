@@ -61,7 +61,7 @@ pub(super) fn sound(format: ff::format::Sample, mixed: &[f32]) -> frame::Audio {
         Sample::I16(_) => {
             let bytes = mixed
                 .iter()
-                .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_ne_bytes());
+                .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_ne_bytes());
             f.data_mut(0).iter_mut().zip(bytes).for_each(|(out, b)| *out = b);
         }
         f32_format if f32_format.is_packed() => {
