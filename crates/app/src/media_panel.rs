@@ -650,12 +650,8 @@ impl App {
                     }
                 }
             });
-        } else if self.editor.project.duration() > 0
-            && !self.unused_media().is_empty()
-            && ui.button("안 쓰는 파일 제거").clicked()
-        {
-            click = Some(Click::RemoveUnused);
         }
+        let unused = picked <= 1 && self.editor.project.duration() > 0 && !self.unused_media().is_empty();
         let mut open_bin = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();
@@ -683,6 +679,10 @@ impl App {
                         entries(ui);
                     });
                 }
+            }
+            // Under the files: it is for tidying up now and then.
+            if unused && ui.button("안 쓰는 파일 제거").clicked() {
+                click = Some(Click::RemoveUnused);
             }
         });
         if let Some(bin) = open_bin {

@@ -53,9 +53,10 @@ impl App {
         let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12));
         // Wraps to a second row in a narrow window, instead of running off the edge.
         margin.show(ui, |ui| {
-            let compact = ui.available_width() < 960.0;
-            let roomy = ui.available_width() >= 840.0;
-            let caption = |text| if compact { "" } else { text };
+            // Names beside the icons come before the zoom slider: an icon alone does not say what it does.
+            let named = ui.available_width() >= 900.0;
+            let zooms = ui.available_width() >= 1060.0;
+            let caption = |text| if named { text } else { "" };
             ui.horizontal_wrapped(|ui| {
                 // Arrows everyone knows: no names, so that the row stays one.
                 self.tool_icon(ui, "", Undo);
@@ -83,7 +84,7 @@ impl App {
                 ui.separator();
                 // In line with the rest: pinned to the right it would lie over them in a narrow window.
                 // A narrow row keeps only "show all", to stay one and leave the tracks their room.
-                if roomy {
+                if zooms {
                     magnifier(ui);
                     self.tool(ui, "−", ZoomOut);
                     let zoom = egui::Slider::new(&mut self.timeline.zoom, 0.2..=2000.0)

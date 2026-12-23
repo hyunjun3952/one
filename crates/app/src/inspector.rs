@@ -180,6 +180,9 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             self.subtitle_controls(ui);
             self.title_controls(ui);
+            if !subtitle_selected {
+                self.auto_edits(ui);
+            }
             // An adjustment layer has no picture of its own to move, only a look.
             if self.selected_adjustment() {
                 self.area_controls(ui);
@@ -195,10 +198,6 @@ impl App {
             self.sound_controls(ui);
             self.transition_controls(ui);
             self.look_controls(ui);
-            // Last, so that what the selected clip has comes first in a short window.
-            if !subtitle_selected {
-                self.auto_edits(ui);
-            }
         });
     }
 
@@ -210,7 +209,15 @@ impl App {
         let idle = self.speech.listening.is_none();
         let nested = self.editor.nested();
         ui.add_space(12.0);
-        ui.label(egui::RichText::new("자동 편집").size(15.0).strong());
+        // One closed line above a clip's own properties, open when nothing else is to be shown.
+        let clip = !self.timeline.selected.is_empty();
+        egui::CollapsingHeader::new(egui::RichText::new("자동 편집").size(15.0).strong())
+            .id_salt(("auto-edits", clip))
+            .default_open(!clip)
+            .show(ui, |ui| self.auto_edit_buttons(ui, idle, nested));
+    }
+
+    fn auto_edit_buttons(&mut self, ui: &mut egui::Ui, idle: bool, nested: bool) {
         ui.horizontal_wrapped(|ui| {
             if ui.button("무음 삭제").clicked() {
                 self.silence_window.get_or_insert_with(Default::default);

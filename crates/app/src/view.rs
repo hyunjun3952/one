@@ -20,7 +20,7 @@ const TRACKS_MIN: f32 = 600.0;
 
 /// The least height the picture and its transport keep above the timeline, and the timeline's own least:
 /// the tool strip, the ruler and one track.
-pub(crate) const STAGE_MIN: f32 = 180.0;
+pub(crate) const STAGE_MIN: f32 = 240.0;
 pub(crate) const TIMELINE_MIN: f32 = 150.0;
 // Source trimming adds a scrubber, edit buttons and the marked range to the transport.
 const SOURCE_STAGE_MIN: f32 = 330.0;

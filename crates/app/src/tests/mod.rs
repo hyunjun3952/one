@@ -359,7 +359,7 @@ fn the_guides_are_the_thirds_and_a_box_five_percent_in() {
 
 #[test]
 fn the_timeline_leaves_room_for_the_preview() {
-    assert_eq!(crate::view::timeline_range(600.0, false), 150.0..=420.0);
+    assert_eq!(crate::view::timeline_range(600.0, false), 150.0..=360.0);
     assert_eq!(crate::view::timeline_range(240.0, false), 120.0..=120.0);
     assert_eq!(crate::view::timeline_range(512.0, true), 150.0..=182.0);
 }
