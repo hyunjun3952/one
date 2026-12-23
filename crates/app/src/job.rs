@@ -71,13 +71,8 @@ impl<T> Worker<Result<T, String>> {
 
 /// The result of `work`, or what a panic in it said.
 pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
-        let said = match payload.downcast_ref::<&str>() {
-            Some(text) => (*text).to_owned(),
-            None => payload.downcast_ref::<String>().cloned().unwrap_or_default(),
-        };
-        format!("내부 오류로 작업 중단 ({said})")
-    })
+    catch_unwind(AssertUnwindSafe(work))
+        .map_err(|payload| format!("내부 오류로 작업 중단 ({})", crate::crash::payload_text(&payload)))
 }
 
 /// A thread that serves what is sent to it, and is waited for when dropped: a decoder still being torn down
