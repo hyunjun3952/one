@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
+use std::ffi::{c_char, c_void};
 
 /// A new Vulkan device, or None without one. Each export gets its own: two encoding on one device lose it
 /// (`VK_ERROR_DEVICE_LOST`), and a lost device never comes back.
@@ -20,16 +21,52 @@ fn device() -> Option<*mut ffi::AVBufferRef> {
     (made >= 0).then_some(device)
 }
 
-/// Whether there is a Vulkan device to make pictures on.
+/// Whether there is a GPU to make pictures on with Vulkan. A driver that draws on the processor (Mesa's
+/// llvmpipe) does not count: FFmpeg's ProRes encoder crashes on it.
 pub(crate) fn available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         device().is_some_and(|mut device| {
+            // SAFETY: `device` is the live Vulkan device just made.
+            let gpu = unsafe { !on_processor(device) };
             // SAFETY: the only reference to the device just made.
             unsafe { ffi::av_buffer_unref(&mut device) };
-            true
+            gpu
         })
     })
+}
+
+/// The first fields of FFmpeg's `AVVulkanDeviceContext`, whose header is not among the bindings.
+#[repr(C)]
+struct VulkanContext {
+    alloc: *const c_void,
+    get_proc_addr: unsafe extern "system" fn(*mut c_void, *const c_char) -> Option<unsafe extern "system" fn()>,
+    instance: *mut c_void,
+    physical_device: *mut c_void,
+}
+
+/// Room for `VkPhysicalDeviceProperties` (824 bytes), of which the fifth word is the type of the device.
+#[repr(C, align(8))]
+struct Properties([u32; 256]);
+
+const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
+
+/// # Safety
+/// `device` is a live Vulkan device of `av_hwdevice_ctx_create`.
+unsafe fn on_processor(device: *mut ffi::AVBufferRef) -> bool {
+    // SAFETY: the data of such a buffer is an `AVHWDeviceContext`, whose `hwctx` starts as `VulkanContext` does.
+    // The function asked for by name has the signature it is cast to, and writes no more than `Properties` holds.
+    unsafe {
+        let context = (*device).data as *const ffi::AVHWDeviceContext;
+        let vulkan = &*((*context).hwctx as *const VulkanContext);
+        let Some(found) = (vulkan.get_proc_addr)(vulkan.instance, c"vkGetPhysicalDeviceProperties".as_ptr()) else {
+            return false;
+        };
+        let get: unsafe extern "system" fn(*mut c_void, *mut Properties) = std::mem::transmute(found);
+        let mut properties = Properties([0; 256]);
+        get(vulkan.physical_device, &mut properties);
+        properties.0[4] == VK_PHYSICAL_DEVICE_TYPE_CPU
+    }
 }
 
 /// The pool of Vulkan pictures of one size that an encoder reads from, and where system memory is copied to.
