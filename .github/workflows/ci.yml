@@ -4,9 +4,9 @@ name: CI
 on:
   push:
     branches: [main]
-    paths: ["**", "!**.md", "!assets/preview.png", "crates/app/AGENTS.md"]
+    paths: ["**", "!**.md", "!assets/preview.png", "DESIGN.md"]
   pull_request:
-    paths: ["**", "!**.md", "!assets/preview.png", "crates/app/AGENTS.md"]
+    paths: ["**", "!**.md", "!assets/preview.png", "DESIGN.md"]
   # release.yml runs this before it packages.
   workflow_call:
 
@@ -25,7 +25,8 @@ jobs:
       matrix:
         os: [windows-2025, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # A run takes about 10 minutes; a test that hangs is cut here.
+    timeout-minutes: 20
     env:
       # .cargo/config.toml keeps half of a desktop free; a runner has nobody to keep it for.
       CARGO_BUILD_JOBS: 4

@@ -1,6 +1,6 @@
 #!/bin/sh
-# One more verification before anything leaves this machine, including the timing checks
-# (they need an NVIDIA GPU, an audio device and the ffmpeg command).
+# One more verification before anything leaves this machine: format, lint and the tests (they need an
+# NVIDIA GPU and the ffmpeg command). The timing checks are left to `scripts/dev.sh gpu`, before a release.
 # A push that only changes documentation skips all of it.
 set -e
 cd "$(git rev-parse --show-toplevel)"
@@ -44,6 +44,5 @@ fi
 export CARGO_BUILD_JOBS="$(nproc)"
 export RUST_TEST_THREADS="$(nproc)"
 [ "$other" = no ] || { echo "pre-push: check out the commit being pushed" >&2; exit 1; }
-scripts/dev.sh quick
-ONE_EXPECTED_SHA="$head" scripts/dev.sh gpu
+scripts/dev.sh check
 echo "$head" >>"$verified"

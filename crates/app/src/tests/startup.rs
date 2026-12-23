@@ -11,7 +11,7 @@ fn the_window_icon_is_the_256_picture_with_clear_corners() {
     assert_eq!(alpha(128, 128), 255);
 }
 
-/// The picture is the one `crates/app/AGENTS.md` describes: the first clip starts at the cyan end of the clip gradient,
+/// The picture is the one `DESIGN.md` describes: the first clip starts at the cyan end of the clip gradient,
 /// and the playhead is the editor's `PLAYHEAD` grey. (The first clip's body is below its darker title strip.)
 #[test]
 fn the_window_icon_has_a_cyan_clip_and_a_playhead_grey_line() {

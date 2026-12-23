@@ -214,7 +214,7 @@ fn contrast(a: Color32, b: Color32) -> f64 {
 /// The text colours read on their grounds, and the design document names the same values.
 #[test]
 fn red_and_dimmed_texts_are_readable_and_written_in_the_design() {
-    let design = include_str!("../../AGENTS.md");
+    let design = include_str!("../../../../DESIGN.md");
     let rgb = |c: Color32| format!("{},{},{}", c.r(), c.g(), c.b());
     // The "저장 실패" in the status line, a track name when the track is off, an icon on the off switch.
     for (ink, ground, name) in [
@@ -225,7 +225,7 @@ fn red_and_dimmed_texts_are_readable_and_written_in_the_design() {
         let ratio = contrast(ink, ground);
         assert!(ratio >= 4.5, "{name}: {ratio:.2}");
         let value = if name == "OFF_SWITCH" { rgb(ground) } else { rgb(ink) };
-        assert!(design.contains(&value), "{name} {value} is not in crates/app/AGENTS.md");
+        assert!(design.contains(&value), "{name} {value} is not in DESIGN.md");
     }
 }
 

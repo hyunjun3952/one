@@ -79,7 +79,7 @@ get_ffmpeg() {
 changed() {
     while IFS= read -r f; do
         case "$f" in
-        crates/app/AGENTS.md) return 0 ;;
+        DESIGN.md) return 0 ;;
         '' | *.md | assets/preview.png) ;;
         *) return 0 ;;
         esac
@@ -104,7 +104,7 @@ assets/preview.png"
 crates/app/src/tests/startup.rs"
     expect code "Cargo.lock"
     expect code "assets/icon/one.ico"
-    expect code "crates/app/AGENTS.md"
+    expect code "DESIGN.md"
     expect code "scripts/dev.sh"
     expect code ".husky/pre-push"
     expect code "packaging/one.manifest"

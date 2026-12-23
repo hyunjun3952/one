@@ -1,15 +1,56 @@
-# 작업 지침
+# Agent instructions
 
-작업 범위에 맞는 규칙을 확인한다.
+`one` is a desktop video editor in Rust (`crates/core`, `crates/media`, `crates/app`; egui UI, FFmpeg).
+If this file or `DESIGN.md` contradicts the code, the code wins: say so and fix the document.
 
-- 편집·미디어는 [crates/AGENTS.md](crates/AGENTS.md)
-- UI는 [crates/app/AGENTS.md](crates/app/AGENTS.md)
-- 테스트·도구·배포는 [.github/AGENTS.md](.github/AGENTS.md)
+**Before changing UI layout, colours or wording, read [DESIGN.md](DESIGN.md) and follow it.**
 
-앱 검증에는 임시 `ONE_DATA_DIR`을 쓴다. 사용자 변경은 `CHANGELOG.md`에 추가한다.
+## Commands
 
-## 커밋 메시지
+Run `sh scripts/dev.sh <command>` in Git Bash. Run `setup` once per clone.
 
-Conventional Commits 형식인 `<type>(<scope>): <description>`을 따른다. 범위가 분명하면 `<scope>`를 생략할 수 있다.
-변경 성격에 맞춰 `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore` 등을 쓰고, 제목은 짧은 영어 명령형으로 적는다.
-제목과 본문을 포함한 커밋 메시지 전체에서 영문은 소문자로 쓴다. 호환성을 깨는 변경은 제목의 `!`로 표시한다.
+| Command | Use |
+| --- | --- |
+| `quick` | Format and lint; the pre-commit hook |
+| `check` | `quick` and all tests, including the NVIDIA ones; the pre-push hook |
+| `ci` | What GitHub Actions runs: no dedicated hardware |
+| `gpu` / `audio` | GPU and timing checks / real microphone checks |
+| `bench` | Saves JSON and a comparison report to `target/one-benchmarks/` |
+| `package` | Windows ZIP and installer (needs Inno Setup) in `dist/`; tar.gz on Linux |
+
+While working, run the narrowest test that covers the change, for example `cargo test -p one-core <name>`.
+For work that does not touch background removal (`matting`), add `--no-default-features`.
+
+## Verifying
+
+- Use a temporary `ONE_DATA_DIR` when you run the app.
+- Say which checks you did not run.
+
+## Code traps
+
+- `core` and `app` forbid `unsafe`. Use it only in `media`, for FFmpeg calls with no safe wrapper, with a `SAFETY` comment.
+- Clippy rejects `std::fs::write` and `File::create`. Use `one_core::write_whole` or `write_aside`, which sync before they replace the target.
+- Project files are versioned JSON. A format change needs a migration from every older version.
+- Decoding prefers NVDEC and must keep working with software decoding.
+
+## Tests
+
+- Integration tests go in `crates/*/tests/`. Gate GPU-only ones with `gpu-tests`.
+- Timing tests start with `timing_`, microphone tests with `audio_`.
+- Reproduce a random-edit failure with `ONE_FUZZ_SEED`. A failed render comparison keeps the reference, actual and difference PPMs.
+- Compare benchmarks against a clean working tree on the same machine and tool versions. For the long test alone, run `powershell -File scripts/bench-report.ps1 -LongSessionOnly`.
+
+## Commits and changelog
+
+- Conventional Commits: `<type>(<scope>): <description>`; omit the scope when there is no clear one. Write a short imperative subject in English.
+- All English in the whole message is lowercase. Mark breaking changes with `!`.
+- Add user-facing changes to `CHANGELOG.md`, in Korean.
+
+## Releases
+
+- Record the version in `Cargo.toml` and `CHANGELOG.md`. Pushing a `vX.Y.Z` tag builds, tests and publishes it.
+- pre-push skips the timing checks, so run `gpu` yourself before a release.
+- pre-push records passed commits in `.git/one-verified` and does not check the same commit again.
+- Release builds use a dependency cache saved only on main. If it looks wrong, change `shared-key` in `release.yml`.
+- Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, check tools in `.github/workflows/maintenance.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.
+- `ONE_GPU_RUNNER` (label of a Windows runner with an NVIDIA driver and an audio output) enables nightly checks and release validation. Restrict that runner to `gpu.yml` from the protected `main` ([runner groups](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)).

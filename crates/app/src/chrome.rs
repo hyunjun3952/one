@@ -204,7 +204,7 @@ pub fn theme(ctx: &egui::Context) {
         v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.hyperlink_color = ACCENT;
         v.window_corner_radius = CornerRadius::same(10);
-        // Depth comes from the fill and a thin line, not from shadows (crates/app/AGENTS.md).
+        // Depth comes from the fill and a thin line, not from shadows (DESIGN.md).
         v.window_shadow = egui::Shadow::NONE;
         v.popup_shadow = egui::Shadow::NONE;
         v.window_stroke = Stroke::new(1.0, LINE);
