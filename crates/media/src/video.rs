@@ -79,6 +79,8 @@ pub struct Cursor {
     /// Where the last seek started reading and the time it was for: a seek to any time between starts there too.
     landed: Option<(Time, Time)>,
     pub seeks: u32,
+    /// Nothing was read yet: the file is at its start.
+    fresh: bool,
 }
 
 /// How long a glimpse reads on before it shows what it has.
@@ -188,27 +190,26 @@ impl Cursor {
             backwards: false,
             landed: None,
             seeks: 0,
+            fresh: true,
         }
     }
 
+    /// The next picture in the file, None after the last. After an error where the file was read to is unknown:
+    /// the pictures around it are let go, so that the next call seeks. A last picture without a next one would
+    /// stand for the rest of the file.
     fn decode(&mut self) -> Result<Option<Picture>> {
+        let picture = self.next_picture();
+        if picture.is_err() {
+            (self.current, self.next) = (None, None);
+            self.behind.clear();
+        }
+        picture
+    }
+
+    fn next_picture(&mut self) -> Result<Option<Picture>> {
         let mut raw = frame::Video::empty();
-        let mut errors = 0;
-        loop {
-            if self.decoder.receive_frame(&mut raw).is_ok() {
-                break;
-            }
-            match self.demux.feed(&mut self.decoder) {
-                Ok(true) => {}
-                Ok(false) => return Ok(None),
-                // A damaged packet in a long recording is skipped. Nothing but errors is a failure.
-                Err(e) => {
-                    errors += 1;
-                    if errors > 50 || self.current.is_none() {
-                        return Err(e);
-                    }
-                }
-            }
+        if !self.demux.decode(&mut self.decoder, &mut raw)? {
+            return Ok(None);
         }
         if self.hardware {
             // FFmpeg falls back to the CPU on its own for a format NVDEC lacks, without threads: refuse it.
@@ -293,11 +294,12 @@ impl Cursor {
     fn restart(&mut self, t: Time) -> Result<()> {
         // A fresh file is already at its start, and some containers cannot seek to before their first packet.
         self.behind.clear();
+        (self.current, self.next) = (None, None);
         // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
         // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier.
         let mut back = 0;
         loop {
-            if self.current.is_some() || t > 0 {
+            if !std::mem::take(&mut self.fresh) || t > 0 {
                 self.seeks += 1;
                 self.demux.seek((t - back).max(0))?;
                 self.decoder.flush();
@@ -330,6 +332,8 @@ impl Cursor {
             return Ok(None);
         };
         self.behind.clear();
+        // Left out while the next is made ready: were that to fail, this one would stand for the rest of the file.
+        self.current = None;
         let next = self.finish(next)?;
         (self.from, self.current) = (next.pts, Some(Picture::Ready(next.clone())));
         self.next = self.decode()?;

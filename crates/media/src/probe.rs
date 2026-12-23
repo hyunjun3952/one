@@ -1,5 +1,5 @@
 //! What a file is: its length, the size and rate of its picture, its sound streams.
-use crate::demux::{Demux, container_start, open};
+use crate::demux::{Demux, container_start, open, read_packet};
 use anyhow::{Context, Result, bail};
 use ff::{codec, format, media::Type, util::mathematics::rescale::Rescale as _};
 use ffmpeg_next as ff;
@@ -71,8 +71,11 @@ fn measure(path: &Path) -> Result<i64> {
     let start = container_start(&input);
     let matroska = input.format().name().starts_with("matroska");
     let tail = if matroska { header_and_tail(path) } else { None };
-    let end = tail.and_then(|url| last_packet_end(&mut format::input(&url).ok()?));
-    let end = end.or_else(|| last_packet_end(&mut input));
+    let end = tail.and_then(|url| last_packet_end(&mut format::input(&url).ok()?).ok()?);
+    let end = match end {
+        Some(end) => Some(end),
+        None => last_packet_end(&mut input)?,
+    };
     Ok(end.map_or(0, |end| end.saturating_sub(start)))
 }
 
@@ -100,17 +103,18 @@ fn header_and_tail(path: &Path) -> Option<String> {
     ))
 }
 
-fn last_packet_end(input: &mut format::context::Input) -> Option<i64> {
+fn last_packet_end(input: &mut format::context::Input) -> Result<Option<i64>> {
     let mut end = None;
-    for (stream, packet) in input.packets() {
-        if let Some(pts) = packet.pts() {
+    while let Some(packet) = read_packet(input)? {
+        if let (Some(pts), Some(stream)) = (packet.pts(), input.stream(packet.stream())) {
             let last = pts + packet.duration().max(0);
             let at = last.rescale(stream.time_base(), ff::util::mathematics::rescale::TIME_BASE);
             end = end.max(Some(at));
         }
     }
-    end
+    Ok(end)
 }
+
 /// Variable frame rate recordings report odd averages: take the nearest usual rate.
 fn standard_rate(fps: f64) -> Rate {
     // Some files do not say, and one frame a second would be the worst guess.
@@ -188,14 +192,7 @@ fn first_picture(path: &Path) -> Result<Option<ff::frame::Video>> {
     let mut demux = Demux::new(input, index);
     let mut decoder = demux.decoder()?.video()?;
     let mut raw = ff::frame::Video::empty();
-    loop {
-        if decoder.receive_frame(&mut raw).is_ok() {
-            return Ok(Some(raw));
-        }
-        if !demux.feed(&mut decoder)? {
-            return Ok(None);
-        }
-    }
+    Ok(demux.decode(&mut decoder, &mut raw)?.then_some(raw))
 }
 
 /// The width and height a stream stores its pictures at, as its parameters say: zero where they do not.

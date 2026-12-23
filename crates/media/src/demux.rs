@@ -1,6 +1,6 @@
 //! Reading the packets of one stream of a file.
 use anyhow::{Context, Result, ensure};
-use ff::{codec, decoder, format, media::Type};
+use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time};
 use std::path::Path;
@@ -15,6 +15,25 @@ pub(crate) fn container_start(input: &format::context::Input) -> i64 {
 pub(crate) fn open(path: &Path) -> Result<format::context::Input> {
     format::input(path).with_context(|| format!("open {}", path.display()))
 }
+
+/// The next packet of any stream, or None at the end. A file that was cut off ends where it was cut; one that
+/// cannot be read any more (a drive or a network that is gone) has not ended, and is an error.
+pub(crate) fn read_packet(input: &mut format::context::Input) -> Result<Option<Packet>> {
+    let mut packet = Packet::empty();
+    loop {
+        match packet.read(input) {
+            Ok(()) => return Ok(Some(packet)),
+            Err(ff::Error::Eof) => return Ok(None),
+            // A damaged stretch: the demuxer goes on behind it.
+            Err(ff::Error::InvalidData) => {}
+            Err(e) => return Err(e).context("read the file"),
+        }
+    }
+}
+
+/// How many packets in a row may fail to decode: a damaged spot in a long recording is skipped, a file or a
+/// decoder that gives nothing but errors is a failure.
+const DAMAGED: u32 = 50;
 
 /// One demuxer for one stream.
 pub(crate) struct Demux {
@@ -100,6 +119,8 @@ impl Demux {
     }
 
     pub(crate) fn seek(&mut self, to: Time) -> Result<()> {
+        // FFmpeg keeps an error of the drive and gives it again at the end of the file, long after the drive is back.
+        self.input.clear_eof();
         let ts = (to as i128 * ff::ffi::AV_TIME_BASE as i128 / SECOND as i128) as i64 + self.origin;
         if to <= 0 && self.input.format().name() == "mpegts" {
             // Without an index a seek by time is a guess, which can land past the first keyframe even for 0.
@@ -128,34 +149,58 @@ impl Demux {
         if self.eof {
             return Ok(false);
         }
+        match self.packet()? {
+            Some(packet) => decoder.send_packet(&packet)?,
+            None => {
+                self.eof = true;
+                decoder.send_eof()?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// The decoder's next frame, reading on as far as it takes. False after the last one.
+    pub(crate) fn decode(&mut self, decoder: &mut decoder::Opened, frame: &mut ff::Frame) -> Result<bool> {
+        let mut damaged = 0;
         loop {
-            let found = self.input.packets().next().map(|(s, packet)| (s.index(), packet));
-            match found {
-                Some((index, packet)) if index == self.index => {
-                    if self.wait_key && !packet.is_key() {
-                        continue;
-                    }
-                    self.wait_key = false;
-                    if let Some(t) = packet.pts().map(|ts| self.time(ts))
-                        && t < self.skip_before
-                        && let Some(framing) = self.framing
-                        && packet.data().is_some_and(|data| unreferenced(data, framing))
-                    {
-                        self.dropped = self.dropped.max(Some(t));
-                        self.skipped += 1;
-                        continue;
-                    }
-                    decoder.send_packet(&packet)?;
-                    return Ok(true);
-                }
-                Some(_) => continue,
-                None => {
-                    decoder.send_eof()?;
-                    self.eof = true;
-                    return Ok(true);
+            let sent = match decoder.receive_frame(frame) {
+                Ok(()) => return Ok(true),
+                Err(ff::Error::Eof) => return Ok(false),
+                Err(ff::Error::Other { errno: EAGAIN }) => match self.packet()? {
+                    Some(packet) => decoder.send_packet(&packet),
+                    None => decoder.send_eof(),
+                },
+                // The frames after a damaged one may be in the decoder already: they are asked for before more is sent.
+                Err(e) => Err(e),
+            };
+            if let Err(e) = sent {
+                damaged += 1;
+                if damaged > DAMAGED {
+                    return Err(e).context("decode");
                 }
             }
         }
+    }
+
+    /// The next packet of this stream that is worth decoding, or None at the end.
+    fn packet(&mut self) -> Result<Option<Packet>> {
+        while let Some(packet) = read_packet(&mut self.input)? {
+            if packet.stream() != self.index || self.wait_key && !packet.is_key() {
+                continue;
+            }
+            self.wait_key = false;
+            if let Some(t) = packet.pts().map(|ts| self.time(ts))
+                && t < self.skip_before
+                && let Some(framing) = self.framing
+                && packet.data().is_some_and(|data| unreferenced(data, framing))
+            {
+                self.dropped = self.dropped.max(Some(t));
+                self.skipped += 1;
+                continue;
+            }
+            return Ok(Some(packet));
+        }
+        Ok(None)
     }
 }
 
