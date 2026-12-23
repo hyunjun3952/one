@@ -135,11 +135,11 @@ impl Project {
     /// A new cue at `at`, cut short at the next one. None where there already is one.
     pub fn add_cue(&mut self, at: Time, duration: Time, text: &str) -> Option<usize> {
         let start = self.rate.snap(at.max(0));
-        if self.subtitle_at(start).is_some() {
+        if start >= CUE_LIMIT - 1 || self.subtitle_at(start).is_some() {
             return None;
         }
         let i = self.subtitles.partition_point(|c| c.start < start);
-        let room = self.subtitles.get(i).map_or(CUE_LIMIT, |c| c.start - start);
+        let room = self.subtitles.get(i).map_or(CUE_LIMIT - 1, |c| c.start) - start;
         let duration = self.rate.snap(duration).max(self.rate.frame_time(1)).min(room);
         self.subtitles.insert(
             i,
@@ -160,7 +160,7 @@ impl Project {
             return;
         }
         let low = index.checked_sub(1).map_or(0, |i| self.subtitles[i].end());
-        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start);
+        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT - 1, |c| c.start);
         let start = self.rate.snap(start).min(high - frame).max(low);
         let end = self.rate.snap(end).min(high).max(start + frame).min(high);
         let old = &self.subtitles[index];
@@ -182,7 +182,7 @@ impl Project {
     pub fn move_cue(&mut self, index: usize, to: Time) -> Option<Time> {
         let length = self.subtitles.get(index)?.duration;
         let low = index.checked_sub(1).map_or(0, |i| self.subtitles[i].end());
-        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT, |c| c.start - length);
+        let high = self.subtitles.get(index + 1).map_or(CUE_LIMIT - 1, |c| c.start) - length;
         let start = self.rate.snap(to.max(0)).min(high).max(low);
         self.subtitles[index].start = start;
         Some(start)

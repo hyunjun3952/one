@@ -1,5 +1,6 @@
+use crate::subtitle::CUE_LIMIT;
 use crate::{
-    Clip, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
+    Clip, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
 };
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
@@ -76,15 +77,11 @@ impl Project {
         let (from, length) = within(&m, from, to)?;
         // The gap pushes everything after it back by its length: that must still be a time a project holds.
         let gap = self.whole_frames(length);
-        if self
-            .duration()
-            .checked_add(gap)
-            .is_none_or(|end| end >= crate::TIMELINE_LIMIT)
-        {
+        if self.reach().checked_add(gap).is_none_or(|end| end >= CUE_LIMIT) {
             return None;
         }
         self.take_format(&m);
-        let at = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let at = self.on_timeline(at);
         let start = if at >= self.duration() { self.end_frame() } else { at };
         self.split_at(start, None);
         self.open_gap(start, self.whole_frames(length));
@@ -122,6 +119,17 @@ impl Project {
             self.rate = v.rate;
             self.size = (v.width & !1, v.height & !1);
         }
+    }
+
+    /// The frame boundary nearest to `at` where something new can be put, whatever is asked for.
+    pub(crate) fn on_timeline(&self, at: Time) -> Time {
+        self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2))
+    }
+
+    /// Where the last clip, subtitle or marker ends: what an edit that pushes everything back must leave in range.
+    pub(crate) fn reach(&self) -> Time {
+        let cues = self.subtitles.last().map_or(0, Cue::end);
+        self.duration().max(cues).max(self.markers.last().map_or(0, |m| m.at))
     }
 
     /// The first frame boundary at or after the end: rounding to the nearest would overlap.
@@ -314,7 +322,7 @@ impl Project {
     }
 
     pub fn toggle_marker(&mut self, t: Time) {
-        let t = self.rate.snap(t.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let t = self.on_timeline(t);
         // A marker need not stand on a frame: speed and rate changes move them.
         match self.marker_at(t) {
             Some(i) => drop(self.markers.remove(i)),

@@ -1,6 +1,6 @@
 //! Random edits must never break what every edit relies on: clips sorted, not overlapping, positive length,
 //! and a project that saves and loads back.
-use one_core::{Edge, History, Project, Rate, SECOND, Time, VideoInfo, load, save};
+use one_core::{Edge, History, Project, Rate, SECOND, Time, VideoInfo, Zoom, load, save};
 
 struct Rng(u64);
 
@@ -36,6 +36,16 @@ fn sound(p: &Project) -> Result<(), String> {
             }
             end = c.end();
         }
+    }
+    let mut end = 0;
+    for c in &p.subtitles {
+        if c.duration <= 0 || c.start < end {
+            return Err(format!("subtitle {}..{} after {end}", c.start, c.end()));
+        }
+        end = c.end();
+    }
+    if !p.markers.is_sorted_by_key(|m| m.at) {
+        return Err("markers out of order".into());
     }
     Ok(())
 }
@@ -95,7 +105,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
-        let op = rng.below(18);
+        let op = rng.below(26);
         let before = p.clone();
         let mut split_error = None;
         let what = match op {
@@ -202,6 +212,62 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 }
                 None => continue,
             },
+            17 => {
+                let length = rng.time(4);
+                p.add_cue(t, length, "하나 둘");
+                p.toggle_marker(t);
+                format!("cue and marker {t} {length}")
+            }
+            18 => {
+                let ids: Vec<u32> = (0..2).filter_map(|_| pick(&mut rng).map(|c| c.0)).collect();
+                p.nest(&ids);
+                format!("nest {ids:?}")
+            }
+            19 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    p.unnest(g);
+                    format!("unnest {g}")
+                }
+                None => continue,
+            },
+            20 => match pick(&mut rng).and_then(|(c, _)| Some(p.clip(c)?.media)) {
+                Some(m) => {
+                    if let Some(mut inner) = p.open_sequence(m) {
+                        inner.ripple_trim(t, Edge::Start);
+                        p.set_sequence(m, inner);
+                    }
+                    format!("ripple_trim {t} inside {m}")
+                }
+                None => continue,
+            },
+            21 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let copied = p.copy_clips(&[c]);
+                    p.paste(&copied, t);
+                    format!("paste {c} {t}")
+                }
+                None => continue,
+            },
+            22 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    p.freeze(g, t);
+                    format!("freeze {g} {t}")
+                }
+                None => continue,
+            },
+            23 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let kind = [Zoom::SlowIn, Zoom::SlowOut, Zoom::Punch][rng.below(3) as usize];
+                    p.zoom(c, kind, t);
+                    format!("zoom {c} {kind:?} {t}")
+                }
+                None => continue,
+            },
+            24 => {
+                let to = t + rng.time(3);
+                p.remove_ranges(&[(t, to)]);
+                format!("remove {t}..{to}")
+            }
             _ => {
                 p.remove_empty_tracks();
                 let m = media[rng.below(3) as usize];

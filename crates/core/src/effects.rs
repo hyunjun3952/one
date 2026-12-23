@@ -702,7 +702,7 @@ impl Project {
     fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {
         // The slowest speed is ten times as long: a project of years, which no recording makes, could be
         // pushed past the times a file can hold.
-        if self.duration() > crate::TIMELINE_LIMIT / 16 {
+        if self.reach() > crate::subtitle::CUE_LIMIT / 16 {
             return false;
         }
         // The speed that takes the same time over the same source, as a fraction: halving an odd sum would

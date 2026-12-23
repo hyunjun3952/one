@@ -67,7 +67,10 @@ impl Project {
         let Some(first) = copied.0.iter().map(|c| c.2.start).min() else {
             return Vec::new();
         };
-        let shift = self.rate.snap(at.max(0)) - first;
+        let shift = self.on_timeline(at) - first;
+        if copied.0.iter().any(|c| c.2.end() + shift >= crate::TIMELINE_LIMIT) {
+            return Vec::new();
+        }
         let mut groups: Vec<(u32, u32)> = Vec::new();
         let mut new = Vec::new();
         let mut medias: Vec<(u32, u32)> = Vec::new();

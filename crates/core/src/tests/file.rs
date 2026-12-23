@@ -183,7 +183,7 @@ fn random_edits_keep_every_invariant() {
             };
             let (t, u) = (time(&mut next), time(&mut next));
             let media = [p.media[0].id, b, c][next() as usize % 3];
-            let op = next() % 24;
+            let op = next() % 34;
             match op {
                 0 => _ = p.append(media),
                 1 => _ = p.append_range(media, t.min(u), t.max(u)),
@@ -211,6 +211,41 @@ fn random_edits_keep_every_invariant() {
                 20 => p.set_sound(clip, (next() % 400) as f32 / 100.0, t, u),
                 21 => _ = p.remove_empty_tracks(),
                 22 => _ = history.undo(&mut p),
+                23 => {
+                    if let Some(i) = p.add_cue(t, u.max(1), "하나 둘") {
+                        p.subtitles[i].words = vec![0, p.subtitles[i].duration / 2];
+                    }
+                }
+                24 => p.set_cue(next() as usize % 8, t, u, "하나 둘"),
+                25 => _ = p.move_cue(next() as usize % 8, t),
+                26 => _ = p.nest(&[clip, pick(&mut next).0]),
+                27 => _ = p.unnest(group),
+                28 => {
+                    let sequence = p.clip(clip).map_or(0, |c| c.media);
+                    if let Some(mut inner) = p.open_sequence(sequence) {
+                        match next() % 4 {
+                            0 => _ = inner.append(media),
+                            1 => _ = inner.ripple_trim(t, edge),
+                            2 => _ = inner.add_title(t, u.max(1), crate::Title::default()),
+                            _ => inner.tracks.iter_mut().for_each(|t| t.clips.clear()),
+                        }
+                        p.set_sequence(sequence, inner);
+                    }
+                }
+                29 => {
+                    let copied = p.copy_clips(&[clip, pick(&mut next).0]);
+                    p.paste(&copied, t);
+                }
+                30 => _ = p.freeze(group, t),
+                31 => {
+                    let kind = [crate::Zoom::SlowIn, crate::Zoom::SlowOut, crate::Zoom::Punch][next() as usize % 3];
+                    p.zoom(clip, kind, t);
+                }
+                32 => _ = p.remove_ranges(&[(t.min(u), t.max(u))]),
+                33 => {
+                    let track = next() as usize % p.tracks.len();
+                    p.tracks[track].locked = !p.tracks[track].locked && next().is_multiple_of(3);
+                }
                 _ => history.record(p.clone()),
             }
             if let Err(e) = check(&p) {

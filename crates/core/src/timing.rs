@@ -256,7 +256,7 @@ impl Project {
     /// Puts the media at `at` over what is there: picture on a free video track above V1.
     pub fn overlay(&mut self, media: u32, at: Time) -> Option<u32> {
         let m = self.media(media)?.clone();
-        let start = self.rate.snap(at.clamp(0, crate::TIMELINE_LIMIT / 2));
+        let start = self.on_timeline(at);
         let duration = self.whole_frames(m.new_clip().0);
         let end = start + duration;
         if end >= crate::TIMELINE_LIMIT {
