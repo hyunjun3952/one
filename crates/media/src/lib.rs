@@ -62,7 +62,7 @@ pub use wav::Wav;
 use anyhow::Result;
 use demux::{Demux, open};
 use ffmpeg_next as ff;
-use probe::{is_picture, orientation, picture_stream, quarter_turns, square_width, stored_size};
+use probe::{is_picture, orientation, picture_stream, quarter_turns, square_width, squared, stored_size};
 
 pub fn init() -> Result<()> {
     ff::init()?;

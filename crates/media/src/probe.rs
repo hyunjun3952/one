@@ -167,11 +167,21 @@ pub(crate) fn square_width(input: &format::context::Input, stream: &ff::format::
             std::ptr::null_mut(),
         )
     };
-    if sar.num <= 0 || sar.den <= 0 || sar.num == sar.den || is_picture(input) {
+    if is_picture(input) {
+        width
+    } else {
+        squared(width, sar.into())
+    }
+}
+
+/// `width` with square pixels, where each is `sar` times as wide as it is high.
+pub(crate) fn squared(width: u32, sar: ff::Rational) -> u32 {
+    let (num, den) = (sar.numerator(), sar.denominator());
+    if num <= 0 || den <= 0 || num == den {
         return width;
     }
     // To the nearest even width, which NV12 needs.
-    let half = (width as u64 * sar.num as u64 + sar.den as u64) / (2 * sar.den as u64);
+    let half = (width as u64 * num as u64 + den as u64) / (2 * den as u64);
     (half.clamp(1, 8192) * 2) as u32
 }
 

@@ -2,8 +2,8 @@ mod deinterlace;
 mod gpu;
 mod still;
 
-use crate::{Demux, is_picture, open, picture_stream, quarter_turns, square_width};
-use crate::{hdr, shrunk};
+use crate::compose::Scaler;
+use crate::{Demux, hdr, is_picture, open, picture_stream, quarter_turns, shrunk, square_width, squared};
 use anyhow::{Context as _, Result, bail, ensure};
 use deinterlace::keep_one_field;
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
@@ -63,11 +63,11 @@ pub struct Cursor {
     decoder: decoder::Video,
     pub hardware: bool,
     turn: u8,
-    scaler: Option<software::scaling::Context>,
+    scaler: Option<Scaler>,
     downloads: Option<Pool>,
     picture: bool,
-    /// The width with square pixels, from the width the file stores.
-    wide: u32,
+    /// The width the file says it stores, and that width with square pixels.
+    wide: (u32, u32),
     current: Option<Picture>,
     next: Option<Picture>,
     /// `current` is the right answer from here up to `next`.
@@ -146,7 +146,7 @@ impl Cursor {
         let turn = quarter_turns(&stream);
         let picture = is_picture(&input);
         let stored = crate::stored_size(&stream.parameters()).0;
-        let wide = square_width(&input, &stream, stored);
+        let wide = (stored, square_width(&input, &stream, stored));
         let demux = Demux::new(input, index);
         let nvdec = matches!(id, codec::Id::H264 | codec::Id::HEVC | codec::Id::VP9 | codec::Id::AV1);
         if hardware
@@ -173,7 +173,7 @@ impl Cursor {
         Ok(Self::new(demux, decoder, false, turn, picture, wide))
     }
 
-    fn new(demux: Demux, decoder: decoder::Video, hardware: bool, turn: u8, picture: bool, wide: u32) -> Self {
+    fn new(demux: Demux, decoder: decoder::Video, hardware: bool, turn: u8, picture: bool, wide: (u32, u32)) -> Self {
         Self {
             demux,
             decoder,
@@ -238,8 +238,11 @@ impl Cursor {
         };
         let mut full_range = raw.color_range() == color::Range::JPEG;
         let fields = raw.is_interlaced().then(|| raw.is_top_first());
-        // A file that stores no width until it is decoded has square pixels.
-        let width = if self.wide >= 2 { self.wide } else { raw.width() };
+        // A broadcast may change its size on the way, and some files say none until they are decoded.
+        let width = match self.wide {
+            (stored, wide) if stored == raw.width() => wide,
+            _ => squared(raw.width(), raw.aspect_ratio()),
+        };
         let hdr = matches!(
             raw.color_transfer_characteristic(),
             color::TransferCharacteristic::SMPTE2084 | color::TransferCharacteristic::ARIB_STD_B67
@@ -254,22 +257,13 @@ impl Cursor {
             if matches!(raw.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P) {
                 full_range = false;
             }
-            let (w, h) = (raw.width(), raw.height());
+            let from = (raw.format(), (raw.width(), raw.height()));
+            let to = (Pixel::NV12, (width, raw.height()));
             let scaler = match &mut self.scaler {
-                Some(s) => s,
-                None => self.scaler.insert(software::scaling::Context::get(
-                    raw.format(),
-                    w,
-                    h,
-                    Pixel::NV12,
-                    width,
-                    h,
-                    software::scaling::Flags::BILINEAR,
-                )?),
+                Some(scaler) if scaler.is_for(from, to) => scaler,
+                other => other.insert(Scaler::between(from, to, software::scaling::Flags::BILINEAR)?),
             };
-            let mut out = frame::Video::empty();
-            scaler.run(&raw, &mut out)?;
-            out
+            scaler.run(&raw)?
         };
         if let Some(top) = fields {
             keep_one_field(&mut nv12, top)?;

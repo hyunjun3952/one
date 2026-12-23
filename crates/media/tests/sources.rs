@@ -317,3 +317,47 @@ fn a_matroska_file_without_a_length_is_measured() {
     assert!((length - 3.0).abs() < 0.1, "{length}");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// A broadcast that goes from one programme to the next may change its picture size on the way.
+#[test]
+fn a_stream_that_changes_its_size_shows_each_part_in_its_own() {
+    one_media::init().unwrap();
+    let d = dir("size-change");
+    let mut stream = Vec::new();
+    // The middle part has pixels wider than high: 360 stored for 480 shown.
+    let parts = [("640x360", "1"), ("360x360", "4/3"), ("320x180", "1")];
+    for (n, (size, sar)) in parts.into_iter().enumerate() {
+        let part = d.join(format!("part{n}.ts"));
+        let video = format!("color=black:s={size}:r=30:d=2,format=yuv420p,geq=lum=80:cb=128:cr=128,setsar={sar}");
+        let offset = (n * 2).to_string();
+        let codec = ["-c:v", "libx264", "-g", "30", "-output_ts_offset", &offset];
+        ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &codec, &[part.to_str().unwrap()]].concat());
+        stream.extend(std::fs::read(part).unwrap());
+    }
+    let src = d.join("programmes.ts");
+    std::fs::write(&src, stream).unwrap();
+    let mut cursor = Cursor::open(&src).unwrap();
+    // Through both changes, then back over them.
+    for (t, size) in [
+        (1, (640, 360)),
+        (3, (480, 360)),
+        (5, (320, 180)),
+        (3, (480, 360)),
+        (1, (640, 360)),
+    ] {
+        let f = cursor
+            .frame_at(t * SECOND)
+            .unwrap_or_else(|e| panic!("at {t} s: {e:#}"));
+        assert_eq!((f.nv12.width(), f.nv12.height()), size, "at {t} s");
+        let last = (size.1 as usize - 1) * f.nv12.stride(0) + size.0 as usize - 1;
+        assert!(f.nv12.data(0)[last].abs_diff(80) <= 2, "at {t} s");
+    }
+    drop(cursor);
+    let p = project_of(&src).0;
+    let out = common::exported(&p, &d);
+    assert_eq!(
+        center(&mut Cursor::open(&out).unwrap(), 5 * SECOND).0.abs_diff(80) / 4,
+        0
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
