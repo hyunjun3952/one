@@ -246,3 +246,32 @@ fn an_export_cancelled_after_its_last_frame_leaves_nothing() {
     assert!(cancelled.is_err() && !out.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `faststart` reads and writes the whole file again after the last packet.
+#[test]
+fn an_export_is_cancelled_while_the_file_is_rewritten() {
+    one_media::init().unwrap();
+    let dir = dir("cancel-in-the-rewrite");
+    let (p, _) = common::project_of(&source(&dir, 4));
+    let out = dir.join("out.mp4");
+    // Asked at the end by the export itself, and then by the rewrite as it goes along.
+    let mut asked = 0;
+    let mut run = |until: usize| {
+        asked = 0;
+        let result = export(&p, &Export::youtube(&p, out.clone()), |done, total| {
+            asked += (done == total) as usize;
+            asked < until
+        });
+        (result, asked)
+    };
+    let (whole, asked) = run(usize::MAX);
+    whole.unwrap();
+    assert!(asked > 10, "asked {asked} times");
+    std::fs::remove_file(&out).unwrap();
+    let half = asked / 2;
+    let (cancelled, asked) = run(half);
+    assert_eq!(format!("{:#}", cancelled.unwrap_err()), "취소됨");
+    assert_eq!(asked, half, "nothing is asked, or done, after the answer");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the source is left");
+    std::fs::remove_dir_all(dir).unwrap();
+}
