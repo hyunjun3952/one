@@ -4,7 +4,7 @@ use crate::{Generated, Project, Shared};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
@@ -26,13 +26,7 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
         version: VERSION,
         project,
     })?;
-    crate::write_aside(path, |part| {
-        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
-        let mut f = fs::File::create(part).with_context(|| format!("create {}", part.display()))?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })
+    crate::write_whole(path, bytes).with_context(|| path.display().to_string())
 }
 
 pub fn load(path: &Path) -> Result<Project> {

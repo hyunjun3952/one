@@ -102,26 +102,41 @@ pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
 }
 
 /// The one name a download is written under until it is whole, so that the next try goes on from where it broke
-/// off. Anything else that writes aside takes a [`unique_part_path`].
+/// off. Anything else goes through [`write_aside`].
 pub fn part_path(target: &Path) -> PathBuf {
     let mut part = target.as_os_str().to_owned();
     part.push(".part");
     part.into()
 }
 
-/// Has `write` make the file beside `target` and moves it there when whole, so that no half file is left
-/// under the name: a failure leaves what was there. The file beside is a name of this call's own: a second
-/// writer of the same target, or a file someone left under the usual part name, is not touched.
+/// Has `write` make the file beside `target` and moves it there when whole and on the disk, so that no half file
+/// is left under the name, not even by a power cut: a failure leaves what was there. The file beside is a name of
+/// this call's own: a second writer of the same target, or a file someone left under the usual part name, is not
+/// touched. It is gone when this returns, and when `write` panics.
 pub fn write_aside<E: From<std::io::Error>>(
     target: &Path,
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-    write_aside_via(target, &unique_part_path(target), write)
+    let part = Part(unique_part_path(target));
+    write(&part.0)?;
+    // The data first: a file moved into place before it is on the disk is empty after a power cut.
+    std::fs::OpenOptions::new().write(true).open(&part.0)?.sync_all()?;
+    std::fs::rename(&part.0, target)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("완성한 파일을 옮기지 못했습니다: {e}")).into())
+}
+
+/// A file taken away when dropped, if it is still there.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A name beside `target` that no other call gets, for work that may run twice at once on the same target:
 /// two writers in one file would break it.
-pub fn unique_part_path(target: &Path) -> PathBuf {
+fn unique_part_path(target: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut part = target.as_os_str().to_owned();
@@ -135,22 +150,6 @@ pub fn write_whole(target: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()
         #[allow(clippy::disallowed_methods)] // The part file nobody else has.
         std::fs::write(part, bytes)
     })
-}
-
-/// `write_aside` through the file `part` instead of the usual name.
-pub fn write_aside_via<E: From<std::io::Error>>(
-    target: &Path,
-    part: &Path,
-    write: impl FnOnce(&Path) -> Result<(), E>,
-) -> Result<(), E> {
-    let result = write(part).and_then(|()| {
-        std::fs::rename(part, target)
-            .map_err(|e| std::io::Error::new(e.kind(), format!("move the finished file into place: {e}")).into())
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(part);
-    }
-    result
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
