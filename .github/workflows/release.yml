@@ -1,8 +1,8 @@
-# Pushing a tag vX.Y.Z publishes that version: the installer and the zip of `dev.sh package` with its
-# CHANGELOG.md section.
-# The checks and the zip are made side by side; it is published when both pass.
-# Started by hand (Actions > Release > Run workflow), it checks and builds the zip and keeps it with the run.
-# A push to main that changes what the dependencies are built from only builds the zip, to fill the build
+# Pushing a tag vX.Y.Z publishes that version: the Windows installer and zip and the Linux tar.gz of
+# `dev.sh package` with its CHANGELOG.md section.
+# The checks and the packages are made side by side; it is published when all pass.
+# Started by hand (Actions > Release > Run workflow), it checks and builds the packages and keeps them with the run.
+# A push to main that changes what the dependencies are built from only builds the packages, to fill the build
 # cache: a tag can read the caches of main, not those of another tag.
 name: Release
 
@@ -80,10 +80,38 @@ jobs:
             dist/one-${{ steps.version.outputs.version }}-windows.zip
           compression-level: 0
 
+  package-linux:
+    # The oldest Ubuntu runner: the program then starts on that glibc and later ones.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sh scripts/dev.sh ffmpeg
+      - run: sh scripts/dev.sh package
+      - name: Smoke test packaged executable
+        run: |
+          mkdir "$RUNNER_TEMP/smoke"
+          tar -xzf dist/one-*-linux.tar.gz -C "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP"/smoke/one-*/one --smoke-test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: one-linux
+          path: dist/one-*-linux.tar.gz
+          compression-level: 0
+
   publish:
-    needs: [check, gpu, package]
+    needs: [check, gpu, package, package-linux]
     if: ${{ !cancelled() && github.ref_type == 'tag' &&
       needs.check.result == 'success' && needs.package.result == 'success' &&
+      needs.package-linux.result == 'success' &&
       (needs.gpu.result == 'success' || (vars.ONE_GPU_RUNNER == '' && needs.gpu.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -96,6 +124,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: one-${{ needs.package.outputs.version }}-windows
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: one-linux
           path: dist
       - name: GitHub release
         env:
@@ -115,7 +147,8 @@ jobs:
           # The installer is the download to take; the zip is for those who want no installation.
           {
               printf '%s\n\n' "**설치:** \`one-$VERSION-setup.exe\`를 받아 실행하세요. 관리자 권한 없이 사용자 계정에 설치되고, 새 버전은 그 위에 설치합니다. 설치 없이 쓰려면 \`one-$VERSION-windows.zip\`을 풀어 \`one.exe\`를 실행하세요."
+              printf '%s\n\n' "**Linux (x86_64):** \`one-$VERSION-linux.tar.gz\`를 풀어 \`one\`을 실행하세요."
               sh scripts/dev.sh notes "$VERSION"
           } > notes.md
           gh release create "$GITHUB_REF_NAME" "dist/one-$VERSION-setup.exe" "dist/one-$VERSION-windows.zip" \
-              --verify-tag --title "one $VERSION" --notes-file notes.md
+              "dist/one-$VERSION-linux.tar.gz" --verify-tag --title "one $VERSION" --notes-file notes.md

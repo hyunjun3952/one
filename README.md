@@ -4,7 +4,7 @@ Windows 11용 긴 녹화 영상 편집기. 멀티트랙 컷 편집, 자동 자�
 
 ![one 편집 화면](assets/preview.png)
 
-[릴리스](https://github.com/hyunjun3952/one/releases)에서 `one-x.y.z-setup.exe`를 받아 실행한다(관리자 권한 없이 사용자 계정에 설치). 설치 없이 쓰려면 ZIP을 풀고 `one.exe`를 실행한다.
+[릴리스](https://github.com/hyunjun3952/one/releases)에서 `one-x.y.z-setup.exe`를 받아 실행한다(관리자 권한 없이 사용자 계정에 설치). 설치 없이 쓰려면 ZIP을 풀고 `one.exe`를 실행한다. Linux(x86_64)는 `one-x.y.z-linux.tar.gz`를 풀고 `one`을 실행한다.
 
 ## 주요 기능
 
@@ -42,7 +42,7 @@ Windows 11용 긴 녹화 영상 편집기. 멀티트랙 컷 편집, 자동 자�
 
 ## 개발
 
-Git Bash, Rust(MSVC), Visual Studio C++ Build Tools, LLVM을 설치한다.
+Windows는 Git Bash, Rust(MSVC), Visual Studio C++ Build Tools, LLVM을 설치한다. Linux는 Git, Rust, clang, pkg-config, ALSA 개발 패키지(Ubuntu는 `libasound2-dev`)를 설치한다.
 
 LLVM의 `libclang.dll`을 못 찾으면 `LIBCLANG_PATH`에 그 파일이 있는 폴더를 지정한다. 빌드하면 FFmpeg DLL이 `one.exe` 옆에 복사되어 PATH 설정 없이 실행된다.
 

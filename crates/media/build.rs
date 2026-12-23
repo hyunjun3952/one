@@ -1,12 +1,11 @@
-//! On Windows, puts FFmpeg's DLLs beside what cargo builds, so that it starts without them on the PATH.
+//! Puts FFmpeg's libraries beside what cargo builds, so that it starts without them on the library path.
 use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
-    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os != "windows") {
-        return;
-    }
-    let Some(bin) = std::env::var_os("FFMPEG_DIR").map(|d| PathBuf::from(d).join("bin")) else {
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    let folder = if windows { "bin" } else { "lib" };
+    let Some(bin) = std::env::var_os("FFMPEG_DIR").map(|d| PathBuf::from(d).join(folder)) else {
         return;
     };
     println!("cargo:rerun-if-changed={}", bin.display());
@@ -16,9 +15,17 @@ fn main() {
         return;
     };
     let Ok(files) = std::fs::read_dir(&bin) else { return };
-    for dll in files.flatten().map(|f| f.path()) {
-        if dll.extension().is_some_and(|e| e == "dll") {
-            copy(&dll, profile);
+    for file in files.flatten().map(|f| f.path()) {
+        let wanted = if windows {
+            file.extension().is_some_and(|e| e == "dll")
+        } else {
+            // The name a program asks for, "libavcodec.so.63": not the other two links to the same file.
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            name.split_once(".so.")
+                .is_some_and(|(_, version)| version.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if wanted {
+            copy(&file, profile);
         }
     }
     // one.exe finds the copies beside it. For `cargo run` and `cargo test`, cargo puts a searched folder

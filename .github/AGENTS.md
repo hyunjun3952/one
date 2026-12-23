@@ -7,7 +7,7 @@ Git Bash에서 `sh scripts/dev.sh <명령>`을 실행한다.
 | `ci` / `check` | 기본 검사 / NVIDIA 검사 포함 |
 | `gpu` / `audio` | GPU·타이밍 / 실제 마이크 검사 |
 | `bench` | `target/one-benchmarks/`에 JSON과 비교 보고서 저장 |
-| `package` | `dist/`에 Windows ZIP과 설치 파일(Inno Setup 필요) 생성 |
+| `package` | `dist/`에 Windows ZIP과 설치 파일(Inno Setup 필요), Linux에서는 tar.gz 생성 |
 
 ## 테스트
 
@@ -17,7 +17,7 @@ Git Bash에서 `sh scripts/dev.sh <명령>`을 실행한다.
 
 ## 배포
 
-- 버전은 `Cargo.toml`과 `CHANGELOG.md`에 기록한다. `vX.Y.Z` 태그를 푸시하면 CI와 ZIP·설치 파일 빌드·스모크 테스트를 동시에 돌리고, 둘 다 통과하면 게시한다.
+- 버전은 `Cargo.toml`과 `CHANGELOG.md`에 기록한다. `vX.Y.Z` 태그를 푸시하면 CI와 Windows ZIP·설치 파일과 Linux tar.gz 빌드·스모크 테스트를 동시에 돌리고, 모두 통과하면 게시한다.
 - 배포 빌드는 의존성 캐시를 쓴다. 캐시는 main에서만 저장한다(`Cargo.lock`, 툴체인, 빌드 스크립트가 바뀌면 다시 만든다). 캐시가 의심되면 `release.yml`의 `shared-key`를 바꾼다.
 - pre-push는 통과한 커밋을 `.git/one-verified`에 적고, 같은 커밋을 다시 푸시할 때(태그 등)는 검사하지 않는다.
 - Rust는 `rust-toolchain.toml`, FFmpeg 빌드와 체크섬은 `scripts/dev.sh`, 검사 도구 버전은 `.github/workflows/maintenance.yml`에서 갱신한다. 갱신 후 `ci`, `check`, `package`와 ZIP 스모크 테스트를 실행한다.

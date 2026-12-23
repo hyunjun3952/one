@@ -1,7 +1,8 @@
 #!/bin/sh
 # The repository's chores in one place, run with the sh that comes with Git: scripts/dev.sh <command>
 #   setup         once per clone: git hooks, FFmpeg and, on Windows, the PATH. Needs Git, Rust (MSVC
-#                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM.
+#                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM (on Linux
+#                 clang, pkg-config and the ALSA headers).
 #   check         format, lint and all tests. Everything must pass before a version is cut.
 #   quick         format and lint only, for each commit; the tests run once, before a push
 #   ci            format, lint and the tests that run without dedicated hardware (GitHub Actions)
@@ -9,43 +10,64 @@
 #   audio         microphone checks on a machine with an input device
 #   bench         every timing measurement, in release. Needs an NVIDIA GPU, an audio output device and the
 #                 ffmpeg command. Writes results and a comparison to target/one-benchmarks.
-#   package       dist/one-<version>-windows.zip, and with Inno Setup (ISCC.exe) dist/one-<version>-setup.exe from
-#                 the same files. Needs Rust with the MSVC toolchain, the Visual Studio C++ build tools and LLVM.
+#   package       on Windows dist/one-<version>-windows.zip, and with Inno Setup (ISCC.exe)
+#                 dist/one-<version>-setup.exe from the same files; on Linux dist/one-<version>-linux.tar.gz.
 #                 Does not run tests.
-#   ffmpeg        downloads FFmpeg into ffmpeg-win/
+#   ffmpeg        downloads FFmpeg into ffmpeg/
 #   notes <x.y.z> prints that version's section of CHANGELOG.md, the text of its GitHub release
 #   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
 #   test-changed  tests `changed`; `check` runs it
 set -eu
 cd "$(dirname "$0")/.."
 
-# The DLLs the tests load, and the ffmpeg command they make their footage with.
-tools_on_path() { PATH="$PWD/ffmpeg-win/cli:$PWD/ffmpeg-win/bin:$PATH"; }
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) os=windows ;;
+Linux) os=linux ;;
+*) echo "unsupported system: $(uname -s)" >&2; exit 1 ;;
+esac
+
+# The DLLs the tests load on Windows (on Linux cargo finds the copies the build makes), and the ffmpeg command
+# they make their footage with.
+tools_on_path() { PATH="$PWD/ffmpeg/cli:$PWD/ffmpeg/bin:$PATH"; }
 
 # FFmpeg from github.com/BtbN/FFmpeg-Builds, pinned to one monthly build (those are kept for two years):
 #   the LGPL shared build that one is linked and packaged with (include/, lib/, bin/),
 #   and in cli/ the ffmpeg and ffprobe commands of the static GPL build. The tests make their footage with
 #   them, which needs x264 and x265. They are never packaged.
 get_ffmpeg() {
-    build=ffmpeg-n9.1-7-gb19b76de55-win64
+    case $os in
+    windows)
+        build=ffmpeg-n9.1-7-gb19b76de55-win64 ext=zip
+        shared_sum=6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7
+        cli_sum=9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14
+        exe=.exe
+        # Windows' own tar reads zip files; the one in Git's sh does not.
+        tar="$SYSTEMROOT/System32/tar.exe"
+        ;;
+    linux)
+        build=ffmpeg-n9.1-7-gb19b76de55-linux64 ext=tar.xz
+        shared_sum=aa4a7da5ba80ffa819dd4eed785a40a5b3e28b513d72e48670208ec8f2afbbfc
+        cli_sum=1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173
+        exe=
+        tar=tar
+        ;;
+    esac
     version=$build-9.1
-    [ "$(cat ffmpeg-win/VERSION 2>/dev/null)" = "$version" ] && return 0
-    rm -rf ffmpeg-win
-    mkdir -p ffmpeg-win/cli
-    # Windows' own tar reads zip files; the one in Git's sh does not.
-    tar="$SYSTEMROOT/System32/tar.exe"
+    [ "$(cat ffmpeg/VERSION 2>/dev/null)" = "$version" ] && return 0
+    rm -rf ffmpeg
+    mkdir -p ffmpeg/cli
     fetch() {
-        curl -fL --progress-bar -o ffmpeg-win/ffmpeg.zip \
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$1.zip"
-        echo "$2 *ffmpeg-win/ffmpeg.zip" | sha256sum --quiet -c -
+        curl -fL --progress-bar -o "ffmpeg/download.$ext" \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$1.$ext"
+        echo "$2 *ffmpeg/download.$ext" | sha256sum --quiet -c -
     }
-    fetch "$build-lgpl-shared-9.1" 6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7
-    "$tar" -xf ffmpeg-win/ffmpeg.zip -C ffmpeg-win --strip-components 1
-    fetch "$build-gpl-9.1" 9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14
-    "$tar" -xf ffmpeg-win/ffmpeg.zip -C ffmpeg-win/cli --strip-components 2 \
-        "$build-gpl-9.1/bin/ffmpeg.exe" "$build-gpl-9.1/bin/ffprobe.exe"
-    rm ffmpeg-win/ffmpeg.zip
-    echo "$version" > ffmpeg-win/VERSION
+    fetch "$build-lgpl-shared-9.1" "$shared_sum"
+    "$tar" -xf "ffmpeg/download.$ext" -C ffmpeg --strip-components 1
+    fetch "$build-gpl-9.1" "$cli_sum"
+    "$tar" -xf "ffmpeg/download.$ext" -C ffmpeg/cli --strip-components 2 \
+        "$build-gpl-9.1/bin/ffmpeg$exe" "$build-gpl-9.1/bin/ffprobe$exe"
+    rm "ffmpeg/download.$ext"
+    echo "$version" > ffmpeg/VERSION
 }
 
 # Anything that is not listed here counts as code: the tests read the assets and the scripts too.
@@ -118,18 +140,16 @@ setup() {
     git config core.hooksPath .husky
     get_ffmpeg
     # So that `cargo run` and `cargo test` find the FFmpeg DLLs, and the tests the ffmpeg command.
-    case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*)
+    if [ $os = windows ]; then
         ONE_ROOT=$(pwd -W) powershell.exe -NoProfile -Command '
             $path = [Environment]::GetEnvironmentVariable("Path", "User")
-            $missing = "ffmpeg-win\cli", "ffmpeg-win\bin" | ForEach-Object { Join-Path $env:ONE_ROOT $_ } |
+            $missing = "ffmpeg\cli", "ffmpeg\bin" | ForEach-Object { Join-Path $env:ONE_ROOT $_ } |
                 Where-Object { ($path -split ";") -notcontains $_ }
             if ($missing) {
                 [Environment]::SetEnvironmentVariable("Path", (@($missing) + $path) -join ";", "User")
                 Write-Host "Added $($missing -join ", ") to your PATH. Open a new terminal."
             }'
-        ;;
-    esac
+    fi
 }
 
 check() {
@@ -199,7 +219,7 @@ gpu() (
 bench_run() {
     tools_on_path
     echo "$(git rev-parse --short HEAD) $(date +%F)"
-    powershell.exe -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
+    grep -m1 'model name' /proc/cpuinfo | cut -d: -f2
     nvidia-smi --query-gpu=name --format=csv,noheader
     run() { cargo test --locked --release -q "$@" -- --ignored --nocapture --test-threads=1; }
     run -p one-core --test scale
@@ -212,20 +232,45 @@ bench_run() {
 package() {
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
     grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
-    # The C runtime goes into the program, so that a PC without the Visual C++ runtime can start it.
-    RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=+crt-static" \
-        cargo build --locked --release --target x86_64-pc-windows-msvc -p one
     out=dist/one-$version
-    rm -rf "$out" "$out-windows.zip"
+    package_$os
+    rm -rf "$out"
+}
+
+# The program, the changelog and the licences, in $out. $1 is the built program.
+package_files() {
+    rm -rf "$out"
     mkdir -p "$out"
-    cp target/x86_64-pc-windows-msvc/release/one.exe CHANGELOG.md "$out"
-    # Only the libraries one.exe links, not the whole FFmpeg build.
-    for lib in avcodec avfilter avformat avutil swresample swscale; do cp ffmpeg-win/bin/$lib-*.dll "$out"; done
+    cp "$1" CHANGELOG.md "$out"
     {
         cat LICENSE
         printf '\n\n----- Bundled libraries: FFmpeg -----\n\n'
-        cat ffmpeg-win/LICENSE.txt
+        cat ffmpeg/LICENSE.txt
     } > "$out/LICENSE.txt"
+}
+
+package_linux() {
+    # The program looks for FFmpeg's libraries in lib/ beside it.
+    RUSTFLAGS='-C target-cpu=x86-64-v2 -C link-arg=-Wl,-rpath,$ORIGIN/lib' \
+        cargo build --locked --release --target x86_64-unknown-linux-gnu -p one
+    package_files target/x86_64-unknown-linux-gnu/release/one
+    mkdir "$out/lib"
+    # Only the libraries the program links, each under the name it is asked for (libavcodec.so.63).
+    for lib in avcodec avfilter avformat avutil swresample swscale; do
+        find ffmpeg/lib -name "lib$lib.so.*" ! -name "lib$lib.so.*.*" -exec cp -L {} "$out/lib" \;
+    done
+    tar -czf "$out-linux.tar.gz" -C dist "one-$version"
+    echo "$out-linux.tar.gz"
+}
+
+package_windows() {
+    # The C runtime goes into the program, so that a PC without the Visual C++ runtime can start it.
+    RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=+crt-static" \
+        cargo build --locked --release --target x86_64-pc-windows-msvc -p one
+    package_files target/x86_64-pc-windows-msvc/release/one.exe
+    # Only the libraries one.exe links, not the whole FFmpeg build.
+    for lib in avcodec avfilter avformat avutil swresample swscale; do cp ffmpeg/bin/$lib-*.dll "$out"; done
+    rm -f "$out-windows.zip"
     "$SYSTEMROOT/System32/tar.exe" -a -cf "$out-windows.zip" -C dist "one-$version"
     echo "$out-windows.zip"
     # The installer, from the very files in the zip: one build for both.
@@ -241,7 +286,6 @@ package() {
     else
         echo "Inno Setup (ISCC.exe) not found: made the zip only" >&2
     fi
-    rm -rf "$out"
 }
 
 # Inno Setup's compiler: $ISCC, the PATH, or where its installer puts it.

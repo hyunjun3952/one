@@ -10,7 +10,7 @@ jobs = 3
 [env]
 RUST_TEST_THREADS = "3"
 # Where `scripts/dev.sh ffmpeg` puts it. A FFMPEG_DIR already in the environment wins.
-FFMPEG_DIR = { value = "ffmpeg-win", relative = true }
+FFMPEG_DIR = { value = "ffmpeg", relative = true }
 # For the bindings to FFmpeg. An LLVM installed with its own config file (Scoop's) points libclang at
 # MinGW's headers, which do not parse for MSVC.
 BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "--no-default-config"

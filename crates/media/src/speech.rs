@@ -22,14 +22,9 @@ pub struct Whisper {
 impl Whisper {
     /// The program and the largest model (`*.bin`) in a `whisper` folder under one of `roots`.
     pub fn find(roots: &[PathBuf]) -> Option<Self> {
-        let name = if cfg!(windows) {
-            "whisper-cli.exe"
-        } else {
-            "whisper-cli"
-        };
         roots.iter().find_map(|root| {
             let dir = root.join("whisper");
-            let program = dir.join(name);
+            let program = dir.join(crate::setup::PROGRAM);
             let model = std::fs::read_dir(&dir)
                 .ok()?
                 .filter_map(|e| Some(e.ok()?.path()))
@@ -127,6 +122,13 @@ impl Whisper {
         // A console program started from a window opens a console window of its own on Windows.
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+        // The Linux build does not look for its libraries beside itself.
+        #[cfg(unix)]
+        if let Some(dir) = self.program.parent() {
+            let old = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+            let paths = std::iter::once(dir.to_owned()).chain(std::env::split_paths(&old));
+            command.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?);
+        }
         let mut child = command
             .spawn()
             .with_context(|| format!("run {}", self.program.display()))?;

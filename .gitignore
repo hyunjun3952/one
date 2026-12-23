@@ -1,4 +1,4 @@
 target/
-/ffmpeg-win/
+/ffmpeg/
 /dist/
 *.zip

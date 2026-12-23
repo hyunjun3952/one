@@ -12,8 +12,22 @@ use std::time::Duration;
 pub const PROGRAM_URL: &str =
     "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip";
 pub const PROGRAM_SHA256: &str = "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039";
+#[cfg(windows)]
 pub const CPU_PROGRAM_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
+#[cfg(windows)]
 pub const CPU_PROGRAM_SHA256: &str = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b";
+/// Linux has no CUDA build to fetch: only the processor's.
+#[cfg(not(windows))]
+pub const CPU_PROGRAM_URL: &str =
+    "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz";
+#[cfg(not(windows))]
+pub const CPU_PROGRAM_SHA256: &str = "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd";
+/// What the recognition program is called.
+pub(crate) const PROGRAM: &str = if cfg!(windows) {
+    "whisper-cli.exe"
+} else {
+    "whisper-cli"
+};
 /// Multilingual, about 570 MB; good Korean at a size the GPU takes easily.
 pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
 pub const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
@@ -158,22 +172,42 @@ pub fn unzip_flat(zip: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Unpacks aside, then moves into `dir` with whisper-cli.exe last: its presence says the program is complete.
+/// A zip, or the .tar.gz of the Linux build, into `dir` without the folder around the files.
+fn unpack(archive: &Path, dir: &Path) -> Result<()> {
+    let mut magic = [0; 2];
+    std::fs::File::open(archive)?.read_exact(&mut magic)?;
+    if magic != [0x1f, 0x8b] {
+        return unzip_flat(archive, dir);
+    }
+    // The system's tar keeps the links between the libraries. The archive has passed its checksum.
+    let status = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dir)
+        .args(["--strip-components", "1"])
+        .status()
+        .context("tar")?;
+    ensure!(status.success(), "압축을 풀지 못했습니다: {status}");
+    Ok(())
+}
+
+/// Unpacks aside, then moves into `dir` with whisper-cli last: its presence says the program is complete.
 fn move_in(zip: &Path, dir: &Path) -> Result<()> {
     let aside = dir.join("unpack");
     let _ = std::fs::remove_dir_all(&aside);
     std::fs::create_dir(&aside)?;
     let moved = (|| {
-        unzip_flat(zip, &aside)?;
-        let program = aside.join("whisper-cli.exe");
-        ensure!(program.is_file(), "받은 묶음에 whisper-cli.exe가 없습니다");
+        unpack(zip, &aside)?;
+        let program = aside.join(PROGRAM);
+        ensure!(program.is_file(), "받은 묶음에 {PROGRAM}가 없습니다");
         for entry in std::fs::read_dir(&aside)? {
             let from = entry?.path();
             if from != program {
                 std::fs::rename(&from, dir.join(from.file_name().context("파일 이름이 없습니다")?))?;
             }
         }
-        std::fs::rename(&program, dir.join("whisper-cli.exe"))?;
+        std::fs::rename(&program, dir.join(PROGRAM))?;
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&aside);
@@ -193,7 +227,7 @@ pub fn install_whisper(
     let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = data.join("whisper");
     std::fs::create_dir_all(&dir)?;
-    let program = dir.join("whisper-cli.exe");
+    let program = dir.join(PROGRAM);
     if !program.is_file() {
         let zip = dir.join("program.zip");
         download(

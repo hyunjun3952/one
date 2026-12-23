@@ -36,7 +36,8 @@ fn h264_and_hevc_try_each_card_and_h264_ends_on_the_processor() {
         for vendor in ["_amf", "_qsv", "_mf"] {
             assert!(cards.iter().any(|n| n.ends_with(vendor)), "{codec:?} has no {vendor}");
         }
-        for name in list {
+        // Media Foundation is Windows' own: elsewhere those names just do not start.
+        for name in list.iter().filter(|n| cfg!(windows) || !n.contains("_mf")) {
             assert!(
                 ff::encoder::find_by_name(codec_name(name)).is_some(),
                 "{name} is not in this FFmpeg build"

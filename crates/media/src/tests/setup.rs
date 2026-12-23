@@ -174,7 +174,7 @@ fn unzip_puts_files_flat_and_cannot_leave_the_folder() {
 fn install_fetches_program_and_model_once() {
     let data = temp("install");
     let zip = data.join("src.zip");
-    zip_of(&zip, &["bin/whisper-cli.exe", "bin/a.dll"]);
+    zip_of(&zip, &[&format!("bin/{PROGRAM}"), "bin/a.dll"]);
     let program = serve(
         std::fs::read(&zip).unwrap(),
         std::fs::metadata(&zip).unwrap().len() as usize,
@@ -189,7 +189,7 @@ fn install_fetches_program_and_model_once() {
     )
     .unwrap();
     let dir = data.join("whisper");
-    assert!(dir.join("whisper-cli.exe").is_file() && dir.join("a.dll").is_file());
+    assert!(dir.join(PROGRAM).is_file() && dir.join("a.dll").is_file());
     assert_eq!(std::fs::read(dir.join("ggml-test.bin")).unwrap(), b"model");
     assert!(!dir.join("program.zip").exists());
     // A second run needs no server at all.
@@ -219,7 +219,7 @@ fn a_failed_unpack_leaves_no_program_behind() {
     let data = temp("unpack");
     let zip = data.join("src.zip");
     // The second name is refused, after the program was written.
-    zip_of(&zip, &["bin/whisper-cli.exe", "bin/.."]);
+    zip_of(&zip, &[&format!("bin/{PROGRAM}"), "bin/.."]);
     let bytes = std::fs::read(&zip).unwrap();
     let program = serve(bytes.clone(), bytes.len());
     let result = install_whisper(
@@ -230,7 +230,7 @@ fn a_failed_unpack_leaves_no_program_behind() {
         &|| false,
     );
     assert!(result.is_err());
-    assert!(!data.join("whisper/whisper-cli.exe").exists());
+    assert!(!data.join("whisper").join(PROGRAM).exists());
 }
 
 /// Serves `head` then waits for `go` before the rest: a slow server, held where the test wants.

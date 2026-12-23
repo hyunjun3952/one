@@ -15,7 +15,11 @@ permissions:
 
 jobs:
   check:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       # .cargo/config.toml keeps half of a desktop free; a runner has nobody to keep it for.
@@ -24,10 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup show
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: actions/cache@v6
         with:
-          path: ffmpeg-win
-          key: ffmpeg-${{ hashFiles('scripts/dev.sh') }}
+          path: ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/dev.sh') }}
       - uses: Swatinem/rust-cache@v2
         with:
           # A cache is saved only under a new key: change this when `dev.sh ci` builds differently.
@@ -38,5 +45,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: render-differences
+          name: render-differences-${{ runner.os }}
           path: ${{ env.ONE_TEST_ARTIFACTS }}

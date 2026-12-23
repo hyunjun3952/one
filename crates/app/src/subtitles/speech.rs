@@ -319,7 +319,8 @@ impl App {
                     if ui.add(crate::chrome::primary("CPU로 받기")).clicked() {
                         download = Some(Some(false));
                     }
-                    if ui.button("NVIDIA GPU용 받기").clicked() {
+                    // whisper.cpp publishes a CUDA build for Windows only.
+                    if cfg!(windows) && ui.button("NVIDIA GPU용 받기").clicked() {
                         download = Some(Some(true));
                     }
                 });

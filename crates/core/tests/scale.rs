@@ -30,7 +30,24 @@ fn per_call(times: &[Time], mut each: impl FnMut(Time)) -> f64 {
     start.elapsed().as_secs_f64() * 1e6 / times.len() as f64
 }
 
+/// This process's resident memory and its peak so far, in MB.
+#[cfg(not(windows))]
+fn memory() -> (f64, f64) {
+    let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+    let mb = |key: &str| {
+        let line = status.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_default();
+        line.split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+            * 1024.0
+            / 1e6
+    };
+    (mb("VmRSS:"), mb("VmHWM:"))
+}
+
 /// This process's working set and its peak so far, in MB, as Windows counts them.
+#[cfg(windows)]
 fn memory() -> (f64, f64) {
     let script = format!(
         "$p = Get-Process -Id {}; '{{0}} {{1}}' -f $p.WorkingSet64, $p.PeakWorkingSet64",

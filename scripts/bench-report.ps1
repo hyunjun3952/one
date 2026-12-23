@@ -13,7 +13,7 @@ $machine = [ordered]@{
     gpu = @(Get-CimInstance Win32_VideoController | Sort-Object Name | Select-Object Name, DriverVersion)
     os = (Get-CimInstance Win32_OperatingSystem).Version
     rust = (rustc -V)
-    ffmpeg = [IO.File]::ReadAllText("$PWD/ffmpeg-win/VERSION").Trim()
+    ffmpeg = [IO.File]::ReadAllText("$PWD/ffmpeg/VERSION").Trim()
 }
 $OutputDirectory = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $baseline = Get-ChildItem -LiteralPath $OutputDirectory -Filter "$mode-*.json" -File |
