@@ -195,7 +195,7 @@ impl App {
             // No margin of its own: the project panel starts on the same edge as the menus.
             .frame(egui::Frame::new().fill(chrome::PANEL))
             .resizable(true)
-            .default_size(size(0, (height * 0.45).clamp(260.0, 400.0)).clamp(*range.start(), *range.end()))
+            .default_size(size(0, (height * 0.36).clamp(220.0, 340.0)).clamp(*range.start(), *range.end()))
             .size_range(range)
             .show(ui, |ui| {
                 // The mouse tools sit beside the tracks, as in other editors.
