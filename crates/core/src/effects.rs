@@ -130,6 +130,7 @@ pub struct Look {
     /// 0 .. 1: darkened corners.
     pub vignette: f32,
     /// A `.cube` file.
+    #[serde(with = "crate::paths::option")]
     pub lut: Option<PathBuf>,
     /// Colour wheels, red green blue, -1 .. 1: shadows, midtones, highlights.
     pub lift: [f32; 3],
@@ -209,9 +210,12 @@ impl Look {
     }
 }
 
+/// The speeds of a clip that runs, in percent.
+pub const SPEEDS: std::ops::RangeInclusive<i32> = 10..=800;
+
 /// 0 is a freeze frame, negative plays backwards.
 pub fn clamp_speed(percent: i32) -> i32 {
-    percent.signum() * percent.saturating_abs().clamp(10, 800)
+    percent.signum() * percent.saturating_abs().clamp(*SPEEDS.start(), *SPEEDS.end())
 }
 
 pub(crate) fn normal_speed() -> i32 {
@@ -367,7 +371,7 @@ impl Clip {
         while low < high {
             let by = low + (high - low + 1) / 2;
             let (speed, used) = self.stretched(end, by, at_start);
-            if (10..=800).contains(&speed) && used <= spare {
+            if i32::try_from(speed).is_ok_and(|s| SPEEDS.contains(&s)) && used <= spare {
                 low = by;
             } else {
                 high = by - 1;
@@ -695,7 +699,7 @@ impl Project {
 
     /// Like `set_speed`, with the speed changing evenly from `from` percent to `to` percent.
     pub fn set_ramp(&mut self, group: u32, from: i32, to: i32) -> bool {
-        let (from, to) = (from.clamp(10, 800), to.clamp(10, 800));
+        let [from, to] = [from, to].map(|s| s.clamp(*SPEEDS.start(), *SPEEDS.end()));
         self.retime(group, from, (from != to).then_some(to))
     }
 

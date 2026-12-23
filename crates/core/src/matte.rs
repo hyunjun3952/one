@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Matte {
+    #[serde(with = "crate::paths")]
     pub path: PathBuf,
     /// Source times analysed, sorted and apart.
     pub done: Vec<(Time, Time)>,

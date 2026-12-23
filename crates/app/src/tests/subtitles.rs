@@ -109,6 +109,17 @@ fn invalid_srt_times_leave_existing_subtitles_alone() {
 }
 
 #[test]
+fn srt_entries_left_out_are_mentioned() {
+    let mut app = app("skipped-times");
+    let file = app.data.join("a.srt");
+    std::fs::create_dir_all(&app.data).unwrap();
+    std::fs::write(&file, "1\n00:00:01 --> 00:00:02\na\n\n2\nsoon --> later\nb\n").unwrap();
+    app.import_srt(&file);
+    assert_eq!(app.editor.project.subtitles.len(), 1);
+    assert!(app.message.contains("1개 제외"), "{}", app.message);
+}
+
+#[test]
 fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
     let mut app = app("cp949");
     let file = app.data.join("a.srt");

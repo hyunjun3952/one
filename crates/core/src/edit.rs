@@ -1,3 +1,4 @@
+use crate::file::SIDES;
 use crate::subtitle::CUE_LIMIT;
 use crate::{
     Clip, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
@@ -67,7 +68,7 @@ impl Project {
 
     /// Clips keep their times; only the picture they are shown and written as changes.
     pub fn set_format(&mut self, size: (u32, u32), rate: Rate) {
-        (self.size, self.rate, self.format_chosen) = (size, rate, true);
+        (self.size, self.rate, self.format_chosen) = (canvas(size), rate, true);
     }
 
     /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
@@ -132,7 +133,7 @@ impl Project {
             && let Some(v) = &m.video
         {
             self.rate = v.rate;
-            self.size = (v.width & !1, v.height & !1);
+            self.size = canvas((v.width & !1, v.height & !1));
         }
     }
 
@@ -466,7 +467,7 @@ impl Project {
 
     pub fn set_sound(&mut self, clip: u32, volume: f32, fade_in: Time, fade_out: Time) {
         if let Some(c) = self.clip_mut(clip) {
-            c.volume = volume.clamp(0.0, MAX_CLIP_VOLUME);
+            c.volume = crate::within(volume, 1.0, 0.0, MAX_CLIP_VOLUME);
             c.fade_in = fade_in.clamp(0, c.duration);
             c.fade_out = fade_out.clamp(0, c.duration);
         }
@@ -544,11 +545,11 @@ impl Project {
             for c in track.clips.iter().filter(|c| c.media == media) {
                 ensure!(
                     c.source_in.saturating_add(c.source_len()) <= duration,
-                    "the file is shorter than the clips"
+                    "파일이 클립보다 짧습니다"
                 );
                 match track.kind {
-                    TrackKind::Video => ensure!(video.is_some(), "the file has no picture"),
-                    TrackKind::Audio => ensure!(c.stream < audio_streams, "the file has fewer sound streams"),
+                    TrackKind::Video => ensure!(video.is_some(), "파일에 영상이 없습니다"),
+                    TrackKind::Audio => ensure!(c.stream < audio_streams, "파일의 소리 트랙이 모자랍니다"),
                 }
             }
         }
@@ -579,6 +580,12 @@ impl Project {
                     .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&query))
             })
     }
+}
+
+/// The nearest size a project file may hold.
+fn canvas(size: (u32, u32)) -> (u32, u32) {
+    let side = |v: u32| v.clamp(*SIDES.start(), *SIDES.end());
+    (side(size.0), side(size.1))
 }
 
 /// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.

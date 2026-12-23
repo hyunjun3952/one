@@ -47,7 +47,7 @@ impl App {
         }
     }
 
-    pub(crate) fn read_srt(path: &std::path::Path) -> anyhow::Result<Vec<Cue>> {
+    pub(crate) fn read_srt(path: &std::path::Path) -> anyhow::Result<(Vec<Cue>, usize)> {
         let bytes = std::fs::read(path)?;
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
@@ -58,12 +58,12 @@ impl App {
                 text.into_owned()
             }
         };
-        srt::parse(&text)
+        srt::read(&text)
     }
 
     pub(crate) fn import_srt(&mut self, path: &std::path::Path) {
         match Self::read_srt(path) {
-            Ok(mut cues) => {
+            Ok((mut cues, skipped)) => {
                 cues.retain(|c| c.duration > 0);
                 if cues.is_empty() {
                     self.fail("재생 시간이 올바른 자막이 없습니다".to_owned());
@@ -72,6 +72,9 @@ impl App {
                 self.timeline.cue = None;
                 self.editor.edit(|p| p.set_cues(cues));
                 self.message = format!("자막 {}개 가져옴", self.editor.project.subtitles.len());
+                if skipped > 0 {
+                    self.message += &format!(", 시간을 읽지 못한 {skipped}개 제외");
+                }
             }
             Err(e) => self.fail(format!("자막 가져오기 실패: {e:#}")),
         }
@@ -86,7 +89,7 @@ impl App {
 
     pub(crate) fn add_translation_from(&mut self, path: &std::path::Path) {
         let lines = match Self::read_srt(path) {
-            Ok(lines) => lines,
+            Ok((lines, _)) => lines,
             Err(e) => return self.fail(format!("번역 가져오기 실패: {e:#}")),
         };
         // Checked on a copy first, so a wrong count leaves no undo step.

@@ -1,4 +1,5 @@
-use crate::effects::clamp_speed;
+use crate::compound::TITLE_LENGTH;
+use crate::effects::{SPEEDS, clamp_speed};
 use crate::subtitle::CUE_LIMIT;
 use crate::{Generated, Project, Shared};
 use anyhow::{Context, Result, ensure};
@@ -10,6 +11,9 @@ use std::{fs, path::Path};
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
 /// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera, 9 media tags. Older files open unchanged; an older build refuses a newer file instead of dropping what it does not know.
 const VERSION: u32 = 9;
+
+/// The sides a canvas may have.
+pub(crate) const SIDES: std::ops::RangeInclusive<u32> = 2..=16384;
 
 #[derive(Serialize, Deserialize)]
 struct File<P> {
@@ -34,18 +38,18 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
 }
 
 pub fn load(path: &Path) -> Result<Project> {
-    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let file: File<serde_json::Value> = serde_json::from_slice(&bytes).context("not a one project file")?;
+    let bytes = fs::read(path).with_context(|| path.display().to_string())?;
+    let file: File<serde_json::Value> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
     ensure!(
         (1..=VERSION).contains(&file.version),
-        "project version {} is not supported",
+        "버전 {} 프로젝트는 열 수 없습니다. 앱을 업데이트하세요",
         file.version
     );
-    let mut p: Project = serde_json::from_value(file.project).context("damaged project file")?;
+    let mut p: Project = serde_json::from_value(file.project).context("손상된 프로젝트 파일")?;
     if file.version == 1 {
         repair_overlaps(&mut p);
     }
-    check(&p)?;
+    check(&p).context("손상된 프로젝트 파일")?;
     tidy(&mut p);
     Ok(p)
 }
@@ -87,91 +91,98 @@ fn check(p: &Project) -> Result<()> {
     let (num, den) = (p.rate.num, p.rate.den);
     ensure!(
         den > 0 && num >= den && num / den <= 1000 && num <= i32::MAX as u32,
-        "bad frame rate"
+        "잘못된 프레임 속도"
     );
-    ensure!(p.next_id < u32::MAX / 2, "bad id counter");
+    ensure!(p.next_id < u32::MAX / 2, "잘못된 번호");
     ensure!(
-        (2..=16384).contains(&p.size.0) && (2..=16384).contains(&p.size.1),
-        "bad frame size"
+        SIDES.contains(&p.size.0) && SIDES.contains(&p.size.1),
+        "잘못된 화면 크기"
     );
     let mut ids = std::collections::HashSet::new();
     for m in &p.media {
         ensure!(
             ids.insert(m.id) && m.id < p.next_id && (0..LIMIT).contains(&m.duration),
-            "bad media entry"
+            "잘못된 미디어"
         );
         ensure!(
             m.video
                 .as_ref()
                 .is_none_or(|v| v.rate.den > 0 && v.rate.num >= v.rate.den && v.width > 0 && v.height > 0),
-            "bad video"
+            "잘못된 영상 정보"
         );
         match &m.generated {
             Some(Generated::Sequence(inner)) => check(inner)?,
-            Some(Generated::Title(t)) => ensure!(t.text.len() <= 10_000 && t.style == t.style.clamped(), "bad title"),
+            Some(Generated::Title(t)) => ensure!(
+                t.text.len() <= TITLE_LENGTH && t.style == t.style.clamped(),
+                "잘못된 제목"
+            ),
             Some(Generated::Adjustment) | None => {}
         }
     }
     let leads = p.multicams.iter().flatten().map(|a| a.lead);
-    ensure!(leads.into_iter().all(|l| (-LIMIT..LIMIT).contains(&l)), "bad multicam");
+    ensure!(leads.into_iter().all(|l| (-LIMIT..LIMIT).contains(&l)), "잘못된 멀티캠");
     let mut styles = p.multicams.iter().flatten().filter_map(|a| a.style.as_deref());
     ensure!(
         styles.all(|s| s.look == s.look.clone().clamped() && s.transform == s.transform.clamped()),
-        "bad multicam"
+        "잘못된 멀티캠"
     );
     let mut end = 0;
     for c in &p.subtitles {
         ensure!(
-            c.start >= end && (1..CUE_LIMIT).contains(&c.duration) && c.start < CUE_LIMIT,
-            "bad subtitles"
+            c.start >= end
+                && (1..CUE_LIMIT).contains(&c.duration)
+                && c.start < CUE_LIMIT
+                && c.words.iter().all(|w| (-CUE_LIMIT..CUE_LIMIT).contains(w)),
+            "잘못된 자막"
         );
         end = c.end();
     }
-    ensure!(p.style == p.style.clamped(), "bad subtitle style");
+    ensure!(p.style == p.style.clamped(), "잘못된 자막 모양");
     for track in &p.tracks {
-        ensure!(track.mix == track.mix.clamped(), "bad track settings");
+        ensure!(track.mix == track.mix.clamped(), "잘못된 트랙 설정");
         let mut end = 0;
         for c in &track.clips {
-            ensure!(ids.insert(c.id) && c.id < p.next_id, "duplicate clip id");
-            ensure!(p.media(c.media).is_some(), "clip without media");
-            ensure!(c.group < p.next_id, "bad clip group");
+            ensure!(ids.insert(c.id) && c.id < p.next_id, "중복된 클립 번호");
+            ensure!(p.media(c.media).is_some(), "미디어가 없는 클립");
+            ensure!(c.group < p.next_id, "잘못된 클립 묶음");
             ensure!(
                 c.start >= end && (1..LIMIT).contains(&c.duration) && c.start < LIMIT,
-                "overlapping clips"
+                "겹치거나 범위를 벗어난 클립"
+            );
+            // Before the source length, which is worked out from them.
+            ensure!(c.speed == clamp_speed(c.speed), "잘못된 클립 속도");
+            ensure!(
+                c.ramp.is_none_or(|end| c.speed > 0 && SPEEDS.contains(&end)),
+                "잘못된 속도 변화"
             );
             ensure!(
                 (0..LIMIT).contains(&c.source_in) && c.source_in.saturating_add(c.source_len()) < LIMIT,
-                "bad clip"
+                "잘못된 클립"
             );
-            ensure!(c.volume.is_finite(), "bad clip");
+            ensure!(c.volume.is_finite(), "잘못된 클립");
             ensure!(
                 (0..LIMIT).contains(&c.fade_in) && (0..LIMIT).contains(&c.fade_out),
-                "bad fade"
+                "잘못된 페이드"
             );
-            ensure!(c.transform == c.transform.clamped(), "bad clip transform");
-            ensure!(c.speed == clamp_speed(c.speed), "bad clip speed");
-            ensure!(
-                c.ramp.is_none_or(|end| c.speed > 0 && (10..=800).contains(&end)),
-                "bad speed ramp"
-            );
+            ensure!(c.transform == c.transform.clamped(), "잘못된 클립 배치");
             ensure!(
                 c.transition.is_none_or(|t| (1..LIMIT).contains(&t.duration)),
-                "bad transition"
+                "잘못된 전환 효과"
             );
             ensure!(
                 c.keys
                     .iter()
                     .all(|k| (-LIMIT..LIMIT).contains(&k.at) && k.transform == k.transform.clamped())
                     && c.keys.is_sorted_by(|a, b| a.at < b.at),
-                "bad keyframes"
+                "잘못된 키프레임"
             );
-            ensure!(c.look == c.look.clone().clamped(), "bad clip look");
+            ensure!(c.look == c.look.clone().clamped(), "잘못된 클립 효과");
             end = c.end();
         }
     }
     ensure!(
         p.markers.is_sorted_by_key(|m| m.at) && p.markers.iter().all(|m| (0..LIMIT).contains(&m.at)),
-        "bad markers"
+        "잘못된 마커"
     );
     Ok(())
 }

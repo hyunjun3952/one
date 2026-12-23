@@ -14,6 +14,7 @@ mod file;
 mod marker;
 mod matte;
 mod multicam;
+mod paths;
 mod ranges;
 pub mod sample;
 mod shared;
@@ -169,6 +170,7 @@ pub struct VideoInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Media {
     pub id: u32,
+    #[serde(with = "paths")]
     pub path: PathBuf,
     pub duration: Time,
     pub video: Option<VideoInfo>,

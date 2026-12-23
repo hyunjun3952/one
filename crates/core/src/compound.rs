@@ -19,6 +19,9 @@ pub struct Title {
     pub style: SubtitleStyle,
 }
 
+/// The longest text of a title, in bytes.
+pub(crate) const TITLE_LENGTH: usize = 10_000;
+
 impl Default for Title {
     fn default() -> Self {
         Self::templates()[0].1.clone()
@@ -102,7 +105,7 @@ impl Project {
 
     pub fn set_title(&mut self, media: u32, mut title: Title) {
         title.style = title.style.clamped();
-        while title.text.len() > 10_000 {
+        while title.text.len() > TITLE_LENGTH {
             title.text.pop();
         }
         let held = self
