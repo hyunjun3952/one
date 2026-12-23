@@ -181,7 +181,14 @@ pub fn export(
     }
     let mut note = None;
     write_aside(&settings.path, |part| {
-        note = write(project, settings, part, &mut progress)?;
+        note = match write(project, settings, part, false, &mut progress) {
+            // The GPU ran out of memory for a picture after its encoder had started: once more, without it.
+            Err(e) if e.downcast_ref::<GpuShort>().is_some() => {
+                write(project, settings, part, true, &mut progress)?;
+                Some(format!("{PRORES_ON_GPU}: {e:#}"))
+            }
+            written => written?,
+        };
         Ok::<_, anyhow::Error>(())
     })?;
     Ok(note)
@@ -353,7 +360,7 @@ impl Prep {
     fn apply(&mut self, picture: frame::Video, pts: i64) -> Result<frame::Video> {
         let out = self.change.apply(picture, pts)?;
         match &self.upload {
-            Some(frames) => frames.upload(&out),
+            Some(frames) => frames.upload(&out).context(GpuShort),
             None => Ok(out),
         }
     }
@@ -478,8 +485,12 @@ fn video_stream(
     octx: &mut format::context::Output,
     size: (u32, u32),
     colour: Colour,
+    on_cpu: bool,
 ) -> Result<Video> {
-    let list = encoders::encoders(settings.codec);
+    let mut list = encoders::encoders(settings.codec);
+    if on_cpu && settings.codec == Codec::ProRes {
+        list = &[PRORES_ON_CPU];
+    }
     ensure!(!list.is_empty(), "no picture in this format");
     let opened = encoders::first_that_opens(list, |name| open_video(project, settings, octx, size, colour, name))?;
     let mut video = opened.encoder;
@@ -679,6 +690,7 @@ fn write(
     project: &Project,
     settings: &Export,
     part: &Path,
+    on_cpu: bool,
     progress: &mut impl FnMut(i64, i64) -> bool,
 ) -> Result<Option<String>> {
     let size = (project.size.0 & !1, project.size.1 & !1);
@@ -703,7 +715,7 @@ fn write(
             (from..first_frame + total).find(|&n| !project.layers(rate.frame_time(n)).is_empty())
         });
         let colour = picture.colour(project, first.unwrap_or(first_frame))?;
-        video = Some(video_stream(project, settings, &mut octx, size, colour)?);
+        video = Some(video_stream(project, settings, &mut octx, size, colour, on_cpu)?);
         canvas = Some(Canvas::new(size, colour));
     }
     let mut audio = codec.has_sound().then(|| audio_stream(codec, &mut octx)).transpose()?;

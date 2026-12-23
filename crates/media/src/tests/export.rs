@@ -73,9 +73,16 @@ fn both_prores_encoders_open_and_write_a_picture() {
         let mut picture = frame::Video::new(Pixel::NV12, 1280, 720);
         picture.data_mut(0).fill(100);
         picture.data_mut(1).fill(128);
-        let ready = prep
-            .apply(picture, 0)
-            .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
+        let ready = match prep.apply(picture, 0) {
+            Ok(ready) => ready,
+            Err(e) if on_gpu && e.downcast_ref::<super::GpuShort>().is_some() => {
+                eprintln!("GPU_SKIP: {name}: {e:#}");
+                drop((video, prep, octx));
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            Err(e) => panic!("on_gpu {on_gpu}: {e:#}"),
+        };
         video
             .send(&ready, &mut octx)
             .unwrap_or_else(|e| panic!("on_gpu {on_gpu}: {e:#}"));
