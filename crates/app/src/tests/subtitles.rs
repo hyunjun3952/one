@@ -296,7 +296,11 @@ fn a_download_shows_how_far_it_is_and_ends_in_a_message() {
     }
     app.speech.ask_fetch = Some(Purpose::Subtitles);
     assert!(probe.shows("CPU로 받기", |ui| app.ask_fetch_ui(ui.ctx())));
-    assert!(probe.shows("NVIDIA GPU용 받기", |ui| app.ask_fetch_ui(ui.ctx())));
+    // The GPU build of whisper.cpp is fetched on Windows only.
+    assert_eq!(
+        probe.shows("NVIDIA GPU용 받기", |ui| app.ask_fetch_ui(ui.ctx())),
+        cfg!(windows)
+    );
     probe.click("취소", |ui| app.ask_fetch_ui(ui.ctx()));
     assert_eq!(app.speech.ask_fetch, None);
 }
