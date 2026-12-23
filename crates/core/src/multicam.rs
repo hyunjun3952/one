@@ -116,11 +116,7 @@ impl Project {
             return Err("맞춘 영상이 타임라인 처음보다 앞에서 끝납니다");
         }
         picture.group = kept;
-        for track in &mut self.tracks {
-            track
-                .clips
-                .retain(|c| c.id != picture.id && (c.group == kept || !groups.contains(&c.group)));
-        }
+        self.remove_open(|c| c.id == picture.id || c.group != kept && groups.contains(&c.group));
         let (from, to) = (picture.start, picture.end());
         let track = home
             .into_iter()
@@ -261,17 +257,15 @@ impl Project {
             return 0;
         };
         let (media, look, transform) = (c.media, c.look.clone(), c.transform);
+        let differs = |o: &Clip| o.media == media && (&o.look, o.transform) != (&look, transform);
         let mut changed = 0;
-        for track in self
-            .tracks
-            .iter_mut()
-            .filter(|t| t.kind == TrackKind::Video && !t.locked)
-        {
-            for other in track.clips.iter_mut().filter(|o| o.media == media) {
-                if (&other.look, other.transform) != (&look, transform) {
-                    (other.look, other.transform) = (look.clone(), transform);
-                    changed += 1;
-                }
+        for track in &mut self.tracks {
+            if track.kind != TrackKind::Video || track.locked || !track.clips.iter().any(differs) {
+                continue;
+            }
+            for other in track.clips.iter_mut().filter(|o| differs(o)) {
+                (other.look, other.transform) = (look.clone(), transform);
+                changed += 1;
             }
         }
         changed

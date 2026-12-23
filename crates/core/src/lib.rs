@@ -500,6 +500,16 @@ impl Project {
         })
     }
 
+    /// Takes out the clips edits may change for which `gone` holds. Like [`Self::open_clips_where`], it leaves the
+    /// tracks without one shared.
+    pub(crate) fn remove_open(&mut self, gone: impl Fn(&Clip) -> bool) {
+        for track in &mut self.tracks {
+            if !track.locked && track.clips.iter().any(&gone) {
+                track.clips.retain(|c| !gone(c));
+            }
+        }
+    }
+
     /// The picture at `t`: the highest unmuted video track that has a clip there.
     pub fn visible(&self, t: Time) -> Option<&Clip> {
         self.tracks

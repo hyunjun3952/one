@@ -331,7 +331,9 @@ impl Project {
             .any(|t| t.kind == TrackKind::Audio && !t.clips.is_empty());
         // A locked clip is not cut back: it shows nothing past the new end.
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
+            if track.clips.iter().any(|c| c.media == media) {
+                track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
+            }
         }
         if silent && sound {
             let existing: std::collections::HashSet<_> = self
@@ -383,9 +385,7 @@ impl Project {
         if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != 100 || c.ramp.is_some()) {
             return false;
         }
-        for t in self.tracks.iter_mut().filter(|t| !t.locked) {
-            t.clips.retain(|c| !outer.iter().any(|o| o.0.id == c.id));
-        }
+        self.remove_open(|c| outer.iter().any(|o| o.0.id == c.id));
         let mut groups = HashMap::new();
         let mut medias = HashMap::new();
         for (clip, kind, home, around) in outer {
@@ -482,6 +482,17 @@ pub struct FileLayer<'a> {
 /// The first offset into a clip at which it has reached `source`.
 pub(crate) fn offset_of(clip: &Clip, source: Time) -> Time {
     let forwards = clip.speed > 0;
+    if clip.ramp.is_none() && clip.speed != 0 {
+        // `source_at` the other way round, up to the first whole unit that gets there.
+        let gone = if forwards {
+            source - clip.source_in
+        } else {
+            clip.source_in + clip.source_len() - source
+        };
+        let speed = i128::from(clip.speed.unsigned_abs());
+        let offset = (i128::from(gone) * 100 + speed - 1).div_euclid(speed);
+        return offset.clamp(0, i128::from(clip.duration)) as Time;
+    }
     let (mut low, mut high) = (0, clip.duration);
     while low < high {
         let middle = low + (high - low) / 2;

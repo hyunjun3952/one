@@ -34,6 +34,50 @@ fn subtitles_past_the_video_do_not_reduce_its_highlight_score() {
     assert_eq!(p.highlights(|_, _| None, SECOND, 1), [(3 * SECOND, 4 * SECOND)]);
 }
 
+/// S1-16: a source time is found the same way as by trying every offset, and pieces of sound join up.
+#[test]
+fn sound_is_heard_where_the_clip_reaches_it() {
+    let mut p = crate::tests::support::tiny_recording(4, 1);
+    let group = p.tracks[1].clips[0].group;
+    p.split(SECOND, None);
+    p.split(3 * SECOND, None);
+    let middle = p.tracks[1].clips[1].clone();
+    assert_ne!(middle.group, group);
+    let wave: Vec<u8> = (0..400).map(|i| i as u8).collect();
+    for (speed, ramp) in [
+        (100, None),
+        (33, None),
+        (800, None),
+        (-100, None),
+        (-70, None),
+        (100, Some(300)),
+        (250, Some(90)),
+    ] {
+        let mut clip = Clip {
+            speed,
+            ramp,
+            ..middle.clone()
+        };
+        // A source that does not begin on a piece.
+        clip.source_in += SECOND / 300;
+        clip.duration = clip.duration * 100 / (speed.abs() + ramp.unwrap_or(speed).abs()) as Time;
+        let used = clip.source_in..clip.source_in + clip.source_len();
+        for source in (0..50).map(|i| used.start - SECOND / 10 + i * SECOND / 20 + i) {
+            let at = offset_of(&clip, source);
+            let reached = |offset: Time| match speed > 0 {
+                true => clip.source_at(offset) >= source,
+                false => clip.source_at(offset) <= source,
+            };
+            assert!((0..=clip.duration).contains(&at));
+            assert!(at == clip.duration || reached(at), "{speed} {ramp:?} {source}");
+            assert!(at == 0 || !reached(at - 1), "{speed} {ramp:?} {source}");
+        }
+        let pieces: Vec<_> = heard_peaks(&clip, &wave).collect();
+        assert!(pieces.windows(2).all(|w| w[0].1 == w[1].0 && w[0].0 <= w[0].1));
+        assert_eq!((pieces[0].0, pieces.last().unwrap().1), (clip.start, clip.end()));
+    }
+}
+
 #[test]
 fn a_gap_is_empty_on_every_unlocked_track_and_holds_no_subtitle() {
     let mut p = Project::default();

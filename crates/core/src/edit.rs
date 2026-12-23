@@ -275,9 +275,7 @@ impl Project {
         };
         let to = self.open_group(group).map(Clip::end).max().unwrap();
         let lowest = self.lowest_picture(|c| c.group == group);
-        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            track.clips.retain(|c| c.group != group);
-        }
+        self.remove_open(|c| c.group == group);
         self.drop_unused();
         if ripple {
             self.close_gap(from, to, lowest);
@@ -329,11 +327,16 @@ impl Project {
         for clip in self.open_clips_where(move |c| c.start >= at) {
             clip.start += by;
         }
-        for m in self.markers.iter_mut().filter(|m| m.at >= at) {
-            m.at += by;
+        // Asked first: writing copies them, and most edits near the end move none.
+        if self.markers.last().is_some_and(|m| m.at >= at) {
+            for m in self.markers.iter_mut().filter(|m| m.at >= at) {
+                m.at += by;
+            }
         }
-        for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
-            c.start += by;
+        if self.subtitles.last().is_some_and(|c| c.start >= at) {
+            for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
+                c.start += by;
+            }
         }
     }
 
@@ -349,46 +352,59 @@ impl Project {
         }
     }
 
-    fn fits(&self, group: u32, delta: Time) -> bool {
-        self.tracks.iter().filter(|t| !t.locked).all(|track| {
-            track.clips.iter().filter(|c| c.group == group).all(|c| {
-                // `checked_add`: a delta that no timeline could hold is refused, not overflowed.
-                c.start.checked_add(delta).is_some_and(|start| start >= 0)
-                    && c.end()
-                        .checked_add(delta)
-                        .is_some_and(|end| end < crate::TIMELINE_LIMIT)
-                    && track
-                        .clips
-                        .iter()
-                        .filter(|o| o.group != group)
-                        .all(|o| c.end() + delta <= o.start || c.start + delta >= o.end())
-            })
-        })
+    /// The first free place for `clips` (each with its track) at `delta` or further `later` or earlier. Each step
+    /// goes past what is in the way, so a track without a gap is walked once.
+    fn free_place(&self, clips: &[(&Track, &Clip)], delta: Time, later: bool) -> Option<Time> {
+        let (start, end) = extent(clips)?;
+        let (low, high) = (-start, crate::TIMELINE_LIMIT - 1 - end);
+        let mut delta = delta;
+        while (low..=high).contains(&delta) {
+            let past = clips.iter().filter_map(|(track, c)| {
+                let mut there = track.between(c.start + delta, c.end() + delta).iter();
+                // What is between two clips in the way is too short, so the furthest of them counts.
+                if later {
+                    there.rfind(|o| o.group != c.group).map(|o| o.end() - c.start)
+                } else {
+                    there.find(|o| o.group != c.group).map(|o| o.start - c.end())
+                }
+            });
+            match if later { past.max() } else { past.min() } {
+                Some(next) => delta = next,
+                None => return Some(delta),
+            }
+        }
+        None
     }
 
     /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
     pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
-        if self.open_group(group).next().is_none() {
-            return 0;
-        }
-        let mut candidates = vec![delta];
-        for track in self.tracks.iter().filter(|t| !t.locked) {
-            for c in track.clips.iter().filter(|c| c.group == group) {
-                candidates.push(-c.start);
-                for o in track.clips.iter().filter(|o| o.group != group) {
-                    candidates.push(o.start - c.end());
-                    candidates.push(o.end() - c.start);
+        let open = self.tracks.iter().filter(|t| !t.locked);
+        let clips: Vec<(&Track, &Clip)> = open
+            .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+            .filter(|(_, c)| c.group == group)
+            .collect();
+        let Some((start, end)) = extent(&clips) else { return 0 };
+        // Further than a project can hold is right after everything.
+        let delta = if delta < crate::TIMELINE_LIMIT - end {
+            delta.max(-start)
+        } else {
+            self.duration() - start
+        };
+        let places = [false, true].map(|later| self.free_place(&clips, delta, later));
+        let best = places
+            .into_iter()
+            .flatten()
+            .min_by_key(|d| (d - delta).abs())
+            .unwrap_or(0);
+        if best != 0 {
+            for track in &mut self.tracks {
+                if !track.locked && track.clips.iter().any(|c| c.group == group) {
+                    for c in track.clips.iter_mut().filter(|c| c.group == group) {
+                        c.start += best;
+                    }
+                    track.clips.sort_by_key(|c| c.start);
                 }
             }
-        }
-        // Nearest first: checking whether one fits reads every clip, and a long video has thousands.
-        candidates.sort_by_key(|&d| (d - delta).abs());
-        let best = candidates.into_iter().find(|&d| self.fits(group, d)).unwrap_or(0);
-        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            for c in track.clips.iter_mut().filter(|c| c.group == group) {
-                c.start += best;
-            }
-            track.clips.sort_by_key(|c| c.start);
         }
         best
     }
@@ -586,6 +602,12 @@ impl Project {
 fn canvas(size: (u32, u32)) -> (u32, u32) {
     let side = |v: u32| v.clamp(*SIDES.start(), *SIDES.end());
     (side(size.0), side(size.1))
+}
+
+/// Where the first of `clips` starts and the last one ends.
+fn extent(clips: &[(&Track, &Clip)]) -> Option<(Time, Time)> {
+    let start = clips.iter().map(|(_, c)| c.start).min()?;
+    Some((start, clips.iter().map(|(_, c)| c.end()).max()?))
 }
 
 /// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.

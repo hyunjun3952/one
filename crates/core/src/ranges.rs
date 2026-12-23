@@ -15,18 +15,23 @@ impl Project {
                 t - (to - from)
             }
         };
-        self.markers.retain(|m| m.at < from || m.at >= to);
-        for m in &mut self.markers {
-            m.at = map(m.at);
-        }
-        for c in &mut self.subtitles {
-            let (start, end) = (map(c.start), map(c.end()));
-            for w in &mut c.words {
-                *w = map(c.start + *w) - start;
+        // Asked first: writing copies them, and a cut after the last one changes none.
+        if self.markers.last().is_some_and(|m| m.at >= from) {
+            self.markers.retain(|m| m.at < from || m.at >= to);
+            for m in &mut self.markers {
+                m.at = map(m.at);
             }
-            (c.start, c.duration) = (start, end - start);
         }
-        self.subtitles.retain(|c| c.duration > 0);
+        if self.subtitles.last().is_some_and(|c| c.end() > from) {
+            for c in &mut self.subtitles {
+                let (start, end) = (map(c.start), map(c.end()));
+                for w in &mut c.words {
+                    *w = map(c.start + *w) - start;
+                }
+                (c.start, c.duration) = (start, end - start);
+            }
+            self.subtitles.retain(|c| c.duration > 0);
+        }
     }
 
     /// The lowest unlocked video track with a clip for which `is` holds.
@@ -90,11 +95,9 @@ impl Project {
         for (from, to) in ranges {
             self.split_at(from, None);
             self.split_at(to, None);
-            for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-                track.clips.retain(|c| c.end() <= from || c.start >= to);
-                for c in track.clips.iter_mut().filter(|c| c.start >= to) {
-                    c.start -= to - from;
-                }
+            self.remove_open(|c| c.end() > from && c.start < to);
+            for c in self.open_clips_where(move |c| c.start >= to) {
+                c.start -= to - from;
             }
             self.cut_time(from, to);
         }
@@ -391,17 +394,22 @@ fn stem(word: &str) -> Option<String> {
 fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Time, Time, Option<u8>)> + 'a {
     const BIN: Time = SECOND / 100;
     let end = clip.source_in + clip.source_len();
+    let backwards = clip.speed < 0;
     let bins = clip.source_in / BIN..(end + BIN - 1) / BIN;
-    let bins: Box<dyn Iterator<Item = Time>> = match (clip.audible(), clip.speed < 0) {
+    let bins: Box<dyn Iterator<Item = Time>> = match (clip.audible(), backwards) {
         (false, _) => Box::new(std::iter::empty()),
         (true, true) => Box::new(bins.rev()),
         (true, false) => Box::new(bins),
     };
     // Where a source time is heard on the timeline, whichever way and however fast the clip runs.
     let heard = move |source: Time| clip.start + offset_of(clip, source);
+    // Each piece begins where the one before it ended: with a ramp, finding a place is a search.
+    let mut edge = None;
     bins.map(move |bin| {
-        let (a, b) = (heard(bin * BIN), heard((bin + 1) * BIN));
-        let (from, to) = (a.min(b).max(clip.start), a.max(b).min(clip.end()));
+        let (first, last) = if backwards { (bin + 1, bin) } else { (bin, bin + 1) };
+        let from = edge.unwrap_or_else(|| heard(first * BIN));
+        let to = heard(last * BIN);
+        edge = Some(to);
         (from, to, peaks.get(bin as usize).copied())
     })
 }
