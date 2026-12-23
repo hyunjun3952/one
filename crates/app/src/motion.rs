@@ -111,14 +111,18 @@ impl App {
         self.motion = Some(job);
     }
 
+    pub(crate) fn motion_done(&mut self) {
+        if let Some(outcome) = self.motion.as_ref().and_then(|job| job.work.take())
+            && let Some(job) = self.motion.take()
+        {
+            self.finish_motion(&job, outcome);
+        }
+    }
+
     /// The progress window while it runs, and the result once it is done.
     pub fn motion_ui(&mut self, ctx: &egui::Context) {
+        self.motion_done();
         let Some(job) = &self.motion else { return };
-        let finished = job.work.take();
-        if let Some(outcome) = finished {
-            let job = self.motion.take().unwrap();
-            return self.finish_motion(&job, outcome);
-        }
         let (done, name) = (job.done.load(Relaxed), job.kind.name());
         let cancel = crate::chrome::progress(ctx, name, |ui| {
             ui.label("영상 분석 중");

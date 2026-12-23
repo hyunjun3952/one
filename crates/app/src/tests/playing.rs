@@ -1,16 +1,24 @@
 //! Playing, looping and the playhead.
 use super::*;
 
+/// A track mix that can be told from the usual one.
+fn quiet() -> one_core::TrackMix {
+    one_core::TrackMix {
+        volume: 0.5,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn a_control_dragged_while_playing_does_not_stop_playback_for_good() {
     let mut app = app("adjust");
     app.play(1);
-    let before = app.editor.revision;
-    app.adjust(|p| p.set_mix(1, Default::default()));
     app.adjust(|p| p.toggle_marker(SECOND));
-    app.follow_edits(before);
+    app.adjust(|p| p.set_mix(1, quiet()));
+    app.follow_edits();
+    assert_eq!(app.speed(), 0);
     app.editor.finish_gesture();
-    app.follow_edits(app.editor.revision);
+    app.follow_edits();
     assert_eq!(app.speed(), 1);
 }
 
@@ -46,12 +54,11 @@ fn looping_goes_round_the_marks_only_when_on_and_playing_from_before_the_out_poi
 fn playback_resumes_after_a_drag() {
     let mut app = app("resume");
     app.play(1);
-    let before = app.editor.revision;
-    app.editor.gesture(|p| p.toggle_marker(SECOND));
-    app.follow_edits(before);
+    app.editor.gesture(|p| p.set_mix(1, quiet()));
+    app.follow_edits();
     assert_eq!(app.speed(), 0, "no sound device churn during the drag");
     app.editor.finish_gesture();
-    app.follow_edits(app.editor.revision);
+    app.follow_edits();
     assert_eq!(app.speed(), 1);
 }
 
@@ -78,11 +85,10 @@ fn going_to_the_end_while_playing_stays_there() {
     assert_eq!((app.playhead, app.speed()), (10 * SECOND, 0));
     app.playhead = 5 * SECOND;
     app.play(1);
-    let before = app.editor.revision;
     app.playhead = 10 * SECOND;
     app.editor
         .edit(|p| p.remove_ranges(&[(8 * SECOND, 10 * SECOND)]).then_some(()).unwrap());
-    app.follow_edits(before);
+    app.follow_edits();
     assert_eq!((app.playhead, app.speed()), (8 * SECOND, 0));
 }
 
@@ -157,4 +163,62 @@ fn stopping_asks_for_the_picture_again_even_on_the_frame_already_asked_for() {
     app.playhead = app.editor.project.rate.frame_time(1);
     app.request_preview();
     assert_ne!(app.requested, while_playing);
+}
+
+/// An edit made with a key while playing is heard, as one made with the menu is.
+#[test]
+fn an_edit_by_shortcut_while_playing_is_heard() {
+    let mut app = app("edit-heard");
+    let ctx = egui::Context::default();
+    app.editor.edit(|p| {
+        let id = p.add_media("b.mp4".into(), 10 * SECOND, None, 1);
+        p.append(id);
+    });
+    app.play(1);
+    app.follow_edits();
+    let started = app.player.as_ref().unwrap().begun();
+    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    let input = egui::RawInput {
+        events: vec![crate::tests::support::key_event(egui::Key::Delete, true)],
+        ..Default::default()
+    };
+    let mut frame = eframe::Frame::_new_kittest();
+    crate::tests::support::frame(&ctx, input, |ui| {
+        eframe::App::logic(&mut app, ui.ctx(), &mut frame);
+        eframe::App::ui(&mut app, ui, &mut frame);
+    });
+    assert_eq!(app.editor.project.clips().count(), 1);
+    assert_ne!(app.player.unwrap().begun(), started, "the deleted clip plays on");
+}
+
+/// Switching cameras or dragging a colour is not heard: opening the sound device again would be.
+#[test]
+fn an_edit_of_the_picture_leaves_the_sound_playing() {
+    let mut app = with_a_clip("edit-seen");
+    app.play(1);
+    app.follow_edits();
+    let started = app.player.as_ref().unwrap().begun();
+    let picture = app.editor.project.tracks[0].clips[0].id;
+    app.editor.edit(|p| p.set_blend(picture, one_core::Blend::Screen));
+    app.follow_edits();
+    assert_eq!(app.player.as_ref().unwrap().begun(), started);
+    app.editor.edit(|p| p.set_mix(1, quiet()));
+    app.follow_edits();
+    assert_ne!(app.player.as_ref().unwrap().begun(), started);
+}
+
+/// During a take playback goes on as it began: made longer meanwhile, the timeline still ends where it did.
+#[test]
+fn playback_during_a_take_ends_where_the_timeline_did() {
+    let mut app = app("take-longer");
+    app.play(1);
+    let end = app.player.as_ref().unwrap().end();
+    app.editor.edit(|p| {
+        let id = p.add_media("b.mp4".into(), 10 * SECOND, None, 1);
+        p.append(id);
+    });
+    assert_eq!((end, app.editor.project.duration()), (10 * SECOND, 20 * SECOND));
+    app.player.as_mut().unwrap().finish();
+    assert!(!app.follow_player(), "it plays on for ever");
+    assert_eq!((app.speed(), app.playhead), (0, 10 * SECOND));
 }

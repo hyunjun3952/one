@@ -49,7 +49,6 @@ fn the_meter_shows_the_block_being_heard_not_the_ones_queued_ahead() {
 
 use super::*;
 
-/// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
 /// Plays `ticks` of the timeline at 60 a second: the worst number of frames the picture was behind the
 /// source time `want` gives, and how many ticks it was more than one frame behind.
 fn keeping_up(
@@ -88,6 +87,7 @@ fn cpu_pattern(name: &str, seconds: u32) -> std::path::PathBuf {
     )
 }
 
+/// A 1080p60 test pattern of `seconds`, its keyframes far apart as a recorder's are.
 fn pattern(name: &str, seconds: u32, encoder: &[&str]) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("one-{name}-{}.mp4", std::process::id()));
     let source = format!("testsrc2=s=1920x1080:r=60:d={seconds}");
@@ -154,6 +154,94 @@ fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
     assert_eq!(preview.given_up(), 1);
     drop(preview);
     std::fs::remove_file(path).unwrap();
+}
+
+/// Closing the window gives up the picture being made, also one of playback, and leaves the ones still waiting.
+#[test]
+fn quitting_gives_up_the_picture_being_made() {
+    one_media::init().unwrap();
+    let path = cpu_pattern("quit", 10);
+    let project = whole(&path);
+    let preview = Preview::new(egui::Context::default(), Default::default());
+    let (begun, given_up) = (preview.begun.clone(), preview.given_up.clone());
+    preview.request(project.clone(), Default::default(), project.rate.frame_time(480), true);
+    while preview.begun() == 0 {
+        std::thread::yield_now();
+    }
+    preview.request(project.clone(), Default::default(), 0, true);
+    drop(preview);
+    assert_eq!((begun.load(Relaxed), given_up.load(Relaxed)), (1, 1));
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The project is switched after the picture was made and before it is put up.
+#[test]
+fn a_picture_finished_while_the_project_is_cleared_is_not_shown() {
+    let (out, stale) = (Mutex::new(Layers::new()), AtomicU64::new(0));
+    let request = Request {
+        project: Default::default(),
+        proxies: Default::default(),
+        t: 0,
+        playing: false,
+        scrubbing: false,
+        generation: 0,
+        number: 1,
+    };
+    let picture = || {
+        let frame = Frame {
+            pts: 0,
+            nv12: Canvas::new((16, 16), Colour::usual(18)).compose(&[]).unwrap(),
+            colour: Colour::usual(18),
+            turn: 0,
+            alpha: None,
+        };
+        vec![(Arc::new(frame), Transform::default(), 1.0)]
+    };
+    std::thread::scope(|scope| {
+        let clearing = out.lock().unwrap();
+        let worker = scope.spawn(|| show(&out, &stale, &request, picture()));
+        // Long enough to get to the lock.
+        std::thread::sleep(Duration::from_millis(100));
+        stale.fetch_add(1, Relaxed);
+        drop(clearing);
+        assert!(!worker.join().unwrap());
+    });
+    assert!(out.lock().unwrap().is_empty());
+    stale.store(0, Relaxed);
+    assert!(show(&out, &stale, &request, picture()));
+    assert_eq!(out.lock().unwrap().len(), 1);
+}
+
+/// A file whose drive went away: every read of the open file fails from then on, a new one works.
+struct Unplugged(bool);
+
+impl Reader for Unplugged {
+    fn is_near(&self, _: Time) -> bool {
+        true
+    }
+
+    fn position(&self) -> Time {
+        0
+    }
+
+    fn frame_at(&mut self, _: Time) -> Result<Arc<Frame>> {
+        unreachable!("the test reads by itself")
+    }
+}
+
+#[test]
+fn a_decoder_that_failed_is_opened_again() {
+    let mut pool = vec![("other".into(), Unplugged(false)), ("a".into(), Unplugged(true))];
+    let mut read = || {
+        let open = |_: &Path| Ok(Unplugged(false));
+        read_from(&mut pool, "a".into(), open, 0, 0, |r| {
+            anyhow::ensure!(!r.0, "the drive is gone");
+            Ok(())
+        })
+    };
+    assert!(read().is_err());
+    assert!(read().is_ok());
+    assert_eq!(pool.len(), 2, "the decoder of the other file stays");
 }
 
 /// Plays across a cut at 60 Hz and reports how far the picture fell behind.
@@ -272,6 +360,50 @@ fn playing_backwards_hears_the_timeline_from_the_end() {
     }
     drop(mixer);
     std::fs::remove_file(path).unwrap();
+}
+
+/// At 29.97 fps most lengths are not whole samples: the last one started is played too, or the clock stops short of
+/// the end and playback never does. Backwards the same from the start.
+#[test]
+fn a_length_that_is_not_whole_samples_is_played_to_its_end() {
+    for rate in [48_000u32, 44_100] {
+        for frames in 1..=5 {
+            let mut project = Project::default();
+            project.rate = one_core::Rate { num: 30_000, den: 1001 };
+            let length = project.rate.frame_time(frames);
+            let id = project.add_media("silent".into(), length, None, 1);
+            project.append(id);
+            project.tracks[1].muted = true;
+            for (speed, start) in [(1, 0), (2, 0), (-1, length), (-2, length)] {
+                let heard = heard_to_the_end(Arc::new(project.clone()), rate, speed, start);
+                let ended = if speed > 0 { heard >= length } else { heard <= 0 };
+                assert!(ended, "{frames} frames at {rate}, speed {speed}: {heard} of {length}");
+            }
+        }
+    }
+}
+
+/// Where the clock of a player stands once a device took everything the mixer had.
+fn heard_to_the_end(project: Arc<Project>, rate: u32, speed: i32, start: Time) -> Time {
+    let kept = Arc::new(Mutex::new(None));
+    let ring = kept.clone();
+    let speaker = Speaker {
+        rate,
+        channels: 2,
+        open: Box::new(move |rx, position, _| {
+            *ring.lock().unwrap() = Some((rx, position));
+            Ok(Box::new(()))
+        }),
+    };
+    let mut player = Player::start_on(project, start, speed, None, Errors::default(), Ok(speaker));
+    player.mixing.take().unwrap().join().unwrap();
+    let (rx, position) = kept.lock().unwrap().take().unwrap();
+    let long_ago = Instant::now() - Duration::from_secs(60);
+    position
+        .lock()
+        .unwrap()
+        .took(rx.occupied_len() as u64 / 2, Duration::ZERO, long_ago);
+    player.now()
 }
 
 /// Composing on the CPU at full size is too slow for playback.
@@ -539,9 +671,13 @@ fn held() -> (u64, u64, u64) {
         .output()
         .expect("pwsh");
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut it = text.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
-    let mut next = || it.next().unwrap_or(0);
-    (next() >> 20, next(), next() >> 20)
+    // Nothing measured must not pass for nothing held.
+    let held: Vec<u64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let [private, handles, video] = held[..] else {
+        panic!("not measured: {text:?} {}", String::from_utf8_lossy(&out.stderr));
+    };
+    assert!(private > 0 && handles > 0, "not measured: {text:?}");
+    (private >> 20, handles, video >> 20)
 }
 
 /// A long session in little: 4K layers come and go, with looks, and projects are switched. What the process

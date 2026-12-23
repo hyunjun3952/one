@@ -76,3 +76,32 @@ fn cutting_no_silence_says_none_was_found() {
     assert_eq!(app.message, "무음 구간 없음");
     assert_eq!(app.editor.project.duration(), 10 * SECOND);
 }
+
+/// A sound stream that cannot be read never gets a waveform: waiting for it would never end.
+#[test]
+fn a_sound_that_cannot_be_read_is_not_waited_for() {
+    let data = crate::tests::support::data_dir("unreadable");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("broken.wav");
+    std::fs::write(&file, b"not a sound").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data);
+    app.editor.edit(|p| {
+        let id = p.add_media(file, 10 * SECOND, None, 1);
+        p.append(id);
+    });
+    app.analyze(&ctx);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.found_silences(&Silence::default()).is_none() {
+        assert!(std::time::Instant::now() < end, "still waiting for the waveform");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.analyze(&ctx);
+    }
+}
+
+#[test]
+fn chapters_without_a_sound_track_say_so() {
+    let mut app = App::new(&egui::Context::default(), crate::tests::support::data_dir("no-sound"));
+    app.suggest_chapters();
+    assert!(crate::tests::probe::failure(&app).contains("소리 트랙이 없습니다"));
+}

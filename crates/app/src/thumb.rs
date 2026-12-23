@@ -8,6 +8,8 @@ use one_core::SubtitleStyle;
 pub(crate) struct Thumbnail {
     title: String,
     preview: Option<Preview>,
+    /// Alive while a thread makes one, also one that is no longer wanted.
+    making: std::sync::Weak<()>,
 }
 
 struct Preview {
@@ -77,7 +79,16 @@ impl App {
                     }
                 }
                 crate::chrome::footer(ui, |ui| {
-                    preview = ui.add_enabled(duration > 0, egui::Button::new("미리보기")).clicked();
+                    // One at a time: each holds decoders of its own until it is done.
+                    let making = thumbnail.making.strong_count() > 0;
+                    preview = ui
+                        .add_enabled(duration > 0 && !making, egui::Button::new("미리보기"))
+                        .on_disabled_hover_text(if making {
+                            "미리보기를 만드는 중입니다"
+                        } else {
+                            "타임라인에 클립을 추가하세요"
+                        })
+                        .clicked();
                     save = ui.add_enabled(duration > 0, crate::chrome::primary("저장")).clicked();
                 });
             });
@@ -91,6 +102,8 @@ impl App {
                 self.pause();
                 let job: Job<Result<egui::ColorImage, String>> = Job::default();
                 let worker = job.worker();
+                let alive = std::sync::Arc::new(());
+                thumbnail.making = std::sync::Arc::downgrade(&alive);
                 let (project, ctx, title) = (self.editor.snapshot.clone(), ctx.clone(), thumbnail.title.clone());
                 self.workers.keep(std::thread::spawn(move || {
                     worker.run(|| {
@@ -107,6 +120,7 @@ impl App {
                         }
                         Ok(egui::ColorImage::from_rgb(size, &pixels_small))
                     });
+                    drop(alive);
                     ctx.request_repaint();
                 }));
                 thumbnail.preview = Some(Preview {

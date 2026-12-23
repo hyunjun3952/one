@@ -4,7 +4,7 @@ use one_core::part_path;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::time::Duration;
 
 /// whisper.cpp for Windows with CUDA 12 (its zip carries the CUDA runtime DLLs). The v1.9.x tags carry no
@@ -41,20 +41,36 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The downloads writing their part now, by target: one at a time for each.
 static WRITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Held by the one installation of the recognition program that runs.
+static RUNNING: Mutex<()> = Mutex::new(());
+
+/// What `get` gives once it gives something: another download has to end first, and that one may be waiting for a
+/// silent server. An error as soon as `cancelled`.
+fn wait_for<T>(cancelled: &impl Fn() -> bool, mut get: impl FnMut() -> Option<T>) -> Result<T> {
+    loop {
+        ensure!(!cancelled(), "취소됨");
+        if let Some(got) = get() {
+            return Ok(got);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 /// Holds the part of `dest` for one download until dropped.
 struct Writing(PathBuf);
 
 impl Writing {
     /// Waits while another download writes the part of `dest`.
-    fn start(dest: &Path) -> Self {
-        let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        while writing.iter().any(|d| d == dest) {
-            writing = WRITTEN.wait(writing).unwrap_or_else(|e| e.into_inner());
-        }
-        writing.push(dest.to_owned());
-        Self(dest.to_owned())
+    fn start(dest: &Path, cancelled: &impl Fn() -> bool) -> Result<Self> {
+        wait_for(cancelled, || {
+            let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            if writing.iter().any(|d| d == dest) {
+                return None;
+            }
+            writing.push(dest.to_owned());
+            Some(Self(dest.to_owned()))
+        })
     }
 }
 
@@ -62,7 +78,6 @@ impl Drop for Writing {
     fn drop(&mut self) {
         let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         writing.retain(|d| *d != self.0);
-        WRITTEN.notify_all();
     }
 }
 
@@ -97,8 +112,7 @@ pub fn download(
         };
         // A cancelled try can still be waiting for its server when the next one starts: whichever writes the
         // part holds it, and one cancelled meanwhile leaves it as it is.
-        let lock = Writing::start(dest);
-        ensure!(!cancelled(), "취소됨");
+        let lock = Writing::start(dest, cancelled)?;
         if std::fs::metadata(&part).map_or(0, |m| m.len()) != have {
             continue; // Another try wrote meanwhile: ask again from where it got to.
         }
@@ -173,32 +187,32 @@ pub fn unzip_flat(zip: &Path, dir: &Path) -> Result<()> {
 }
 
 /// A zip, or the .tar.gz of the Linux build, into `dir` without the folder around the files.
-fn unpack(archive: &Path, dir: &Path) -> Result<()> {
+fn unpack(archive: &Path, dir: &Path, cancelled: &impl Fn() -> bool) -> Result<()> {
     let mut magic = [0; 2];
     std::fs::File::open(archive)?.read_exact(&mut magic)?;
     if magic != [0x1f, 0x8b] {
         return unzip_flat(archive, dir);
     }
     // The system's tar keeps the links between the libraries. The archive has passed its checksum.
-    let status = std::process::Command::new("tar")
-        .arg("-xzf")
+    let mut tar = std::process::Command::new("tar");
+    tar.arg("-xzf")
         .arg(archive)
         .arg("-C")
         .arg(dir)
-        .args(["--strip-components", "1"])
-        .status()
-        .context("tar")?;
+        .args(["--strip-components", "1"]);
+    let status = crate::child::run(&mut tar, || !cancelled()).context("tar")?;
+    let Some(status) = status else { bail!("취소됨") };
     ensure!(status.success(), "압축을 풀지 못했습니다: {status}");
     Ok(())
 }
 
 /// Unpacks aside, then moves into `dir` with whisper-cli last: its presence says the program is complete.
-fn move_in(zip: &Path, dir: &Path) -> Result<()> {
+fn move_in(zip: &Path, dir: &Path, cancelled: &impl Fn() -> bool) -> Result<()> {
     let aside = dir.join("unpack");
     let _ = std::fs::remove_dir_all(&aside);
     std::fs::create_dir(&aside)?;
     let moved = (|| {
-        unpack(zip, &aside)?;
+        unpack(zip, &aside, cancelled)?;
         let program = aside.join(PROGRAM);
         ensure!(program.is_file(), "받은 묶음에 {PROGRAM}가 없습니다");
         for entry in std::fs::read_dir(&aside)? {
@@ -223,8 +237,11 @@ pub fn install_whisper(
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     // One at a time: a cancelled run that has not returned yet must not delete the next one's files.
-    static RUNNING: Mutex<()> = Mutex::new(());
-    let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let _running = wait_for(cancelled, || match RUNNING.try_lock() {
+        Ok(held) => Some(held),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    })?;
     let dir = data.join("whisper");
     std::fs::create_dir_all(&dir)?;
     let program = dir.join(PROGRAM);
@@ -238,7 +255,7 @@ pub fn install_whisper(
             progress,
             cancelled,
         )?;
-        let unpacked = move_in(&zip, &dir);
+        let unpacked = move_in(&zip, &dir, cancelled);
         let _ = std::fs::remove_file(&zip);
         unpacked?;
     }

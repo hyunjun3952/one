@@ -3,10 +3,23 @@ use crate::App;
 use eframe::egui;
 use std::path::PathBuf;
 
+/// The folders of the test on this thread, removed when it ends.
+struct Folders(Vec<PathBuf>);
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// A data folder for one test, empty: a process id comes round again, with what that run left.
 pub(crate) fn data_dir(name: &str) -> PathBuf {
+    thread_local!(static FOLDERS: std::cell::RefCell<Folders> = const { std::cell::RefCell::new(Folders(Vec::new())) });
     let dir = std::env::temp_dir().join(format!("one-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    FOLDERS.with_borrow_mut(|folders| folders.0.push(dir.clone()));
     dir
 }
 

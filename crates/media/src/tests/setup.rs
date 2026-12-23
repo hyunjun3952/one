@@ -311,3 +311,25 @@ fn a_download_that_stalls_gives_up() {
     assert!(download(&url, "", &dir.join("s.bin"), "s", &mut |_, _, _| {}, &|| false).is_err());
     assert!(began.elapsed() < Duration::from_secs(10));
 }
+
+/// Another download may be waiting a minute for a silent server: one that waits for its turn and is cancelled
+/// must not wait with it.
+#[test]
+fn a_cancelled_download_does_not_wait_for_the_one_before_it() {
+    use std::cell::Cell;
+    // Cancelled a moment after it started to wait.
+    let soon = || {
+        let asked = Cell::new(0);
+        move || asked.replace(asked.get() + 1) > 2
+    };
+    let dir = temp("turn");
+    let dest = dir.join("m.bin");
+    let held = Writing::start(&dest, &|| false).unwrap();
+    assert!(Writing::start(&dest, &soon()).is_err());
+    drop(held);
+    drop(Writing::start(&dest, &|| false).unwrap());
+    let _installing = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let nowhere = ("http://127.0.0.1:1/x", "");
+    let waited = install_whisper(&dir, nowhere, nowhere, &mut |_, _, _| {}, &soon());
+    assert!(waited.is_err_and(|e| e.to_string().contains("취소")));
+}

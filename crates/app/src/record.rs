@@ -1,5 +1,6 @@
 //! Narration: records the selected microphone while the timeline plays.
 use crate::App;
+use crate::job::caught;
 use crate::sync::Locked;
 use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -7,32 +8,37 @@ use eframe::egui;
 use one_core::Time;
 use one_media::Wav;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 pub struct Recording {
     /// What picks up the sound (the microphone stream): dropping it stops it and waits for its callback.
-    input: Option<Box<dyn std::any::Any>>,
-    sound: Receiver<Vec<f32>>,
-    wav: Wav,
+    input: Box<dyn std::any::Any>,
+    /// Writes what is picked up until the input is gone. Not the window's work: a hidden window and one with a file
+    /// dialog open do not run, and what was not written is lost in a crash.
+    writer: JoinHandle<Result<()>>,
     path: PathBuf,
     /// Where on the timeline it began.
     start: Time,
-    rate: u32,
-    /// When the first sample was picked up.
-    captured: Arc<OnceLock<Instant>>,
-    /// Sound waiting to learn when playback was first heard.
-    pending: Vec<f32>,
-    /// Samples still to drop from the front, or of silence to add (negative). None until known.
-    lead: Option<i64>,
+    heard: Heard,
+    /// The microphone went away.
+    lost: Arc<AtomicBool>,
+    /// The loudest sample since the meter last looked, as the bits of an f32: for positive ones the order is the same.
+    loudest: Arc<AtomicU32>,
     peak: f32,
 }
 
+/// When the timeline began to sound, None when it does not sound at all. Until it is known the sound is held back.
+type Heard = Arc<OnceLock<Option<Instant>>>;
+
 /// What the microphone stream reports while it runs.
-fn failed(errors: &crate::playback::Errors, e: cpal::Error) {
+fn failed(errors: &crate::playback::Errors, lost: &AtomicBool, e: cpal::Error) {
     if !crate::playback::plays_on(e.kind()) {
         *errors.locked() = Some(format!("녹음 중단: {e}"));
+        lost.store(true, Relaxed);
     }
 }
 
@@ -52,6 +58,46 @@ fn lined_up(mut block: Vec<f32>, lead: &mut i64) -> Vec<f32> {
         *lead = 0;
     }
     block
+}
+
+/// Samples to drop from the front, or of silence to add (negative), for a take whose first sample was `captured`.
+fn lead(heard: Option<Instant>, captured: Option<Instant>, rate: u32) -> i64 {
+    let (Some(heard), Some(captured)) = (heard, captured) else {
+        return 0;
+    };
+    let seconds = match heard.checked_duration_since(captured) {
+        Some(early) => early.as_secs_f64(),
+        None => -captured.duration_since(heard).as_secs_f64(),
+    };
+    (seconds * rate as f64) as i64
+}
+
+/// Writes what `sound` brings until its sender is gone, then closes the file. After an error the file still holds
+/// what was written before it.
+fn write(
+    sound: Receiver<Vec<f32>>,
+    mut wav: Wav,
+    rate: u32,
+    heard: Heard,
+    captured: Arc<OnceLock<Instant>>,
+    loudest: Arc<AtomicU32>,
+) -> Result<()> {
+    // Sound waiting to learn when playback was first heard, and how far it is still to be moved.
+    let (mut pending, mut left) = (Vec::new(), None);
+    for block in sound {
+        let peak = block.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        loudest.fetch_max(peak.to_bits(), Relaxed);
+        pending.extend(block);
+        if left.is_none() {
+            left = heard.get().map(|&heard| lead(heard, captured.get().copied(), rate));
+        }
+        if let Some(left) = &mut left {
+            wav.push(&lined_up(std::mem::take(&mut pending), left))?;
+        }
+    }
+    let known = || lead(heard.get().copied().flatten(), captured.get().copied(), rate);
+    wav.push(&lined_up(pending, &mut left.unwrap_or_else(known)))?;
+    wav.finish()
 }
 
 impl Recording {
@@ -81,7 +127,9 @@ impl Recording {
             let age = t.callback.checked_duration_since(t.capture).unwrap_or_default();
             first.get_or_init(|| Instant::now().checked_sub(age).unwrap_or_else(Instant::now));
         };
-        let failed = move |e| failed(&errors, e);
+        let lost = Arc::new(AtomicBool::new(false));
+        let gone = lost.clone();
+        let failed = move |e| failed(&errors, &gone, e);
         // One voice: the channels of the microphone averaged.
         let send = move |samples: &mut dyn Iterator<Item = f32>| {
             let mut mono = Vec::new();
@@ -127,65 +175,51 @@ impl Recording {
             other => anyhow::bail!("microphone format {other} is not supported"),
         };
         stream.play()?;
-        let mut recording = Self::fed(path, rate, Box::new(stream), sound)?;
+        let mut recording = Self::fed(path, rate, Box::new(stream), sound, captured)?;
         recording.start = start;
-        recording.captured = captured;
+        recording.lost = lost;
         Ok(recording)
     }
 
-    /// A recording of what input sends through sound, written to path.
-    fn fed(path: PathBuf, rate: u32, input: Box<dyn std::any::Any>, sound: Receiver<Vec<f32>>) -> Result<Self> {
+    /// A recording of what `input` sends through `sound`, the first of it picked up when `captured` says, written to
+    /// `path`.
+    pub(crate) fn fed(
+        path: PathBuf,
+        rate: u32,
+        input: Box<dyn std::any::Any>,
+        sound: Receiver<Vec<f32>>,
+        captured: Arc<OnceLock<Instant>>,
+    ) -> Result<Self> {
+        let wav = Wav::create(&path, rate, 1)?;
+        let (heard, loudest) = (Heard::default(), Arc::new(AtomicU32::new(0)));
+        let (known, meter, file) = (heard.clone(), loudest.clone(), path.clone());
+        let writer = std::thread::spawn(move || {
+            caught(|| write(sound, wav, rate, known, captured, meter))
+                .unwrap_or_else(|said| Err(anyhow::anyhow!(said)))
+                .with_context(|| file.display().to_string())
+        });
         Ok(Self {
-            input: Some(input),
-            sound,
-            wav: Wav::create(&path, rate, 1)?,
+            input,
+            writer,
             path,
             start: 0,
-            rate,
-            captured: Default::default(),
-            pending: Vec::new(),
-            lead: None,
+            heard,
+            lost: Default::default(),
+            loudest,
             peak: 0.0,
         })
     }
 
-    /// Stops the input, writes all it picked up and closes the file: what was drained, and whether the file was
-    /// closed. Even after a failed write the take is closed, or what was recorded cannot be read.
-    fn end(mut self, heard: Option<Option<Instant>>) -> (Result<()>, Result<()>) {
-        // Once the stream is gone its callback is over and nothing more comes; what it sent is all queued.
-        drop(self.input.take());
-        let drained = self.drain(heard);
-        (drained, self.wav.finish())
+    /// Stops the input and waits until all it picked up is written.
+    fn end(self) -> Result<()> {
+        // Once the stream is gone its callback is over and nothing more comes, which ends the writer.
+        drop(self.input);
+        self.writer.join().unwrap_or_else(|_| anyhow::bail!("내부 오류"))
     }
 
-    /// Writes what has arrived. `heard` is when the timeline began to sound, Some(None) when it
-    /// will not sound at all; until it is known the sound is held back.
-    fn drain(&mut self, heard: Option<Option<Instant>>) -> Result<()> {
-        self.peak *= 0.7;
-        while let Ok(block) = self.sound.try_recv() {
-            self.peak = block.iter().fold(self.peak, |peak, sample| peak.max(sample.abs()));
-            self.pending.extend(block);
-        }
-        if self.lead.is_none() {
-            self.lead = match (heard, self.captured.get()) {
-                (Some(None), _) => Some(0),
-                (Some(Some(heard)), Some(&captured)) => {
-                    let seconds = match heard.checked_duration_since(captured) {
-                        Some(early) => early.as_secs_f64(),
-                        None => -captured.duration_since(heard).as_secs_f64(),
-                    };
-                    Some((seconds * self.rate as f64) as i64)
-                }
-                _ => None,
-            };
-        }
-        if let Some(lead) = &mut self.lead {
-            let block = std::mem::take(&mut self.pending);
-            if !block.is_empty() {
-                self.wav.push(&lined_up(block, lead))?;
-            }
-        }
-        Ok(())
+    /// Nothing more is written: the microphone went away or the file could not be written.
+    fn over(&self) -> bool {
+        self.lost.load(Relaxed) || self.writer.is_finished()
     }
 }
 
@@ -238,7 +272,7 @@ impl App {
         self.recording.is_some()
     }
 
-    /// When the playback a recording runs with began to sound: see [`Recording::drain`].
+    /// When the playback a recording runs with began to sound: see [`Heard`]. None until it is known.
     fn heard(&self) -> Option<Option<Instant>> {
         match &self.player {
             Some(player) => player.heard_start().map(Some),
@@ -248,16 +282,14 @@ impl App {
 
     pub fn toggle_recording(&mut self) {
         if let Some(running) = self.recording.take() {
-            let heard = self.heard();
+            // Stopped before anything was heard: kept as it is.
+            let _ = running.heard.set(self.heard().flatten());
             self.pause();
             let (path, start) = (running.path.clone(), running.start);
-            // Stopped before anything was heard: kept as it is.
-            let (drained, finished) = running.end(Some(heard.flatten()));
-            match finished {
-                Ok(()) => self.place_recording(path, start),
-                Err(e) => return self.fail(format!("녹음 저장 실패: {e:#}")),
-            }
-            if let Err(e) = drained {
+            let written = running.end();
+            // Also after a failed write: what was written before it can be read.
+            self.place_recording(path, start);
+            if let Err(e) = written {
                 self.fail(format!("녹음 끝부분 저장 실패: {e:#}"));
             }
             return;
@@ -297,15 +329,17 @@ impl App {
         }
     }
 
-    pub fn recording_tick(&mut self, ctx: &egui::Context) {
+    /// Tells the take when playback was first heard, moves the meter and ends a take that cannot go on.
+    pub(crate) fn recording_tick(&mut self) {
         let heard = self.heard();
         let Some(running) = &mut self.recording else { return };
-        if let Err(e) = running.drain(heard) {
-            self.fail(format!("녹음 저장 실패: {e:#}"));
-            return self.toggle_recording();
+        if let Some(heard) = heard {
+            let _ = running.heard.set(heard);
         }
-        // The microphone keeps going when playback has stopped.
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        running.peak = (running.peak * 0.7).max(f32::from_bits(running.loudest.swap(0, Relaxed)));
+        if running.over() {
+            self.toggle_recording();
+        }
     }
 }
 

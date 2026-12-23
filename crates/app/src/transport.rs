@@ -11,13 +11,15 @@ impl App {
         self.resume = None;
     }
 
-    /// Playback holds a copy of the project: an edit made while playing restarts it.
-    pub(crate) fn follow_edits(&mut self, seen: u64) {
+    /// Playback holds a copy of the project: an edit made while playing that can be heard restarts it.
+    pub(crate) fn follow_edits(&mut self) {
         self.keep_source();
-        if seen != self.editor.revision {
+        if self.followed != self.editor.revision {
+            self.followed = self.editor.revision;
             self.playhead = self.editor.clamp(self.playhead);
             // A source plays a project of its own, which no edit changes.
-            let speed = self.player.as_ref().map(|p| p.speed).or(self.resume);
+            let changed = self.player.as_ref().filter(|p| !p.sounds_like(&self.editor.project));
+            let speed = changed.map(|p| p.speed).or(self.resume);
             let speed = speed.filter(|_| self.source.is_none());
             // A take is lined up with the playback it started with: that plays on, as it was.
             if speed.is_some() && self.recording.is_none() {
@@ -40,7 +42,8 @@ impl App {
             return false;
         };
         let (t, speed, lost) = (player.now(), player.speed, player.device_lost());
-        let duration = self.watched().duration();
+        // During a take the timeline may be made longer: what plays ends where it did.
+        let duration = self.watched().duration().min(player.end());
         if lost {
             self.pause();
         } else if t >= duration || t <= 0 && speed < 0 {

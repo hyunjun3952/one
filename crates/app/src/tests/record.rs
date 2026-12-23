@@ -2,20 +2,20 @@ use super::*;
 
 #[test]
 fn a_glitch_does_not_report_the_recording_as_cut_off() {
-    let errors = crate::playback::Errors::default();
-    failed(&errors, cpal::Error::new(cpal::ErrorKind::Xrun));
-    assert_eq!(*errors.lock().unwrap(), None);
-    failed(&errors, cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
-    assert!(errors.lock().unwrap().is_some());
+    let (errors, lost) = (crate::playback::Errors::default(), AtomicBool::new(false));
+    failed(&errors, &lost, cpal::Error::new(cpal::ErrorKind::Xrun));
+    assert!(errors.lock().unwrap().is_none() && !lost.load(Relaxed));
+    failed(&errors, &lost, cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+    assert!(errors.lock().unwrap().is_some() && lost.load(Relaxed));
 }
 
-/// What was picked up before the timeline was heard is dropped, a late start is filled with silence.
 #[test]
 fn a_take_is_named_after_the_whole_project_name() {
     let take = take_path(Path::new("/nowhere/v1.2 final.one.json"));
     assert_eq!(take, Path::new("/nowhere/v1.2 final-녹음-1.wav"));
 }
 
+/// What was picked up before the timeline was heard is dropped, a late start is filled with silence.
 #[test]
 fn a_take_is_lined_up_with_what_was_heard() {
     let blocks = [vec![1.0, 2.0], vec![3.0, 4.0, 5.0]];
@@ -37,10 +37,10 @@ fn audio_a_second_of_the_microphone_is_a_second_of_sound() {
     let path = std::env::temp_dir().join(format!("one-mic-{}.wav", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let errors = crate::playback::Errors::default();
-    let mut recording = Recording::open(path.clone(), 0, errors.clone(), None).unwrap();
+    let recording = Recording::open(path.clone(), 0, errors.clone(), None).unwrap();
+    recording.heard.set(None).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
-    recording.drain(Some(None)).unwrap();
-    recording.wav.finish().unwrap();
+    recording.end().unwrap();
     let seconds = one_media::probe(&path).unwrap().duration as f64 / one_core::SECOND as f64;
     println!("recorded {seconds:.2} s, error: {:?}", errors.lock().unwrap());
     assert!((seconds - 1.0).abs() < 0.3, "{seconds}");
@@ -108,11 +108,9 @@ fn the_last_block_picked_up_is_in_the_take() {
         std::thread::sleep(std::time::Duration::from_millis(100));
         let _ = tx.send(vec![0.2; 480]);
     });
-    let mut recording = Recording::fed(path.clone(), 48_000, Box::new(Late(Some(callback))), sound).unwrap();
-    recording.drain(Some(None)).unwrap();
-    let (drained, finished) = recording.end(Some(None));
-    drained.unwrap();
-    finished.unwrap();
+    let microphone = Box::new(Late(Some(callback)));
+    let recording = Recording::fed(path.clone(), 48_000, microphone, sound, Default::default()).unwrap();
+    recording.end().unwrap();
     let seconds = one_media::probe(&path).unwrap().duration;
     assert_eq!(seconds, 960 * one_core::SECOND / 48_000);
     std::fs::remove_dir_all(data).unwrap();
@@ -137,4 +135,89 @@ fn a_finished_take_is_laid_where_it_was_spoken() {
     assert!(crate::tests::probe::failure(&app).contains("녹음한 소리가 없습니다"));
     assert_eq!(app.editor.project, before);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+/// An app with a take running that hears what is sent through the sender, and the file of the take.
+fn recording(name: &str) -> (App, std::sync::mpsc::Sender<Vec<f32>>, PathBuf) {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir(name);
+    std::fs::create_dir_all(&data).unwrap();
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    let (tx, sound) = channel();
+    let file = data.join("take.wav");
+    app.recording = Some(Recording::fed(file.clone(), 48_000, Box::new(()), sound, Default::default()).unwrap());
+    (app, tx, file)
+}
+
+/// The takes on the timeline, by their length in samples.
+fn takes(p: &one_core::Project) -> Vec<Time> {
+    let is_take = |m: &&one_core::Media| m.path.extension().is_some_and(|e| e == "wav");
+    let length = |m: &one_core::Media| m.duration * 48_000 / one_core::SECOND;
+    p.media.iter().filter(is_take).map(length).collect()
+}
+
+/// A hidden window, or one with a file dialog open, does not run: the sound goes to the disk all the same.
+#[test]
+fn a_take_is_written_while_the_window_does_nothing() {
+    let (mut app, tx, file) = recording("take-blocked");
+    app.recording_tick();
+    for n in 1..=3 {
+        tx.send(vec![0.1; 4800]).unwrap();
+        let end = Instant::now() + std::time::Duration::from_secs(5);
+        // Read as it would be after a crash.
+        while one_media::probe(&file).map_or(0, |i| i.duration) != n * one_core::SECOND / 10 {
+            assert!(Instant::now() < end, "block {n} is not in the file");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    drop(tx);
+    app.toggle_recording();
+    assert_eq!(takes(&app.editor.project), [14_400]);
+}
+
+#[test]
+fn a_take_waits_to_learn_when_playback_was_heard() {
+    let path = crate::tests::support::data_dir("take-lead").with_extension("wav");
+    let _ = std::fs::remove_file(&path);
+    let (tx, sound) = channel();
+    let first = Instant::now();
+    let captured = Arc::new(OnceLock::from(first));
+    let recording = Recording::fed(path.clone(), 1000, Box::new(()), sound, captured).unwrap();
+    tx.send(vec![0.1; 300]).unwrap();
+    // The timeline was heard 200 samples after the first one was picked up.
+    recording
+        .heard
+        .set(Some(first + std::time::Duration::from_millis(200)))
+        .unwrap();
+    tx.send(vec![0.1; 100]).unwrap();
+    drop(tx);
+    recording.end().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), 44 + 200 * 2);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The microphone was pulled out: the take ends there, or what is said from then on is lost without a word.
+#[test]
+fn a_lost_microphone_ends_the_take_and_places_it() {
+    let (mut app, tx, _) = recording("take-lost");
+    tx.send(vec![0.1; 4800]).unwrap();
+    app.recording_tick();
+    assert!(app.recording());
+    app.recording.as_ref().unwrap().lost.store(true, Relaxed);
+    drop(tx);
+    app.recording_tick();
+    assert!(!app.recording());
+    assert_eq!(takes(&app.editor.project), [4800]);
+}
+
+/// Opening the project that is open again reads its file: the take has to be in it by then.
+#[test]
+fn opening_the_open_project_during_a_take_keeps_the_take() {
+    let (mut app, tx, _) = recording("take-reopen");
+    app.save();
+    tx.send(vec![0.1; 4800]).unwrap();
+    drop(tx);
+    app.open_project_at(app.editor.path.clone());
+    assert!(!app.recording());
+    assert_eq!(takes(&app.editor.project), [4800]);
 }

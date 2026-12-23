@@ -310,7 +310,10 @@ fn ended_threads_are_not_kept_until_exit() {
     for _ in 0..20 {
         app.workers.keep(std::thread::spawn(|| {}));
     }
-    std::thread::sleep(Duration::from_millis(200));
+    // Not a fixed time: on a busy machine they take as long as they take.
+    while !app.workers.decoding.iter().all(|t| t.is_finished()) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     app.workers
         .keep(std::thread::spawn(|| std::thread::sleep(Duration::from_millis(500))));
     assert_eq!(app.workers.decoding.len(), 1);

@@ -6,9 +6,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use eframe::egui;
 use one_core::ticks_in;
-use one_core::{Blend, Media, Project, SECOND, Time, Transform};
+use one_core::{Blend, Media, Project, SECOND, Time, TrackKind, Transform, tick_time};
 use one_media::Colour;
-use one_media::{Canvas, Cursor, Frame, Item, Mixer, Renderer, pick, plain, smaller};
+use one_media::{Canvas, Cursor, Frame, Item, Mixer, Reader, Renderer, pick, plain, smaller};
 use ringbuf::{HeapCons, HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -67,6 +67,8 @@ impl Position {
 
 /// Playing from `start` until dropped. `speed` is 1, 2 or 4, negative for backwards.
 pub struct Player {
+    /// What is heard, as it was when playing began.
+    project: Arc<Project>,
     /// Plays until dropped.
     _stream: Option<Box<dyn std::any::Any>>,
     /// The thread that mixes for the device, once the device has started. It ends with the player.
@@ -94,12 +96,7 @@ impl Drop for Player {
 impl Player {
     /// Without a usable audio device the picture still plays, timed by the system clock.
     pub fn start(project: Arc<Project>, start: Time, speed: i32, cycle: Option<(Time, Time)>, errors: Errors) -> Self {
-        let speaker = if speed == 0 {
-            Err(anyhow::anyhow!("silent"))
-        } else {
-            Speaker::default_output()
-        };
-        Self::start_on(project, start, speed, cycle, errors, speaker)
+        Self::start_on(project, start, speed, cycle, errors, Speaker::default_output())
     }
 
     /// Playing on `speaker`, or on the system clock without one.
@@ -112,11 +109,12 @@ impl Player {
         speaker: Result<Speaker>,
     ) -> Self {
         let mut player = Self {
+            project: project.clone(),
             _stream: None,
             mixing: None,
             position: Default::default(),
             start,
-            cycle: cycle.filter(|_| speed != 0),
+            cycle,
             speed,
             started: Instant::now(),
             rate: 0,
@@ -125,9 +123,7 @@ impl Player {
             errors: errors.clone(),
             lost: Default::default(),
         };
-        if speed != 0
-            && let Err(e) = speaker.and_then(|speaker| player.open_audio(project, errors.clone(), speaker))
-        {
+        if let Err(e) = speaker.and_then(|speaker| player.open_audio(project, errors.clone(), speaker)) {
             *errors.locked() = Some(format!("소리 재생 실패: {e:#}"));
         }
         player
@@ -141,8 +137,12 @@ impl Player {
         let failed = Box::new(move |e: cpal::Error| lose_device(&lost_errors, &lost, e));
         self._stream = Some((speaker.open)(rx, self.position.clone(), failed)?);
         self.rate = rate;
-        let (stop, from) = (self.stop.clone(), ticks_in(self.start, rate));
-        let speed = self.speed;
+        let (stop, speed) = (self.stop.clone(), self.speed);
+        let from = if speed > 0 {
+            ticks_in(self.start, rate)
+        } else {
+            past(self.start, rate)
+        };
         let to_sample = |t: Time| ticks_in(t, rate);
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
@@ -205,6 +205,18 @@ impl Player {
         Ok(())
     }
 
+    /// When it was started, which tells one player from the next.
+    #[cfg(test)]
+    pub fn begun(&self) -> Instant {
+        self.started
+    }
+
+    /// As if all of it had been heard.
+    #[cfg(test)]
+    pub fn finish(&mut self) {
+        (self.rate, self.start) = (0, self.end());
+    }
+
     /// What the device says when it stops for good.
     #[cfg(test)]
     pub fn lose_device(&self, e: cpal::Error) {
@@ -213,6 +225,21 @@ impl Player {
 
     pub fn device_lost(&self) -> bool {
         self.lost.load(Relaxed)
+    }
+
+    /// Where playing ends going forwards: the timeline may have been made longer since.
+    pub fn end(&self) -> Time {
+        self.project.duration()
+    }
+
+    /// Whether `project` sounds as the one that is playing does. An edit of the picture alone leaves it playing.
+    pub fn sounds_like(&self, project: &Project) -> bool {
+        fn sound(p: &Project) -> impl Iterator<Item = (usize, &one_core::Track)> {
+            p.tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Audio)
+        }
+        self.end() == project.duration()
+            && self.project.media == project.media
+            && sound(&self.project).eq(sound(project))
     }
 
     /// When the first sample was heard, once the device has taken some. Without sound it is the start.
@@ -384,6 +411,13 @@ fn fill<T: FromSample<f32>>(rx: &mut impl Consumer<Item = f32>, data: &mut [T]) 
     had
 }
 
+/// The first sample at or after `t`. A length is seldom whole samples: played to the one before its end, the clock
+/// would never get there.
+fn past(t: Time, rate: u32) -> i64 {
+    let n = ticks_in(t, rate);
+    n + i64::from(tick_time(n, rate) < t)
+}
+
 /// The next stereo samples to play from `sample`, at 1, 2 or 4 times the speed in either direction.
 /// None at the end of the timeline, or at its start going backwards.
 /// With `limit` (in and out samples), a block does not run past the end it is going towards.
@@ -396,7 +430,7 @@ fn next_block(
 ) -> Option<Result<Vec<f32>>> {
     let rate = mixer.rate() as i64;
     let step = speed.unsigned_abs() as usize;
-    let end = ticks_in(project.duration(), rate);
+    let end = past(project.duration(), mixer.rate());
     // Backwards a second at a time: each block is mixed forwards, and every one is a jump for the files.
     let (from, frames, lead) = if speed > 0 {
         let frames = limit
@@ -487,6 +521,8 @@ pub struct Preview {
     stale: Arc<AtomicU64>,
     /// Counts the requests.
     asked: Arc<AtomicU64>,
+    /// No picture is wanted any more: the thread ends at the next one decoded.
+    quit: Arc<AtomicBool>,
     /// Counts the pictures given up for a newer request, which tests look at.
     #[cfg(test)]
     given_up: Arc<AtomicU64>,
@@ -503,8 +539,16 @@ struct Shared {
     quality: Arc<AtomicU8>,
     stale: Arc<AtomicU64>,
     asked: Arc<AtomicU64>,
+    quit: Arc<AtomicBool>,
     given_up: Arc<AtomicU64>,
     begun: Arc<AtomicU64>,
+}
+
+impl Drop for Preview {
+    /// Before the thread is waited for.
+    fn drop(&mut self) {
+        self.quit();
+    }
 }
 
 impl Preview {
@@ -513,10 +557,12 @@ impl Preview {
         let out = latest.clone();
         let [stale, asked, given_up, begun] = [(); 4].map(|()| Arc::new(AtomicU64::new(0)));
         let quality = Arc::new(AtomicU8::new(0));
+        let quit = Arc::new(AtomicBool::new(false));
         let shared = Shared {
             quality: quality.clone(),
             stale: stale.clone(),
             asked: asked.clone(),
+            quit: quit.clone(),
             given_up: Arc::clone(&given_up),
             begun: Arc::clone(&begun),
         };
@@ -525,6 +571,7 @@ impl Preview {
             quality,
             stale,
             asked,
+            quit,
             #[cfg(test)]
             given_up,
             #[cfg(test)]
@@ -544,6 +591,11 @@ impl Preview {
     #[cfg(test)]
     pub fn begun(&self) -> u64 {
         self.begun.load(Relaxed)
+    }
+
+    /// Tells the thread to end, without waiting for it: dropping the preview does.
+    pub fn quit(&self) {
+        self.quit.store(true, Relaxed);
     }
 
     /// Drops the open decoders before the next picture: a file changed under its name.
@@ -629,12 +681,42 @@ fn file(r: &Request, media: &Media) -> (PathBuf, bool) {
     }
 }
 
-fn open(path: &Path, proxy: bool) -> Result<Cursor> {
+pub(crate) fn open(path: &Path, proxy: bool) -> Result<Cursor> {
     if proxy {
         Cursor::open_proxy(path)
     } else {
         Cursor::open(path)
     }
+}
+
+/// Shows `layers`, made for `request`, unless it was asked to start over meanwhile: they may be from a file or project
+/// that is gone. Looked at while holding `out`: `clear` counts first, then empties it, so it comes before this look
+/// or after what this puts in.
+fn show(out: &Mutex<Layers>, stale: &AtomicU64, request: &Request, layers: Layers) -> bool {
+    let mut out = out.locked();
+    let current = stale.load(Relaxed) == request.generation;
+    if current {
+        *out = layers;
+    }
+    current
+}
+
+/// What `read` reads with the decoder `pick` finds. One that failed is let go: FFmpeg gives the error of a drive that
+/// went away again for as long as the file is open, also once the drive is back.
+fn read_from<R: Reader, T>(
+    pool: &mut Vec<(PathBuf, R)>,
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<R>,
+    source: Time,
+    taken: usize,
+    read: impl FnOnce(&mut R) -> Result<T>,
+) -> Result<T> {
+    let got = read(pick(pool, path, open, source, taken)?);
+    if got.is_err() {
+        // `pick` put it last.
+        pool.pop();
+    }
+    got
 }
 
 impl Worker {
@@ -666,6 +748,9 @@ impl Worker {
                 None => inbox.recv().map_err(|_| ()),
             };
             let Ok(mut request) = next else { break };
+            if self.shared.quit.load(Relaxed) {
+                break;
+            }
             while let Ok(newer) = inbox.try_recv() {
                 request = newer;
             }
@@ -692,17 +777,15 @@ impl Worker {
                 Some(None) => {
                     self.shared.given_up.fetch_add(1, Relaxed);
                 }
-                // Asked to start over while it was made: it may be from a file or project that is gone.
-                layers if stale.load(Relaxed) == request.generation => {
-                    *out.locked() = layers.flatten().unwrap_or_default();
-                    if request.scrubbing {
+                layers => {
+                    let shown = show(&out, &stale, &request, layers.flatten().unwrap_or_default());
+                    if shown && request.scrubbing {
                         exact = Some(Request {
                             scrubbing: false,
                             ..request.clone()
                         });
                     }
                 }
-                _ => {}
             }
             ctx.request_repaint();
             // Going back, or stopping, leaves the prepared decoder behind: the cut needs one again.
@@ -755,9 +838,9 @@ impl Worker {
         let quality = Quality::ALL[self.shared.quality.load(Relaxed) as usize % Quality::ALL.len()];
         let width = quality.width(blended);
         self.renderer.divide = if r.playing { (w.max(h) / width).max(1) } else { 1 };
-        let (pool, asked) = (&mut self.pool, &self.shared.asked);
-        // Playing asks for pictures in turn and each one is needed: none is given up.
-        let newer = || !r.playing && asked.load(Relaxed) != r.number;
+        let (pool, asked, quit) = (&mut self.pool, &self.shared.asked, &self.shared.quit);
+        // Playing asks for pictures in turn and each one is needed: none is given up but on quitting.
+        let newer = || quit.load(Relaxed) || !r.playing && asked.load(Relaxed) != r.number;
         let mut given_up = false;
         let items = self.renderer.items(&r.project, r.t, &mut |_, media, source| {
             let (path, proxy) = file(r, media);
@@ -766,7 +849,7 @@ impl Worker {
                 true => cursor.glimpse(source).map(Some),
                 false => cursor.frame_until(source, &newer),
             };
-            match pick(pool, path, open, source, taken).and_then(read) {
+            match read_from(pool, path, open, source, taken, read) {
                 Ok(Some(frame)) => {
                     taken += 1;
                     Ok(Some(frame))
@@ -863,14 +946,14 @@ impl Worker {
         let spare = (0..idle)
             .find(|&i| self.pool[i].0 == path)
             .map(|i| self.pool.remove(i).1);
-        let done = self.prepared.0.clone();
+        let (done, quit) = (self.prepared.0.clone(), self.shared.quit.clone());
         self.preparation = Some(std::thread::spawn(move || {
             // A panic is a decoder that could not be made: the cut then seeks, as it does without one.
             let cursor = caught(|| {
                 spare
                     .map_or_else(|| open(&path, proxy), Ok)
                     .and_then(|mut c| {
-                        c.frame_at(source)?;
+                        c.frame_until(source, &|| quit.load(Relaxed))?;
                         Ok(c)
                     })
                     .ok()

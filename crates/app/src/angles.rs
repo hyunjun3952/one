@@ -1,13 +1,13 @@
 //! Every camera of the multicam at the playhead side by side, to pick one by looking. A thread with a
 //! decoder per camera draws small pictures, and catches up with playback as fast as it can.
 use crate::App;
-use crate::job::Server;
+use crate::job::{Server, caught};
 use crate::sync::Locked;
 use eframe::egui::{self, Color32, vec2};
 use one_core::{AngleView, Time};
 use one_media::{Cursor, shrunk};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -76,7 +76,9 @@ impl Grid {
                 while let Ok(newer) = inbox.try_recv() {
                     wanted = newer;
                 }
-                let Some(pictures) = draw(&wanted, &stop) else { break };
+                // A panic is a round without pictures: the thread goes on with the next one.
+                let drawn = caught(|| draw(&wanted, &stop)).unwrap_or_else(|_| Some(vec![None; wanted.len()]));
+                let Some(pictures) = drawn else { break };
                 *out.locked() = Some((wanted, pictures));
                 ctx.request_repaint();
                 std::thread::sleep(ROUND);
@@ -135,19 +137,15 @@ impl Grid {
 fn picture(cursors: &mut HashMap<PathBuf, Cursor>, want: &Want) -> Option<egui::ColorImage> {
     let source = want.source?;
     if !cursors.contains_key(&want.path) {
-        cursors.insert(want.path.clone(), open(&want.path, want.proxy)?);
+        cursors.insert(want.path.clone(), crate::playback::open(&want.path, want.proxy).ok()?);
     }
-    let frame = cursors.get_mut(&want.path)?.frame_at(source).ok()?;
+    let Ok(frame) = cursors.get_mut(&want.path)?.frame_at(source) else {
+        // It would fail for good, also once the drive is back.
+        cursors.remove(&want.path);
+        return None;
+    };
     let (width, height, pixels) = shrunk(&frame, CELL, true).ok()?;
     Some(egui::ColorImage::from_rgb([width as usize, height as usize], &pixels))
-}
-
-fn open(path: &Path, proxy: bool) -> Option<Cursor> {
-    if proxy {
-        Cursor::open_proxy(path).ok()
-    } else {
-        Cursor::open(path).ok()
-    }
 }
 
 impl App {

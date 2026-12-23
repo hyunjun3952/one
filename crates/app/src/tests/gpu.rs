@@ -344,3 +344,22 @@ fn a_layer_seen_through_keeps_what_is_brighter_than_white() {
     let points = [(24, 14), (40, 14), (24, 22), (40, 22), (2, 2), (61, 33)];
     same(&mut gpu, &layers, &points, "blended");
 }
+
+/// A layer that is gone gives back its textures and its frame, which holds memory of the video card.
+#[test]
+fn a_layer_that_is_gone_is_let_go() {
+    let mut gpu = Gpu::new();
+    let layer = || -> Layer {
+        let placement = place(SIZE, 0, SIZE, &Transform::default());
+        (frame(Colour::usual(18), 0), placement, 1.0)
+    };
+    let layers = [layer(), layer()];
+    let frames: Vec<_> = layers.iter().map(|l| Arc::downgrade(&l.0)).collect();
+    gpu.show(&layers);
+    gpu.show(&layers[..1]);
+    drop(layers);
+    assert!(frames[1].upgrade().is_none(), "the second layer is gone");
+    let black = gpu.show(&[]);
+    assert!(frames[0].upgrade().is_none(), "nothing is shown");
+    assert!(black.chunks(4).all(|p| p[..3] == [0, 0, 0]));
+}

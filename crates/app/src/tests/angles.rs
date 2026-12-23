@@ -110,7 +110,6 @@ fn drawn(grid: &Grid) {
 
 /// Pictures drawn for the cameras of a clip left meanwhile, in another order, are not put in the new clip's cells.
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_picture_drawn_for_other_cameras_is_not_shown() {
     let ctx = egui::Context::default();
     let (started, began) = std::sync::mpsc::channel();
@@ -120,7 +119,7 @@ fn a_picture_drawn_for_other_cameras_is_not_shown() {
         // Not for ever: a failing test drops the grid, which waits for this.
         let _ = wait.recv_timeout(Duration::from_secs(5));
         let colour = |w: &Want| {
-            if w.path == Path::new("a") {
+            if w.path == std::path::Path::new("a") {
                 [255, 0, 0]
             } else {
                 [0, 0, 255]
@@ -155,7 +154,6 @@ fn a_picture_drawn_for_other_cameras_is_not_shown() {
 /// Closing the window, or opening another project, does not wait for a camera being read: the thread is waited
 /// for on exit, and stops at the next camera.
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn closing_the_window_does_not_wait_for_a_slow_camera() {
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, crate::tests::support::data_dir("angles-close"));
@@ -207,4 +205,23 @@ fn the_look_of_a_camera_goes_to_its_other_parts_in_one_undo_step() {
     app.editor.undo();
     assert_eq!(exposure(&app, 3 * SECOND), 0.0);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A camera whose picture breaks the reader once must not freeze the grid.
+#[test]
+fn the_grid_draws_on_after_a_panic() {
+    let (breaks, broke) = std::sync::mpsc::channel();
+    let mut broken = true;
+    let draw = move |wanted: &[Want], _: &AtomicBool| {
+        if std::mem::take(&mut broken) {
+            breaks.send(()).unwrap();
+            panic!("a broken camera");
+        }
+        Some(vec![None; wanted.len()])
+    };
+    let mut grid = Grid::drawing(egui::Context::default(), draw);
+    grid.request(vec![want("a")]);
+    broke.recv().unwrap();
+    grid.request(vec![want("b")]);
+    drawn(&grid);
 }

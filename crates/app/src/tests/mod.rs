@@ -563,6 +563,12 @@ fn running() -> Running {
     }
 }
 
+/// What a minimised or covered window runs: no drawing.
+fn hidden(app: &mut App, ctx: &egui::Context) {
+    let mut frame = eframe::Frame::_new_kittest();
+    let _ = ctx.run_logic(&Default::default(), |ctx| eframe::App::logic(app, ctx, &mut frame));
+}
+
 /// Whether the app refused to close when the window's close button was pressed.
 fn close_refused(app: &mut App, ctx: &egui::Context) -> bool {
     let mut input = egui::RawInput::default();

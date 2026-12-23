@@ -184,7 +184,7 @@ impl App {
         self.exporting.queue.push_back(Queued { project, settings });
     }
 
-    /// Tries the encoders behind the window, H.264 and HEVC about 0.4 s each, so that the export window never
+    /// Tries the H.264, HEVC and ProRes encoders behind the window, about 0.4 s each, so that the export window never
     /// waits for them. The thread opens a GPU encoder, so it is joined on exit with the decoders.
     pub(crate) fn find_encoders(&mut self) {
         let ctx = self.ctx.clone();
