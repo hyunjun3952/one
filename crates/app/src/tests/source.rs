@@ -92,9 +92,8 @@ fn a_source_plays_on_its_own_and_an_edit_does_not_restart_it() {
     app.open_source(media);
     app.run(Action::PlayPause);
     assert_eq!(app.speed(), 1);
-    let seen = app.editor.revision;
-    app.editor.edit(|p| p.toggle_marker(SECOND));
-    app.follow_edits(seen);
+    app.editor.edit(|p| p.tracks[1].muted = true);
+    app.follow_edits();
     assert!(app.player.is_some() && app.resume.is_none());
 }
 
@@ -106,7 +105,7 @@ fn a_source_taken_out_of_the_list_is_closed() {
         .edit(|p| other = p.add_media("b.wav".into(), 5 * SECOND, None, 1));
     app.open_source(other);
     app.editor.undo();
-    app.follow_edits(app.editor.revision);
+    app.follow_edits();
     assert!(app.source.is_none());
 }
 

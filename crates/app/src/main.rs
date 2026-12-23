@@ -87,6 +87,8 @@ struct App {
     /// For background threads to ask for a redraw.
     ctx: egui::Context,
     message: String,
+    /// The revision of the project that playback last followed.
+    followed: u64,
     /// When the current message first showed in the status line.
     message_since: Option<std::time::Instant>,
     jobs: (Sender<Finished>, Receiver<Finished>),
@@ -158,6 +160,7 @@ impl App {
             quality: Quality::Auto,
             proxy: Default::default(),
             message: String::new(),
+            followed: 0,
             message_since: None,
             jobs: channel(),
             workers: Default::default(),
@@ -243,7 +246,6 @@ impl eframe::App for App {
         self.run_picked();
         self.analyze(&ctx);
 
-        let revision = self.editor.revision;
         // The meters belong to the timeline's tracks, not to a source's.
         let heard = self.player.as_ref().filter(|_| self.source.is_none());
         let peaks = heard.map(Player::peaks).unwrap_or_default();
@@ -288,7 +290,7 @@ impl eframe::App for App {
         self.apply_zoom(&ctx);
 
         self.release_gesture(&ctx);
-        self.follow_edits(revision);
+        self.follow_edits();
         self.request_preview();
 
         if let Err(e) = self.editor.autosave(&self.data) {

@@ -362,6 +362,50 @@ fn playing_backwards_hears_the_timeline_from_the_end() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// At 29.97 fps most lengths are not whole samples: the last one started is played too, or the clock stops short of
+/// the end and playback never does. Backwards the same from the start.
+#[test]
+fn a_length_that_is_not_whole_samples_is_played_to_its_end() {
+    for rate in [48_000u32, 44_100] {
+        for frames in 1..=5 {
+            let mut project = Project::default();
+            project.rate = one_core::Rate { num: 30_000, den: 1001 };
+            let length = project.rate.frame_time(frames);
+            let id = project.add_media("silent".into(), length, None, 1);
+            project.append(id);
+            project.tracks[1].muted = true;
+            for (speed, start) in [(1, 0), (2, 0), (-1, length), (-2, length)] {
+                let heard = heard_to_the_end(Arc::new(project.clone()), rate, speed, start);
+                let ended = if speed > 0 { heard >= length } else { heard <= 0 };
+                assert!(ended, "{frames} frames at {rate}, speed {speed}: {heard} of {length}");
+            }
+        }
+    }
+}
+
+/// Where the clock of a player stands once a device took everything the mixer had.
+fn heard_to_the_end(project: Arc<Project>, rate: u32, speed: i32, start: Time) -> Time {
+    let kept = Arc::new(Mutex::new(None));
+    let ring = kept.clone();
+    let speaker = Speaker {
+        rate,
+        channels: 2,
+        open: Box::new(move |rx, position, _| {
+            *ring.lock().unwrap() = Some((rx, position));
+            Ok(Box::new(()))
+        }),
+    };
+    let mut player = Player::start_on(project, start, speed, None, Errors::default(), Ok(speaker));
+    player.mixing.take().unwrap().join().unwrap();
+    let (rx, position) = kept.lock().unwrap().take().unwrap();
+    let long_ago = Instant::now() - Duration::from_secs(60);
+    position
+        .lock()
+        .unwrap()
+        .took(rx.occupied_len() as u64 / 2, Duration::ZERO, long_ago);
+    player.now()
+}
+
 /// Composing on the CPU at full size is too slow for playback.
 #[test]
 fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {

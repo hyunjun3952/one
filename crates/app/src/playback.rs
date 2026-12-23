@@ -6,7 +6,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use eframe::egui;
 use one_core::ticks_in;
-use one_core::{Blend, Media, Project, SECOND, Time, Transform};
+use one_core::{Blend, Media, Project, SECOND, Time, TrackKind, Transform, tick_time};
 use one_media::Colour;
 use one_media::{Canvas, Cursor, Frame, Item, Mixer, Reader, Renderer, pick, plain, smaller};
 use ringbuf::{HeapCons, HeapRb, traits::*};
@@ -67,6 +67,8 @@ impl Position {
 
 /// Playing from `start` until dropped. `speed` is 1, 2 or 4, negative for backwards.
 pub struct Player {
+    /// What is heard, as it was when playing began.
+    project: Arc<Project>,
     /// Plays until dropped.
     _stream: Option<Box<dyn std::any::Any>>,
     /// The thread that mixes for the device, once the device has started. It ends with the player.
@@ -94,12 +96,7 @@ impl Drop for Player {
 impl Player {
     /// Without a usable audio device the picture still plays, timed by the system clock.
     pub fn start(project: Arc<Project>, start: Time, speed: i32, cycle: Option<(Time, Time)>, errors: Errors) -> Self {
-        let speaker = if speed == 0 {
-            Err(anyhow::anyhow!("silent"))
-        } else {
-            Speaker::default_output()
-        };
-        Self::start_on(project, start, speed, cycle, errors, speaker)
+        Self::start_on(project, start, speed, cycle, errors, Speaker::default_output())
     }
 
     /// Playing on `speaker`, or on the system clock without one.
@@ -112,11 +109,12 @@ impl Player {
         speaker: Result<Speaker>,
     ) -> Self {
         let mut player = Self {
+            project: project.clone(),
             _stream: None,
             mixing: None,
             position: Default::default(),
             start,
-            cycle: cycle.filter(|_| speed != 0),
+            cycle,
             speed,
             started: Instant::now(),
             rate: 0,
@@ -125,9 +123,7 @@ impl Player {
             errors: errors.clone(),
             lost: Default::default(),
         };
-        if speed != 0
-            && let Err(e) = speaker.and_then(|speaker| player.open_audio(project, errors.clone(), speaker))
-        {
+        if let Err(e) = speaker.and_then(|speaker| player.open_audio(project, errors.clone(), speaker)) {
             *errors.locked() = Some(format!("소리 재생 실패: {e:#}"));
         }
         player
@@ -141,8 +137,12 @@ impl Player {
         let failed = Box::new(move |e: cpal::Error| lose_device(&lost_errors, &lost, e));
         self._stream = Some((speaker.open)(rx, self.position.clone(), failed)?);
         self.rate = rate;
-        let (stop, from) = (self.stop.clone(), ticks_in(self.start, rate));
-        let speed = self.speed;
+        let (stop, speed) = (self.stop.clone(), self.speed);
+        let from = if speed > 0 {
+            ticks_in(self.start, rate)
+        } else {
+            past(self.start, rate)
+        };
         let to_sample = |t: Time| ticks_in(t, rate);
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
@@ -205,6 +205,18 @@ impl Player {
         Ok(())
     }
 
+    /// When it was started, which tells one player from the next.
+    #[cfg(test)]
+    pub fn begun(&self) -> Instant {
+        self.started
+    }
+
+    /// As if all of it had been heard.
+    #[cfg(test)]
+    pub fn finish(&mut self) {
+        (self.rate, self.start) = (0, self.end());
+    }
+
     /// What the device says when it stops for good.
     #[cfg(test)]
     pub fn lose_device(&self, e: cpal::Error) {
@@ -213,6 +225,21 @@ impl Player {
 
     pub fn device_lost(&self) -> bool {
         self.lost.load(Relaxed)
+    }
+
+    /// Where playing ends going forwards: the timeline may have been made longer since.
+    pub fn end(&self) -> Time {
+        self.project.duration()
+    }
+
+    /// Whether `project` sounds as the one that is playing does. An edit of the picture alone leaves it playing.
+    pub fn sounds_like(&self, project: &Project) -> bool {
+        fn sound(p: &Project) -> impl Iterator<Item = (usize, &one_core::Track)> {
+            p.tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Audio)
+        }
+        self.end() == project.duration()
+            && self.project.media == project.media
+            && sound(&self.project).eq(sound(project))
     }
 
     /// When the first sample was heard, once the device has taken some. Without sound it is the start.
@@ -384,6 +411,13 @@ fn fill<T: FromSample<f32>>(rx: &mut impl Consumer<Item = f32>, data: &mut [T]) 
     had
 }
 
+/// The first sample at or after `t`. A length is seldom whole samples: played to the one before its end, the clock
+/// would never get there.
+fn past(t: Time, rate: u32) -> i64 {
+    let n = ticks_in(t, rate);
+    n + i64::from(tick_time(n, rate) < t)
+}
+
 /// The next stereo samples to play from `sample`, at 1, 2 or 4 times the speed in either direction.
 /// None at the end of the timeline, or at its start going backwards.
 /// With `limit` (in and out samples), a block does not run past the end it is going towards.
@@ -396,7 +430,7 @@ fn next_block(
 ) -> Option<Result<Vec<f32>>> {
     let rate = mixer.rate() as i64;
     let step = speed.unsigned_abs() as usize;
-    let end = ticks_in(project.duration(), rate);
+    let end = past(project.duration(), mixer.rate());
     // Backwards a second at a time: each block is mixed forwards, and every one is a jump for the files.
     let (from, frames, lead) = if speed > 0 {
         let frames = limit

@@ -63,6 +63,7 @@ impl App {
             editor,
             timeline,
             playhead,
+            followed,
             requested,
             preview,
             silences,
@@ -132,7 +133,7 @@ impl App {
         let (snapping, row) = (timeline.snapping, timeline.row);
         *timeline = Timeline::default();
         (timeline.snapping, timeline.row) = (snapping, row);
-        *playhead = 0;
+        (*playhead, *followed) = (0, 0);
         *requested = None;
         *thumbnail = None;
         view.cue_find.clear();
