@@ -1,7 +1,7 @@
 //! Every camera of the multicam at the playhead side by side, to pick one by looking. A thread with a
 //! decoder per camera draws small pictures, and catches up with playback as fast as it can.
 use crate::App;
-use crate::job::Server;
+use crate::job::{Server, caught};
 use crate::sync::Locked;
 use eframe::egui::{self, Color32, vec2};
 use one_core::{AngleView, Time};
@@ -76,7 +76,9 @@ impl Grid {
                 while let Ok(newer) = inbox.try_recv() {
                     wanted = newer;
                 }
-                let Some(pictures) = draw(&wanted, &stop) else { break };
+                // A panic is a round without pictures: the thread goes on with the next one.
+                let drawn = caught(|| draw(&wanted, &stop)).unwrap_or_else(|_| Some(vec![None; wanted.len()]));
+                let Some(pictures) = drawn else { break };
                 *out.locked() = Some((wanted, pictures));
                 ctx.request_repaint();
                 std::thread::sleep(ROUND);

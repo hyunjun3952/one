@@ -266,18 +266,17 @@ impl App {
         if !self.proxy.making.insert((media, source.clone())) {
             return;
         }
-        let quitting = self.workers.quitting.clone();
         let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
-        self.workers.proxying.push(move || {
+        self.workers.proxying.push(move |ended| {
             let result = crate::job::caught(|| {
                 std::fs::create_dir_all(target.parent().unwrap())
                     .map_err(anyhow::Error::from)
-                    .and_then(|()| one_media::make_proxy(&source, &target, |_| !quitting.load(Relaxed)))
+                    .and_then(|()| one_media::make_proxy(&source, &target, |_| !ended.load(Relaxed)))
                     .map_err(|e| format!("{e:#}"))
             })
             .and_then(|result| result);
             if let Err(e) = result
-                && !quitting.load(Relaxed)
+                && !ended.load(Relaxed)
             {
                 *errors.locked() = Some(format!("프록시 생성 실패: {e}"));
             }
@@ -286,7 +285,7 @@ impl App {
         });
     }
 
-    /// Drops the background work that has not started. A decoder or encoder at work is waited for at exit.
+    /// Drops the background work that has not started and stops what runs. A decoder or encoder is waited for at exit.
     pub(crate) fn end_lines(&mut self) {
         let ended = [&mut self.workers.pictures, &mut self.workers.proxying].map(|line| std::mem::take(line).end());
         for thread in ended {
@@ -358,23 +357,26 @@ impl App {
             if m.video.is_some() {
                 self.auto_proxy(&ctx, &m);
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
-                let (times, quitting) = (strip_times(m.duration), self.workers.quitting.clone());
-                self.workers.pictures.push(move || {
+                let times = strip_times(m.duration);
+                self.workers.pictures.push(move |ended| {
                     // Media with unreadable frames remains available for editing without thumbnails.
                     let _ = one_media::thumbnails(&path, &times, |w, h, rgb| {
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
                         let _ = jobs.send(Finished::Thumbnail(id, run, image));
                         ctx.request_repaint();
-                        !quitting.load(Relaxed)
+                        !ended.load(Relaxed)
                     });
                 });
             }
-            self.workers.waves.push(move || {
+            self.workers.waves.push(move |ended| {
                 for stream in 0..m.audio_streams {
-                    if let Ok(peaks) = one_media::peaks(&m.path, stream) {
-                        let _ = jobs.send(Finished::Peaks(m.id, run, stream, peaks));
-                        ctx.request_repaint();
+                    if ended.load(Relaxed) {
+                        return;
                     }
+                    // Without one for a stream that cannot be read, what asks for it would wait for ever.
+                    let peaks = one_media::peaks(&m.path, stream).unwrap_or_default();
+                    let _ = jobs.send(Finished::Peaks(m.id, run, stream, peaks));
+                    ctx.request_repaint();
                 }
             });
         }

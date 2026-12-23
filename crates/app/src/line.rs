@@ -1,12 +1,13 @@
 //! Background work done one piece at a time: a decoder or an encoder session for every file at once runs
 //! out of video memory, and NVENC out of sessions.
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use crate::job::caught;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
-type Task = Box<dyn FnOnce() + Send>;
+/// Given whether the line has ended, which a long task looks at as it goes.
+type Task = Box<dyn FnOnce(&AtomicBool) + Send>;
 
 pub struct Line {
     tasks: Sender<Task>,
@@ -23,7 +24,7 @@ impl Default for Line {
             for task in waiting {
                 if !stop.load(Relaxed) {
                     // One file that breaks its reader must not stop the files after it.
-                    let _ = catch_unwind(AssertUnwindSafe(task));
+                    let _ = caught(|| task(&stop));
                 }
             }
         });
@@ -33,11 +34,11 @@ impl Default for Line {
 
 impl Line {
     /// Runs `task` after those pushed before it.
-    pub fn push(&self, task: impl FnOnce() + Send + 'static) {
+    pub fn push(&self, task: impl FnOnce(&AtomicBool) + Send + 'static) {
         let _ = self.tasks.send(Box::new(task));
     }
 
-    /// Ends the line: what still waits is not run. The thread returns once the running task is done.
+    /// Ends the line: what still waits is not run, and the running task is told. The thread returns once it is done.
     pub fn end(self) -> JoinHandle<()> {
         self.ended.store(true, Relaxed);
         self.thread

@@ -10,14 +10,14 @@ fn tasks_run_in_turn_and_those_waiting_at_the_end_are_dropped() {
     let (go, wait) = channel::<()>();
     let note = |n| {
         let ran = ran.clone();
-        move || ran.lock().unwrap().push(n)
+        move |_: &AtomicBool| ran.lock().unwrap().push(n)
     };
     let second = note(2);
     line.push(note(1));
-    line.push(move || {
+    line.push(move |ended| {
         started.send(()).unwrap();
         wait.recv().unwrap();
-        second();
+        second(ended);
     });
     line.push(note(3));
     has_started.recv().unwrap();
@@ -25,4 +25,23 @@ fn tasks_run_in_turn_and_those_waiting_at_the_end_are_dropped() {
     go.send(()).unwrap();
     thread.join().unwrap();
     assert_eq!(*ran.lock().unwrap(), [1, 2]);
+}
+
+/// Another project is opened: the proxy being made for the last one stops, or it runs beside the new line's.
+#[test]
+fn the_running_task_is_told_that_the_line_ended() {
+    let line = Line::default();
+    let (tell, told) = channel();
+    let (started, has_started) = channel();
+    line.push(move |ended| {
+        started.send(()).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ended.load(Relaxed) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        tell.send(ended.load(Relaxed)).unwrap();
+    });
+    has_started.recv().unwrap();
+    line.end().join().unwrap();
+    assert!(told.recv().unwrap());
 }
