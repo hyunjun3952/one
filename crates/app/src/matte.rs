@@ -132,15 +132,18 @@ impl App {
         self.matting = Some(job);
     }
 
+    pub(crate) fn matting_done(&mut self) {
+        if let Some(outcome) = self.matting.as_ref().and_then(|job| job.work.take())
+            && let Some(job) = self.matting.take()
+        {
+            self.finish_matte(job.media, &job.path, outcome);
+        }
+    }
+
     /// The progress window while it runs, and the result once it is done.
     pub fn matting_ui(&mut self, ctx: &egui::Context) {
+        self.matting_done();
         let Some(job) = &self.matting else { return };
-        let finished = job.work.take();
-        if let Some(outcome) = finished {
-            let (media, path) = (job.media, job.path.clone());
-            self.matting = None;
-            return self.finish_matte(media, &path, outcome);
-        }
         let (text, done) = job.stage.locked().clone();
         let cancel = crate::chrome::progress(ctx, "배경 제거", |ui| {
             ui.label(if text.is_empty() { "준비 중" } else { &text });

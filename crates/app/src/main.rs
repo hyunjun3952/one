@@ -223,12 +223,43 @@ impl App {
     fn fail(&self, message: String) {
         *self.errors.locked() = Some(message);
     }
+
+    /// Takes in what the background jobs came to. Their windows only show how far they are.
+    fn take_results(&mut self, ctx: &egui::Context) {
+        self.listening_done();
+        self.fetching_done(ctx);
+        self.bundle_done();
+        self.motion_done();
+        self.matting_done();
+    }
+
+    /// Asks for the next frame while there is something to look after. A hidden window runs only when asked, about ten
+    /// times a second at most.
+    fn stay_awake(&self, ctx: &egui::Context) {
+        if self.player.is_some() {
+            ctx.request_repaint();
+        }
+        // The microphone keeps going when playback has stopped.
+        if self.recording() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if self.editor.pending_save() {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+    }
 }
 
 impl eframe::App for App {
-    /// Also runs while the window is hidden, when nothing is drawn.
+    /// Also runs while the window is hidden, when nothing is drawn: what must not wait for a drawing belongs here.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.export_tick(ctx);
+        self.recording_tick();
+        self.follow_player();
+        self.take_results(ctx);
+        if let Err(e) = self.editor.autosave(&self.data) {
+            self.fail(format!("자동 저장 실패: {e:#}"));
+        }
+        self.stay_awake(ctx);
         self.ask_before_close(ctx);
     }
 
@@ -250,9 +281,6 @@ impl eframe::App for App {
         let heard = self.player.as_ref().filter(|_| self.source.is_none());
         let peaks = heard.map(Player::peaks).unwrap_or_default();
         if self.timeline.hear(&peaks) {
-            ctx.request_repaint();
-        }
-        if self.follow_player() {
             ctx.request_repaint();
         }
 
@@ -282,10 +310,6 @@ impl eframe::App for App {
         self.motion_ui(&ctx);
         self.matting_ui(&ctx);
         self.quit_ui(&ctx);
-        self.recording_tick();
-        if self.recording() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
         self.scopes_ui(&ctx);
         self.angles_ui(&ctx);
         self.keep_layout();
@@ -295,18 +319,21 @@ impl eframe::App for App {
         self.release_gesture(&ctx);
         self.follow_edits();
         self.request_preview();
-
-        if let Err(e) = self.editor.autosave(&self.data) {
-            self.fail(format!("자동 저장 실패: {e:#}"));
-        }
-        if self.editor.pending_save() {
-            ctx.request_repaint_after(Duration::from_millis(300));
-        }
+        // For what began in this frame.
+        self.stay_awake(&ctx);
     }
 
     fn on_exit(&mut self) {
         if self.recording() {
             self.toggle_recording();
+        }
+        self.pause();
+        // Before anything is waited for: a window that looks frozen may be killed.
+        self.editor.finish_gesture();
+        if self.editor.pending_save()
+            && let Err(e) = self.editor.save_now(&self.data)
+        {
+            eprintln!("save: {e:#}");
         }
         // Everything is told to stop before anything is waited for.
         self.workers.quitting.store(true, Relaxed);
@@ -324,12 +351,6 @@ impl eframe::App for App {
         }
         if let Some(thread) = export {
             let _ = thread.join();
-        }
-        self.editor.finish_gesture();
-        if self.editor.pending_save()
-            && let Err(e) = self.editor.save_now(&self.data)
-        {
-            eprintln!("save: {e:#}");
         }
         media_panel::prune_proxies(&self.data);
     }

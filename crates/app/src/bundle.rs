@@ -124,17 +124,20 @@ impl App {
         self.bundling = Some(job);
     }
 
-    pub fn bundle_ui(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.bundling else { return };
-        let finished = job.work.take();
-        if let Some(outcome) = finished {
-            self.bundling = None;
-            match outcome {
-                Ok(text) => self.message = text,
-                Err(e) => self.fail(format!("모으기 실패: {e}")),
-            }
+    pub(crate) fn bundle_done(&mut self) {
+        let Some(outcome) = self.bundling.as_ref().and_then(|job| job.work.take()) else {
             return;
+        };
+        self.bundling = None;
+        match outcome {
+            Ok(text) => self.message = text,
+            Err(e) => self.fail(format!("모으기 실패: {e}")),
         }
+    }
+
+    pub fn bundle_ui(&mut self, ctx: &egui::Context) {
+        self.bundle_done();
+        let Some(job) = &self.bundling else { return };
         let (done, total) = (job.done.load(Relaxed), job.total);
         let cancel = crate::chrome::progress(ctx, "프로젝트 파일 모으기", |ui| {
             ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).text(format!("{done}/{total}")));

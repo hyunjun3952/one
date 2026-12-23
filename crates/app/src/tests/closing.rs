@@ -100,3 +100,73 @@ fn the_export_is_of_the_whole_project_after_entering_a_sequence() {
     );
     assert_eq!(queued.settings.range, Some((SECOND, 2 * SECOND)));
 }
+
+/// A minimised window gets `logic` only, and that only when it was asked for: autosave must go on and keep asking.
+#[test]
+fn a_hidden_window_saves_and_asks_to_be_woken_until_it_has() {
+    let mut app = app("hidden-save");
+    let ctx = egui::Context::default();
+    hidden(&mut app, &ctx);
+    assert!(app.editor.pending_save() && ctx.has_requested_repaint());
+    std::thread::sleep(Duration::from_millis(1100));
+    hidden(&mut app, &ctx);
+    assert!(!app.editor.pending_save() && app.editor.path.is_file());
+}
+
+#[test]
+fn playback_ends_in_a_hidden_window() {
+    let mut app = app("hidden-end");
+    let ctx = egui::Context::default();
+    app.play(1);
+    hidden(&mut app, &ctx);
+    assert!(app.speed() == 1 && ctx.has_requested_repaint());
+    app.player
+        .as_ref()
+        .unwrap()
+        .lose_device(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+    hidden(&mut app, &ctx);
+    assert_eq!(app.speed(), 0);
+}
+
+/// What a background job came to is taken in without a drawing: the download of the speech model goes on to
+/// what it was for.
+#[test]
+fn a_finished_job_is_taken_in_by_a_hidden_window() {
+    let mut app = app("hidden-job");
+    let job = crate::subtitles::Listening::idle(&app.editor.snapshot);
+    job.done(vec![one_core::Cue {
+        start: 0,
+        duration: SECOND,
+        text: "a".into(),
+        words: Vec::new(),
+    }]);
+    app.speech.listening = Some(job);
+    hidden(&mut app, &egui::Context::default());
+    assert_eq!(app.editor.project.subtitles.len(), 1);
+}
+
+/// The last edit is on the disk, and the sound off, before anything slow is waited for: a window that looks frozen
+/// gets killed.
+#[test]
+fn quitting_saves_before_it_waits() {
+    let mut app = app("quit-save");
+    let (file, path) = (app.editor.path.clone(), app.editor.path.clone());
+    let (go, wait) = channel::<()>();
+    app.workers.keep(std::thread::spawn(move || {
+        let _ = wait.recv_timeout(Duration::from_secs(10));
+    }));
+    app.play(1);
+    let seen = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !path.is_file() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = path.is_file();
+        let _ = go.send(());
+        saved
+    });
+    eframe::App::on_exit(&mut app);
+    assert!(seen.join().unwrap(), "saved only after the wait");
+    assert!(app.player.is_none(), "still playing");
+    assert_eq!(load(&file).unwrap().clips().count(), 1);
+}
