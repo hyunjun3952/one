@@ -45,7 +45,7 @@ Never dim text below 4.5:1. A disabled control keeps `DISABLED_ALPHA` 65% of its
 | Video clip | 52,86,140 | Timeline |
 | Audio clip | 40,105,80 | Timeline |
 | Title clip | 120,80,140 | Timeline |
-| Danger | `DANGER` 235,85,75 as text (5.2:1 on `WELL`) | Delete, "저장 실패" in the status bar |
+| Danger | `DANGER` 235,85,75 as text (5.2:1 on `WELL`) | A delete that undo cannot take back, "저장 실패" in the status bar, a missing file |
 | Off switch | `OFF_SWITCH` 150,60,55 as fill (white icon on it 7.0:1) | Track switch turned off |
 | Off track name | `MEMO` (5.7:1 on `PANEL`); an on track is grey 220 | Track header |
 | Markers | yellow, red, green, blue, purple | The user picks |
@@ -89,7 +89,7 @@ The interface is in Korean.
 
 ## Components
 
-- **Buttons** — one primary button per screen or dialog. A disabled button says what would enable it. Playback and undo/redo use icons.
+- **Buttons** — one primary button per screen or dialog. A disabled button says what would enable it. A delete that undo takes back is a plain button and asks nothing; one that undo cannot take back has `DANGER` text and asks first, in a dialog whose delete button is not primary. Playback and undo/redo use icons.
 - **Dialogs** — open centred, close with Esc (`chrome::dialog`, `dialog_body`, `footer`). Running work has a cancel button. Mixer and scopes open where they last were.
 - **Notices** — in one place only. Status notices vanish after 8 seconds; the export result path stays until the next one.
 - **Timeline** — automatic edit commands sit at the top of the clip menu. Tracks align the picture and sound switches, solo and lock.

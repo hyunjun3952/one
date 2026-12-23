@@ -69,6 +69,8 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     assert_eq!(app.editor.project.tracks[0].clips[0].look, look);
     probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
     probe.click("삭제", |ui| app.look_presets(ui, clip, &Look::default()));
+    assert_eq!(Presets::load(&data).looks.len(), 1, "asked about first");
+    probe.click("삭제", |ui| app.look_presets(ui, clip, &Look::default()));
     assert!(Presets::load(&data).looks.is_empty());
 
     app.editor.edit(|p| p.style.size = 0.11);
@@ -89,6 +91,8 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     let style = &app.editor.project.style;
     assert_eq!((style.size, style), (0.3, &style.clamped()));
     probe.click("프리셋", |ui| app.style_presets(ui));
+    probe.click("삭제", |ui| app.style_presets(ui));
+    assert_eq!(Presets::load(&data).styles.len(), 1, "asked about first");
     probe.click("삭제", |ui| app.style_presets(ui));
     assert!(Presets::load(&data).styles.is_empty());
     std::fs::remove_dir_all(data).unwrap();

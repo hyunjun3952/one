@@ -460,15 +460,16 @@ impl App {
 }
 
 /// Says on a greyed out control of an action what to do first.
-/// A question in a dialog, answered by the `yes` button or "취소". None while it waits.
-pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes: &str) -> Option<bool> {
+/// A question in a dialog, answered by the `yes` button or "취소". None while it waits. A `yes` that destroys
+/// something is not the primary button (DESIGN.md).
+pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes: egui::Button) -> Option<bool> {
     let mut answer = None;
     dialog(ctx, title).show(ctx, |ui| {
         for &line in lines {
             ui.label(line);
         }
         footer(ui, |ui| {
-            if ui.add(primary(yes)).clicked() {
+            if ui.add(yes).clicked() {
                 answer = Some(true);
             }
             if ui.button("취소").clicked() {

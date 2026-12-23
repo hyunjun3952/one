@@ -40,7 +40,7 @@ impl App {
             return;
         }
         let lines = ["직접 고친 내용을 포함해 현재 자막이 모두 새 자막으로 바뀝니다."];
-        if let Some(yes) = crate::chrome::ask(ctx, "자막 바꾸기", &lines, "바꾸기")
+        if let Some(yes) = crate::chrome::ask(ctx, "자막 바꾸기", &lines, crate::chrome::primary("바꾸기"))
             && let Some(what) = self.speech.ask_replace.take()
             && yes
         {

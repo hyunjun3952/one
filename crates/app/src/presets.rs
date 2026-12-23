@@ -62,6 +62,8 @@ pub enum Choice {
 /// A pick list of saved names, each with a delete button, and a field to save the current values under a name.
 pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> Option<Choice> {
     let mut choice = None;
+    // Undo does not bring a preset back, so its deletion is asked about first.
+    let asked = egui::Id::unique(("delete-preset", salt));
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt(salt)
             .selected_text("프리셋")
@@ -76,8 +78,9 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
                             choice = Some(Choice::Apply(i));
                             ui.close();
                         }
-                        if ui.small_button("삭제").clicked() {
-                            choice = Some(Choice::Delete(i));
+                        let delete = egui::RichText::new("삭제").color(crate::chrome::DANGER);
+                        if ui.small_button(delete).clicked() {
+                            ui.data_mut(|d| d.insert_temp(asked, (*n).to_owned()));
                             ui.close();
                         }
                     });
@@ -93,6 +96,18 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
             choice = Some(Choice::Save(name.trim().to_owned()));
         }
     });
+    if let Some(wanted) = ui.data(|d| d.get_temp::<String>(asked)) {
+        let line = format!("'{wanted}' 프리셋을 삭제하면 되돌릴 수 없습니다.");
+        let yes = egui::Button::new("삭제");
+        let answer = crate::chrome::ask(ui.ctx(), "프리셋 삭제", &[&line], yes)
+            .or_else(|| ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(false));
+        if let Some(yes) = answer {
+            ui.data_mut(|d| d.remove::<String>(asked));
+            if yes {
+                choice = names.iter().position(|n| *n == wanted).map(Choice::Delete);
+            }
+        }
+    }
     choice
 }
 
