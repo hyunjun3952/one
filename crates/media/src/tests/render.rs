@@ -118,3 +118,30 @@ fn a_nested_title_looks_the_same_and_leaves_the_rest_see_through() {
     assert_eq!(frame.alpha.as_ref().unwrap()[0], 0);
     assert!(plain(&items).is_none());
 }
+
+/// Playback divides a sequence: a big one then has the size a small one has whole, but not its colours.
+#[test]
+fn a_nested_sequence_of_another_colour_gets_a_canvas_of_its_own() {
+    let nested = |size| {
+        let mut p = Project::default();
+        p.size = size;
+        let mut title = Title::default();
+        title.style.color = [255, 0, 0];
+        let title = p.add_title(0, SECOND, title).unwrap();
+        p.nest(&[title]).unwrap();
+        p
+    };
+    let chroma = |r: &mut Renderer, p: &Project, divide| {
+        r.divide = divide;
+        let items = r.items(p, SECOND / 2, &mut nothing()).unwrap();
+        let Item::Picture { frame, .. } = &items[0] else {
+            panic!()
+        };
+        frame.nv12.data(1).to_vec()
+    };
+    let (small, big) = (nested((640, 360)), nested((1280, 720)));
+    let fresh = chroma(&mut Renderer::default(), &big, 2);
+    let mut used = Renderer::default();
+    chroma(&mut used, &small, 1);
+    assert!(chroma(&mut used, &big, 2) == fresh);
+}
