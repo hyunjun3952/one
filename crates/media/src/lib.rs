@@ -7,6 +7,7 @@
 
 mod ahead;
 mod audio;
+mod child;
 mod compose;
 mod demux;
 mod dsp;

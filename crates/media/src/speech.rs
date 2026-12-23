@@ -8,7 +8,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
 
 const RATE: u32 = 16_000;
 
@@ -129,28 +128,18 @@ impl Whisper {
             let paths = std::iter::once(dir.to_owned()).chain(std::env::split_paths(&old));
             command.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?);
         }
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("run {}", self.program.display()))?;
         let mut last = 0;
-        let (status, tail) = loop {
-            let status = child.try_wait()?;
-            let tail = log_tail(log);
-            if let Some(percent) = progress(&tail).filter(|&percent| percent > last) {
+        let status = crate::child::run(&mut command, || {
+            if let Some(percent) = progress(&log_tail(log)).filter(|&percent| percent > last) {
                 last = percent;
                 report(percent);
             }
-            if let Some(status) = status {
-                break (status, tail);
-            }
-            if cancelled() {
-                child.kill()?;
-                child.wait()?;
-                bail!("cancelled");
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
+            !cancelled()
+        })
+        .with_context(|| format!("run {}", self.program.display()))?;
+        let Some(status) = status else { bail!("cancelled") };
         if !status.success() {
+            let tail = log_tail(log);
             let details = tail.trim();
             if details.is_empty() {
                 bail!("whisper failed: {status}");
