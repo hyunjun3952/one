@@ -3,7 +3,7 @@ use crate::compose::Scaler;
 use crate::encoders::{self, EncoderUse};
 use crate::{Canvas, Cursor};
 use anyhow::{Context as _, Result, bail};
-use ff::{Packet, Rational, codec, encoder, format, software, util::format::Pixel};
+use ff::{Rational, codec, encoder, format, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{Time, Transform};
 use one_core::{ticks_in, unique_part_path, write_aside_via};
@@ -73,7 +73,6 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
 
     let frame_ticks = (CLOCK * rate.denominator() as i64 / rate.numerator().max(1) as i64).max(1);
     let mut canvas = Canvas::new(size, colour);
-    let mut packet = Packet::empty();
     let mut last = -1;
     loop {
         match &frame {
@@ -91,16 +90,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
             }
             None => venc.send_eof()?,
         }
-        while venc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(0);
-            // Some encoders leave the length out. Without it the MP4 edit list ends a frame early, and the last
-            // picture is dropped.
-            if packet.duration() == 0 {
-                packet.set_duration(frame_ticks);
-            }
-            packet.rescale_ts(time, octx.stream(0).unwrap().time_base());
-            packet.write_interleaved(&mut octx)?;
-        }
+        crate::export::write_packets(&mut venc, &mut octx, 0, time, frame_ticks)?;
         if frame.is_none() {
             break;
         }

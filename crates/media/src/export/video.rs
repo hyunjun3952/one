@@ -1,5 +1,5 @@
 //! The picture side of a file being written: its encoder and what a composed picture goes through to reach it.
-use super::{Codec, Export, drain};
+use super::{Codec, Export, write_packets};
 use crate::Colour;
 use crate::compose::Scaler;
 use crate::encoders;
@@ -271,7 +271,8 @@ impl Video {
 
     fn write_out(&mut self, octx: &mut format::context::Output) -> Result<()> {
         let time = self.encoder.time_base();
-        drain(&mut self.encoder, octx, self.stream, time)
+        // A tick is one frame.
+        write_packets(&mut self.encoder, octx, self.stream, time, 1)
     }
 }
 

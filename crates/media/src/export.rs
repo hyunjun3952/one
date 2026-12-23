@@ -3,10 +3,10 @@ mod audio;
 mod picture;
 mod video;
 
-use crate::{Canvas, Loudness, Mixer};
+use crate::{Canvas, Loudness, Mixer, encoders};
 use anyhow::{Context as _, Result, bail, ensure};
 use audio::audio_stream;
-use ff::{Dictionary, Packet, Rational, encoder, format, frame};
+use ff::{Dictionary, Rational, encoder, format, frame};
 use ffmpeg_next as ff;
 use one_core::{Project, Time, TrackKind, ticks_in, write_aside};
 pub(crate) use picture::Picture;
@@ -257,25 +257,25 @@ fn levelled(
     Ok(Mixer::with_master(AUDIO_RATE, gain, 0.89))
 }
 
-fn drain(
+/// Writes the packets `encoder` has ready to `stream`. Some encoders (NVENC) leave a packet's length out: it is
+/// then `length`, in ticks of `from`. Without one the MP4 edit list ends a frame early and players drop the last
+/// picture.
+pub(crate) fn write_packets(
     encoder: &mut encoder::Encoder,
     octx: &mut format::context::Output,
     stream: usize,
     from: Rational,
+    length: i64,
 ) -> Result<()> {
-    let to = octx.stream(stream).unwrap().time_base();
-    let mut packet = Packet::empty();
-    while encoder.receive_packet(&mut packet).is_ok() {
+    let to = octx.stream(stream).context("no such stream")?.time_base();
+    encoders::drain(encoder, |packet| {
         packet.set_stream(stream);
-        // NVENC leaves the length out. A video tick is one frame; without it the last packet has none, the
-        // MP4 edit list ends a frame early and players drop the last picture.
-        if packet.duration() == 0 && encoder.medium() == ff::media::Type::Video {
-            packet.set_duration(1);
+        if packet.duration() == 0 {
+            packet.set_duration(length);
         }
         packet.rescale_ts(from, to);
-        packet.write_interleaved(octx)?;
-    }
-    Ok(())
+        Ok(packet.write_interleaved(octx)?)
+    })
 }
 
 /// The first of `frames` that shows anything. Nothing does before the first picture clip, so the search starts at

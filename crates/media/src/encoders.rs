@@ -1,8 +1,8 @@
 //! The Windows FFmpeg is an LGPL build, without x264 or x265.
 //! HEVC requires a GPU encoder. Kvazaar in the bundled FFmpeg crashes after a few frames.
 use crate::export::{Codec, PRORES_ON_CPU, PRORES_ON_GPU, prores_encoder};
-use anyhow::{Result, anyhow};
-use ff::{Dictionary, codec, encoder, util::format::Pixel};
+use anyhow::{Context as _, Result, anyhow};
+use ff::{Dictionary, Packet, codec, encoder, util::error::EAGAIN, util::format::Pixel};
 use ffmpeg_next as ff;
 use std::sync::OnceLock;
 
@@ -145,6 +145,19 @@ fn found(codec: Codec) -> Option<&'static OnceLock<Option<&'static str>>> {
     }
 }
 
+/// Hands `each` the packets the encoder has ready. Only "send more first" and "that was the last" end it well:
+/// after any other error the rest of the file would be missing.
+pub(crate) fn drain(encoder: &mut encoder::Encoder, mut each: impl FnMut(&mut Packet) -> Result<()>) -> Result<()> {
+    let mut packet = Packet::empty();
+    loop {
+        match encoder.receive_packet(&mut packet) {
+            Ok(()) => each(&mut packet)?,
+            Err(ff::Error::Eof | ff::Error::Other { errno: EAGAIN }) => return Ok(()),
+            Err(e) => return Err(e).context("the encoder failed"),
+        }
+    }
+}
+
 /// Whether the encoder writes a picture of `size` at `rate`. Starting is not enough: Windows' HEVC encoder on an
 /// NVIDIA card starts, then refuses the first picture.
 pub(crate) fn encodes(name: &'static str, size: (u32, u32), rate: ff::Rational) -> Result<()> {
@@ -165,11 +178,11 @@ pub(crate) fn encodes(name: &'static str, size: (u32, u32), rate: ff::Rational) 
     picture.set_pts(Some(0));
     encoder.send_frame(&picture)?;
     encoder.send_eof()?;
-    let mut packet = ff::Packet::empty();
     let mut packets = 0;
-    while encoder.receive_packet(&mut packet).is_ok() {
+    drain(&mut encoder, |_| {
         packets += 1;
-    }
+        Ok(())
+    })?;
     anyhow::ensure!(packets > 0, "wrote nothing");
     Ok(())
 }
