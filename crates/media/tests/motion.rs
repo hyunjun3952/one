@@ -294,7 +294,7 @@ fn tracking_reports_when_the_video_ends_before_the_adjustment() {
     let result = track(&p, adjust, &mut |_| true);
     std::fs::remove_dir_all(dir).unwrap();
     let error = result.unwrap_err().to_string();
-    assert!(error.contains("영상이 끊깁니다"), "{error}");
+    assert!(error.contains("영상이 끊기니"), "{error}");
 }
 
 #[test]

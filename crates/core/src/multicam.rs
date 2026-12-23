@@ -53,7 +53,7 @@ fn line_up<'a>(
             0
         } else {
             offset(&reference.sound, &r.sound, peaks)
-                .ok_or("소리가 닮지 않은 녹화가 있습니다. 같은 장면을 녹음했는지 확인하세요")?
+                .ok_or("소리가 닮지 않은 녹화가 있으니 같은 장면을 녹음했는지 확인하세요")?
         };
         let Some(picture) = &r.picture else { continue };
         if !angles.iter().any(|a| a.media == picture.media) {
@@ -95,7 +95,7 @@ impl Project {
             .collect();
         cameras.dedup();
         if cameras.len() < 2 {
-            return Err("영상이 있는 녹화를 둘 이상 고르세요");
+            return Err("영상이 있는 녹화를 둘 이상 선택하세요");
         }
         if recordings
             .iter()

@@ -52,7 +52,7 @@ impl App {
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
-            return self.fail(format!("저장에 실패해 프로젝트를 바꾸지 않았습니다: {e:#}"));
+            return self.fail(format!("저장 실패: {e:#}"));
         }
         // What still waits was for the last project.
         self.end_lines();
@@ -213,7 +213,7 @@ impl App {
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
-            return self.fail(format!("저장에 실패해 프로젝트를 바꾸지 않았습니다: {e:#}"));
+            return self.fail(format!("저장 실패: {e:#}"));
         }
         match load(&path) {
             Ok(p) => {
@@ -354,6 +354,7 @@ impl App {
                 .iter()
                 .position(|&id| id == egui::Id::unique(Some(std::borrow::Cow::Borrowed(w.0))))
         });
-        front.map(|w| w.2(self)).is_some()
+        // The windows of media bins have no fixed title: they close after the others.
+        front.map(|w| w.2(self)).is_some() || self.library.open_bins.pop_first().is_some()
     }
 }

@@ -42,7 +42,7 @@ impl App {
                 .any(|t| t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.id == id))
         };
         let [still, mover] = self.timeline.selected[..] else {
-            return self.fail("소리 클립 두 개를 선택하세요. 먼저 선택한 클립이 기준입니다".to_owned());
+            return self.fail("기준이 될 소리 클립부터 두 개를 선택하세요".to_owned());
         };
         if !sound(still) || !sound(mover) {
             return self.fail("소리 클립만 맞출 수 있습니다".to_owned());
@@ -62,7 +62,7 @@ impl App {
         self.editor
             .edit(|p| result = p.sync(still, mover, |m, s| peaks.get(&(m, s)).map(Vec::as_slice)));
         match result {
-            None => self.fail("소리가 일치하지 않습니다. 같은 장면인지, 속도가 100%인지 확인하세요".to_owned()),
+            None => self.fail("소리가 일치하지 않으니 같은 장면인지와 속도 100%를 확인하세요".to_owned()),
             Some((wanted, used)) if wanted != used => self.message = "자리가 겹쳐 가장 가까운 곳에 배치".to_owned(),
             Some((_, 0)) => self.message = "이미 맞춰져 있습니다".to_owned(),
             Some((_, used)) => self.message = format!("{:+.3}초 이동", used as f64 / one_core::SECOND as f64),
@@ -82,7 +82,7 @@ impl App {
             Ok(id) => {
                 let angles = self.editor.project.multicams.last().map_or(0, Vec::len);
                 self.timeline.selected = vec![id];
-                self.message = format!("멀티캠 생성: 각도 {angles}개, 숫자 키로 전환");
+                self.message = format!("멀티캠 생성: 각도 {angles}개");
             }
             Err(why) => self.fail(why.to_owned()),
         }

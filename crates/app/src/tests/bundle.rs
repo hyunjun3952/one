@@ -50,7 +50,7 @@ fn a_bundle_holds_the_project_and_its_files_and_says_when_one_is_gone() {
     // The folder is there now: nothing is written over.
     app.bundle_into(&data.join("out"));
     assert!(app.bundling.is_none());
-    assert!(crate::tests::probe::failure(&app).contains("이미 있습니다"));
+    assert!(crate::tests::probe::failure(&app).contains("이미 있으니"));
     std::fs::remove_dir_all(data).unwrap();
 }
 

@@ -347,9 +347,9 @@ impl App {
                 let Some([wave, vector]) = &self.view.scope_images else {
                     return;
                 };
-                ui.label("파형 (아래 검정, 위 흰색)");
+                ui.label("파형").on_hover_text("아래가 검정, 위가 흰색입니다");
                 ui.add(egui::Image::new(wave).fit_to_exact_size(vec2(384.0, 192.0)));
-                ui.label("벡터스코프 (가운데가 무채색)");
+                ui.label("벡터스코프").on_hover_text("가운데가 무채색입니다");
                 ui.add(egui::Image::new(vector).fit_to_exact_size(vec2(192.0, 192.0)));
             });
         self.view.scopes = open;
@@ -386,7 +386,7 @@ fn wheel(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, rgb: &mut [f32;
     const REACH: f32 = 0.5;
     let to_screen = |p: [f32; 2]| centre + vec2(p[0], -p[1]) * (radius / REACH);
     let painter = ui.painter();
-    painter.circle(centre, radius, Color32::from_gray(30), Stroke::new(1.0, Color32::GRAY));
+    painter.circle(centre, radius, crate::chrome::PANEL, Stroke::new(1.0, Color32::GRAY));
     for (hue, colour) in HUES.iter().zip([Color32::RED, Color32::GREEN, Color32::BLUE]) {
         painter.circle_filled(to_screen([hue[0] * REACH, hue[1] * REACH]), 3.0, colour);
     }
@@ -433,7 +433,7 @@ fn curve(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, points: &mut [f
         response.mark_changed();
     }
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, Color32::from_gray(30));
+    painter.rect_filled(rect, 4.0, crate::chrome::PANEL);
     painter.line_segment([at(0.0, 0.0), at(1.0, 1.0)], Stroke::new(1.0, Color32::from_gray(70)));
     let line: Vec<Pos2> = (0..=48)
         .map(|n| {

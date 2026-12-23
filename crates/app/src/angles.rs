@@ -220,7 +220,7 @@ impl App {
                         let stroke = if view.shown {
                             egui::Stroke::new(2.0, Color32::WHITE)
                         } else if response.hovered() {
-                            egui::Stroke::new(1.0, Color32::from_rgb(170, 172, 178))
+                            egui::Stroke::new(1.0, crate::timeline::HOVER)
                         } else {
                             egui::Stroke::NONE
                         };

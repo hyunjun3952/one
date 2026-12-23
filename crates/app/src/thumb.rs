@@ -81,7 +81,10 @@ impl App {
                 crate::chrome::footer(ui, |ui| {
                     // One at a time: each holds decoders of its own until it is done.
                     let making = thumbnail.making.strong_count() > 0;
-                    save = ui.add_enabled(duration > 0, crate::chrome::primary("저장")).clicked();
+                    save = ui
+                        .add_enabled(duration > 0, crate::chrome::primary("저장"))
+                        .on_disabled_hover_text("타임라인에 클립을 추가하세요")
+                        .clicked();
                     preview = ui
                         .add_enabled(duration > 0 && !making, egui::Button::new("미리보기"))
                         .on_disabled_hover_text(if making {

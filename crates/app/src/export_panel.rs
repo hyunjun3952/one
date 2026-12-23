@@ -72,7 +72,7 @@ fn encoder_note(codec: Codec, encoder: Option<&str>) -> Option<&'static str> {
         (Codec::H264, Some(name)) if one_media::on_processor(name) => {
             Some("GPU 인코더 사용 불가. CPU 인코딩은 느릴 수 있습니다")
         }
-        (Codec::Hevc, None) => Some("이 GPU는 HEVC를 지원하지 않습니다. H.264를 선택하세요"),
+        (Codec::Hevc, None) => Some("이 GPU는 HEVC를 지원하지 않으니 H.264를 선택하세요"),
         _ => None,
     }
 }
@@ -247,7 +247,7 @@ impl App {
             let failed = result.is_err() && !cancelled;
             match result {
                 Ok((path, note)) => self.message = exported_message(&path, note.as_deref()),
-                Err(e) if cancelled => self.message = format!("내보내기 취소 ({e})"),
+                Err(_) if cancelled => self.message = "내보내기 취소".to_owned(),
                 Err(e) => self.fail(format!("내보내기 실패: {e}")),
             }
             self.exporting.running = None;
@@ -285,7 +285,7 @@ impl App {
         // The window stays open while a sequence is opened and closed.
         let (project, marks) = self.exported();
         crate::chrome::dialog(ctx, "내보내기").open(&mut open).show(ctx, |ui| {
-            let (label, startable) = crate::chrome::dialog_body(ui, |ui| {
+            let (label, startable, why) = crate::chrome::dialog_body(ui, |ui| {
                 if let Some(running) = &self.exporting.running {
                     let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
                     ui.add(
@@ -375,10 +375,13 @@ impl App {
                 {
                     ui.weak(problem);
                 }
-                (label, startable)
+                (label, startable, note)
             });
             crate::chrome::footer(ui, |ui| {
-                start = ui.add_enabled(startable, crate::chrome::primary(label)).clicked();
+                start = ui
+                    .add_enabled(startable, crate::chrome::primary(label))
+                    .on_disabled_hover_text(why.unwrap_or("인코더를 확인하는 중입니다"))
+                    .clicked();
                 let marked = !project.markers.is_empty();
                 chapters = ui
                     .add_enabled(marked, egui::Button::new("챕터 텍스트 저장"))

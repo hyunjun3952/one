@@ -83,7 +83,7 @@ impl App {
         let folder = parent.join(format!("{stem} 묶음"));
         if folder.exists() {
             return self.fail(format!(
-                "{} 폴더가 이미 있습니다. 다른 위치를 선택하세요",
+                "{} 폴더가 이미 있으니 다른 위치를 선택하세요",
                 folder.display()
             ));
         }

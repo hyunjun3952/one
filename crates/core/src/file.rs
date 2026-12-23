@@ -25,7 +25,7 @@ struct File<P> {
 pub fn save(project: &Project, path: &Path) -> Result<()> {
     ensure!(
         project.depth() <= crate::compound::FILE_DEPTH,
-        "중첩이 너무 깊어 저장할 수 없습니다. 중첩을 풀고 다시 시도하세요"
+        "중첩이 너무 깊어 저장할 수 없으니 중첩을 풀고 다시 시도하세요"
     );
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
@@ -42,7 +42,7 @@ pub fn load(path: &Path) -> Result<Project> {
     let file: File<serde_json::Value> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
     ensure!(
         (1..=VERSION).contains(&file.version),
-        "버전 {} 프로젝트는 열 수 없습니다. 앱을 업데이트하세요",
+        "버전 {} 프로젝트를 열려면 앱을 업데이트하세요",
         file.version
     );
     let mut p: Project = serde_json::from_value(file.project).context("손상된 프로젝트 파일")?;

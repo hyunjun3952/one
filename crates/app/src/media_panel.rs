@@ -605,7 +605,8 @@ impl App {
         let id = ui.scope_id().with(("tags", m.id));
         let saved = m.tags.join(", ");
         let mut tags = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
-        let field = ui.add(egui::TextEdit::singleline(&mut tags).hint_text("태그 (쉼표로 구분)"));
+        let field = ui.add(egui::TextEdit::singleline(&mut tags).hint_text("태그"));
+        let field = field.on_hover_text("쉼표로 구분하세요");
         if field.lost_focus() && tags != saved {
             *click = Some(Click::Tags(m.id, tags.clone()));
         }

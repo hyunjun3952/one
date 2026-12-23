@@ -39,7 +39,7 @@ fn ruler_label_x(x: f32, right: f32, width: f32) -> (f32, bool) {
 }
 const SNAP: f32 = 8.0;
 /// The outline of the clip under the pointer, and the bar on an edge that can be dragged.
-const HOVER: Color32 = Color32::from_rgb(170, 172, 178);
+pub(crate) const HOVER: Color32 = Color32::from_rgb(170, 172, 178);
 const HANDLE: Color32 = Color32::from_rgb(236, 237, 240);
 
 #[derive(Clone, Copy)]
@@ -399,7 +399,7 @@ impl Timeline {
         // With nothing imported the preview already says what to do.
         if editor.project.duration() == 0 && !editor.project.media.is_empty() {
             let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + self.row / 2.0);
-            let (font, ink) = (egui::FontId::proportional(13.0), ui.visuals().weak_text_color());
+            let (font, ink) = (egui::FontId::proportional(12.0), ui.visuals().weak_text_color());
             let hint = "여기에 클립을 끌어다 놓기";
             ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, font, ink);
         }

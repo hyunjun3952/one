@@ -73,7 +73,7 @@ impl App {
                 app.delete_cue();
             }
         });
-        self.section(ui, "자막 모양", "모양 (모든 자막)", |app, ui| {
+        self.section(ui, "자막 모양", "모든 자막 모양", |app, ui| {
             app.style_presets(ui);
             let mut style = app.editor.project.style.clone();
             ui.horizontal_wrapped(|ui| {
@@ -145,7 +145,7 @@ impl App {
         if count == 0 {
             return;
         }
-        self.section(ui, "자막 목록", &format!("자막 목록 ({count})"), |app, ui| {
+        self.section(ui, "자막 목록", &format!("자막 목록 · {count}"), |app, ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut app.view.cue_find)
                     .hint_text("찾기")

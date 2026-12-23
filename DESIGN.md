@@ -26,11 +26,11 @@ When you change a colour, change it here too: a test reads this file.
 
 | Level | Value | Used for |
 |---|---|---|
-| Control | near white | Buttons, input values |
-| Label | 200,201,206 | Field names |
+| Control | `CONTROL` 230,231,235 | Buttons, input values |
+| Label | `LABEL` 200,201,206 | Field names, keys beside a disabled menu entry |
 | Memo | `MEMO` 150,152,160 | Help, units, notes on disabled items |
 
-Never dim text below 4.5:1.
+Never dim text below 4.5:1. A disabled control keeps `DISABLED_ALPHA` 65% of itself, which leaves its words readable.
 
 ### Accent
 

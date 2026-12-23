@@ -72,7 +72,7 @@ impl<T> Worker<Result<T, String>> {
 /// The result of `work`, or what a panic in it said.
 pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work))
-        .map_err(|payload| format!("내부 오류로 작업 중단 ({})", crate::crash::payload_text(&payload)))
+        .map_err(|payload| format!("작업 실패: 내부 오류, {}", crate::crash::payload_text(&payload)))
 }
 
 /// A thread that serves what is sent to it, and is waited for when dropped: a decoder still being torn down

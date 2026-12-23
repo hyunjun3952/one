@@ -326,7 +326,13 @@ impl App {
     fn menu_buttons(&mut self, ui: &mut egui::Ui) {
         let filled = self.filled();
         let size = vec2(92.0, 28.0);
-        let export = primary("내보내기").min_size(size);
+        // With nothing to export, the button in the preview is the one that goes ahead.
+        let export = if filled {
+            primary("내보내기")
+        } else {
+            egui::Button::new("내보내기")
+        };
+        let export = export.min_size(size);
         let export = ui
             .add_enabled(filled, export)
             .on_disabled_hover_text("타임라인에 영상을 추가하세요");
@@ -350,8 +356,10 @@ impl App {
                     self.title_menu(ui);
                     continue;
                 }
-                let button = egui::Button::new(action.label()).shortcut_text(self.keys_text(action));
-                let response = ui.add_enabled(self.can(action), button);
+                let can = self.can(action);
+                let keys = crate::chrome::keys_beside(self.keys_text(action), can);
+                let button = egui::Button::new(action.label()).shortcut_text(keys);
+                let response = ui.add_enabled(can, button);
                 if self.with_reason(response, action).clicked() {
                     self.run(action);
                     ui.close();

@@ -47,12 +47,10 @@ impl App {
             return;
         }
         let fetched = self.data.join("matting/modnet.onnx").is_file();
-        let label = if fetched || analysed || !one_media::MATTING {
-            "배경 제거"
-        } else {
-            "배경 제거 (첫 실행 시 26 MB 다운로드)"
-        };
-        let toggled = crate::chrome::check(ui, &mut look.matte, label);
+        let toggled = crate::chrome::check(ui, &mut look.matte, "배경 제거");
+        if one_media::MATTING && !fetched && !analysed {
+            ui.weak("처음 켜면 26 MB를 내려받습니다");
+        }
         // The box ticked now is not in the project yet.
         let missing = look.matte && !analysed;
         if !one_media::MATTING {

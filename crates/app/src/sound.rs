@@ -235,7 +235,7 @@ impl App {
         }
         let total: Time = found.iter().map(|r| r.1 - r.0).sum();
         self.cut_ranges(found);
-        self.message = format!("무음 {}곳 삭제 ({:.1}초)", found.len(), to_seconds(total));
+        self.message = format!("무음 {}곳 삭제, {:.1}초", found.len(), to_seconds(total));
     }
 
     pub fn silence_ui(&mut self, ctx: &egui::Context) {

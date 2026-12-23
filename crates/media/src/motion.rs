@@ -444,7 +444,7 @@ pub fn track(
     let end = adjust.end();
     if covered_until < end {
         bail!(
-            "타임라인 {:.2}초에서 아래 영상이 끊깁니다. 조정 레이어를 영상 길이에 맞추거나 구간을 나눠 다시 시도하세요",
+            "타임라인 {:.2}초에서 아래 영상이 끊기니 조정 레이어를 영상 길이에 맞추거나 구간을 나눠 다시 시도하세요",
             one_core::to_seconds(covered_until)
         );
     }
@@ -462,26 +462,27 @@ pub fn track(
         let mut going = |part: f32| progress((done as f32 + part * frames as f32) / whole);
         // Across a cut the target may have moved much further than from one frame to the next.
         let mut reach = if keys.is_empty() { RADIUS } else { 3 * RADIUS };
-        let finished = read(project, target, from, frames, &mut going, |offset, picture| {
-            let [x, y] = follower
+        let finished =
+            read(project, target, from, frames, &mut going, |offset, picture| {
+                let [x, y] = follower
                 .see(target, picture, target.transform_at(from + offset), reach)
                 .with_context(|| format!(
-                    "타임라인 {:.2}초에서 추적을 멈췄습니다. 그 지점에서 조정 레이어를 나누고 대상을 다시 지정하세요",
+                    "타임라인 {:.2}초에서 추적을 멈췄으니 그 지점에서 조정 레이어를 나누고 대상을 다시 지정하세요",
                     one_core::to_seconds(start + offset)
                 ))?;
-            reach = RADIUS;
-            let after = start - adjust.start + offset;
-            keys.push(Keyframe {
-                at: after,
-                transform: Transform {
-                    x,
-                    y,
-                    ..adjust.transform_at(after)
-                },
-                ease: Ease::Linear,
-            });
-            Ok(())
-        })?;
+                reach = RADIUS;
+                let after = start - adjust.start + offset;
+                keys.push(Keyframe {
+                    at: after,
+                    transform: Transform {
+                        x,
+                        y,
+                        ..adjust.transform_at(after)
+                    },
+                    ease: Ease::Linear,
+                });
+                Ok(())
+            })?;
         if !finished {
             return Ok(None);
         }

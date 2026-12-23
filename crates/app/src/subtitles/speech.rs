@@ -138,7 +138,7 @@ impl App {
         });
         if let Some(t) = seek {
             if !same_timing(&script.heard, &self.editor.project) {
-                self.fail("타임라인이 바뀌었습니다. 음성 인식을 다시 실행하세요".to_owned());
+                self.fail("타임라인이 바뀌었으니 음성 인식을 다시 실행하세요".to_owned());
             } else {
                 self.close_source();
                 if fillers {
@@ -164,7 +164,7 @@ impl App {
             return;
         };
         if !same_timing(&script.heard, &self.editor.project) {
-            return self.fail("타임라인이 바뀌어 자르지 않았습니다. 대본을 다시 여세요".to_owned());
+            return self.fail("타임라인이 바뀌어 자르지 않았으니 대본을 다시 여세요".to_owned());
         }
         // The tracks that were listened to: a word cut from the script only would still be heard.
         let voice = |t: &one_core::Track| t.kind == one_core::TrackKind::Audio && !t.muted && !t.mix.duck;
@@ -252,7 +252,7 @@ impl App {
     /// Opens the detected hesitations for review before they change the timeline.
     pub(crate) fn review_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
         if !same_timing(heard, &self.editor.project) {
-            return self.fail("타임라인이 바뀌어 자르지 않았습니다. 다시 찾으세요".to_owned());
+            return self.fail("타임라인이 바뀌어 자르지 않았으니 다시 찾으세요".to_owned());
         }
         let found = heard.fillers(&words);
         if found.is_empty() {
@@ -393,7 +393,7 @@ impl App {
             Ok(cues) if cues.is_empty() => {
                 let language = crate::layout::LANGUAGES.iter().find(|l| l.0 == self.speech.language);
                 let language = language.map_or("", |l| l.1);
-                self.message = format!("인식된 말이 없습니다. 말소리 트랙과 인식 언어({language})를 확인하세요");
+                self.message = format!("인식된 말이 없으니 말소리 트랙과 인식 언어({language})를 확인하세요");
             }
             Ok(words) if purpose == Purpose::Script => {
                 self.speech.script = Some(Script {

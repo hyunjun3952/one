@@ -39,7 +39,7 @@ fn export_note(done: i64, total: i64, queued: usize) -> String {
     let percent = (done as f64 / total.max(1) as f64 * 100.0).clamp(0.0, 100.0) as u32;
     match queued {
         0 => format!("내보내는 중 {percent}%"),
-        n => format!("내보내는 중 {percent}% (대기 {n}개)"),
+        n => format!("내보내는 중 {percent}% · 대기 {n}개"),
     }
 }
 
@@ -54,6 +54,11 @@ const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
 pub(crate) const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
 /// The hint colour of the theme: help, units, the name of an off track.
 pub const MEMO: Color32 = Color32::from_rgb(150, 152, 160);
+/// Text on buttons and in input fields, and the names of fields.
+pub const CONTROL: Color32 = Color32::from_rgb(230, 231, 235);
+pub const LABEL: Color32 = Color32::from_rgb(200, 201, 206);
+/// How much of itself a disabled control keeps: its words still read at 4.5:1.
+pub const DISABLED_ALPHA: f32 = 0.65;
 pub const CHECK_EDGE: Color32 = Color32::from_rgb(110, 113, 122);
 /// The fill of the switch of an off track.
 pub const OFF_SWITCH: Color32 = Color32::from_rgb(150, 60, 55);
@@ -114,7 +119,7 @@ pub fn bar(fill: Color32) -> egui::Frame {
 /// egui's menu look, with room around each name so that the hover fill is not tight on the text.
 fn roomy(s: &mut egui::Style) {
     egui::containers::menu::menu_style(s);
-    s.spacing.button_padding = vec2(10.0, 4.0);
+    s.spacing.button_padding = vec2(12.0, 4.0);
 }
 
 /// Buttons of a tool row lie flat until pointed at: a fill behind every one of them is a row of boxes.
@@ -183,6 +188,13 @@ pub fn check<'a>(ui: &mut egui::Ui, on: &'a mut bool, text: impl egui::IntoAtoms
     .inner
 }
 
+/// The keys beside a menu entry. A disabled entry writes them as brightly as its name: the hint colour, dimmed
+/// once more, could not be read.
+pub fn keys_beside(keys: String, enabled: bool) -> egui::RichText {
+    let keys = egui::RichText::new(keys);
+    if enabled { keys.weak() } else { keys.color(LABEL) }
+}
+
 /// The frame of the side panels: the same edge as the bars.
 pub fn side() -> egui::Frame {
     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))
@@ -202,11 +214,15 @@ pub fn theme(ctx: &egui::Context) {
         s.spacing.slider_width = 96.0;
         s.text_styles
             .insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+        s.text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(12.5));
         s.spacing.menu_margin = egui::Margin::same(8);
         s.spacing.window_margin = egui::Margin::same(16);
         let v = &mut s.visuals;
         // Text in three steps: controls, labels, notes.
-        v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(200, 201, 206);
+        v.widgets.noninteractive.fg_stroke.color = LABEL;
+        v.widgets.inactive.fg_stroke.color = CONTROL;
+        v.disabled_alpha = DISABLED_ALPHA;
         v.weak_text_color = Some(MEMO);
         v.panel_fill = PANEL;
         v.window_fill = PANEL;

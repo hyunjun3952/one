@@ -33,7 +33,7 @@ fn the_timeline_toolbar_toggles_snapping() {
 #[test]
 fn the_status_line_shows_export_progress_and_the_queue() {
     assert_eq!(export_note(1, 4, 0), "내보내는 중 25%");
-    assert_eq!(export_note(5, 4, 2), "내보내는 중 100% (대기 2개)");
+    assert_eq!(export_note(5, 4, 2), "내보내는 중 100% · 대기 2개");
     assert_eq!(export_note(0, 0, 0), "내보내는 중 0%");
 }
 
@@ -227,6 +227,20 @@ fn red_and_dimmed_texts_are_readable_and_written_in_the_design() {
         let value = if name == "OFF_SWITCH" { rgb(ground) } else { rgb(ink) };
         assert!(design.contains(&value), "{name} {value} is not in DESIGN.md");
     }
+}
+
+/// A disabled control is drawn over the panel at part of its strength: its words still have to read.
+#[test]
+fn a_disabled_control_still_reads() {
+    let mix =
+        |ink: u8, ground: u8| (f32::from(ink) * DISABLED_ALPHA + f32::from(ground) * (1.0 - DISABLED_ALPHA)) as u8;
+    let dimmed = Color32::from_rgb(
+        mix(LABEL.r(), PANEL.r()),
+        mix(LABEL.g(), PANEL.g()),
+        mix(LABEL.b(), PANEL.b()),
+    );
+    let ratio = contrast(dimmed, PANEL);
+    assert!(ratio >= 4.5, "{ratio:.2}");
 }
 
 #[test]

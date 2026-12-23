@@ -165,9 +165,9 @@ impl App {
 
     /// Menus, timeline and side panels.
     pub(crate) fn workspace(&mut self, ui: &mut egui::Ui) {
-        // Less on the left: the first menu name sits 10 in from its button's edge.
+        // Less on the left: the first menu name sits 12 in from its button's edge.
         let margin = egui::Margin {
-            left: 6,
+            left: 4,
             right: 16,
             top: 8,
             bottom: 8,

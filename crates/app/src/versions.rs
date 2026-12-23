@@ -30,7 +30,7 @@ impl App {
         let (mut open, mut save, mut restore) = (true, false, None);
         crate::chrome::dialog(ctx, "버전").open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut name).hint_text("이름 (선택)"));
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("이름 · 선택"));
                 save = ui.add(crate::chrome::primary("지금 상태 저장")).clicked();
             });
             ui.weak("프로젝트 옆 .versions 폴더에 저장");

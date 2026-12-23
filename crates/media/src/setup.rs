@@ -160,7 +160,7 @@ pub fn download(
     drop(file);
     if !hex(&hash.finalize()).eq_ignore_ascii_case(sha256) {
         std::fs::remove_file(&part)?;
-        bail!("받은 파일이 예상과 다릅니다 (체크섬 불일치)");
+        bail!("받은 파일의 체크섬이 다릅니다");
     }
     std::fs::rename(&part, dest)?;
     Ok(())

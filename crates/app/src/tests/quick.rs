@@ -111,7 +111,7 @@ fn lining_up_sound_says_how_it_went() {
     app.library.peaks.insert((a, 0), noise.clone());
     app.library.peaks.insert((b, 0), vec![60; 3900]);
     app.sync_sound();
-    assert!(crate::tests::probe::failure(&app).contains("일치하지 않습니다"));
+    assert!(crate::tests::probe::failure(&app).contains("일치하지 않으니"));
     // `b` was started a second after `a`.
     app.library.peaks.insert((b, 0), noise[100..].to_vec());
     app.sync_sound();

@@ -87,7 +87,7 @@ impl SubtitleStyle {
     pub fn presets() -> [(&'static str, Self); 4] {
         let base = Self::default();
         [
-            ("기본 (외곽선)", base.clone()),
+            ("외곽선", base.clone()),
             (
                 "노란 글자",
                 Self {

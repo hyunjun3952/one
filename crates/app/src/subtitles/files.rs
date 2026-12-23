@@ -39,10 +39,7 @@ impl App {
         if self.speech.ask_replace.is_none() {
             return;
         }
-        let lines = [
-            "직접 고친 내용을 포함해 현재 자막이 모두 새 자막으로 바뀝니다.",
-            "바꾼 뒤에도 실행 취소로 되돌릴 수 있습니다.",
-        ];
+        let lines = ["직접 고친 내용을 포함해 현재 자막이 모두 새 자막으로 바뀝니다."];
         if let Some(yes) = crate::chrome::ask(ctx, "자막 바꾸기", &lines, "바꾸기")
             && let Some(what) = self.speech.ask_replace.take()
             && yes
@@ -58,7 +55,7 @@ impl App {
             // Korean Windows tools write CP949, or UTF-16 with a mark at the start.
             Err(e) => {
                 let (text, _, broken) = encoding_rs::EUC_KR.decode(e.as_bytes());
-                anyhow::ensure!(!broken, "지원하지 않는 인코딩 (UTF-8, UTF-16, CP949 지원)");
+                anyhow::ensure!(!broken, "UTF-8, UTF-16, CP949가 아닌 인코딩");
                 text.into_owned()
             }
         };

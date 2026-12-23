@@ -419,7 +419,7 @@ impl App {
         let mut t = clip.transform_at(now - clip.start);
         let at_key = self.editor.project.key_at(id, now).is_some();
         let ease = self.editor.project.ease_at(id, now);
-        self.section(ui, "화면", &format!("화면 (V{number})"), |app, ui| {
+        self.section(ui, "화면", &format!("화면 · V{number}"), |app, ui| {
             let mut responses = Vec::new();
             if keys > 0 && !inside {
                 ui.weak(OUTSIDE);
@@ -538,7 +538,7 @@ impl App {
             app.look_presets(ui, id, &look);
             let r = &mut responses;
             slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명도", 100.0);
-            slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 (0.01스톱)", 100.0);
+            slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 0.01스톱", 100.0);
             slider(ui, r, &mut look.contrast, -1.0..=1.0, "대비", 100.0);
             slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
             slider(ui, r, &mut look.highlights, -1.0..=1.0, "하이라이트", 100.0);
@@ -580,7 +580,7 @@ impl App {
                 let r = &mut responses;
                 slider(ui, r, &mut look.blur, 0.0..=1.0, "블러", 100.0);
                 slider(ui, r, &mut look.mosaic, 0.0..=1.0, "모자이크", 100.0);
-                ui.label("적용 영역 (가장자리 여백)");
+                ui.label("적용 영역 여백");
                 for (i, name) in SIDES.into_iter().enumerate() {
                     slider(ui, r, &mut look.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);
                 }
@@ -598,7 +598,7 @@ impl App {
     /// A LUT that cannot be read is not put on the clip.
     pub(crate) fn set_lut(&mut self, clip: u32, file: PathBuf) {
         if let Err(e) = Lut::load(&file) {
-            return self.fail(format!("LUT 파일을 읽을 수 없습니다: {e:#}"));
+            return self.fail(format!("LUT 읽기 실패: {e:#}"));
         }
         let file = crate::stored_path(file);
         self.editor.edit(|p| {
@@ -623,7 +623,7 @@ impl App {
             c.fade_out as f32 / SECOND as f32,
         );
         let longest = c.duration as f32 / SECOND as f32;
-        self.section(ui, "소리", &format!("소리 (A{number})"), |app, ui| {
+        self.section(ui, "소리", &format!("소리 · A{number}"), |app, ui| {
             let loudest = decibels(MAX_CLIP_VOLUME);
             let volume =
                 number_slider(ui, "클립 볼륨", &mut db, SILENT_DB..=loudest, 1, " dB").on_hover_text("이 클립만 조절");

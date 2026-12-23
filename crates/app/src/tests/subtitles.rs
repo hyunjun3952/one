@@ -186,7 +186,7 @@ fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
     let mut probe = crate::tests::probe::Probe::default();
     let ten = 10 * one_core::SECOND;
     for (purpose, result, said) in [
-        (Subtitles, Ok(Vec::new()), "인식된 말이 없습니다"),
+        (Subtitles, Ok(Vec::new()), "인식된 말이 없으니"),
         (Subtitles, Ok(vec![cue(1, "안녕")]), "자막 1개"),
         (Fillers, Ok(vec![cue(1, "안녕")]), "군말 없음"),
         (Fillers, Ok(vec![cue(2, "음")]), "군말 1곳"),
@@ -446,7 +446,7 @@ fn the_cue_list_comes_after_the_look() {
             .1
             .y
     };
-    assert!(y("모양 (모든 자막)") < y("자막 목록"));
+    assert!(y("모든 자막 모양") < y("자막 목록"));
 }
 
 /// With nothing on the timeline there is nothing to subtitle: the empty project shows only how to start.

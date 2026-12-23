@@ -6,7 +6,7 @@ impl Timeline {
     fn item(&mut self, ui: &mut egui::Ui, label: &str, what: Pick) {
         let known = self.actions.iter().find(|a| what == Pick::Do(a.0));
         let (keys, enabled) = known.map_or((String::new(), true), |a| (a.1.clone(), a.2));
-        let button = egui::Button::new(label).shortcut_text(keys);
+        let button = egui::Button::new(label).shortcut_text(crate::chrome::keys_beside(keys.to_string(), enabled));
         let response = ui.add_enabled(enabled, button);
         let response = crate::chrome::explain(response, known.and_then(|a| a.3));
         if response.clicked() {
