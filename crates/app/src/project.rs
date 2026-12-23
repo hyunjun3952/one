@@ -202,7 +202,10 @@ impl App {
     }
 
     pub(crate) fn open_project_at(&mut self, path: PathBuf) {
-        // Written first: it may be the very file that is opened.
+        // The take and the last edits are written first: it may be the very file that is opened.
+        if self.recording() {
+            self.toggle_recording();
+        }
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
@@ -256,6 +259,10 @@ impl App {
     pub(crate) fn ask_before_close(&mut self, ctx: &egui::Context) {
         if self.quit_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
             return;
+        }
+        // Its clip is saved below with the rest, and a failure to do so can still be told.
+        if self.recording() {
+            self.toggle_recording();
         }
         self.editor.finish_gesture();
         let mut why = Vec::new();

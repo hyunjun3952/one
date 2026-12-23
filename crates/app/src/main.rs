@@ -282,7 +282,10 @@ impl eframe::App for App {
         self.motion_ui(&ctx);
         self.matting_ui(&ctx);
         self.quit_ui(&ctx);
-        self.recording_tick(&ctx);
+        self.recording_tick();
+        if self.recording() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         self.scopes_ui(&ctx);
         self.angles_ui(&ctx);
         self.keep_layout();
@@ -302,7 +305,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        if self.recording.is_some() {
+        if self.recording() {
             self.toggle_recording();
         }
         // Everything is told to stop before anything is waited for.
