@@ -443,11 +443,11 @@ fn slide_stops_on_a_frame() {
     p.split(2 * S, None);
     p.split(4 * S, None);
     let first = p.tracks[1].clips[0].id;
-    // Shorten the third so the middle has room to move and the first has little source to give.
+    // The first has 0.505 s of source left to give, which is not a whole number of frames.
     let middle = p.tracks[1].clips[1].id;
-    assert!(p.slip(first, 8 * S + S / 200));
-    assert!(p.slide(middle, S) || p.tracks[1].clips[1].start == 2 * S);
-    assert_eq!(p.tracks[1].clips[1].start % (S / 60), 0);
+    assert!(p.slip(first, 15 * S / 2));
+    assert!(p.slide(middle, S));
+    assert_eq!(p.tracks[1].clips[1].start, 5 * S / 2);
 }
 
 #[test]

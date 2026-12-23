@@ -1,0 +1,261 @@
+{
+  "version": 2,
+  "project": {
+    "media": [
+      {
+        "id": 1,
+        "path": "footage/a.mkv",
+        "duration": 14112000000,
+        "video": {
+          "width": 1280,
+          "height": 720,
+          "rate": {
+            "num": 30,
+            "den": 1
+          }
+        },
+        "audio_streams": 2,
+        "bin": "day one"
+      },
+      {
+        "id": 2,
+        "path": "footage/b.mkv",
+        "duration": 14112000000,
+        "video": {
+          "width": 1280,
+          "height": 720,
+          "rate": {
+            "num": 30,
+            "den": 1
+          }
+        },
+        "audio_streams": 1,
+        "bin": ""
+      }
+    ],
+    "tracks": [
+      {
+        "kind": "Video",
+        "muted": false,
+        "clips": [
+          {
+            "id": 4,
+            "media": 1,
+            "stream": 0,
+            "group": 3,
+            "start": 0,
+            "source_in": 0,
+            "duration": 5644800000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.25,
+              "y": 0.0,
+              "scale": 0.5,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "id": 7,
+            "media": 1,
+            "stream": 0,
+            "group": 8,
+            "start": 5644800000,
+            "source_in": 5644800000,
+            "duration": 8467200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "id": 12,
+            "media": 2,
+            "stream": 0,
+            "group": 11,
+            "start": 14112000000,
+            "source_in": 0,
+            "duration": 14112000000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "kind": "Audio",
+        "muted": false,
+        "clips": [
+          {
+            "id": 5,
+            "media": 1,
+            "stream": 0,
+            "group": 3,
+            "start": 0,
+            "source_in": 0,
+            "duration": 5644800000,
+            "volume": 0.5,
+            "fade_in": 705600000,
+            "fade_out": 1411200000,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "id": 9,
+            "media": 1,
+            "stream": 0,
+            "group": 8,
+            "start": 5644800000,
+            "source_in": 5644800000,
+            "duration": 8467200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "id": 13,
+            "media": 2,
+            "stream": 0,
+            "group": 11,
+            "start": 14112000000,
+            "source_in": 0,
+            "duration": 14112000000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "kind": "Audio",
+        "muted": false,
+        "clips": [
+          {
+            "id": 6,
+            "media": 1,
+            "stream": 1,
+            "group": 3,
+            "start": 0,
+            "source_in": 0,
+            "duration": 5644800000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "id": 10,
+            "media": 1,
+            "stream": 1,
+            "group": 8,
+            "start": 5644800000,
+            "source_in": 5644800000,
+            "duration": 8467200000,
+            "volume": 1.0,
+            "fade_in": 0,
+            "fade_out": 0,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "scale": 1.0,
+              "rotate": 0.0,
+              "crop": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "rate": {
+      "num": 30,
+      "den": 1
+    },
+    "size": [
+      1280,
+      720
+    ],
+    "markers": [
+      3528000000
+    ],
+    "next_id": 14
+  }
+}
