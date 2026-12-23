@@ -3,28 +3,21 @@ use anyhow::{Result, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
 
-/// A new Vulkan device, or None without one. Each export gets its own: two encoding on one device lose it
-/// (`VK_ERROR_DEVICE_LOST`), and a lost device never comes back.
-fn device() -> Option<*mut ffi::AVBufferRef> {
+/// A new device of a kind, or None where there is none.
+pub(crate) fn device(kind: ffi::AVHWDeviceType) -> Option<*mut ffi::AVBufferRef> {
     let mut device = std::ptr::null_mut();
     // SAFETY: `device` is an out parameter that the call fills, the other arguments are the defaults.
-    let made = unsafe {
-        ffi::av_hwdevice_ctx_create(
-            &mut device,
-            ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            0,
-        )
-    };
+    let made = unsafe { ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) };
     (made >= 0).then_some(device)
 }
+
+const VULKAN: ffi::AVHWDeviceType = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN;
 
 /// Whether there is a Vulkan device to make pictures on.
 pub(crate) fn available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        device().is_some_and(|mut device| {
+        device(VULKAN).is_some_and(|mut device| {
             // SAFETY: the only reference to the device just made.
             unsafe { ffi::av_buffer_unref(&mut device) };
             true
@@ -39,9 +32,10 @@ pub(crate) struct Frames(*mut ffi::AVBufferRef);
 unsafe impl Send for Frames {}
 
 impl Frames {
-    /// Allocates a frame pool with the given size and software pixel format.
+    /// Allocates a frame pool with the given size and software pixel format, on a device of its own: two exports
+    /// encoding on one lose it (`VK_ERROR_DEVICE_LOST`), and a lost device never comes back.
     pub fn new(size: (u32, u32), sw_format: Pixel) -> Result<Self> {
-        let mut device = device().ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
+        let mut device = device(VULKAN).ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
         // SAFETY: `device` is our reference to a live device, given up once the frames context holds its own. The
         // frames context is fresh, filled in before it is initialised, and freed here if that fails or by `Drop`
         // otherwise.

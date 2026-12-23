@@ -1,4 +1,5 @@
 //! The GPU that decodes, and the copy of its pictures into system memory.
+use crate::vulkan::device;
 use anyhow::{Result, ensure};
 use ff::frame;
 use ffmpeg_next as ff;
@@ -6,20 +7,7 @@ use ffmpeg_next as ff;
 /// One CUDA device for every decoder: each of its own would cost a context and its memory.
 pub(super) fn cuda() -> Option<Device> {
     static DEVICE: std::sync::OnceLock<Option<Device>> = std::sync::OnceLock::new();
-    *DEVICE.get_or_init(|| {
-        let mut device = std::ptr::null_mut();
-        // SAFETY: `device` is an out parameter that the call fills, the other arguments are the defaults.
-        let made = unsafe {
-            ff::ffi::av_hwdevice_ctx_create(
-                &mut device,
-                ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        (made >= 0).then_some(Device(device))
-    })
+    *DEVICE.get_or_init(|| device(ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA).map(Device))
 }
 
 #[derive(Clone, Copy)]
@@ -58,10 +46,9 @@ pub(super) fn download(pool: &mut Option<Pool>, gpu: &frame::Video) -> Result<fr
         ensure!(size > 0, "GPU picture of unknown size");
         let size = size as usize;
         if pool.as_ref().is_none_or(|p| p.size != size) {
-            *pool = Some(Pool {
-                pool: ff::ffi::av_buffer_pool_init(size, None),
-                size,
-            });
+            let made = ff::ffi::av_buffer_pool_init(size, None);
+            ensure!(!made.is_null(), "out of memory");
+            *pool = Some(Pool { pool: made, size });
         }
         let buffer = ff::ffi::av_buffer_pool_get(pool.as_ref().unwrap().pool);
         ensure!(!buffer.is_null(), "out of memory");
