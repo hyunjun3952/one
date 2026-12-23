@@ -71,7 +71,5 @@ use probe::{is_picture, orientation, picture_stream, square_width, squared, stor
 pub fn init() -> Result<()> {
     ff::init()?;
     ff::log::set_level(ff::log::Level::Error);
-    #[cfg(windows)]
-    mf::keep_started();
     Ok(())
 }

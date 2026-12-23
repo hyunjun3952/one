@@ -11,13 +11,15 @@ unsafe extern "system" {
 /// `MF_VERSION` of Windows 7 and later.
 const VERSION: u32 = 0x0002_0070;
 
-/// Starts it once for the life of the process. Loaded by hand: Windows N has no `mfplat.dll` until the user
-/// adds the media features, and the app has to start there too.
-pub(crate) fn keep_started() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
+/// Adds one start that is never given back. Loaded by hand: Windows N has no `mfplat.dll` until the user adds
+/// the media features, and the app has to start there too.
+///
+/// Call before each Media Foundation encoder is opened: FFmpeg 9.1 shuts down twice when the open fails, which
+/// takes one start that is not its own.
+pub(crate) fn add_start() {
     // SAFETY: the names end in a zero, and `MFStartup` has the signature it is cast to. The library is never
     // freed, so its count of starts holds.
-    STARTED.call_once(|| unsafe {
+    unsafe {
         let library = LoadLibraryA(c"mfplat.dll".as_ptr());
         if library.is_null() {
             return;
@@ -27,5 +29,5 @@ pub(crate) fn keep_started() {
             // A failure leaves FFmpeg to report it when it opens an encoder.
             start(VERSION, 0);
         }
-    });
+    }
 }

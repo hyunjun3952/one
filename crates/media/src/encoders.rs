@@ -73,6 +73,10 @@ pub(crate) enum EncoderUse {
 
 pub(crate) fn tune(name: &str, v: &mut encoder::video::Video, use_for: EncoderUse) -> Dictionary<'static> {
     let quick = matches!(use_for, EncoderUse::Proxy);
+    #[cfg(windows)]
+    if codec_name(name).ends_with("_mf") {
+        crate::mf::add_start();
+    }
     let mut options = Dictionary::new();
     let vendor = name.rsplit('_').next().unwrap_or_default();
     match (name, vendor) {
