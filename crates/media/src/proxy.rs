@@ -35,6 +35,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
     );
     let colour = first.colour;
 
+    crate::demux::check_name(part)?;
     let mut octx = format::output_as(part, "mp4")?;
     let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
     let time = Rational(1, CLOCK as i32);

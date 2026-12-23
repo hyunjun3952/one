@@ -1,4 +1,5 @@
 //! Jumps through a file with keyframes far apart, as a recorder writes it: what is read again and what is shown.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{dir, ffmpeg};
@@ -26,13 +27,25 @@ fn recording(dir: &Path, extension: &str) -> PathBuf {
     let out = dir.join(format!("recording.{extension}"));
     let video = format!("testsrc2=s=640x360:r={FPS}:d=12");
     let gop = GOP.to_string();
-    let codec = ["-c:v", "h264_nvenc", "-g", &gop, "-bf", "2", "-pix_fmt", "yuv420p"];
+    let codec = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-g",
+        &gop,
+        "-sc_threshold",
+        "0",
+        "-bf",
+        "2",
+        "-pix_fmt",
+        "yuv420p",
+    ];
     ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &codec, &[out.to_str().unwrap()]].concat());
     out
 }
 
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_jump_ahead_inside_one_group_of_pictures_reads_on_instead_of_seeking() {
     one_media::init().unwrap();
     let d = dir("inside");
@@ -63,7 +76,6 @@ fn a_jump_ahead_inside_one_group_of_pictures_reads_on_instead_of_seeking() {
 }
 
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_glimpse_far_away_shows_the_keyframe_before_it_and_the_exact_picture_reads_on() {
     one_media::init().unwrap();
     let d = dir("glimpse");
@@ -92,7 +104,6 @@ fn a_glimpse_far_away_shows_the_keyframe_before_it_and_the_exact_picture_reads_o
 }
 
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn glimpses_ahead_inside_one_group_never_go_back_and_get_there() {
     one_media::init().unwrap();
     let d = dir("ahead");
@@ -117,7 +128,6 @@ fn glimpses_ahead_inside_one_group_never_go_back_and_get_there() {
 }
 
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn a_read_given_up_leaves_the_cursor_where_it_got_to() {
     one_media::init().unwrap();
     let d = dir("give-up");
@@ -137,6 +147,73 @@ fn a_read_given_up_leaves_the_cursor_where_it_got_to() {
     // Not given up, it answers as `frame_at` does.
     let got = cursor.frame_until(at(230), &|| false).unwrap().unwrap();
     assert_eq!(frame(got.pts), 230);
+    drop(cursor);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Pictures left out on the way to a far time that was given up are missed when a nearer one is asked for next.
+#[test]
+fn a_nearer_time_after_a_read_given_up_shows_its_own_picture() {
+    one_media::init().unwrap();
+    let d = dir("nearer");
+    let src = recording(&d, "mp4");
+    let mut cursor = Cursor::open(&src).unwrap();
+    let asked = Cell::new(0);
+    let give_up = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 5
+    };
+    assert!(cursor.frame_until(at(110), &give_up).unwrap().is_none());
+    let reached = frame(cursor.position());
+    let shown: Vec<_> = (reached + 1..reached + 7)
+        .map(|n| (n, frame(cursor.frame_at(at(n)).unwrap().pts)))
+        .collect();
+    assert!(
+        shown.iter().all(|(asked, got)| asked == got),
+        "(asked, shown): {shown:?}"
+    );
+    drop(cursor);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A recorder that crashed left no list of keyframes. What was read of the file is not one: a far jump would read
+/// and decode everything on the way.
+#[test]
+fn a_far_jump_in_a_file_without_a_keyframe_list_seeks() {
+    one_media::init().unwrap();
+    let d = dir("unlisted");
+    let whole = recording(&d, "mkv");
+    let [live, cut, flash] = ["live.mkv", "cut.mkv", "flash.flv"].map(|name| d.join(name));
+    let copy = ["-i", whole.to_str().unwrap(), "-c", "copy"];
+    ffmpeg(&[&copy[..], &["-f", "matroska", "-live", "1", live.to_str().unwrap()]].concat());
+    ffmpeg(&[&copy[..], &[flash.to_str().unwrap()]].concat());
+    // A copy that was broken off: its header still gives the length, its list was at the end.
+    let bytes = std::fs::read(&whole).unwrap();
+    std::fs::write(&cut, &bytes[..bytes.len() * 95 / 100]).unwrap();
+    for src in [live, cut, flash] {
+        let mut cursor = Cursor::open(&src).unwrap();
+        // Played past the second keyframe, the last one the demuxer has come across.
+        for n in 1..=130 {
+            cursor.frame_at(at(n)).unwrap();
+        }
+        let seeks = cursor.seeks;
+        assert!(!cursor.is_near(at(300)), "{}", src.display());
+        assert_eq!(frame(cursor.frame_at(at(300)).unwrap().pts), 300, "{}", src.display());
+        assert!(cursor.seeks > seeks, "{}", src.display());
+        drop(cursor);
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Kept for stepping back, the last pictures take 256 MB of each file: played on, they are let go.
+#[test]
+fn stepping_back_and_then_on_again_shows_the_right_pictures() {
+    one_media::init().unwrap();
+    let d = dir("back-and-on");
+    let mut cursor = Cursor::open(&recording(&d, "mp4")).unwrap();
+    for n in [200, 199, 198, 190, 195, 200, 201, 202, 230, 229, 228, 227, 240, 226] {
+        assert_eq!(frame(cursor.frame_at(at(n)).unwrap().pts), n);
+    }
     drop(cursor);
     std::fs::remove_dir_all(d).unwrap();
 }

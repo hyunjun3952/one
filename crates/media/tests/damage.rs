@@ -188,3 +188,24 @@ fn a_file_that_cannot_be_read_any_more_is_an_error_and_not_its_end() {
     }
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// Old Linux archives hold names in EUC-KR; Windows allows half a surrogate pair.
+#[test]
+fn a_name_that_is_not_unicode_is_an_error_and_not_a_crash() {
+    one_media::init().unwrap();
+    #[cfg(unix)]
+    let name = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"\xc7\xd1.mp4".to_vec());
+    #[cfg(windows)]
+    let name = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800, 0x2e, 0x6d, 0x70, 0x34]);
+    let path = Path::new(&name);
+    assert!(probe(path).is_err());
+    assert!(Cursor::open(path).is_err());
+    let d = dir("name");
+    let whole = d.join("whole.mkv");
+    counting(&whole, 30, 30);
+    let (p, _) = project_of(&whole);
+    let out = d.join(path);
+    assert!(export(&p, &Export::youtube(&p, out.clone()), |_, _| true).is_err());
+    assert!(one_media::make_proxy(&whole, &out, |_| true).is_err());
+    std::fs::remove_dir_all(d).unwrap();
+}

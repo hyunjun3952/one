@@ -155,3 +155,30 @@ fn a_large_photo_keeps_the_pixels_a_zoom_shows() {
     one_media::set_picture_max(16384);
     assert_eq!(read(10_000), 10_000);
 }
+
+/// Video stored as RGB, grey or full range Y'CbCr is converted for showing: what it is then marked as must be what
+/// the conversion made.
+#[test]
+fn video_in_an_unusual_pixel_format_keeps_its_colours() {
+    let d = dir("pixel-formats");
+    for (name, filter, format, range, want) in [
+        ("rgb.mkv", "color=red:s=1280x720", "bgr0", "pc", [254, 0, 0]),
+        ("rgb-small.mkv", "color=red:s=64x48", "bgr0", "pc", [254, 0, 0]),
+        ("j440.mkv", "color=white:s=64x48", "yuv440p", "pc", [255; 3]),
+        ("j444.mkv", "color=white:s=64x48", "yuv444p", "pc", [255; 3]),
+        ("j411.mkv", "color=black:s=64x48", "yuv411p", "pc", [0; 3]),
+        ("grey.mkv", "color=white:s=64x48", "gray", "pc", [255; 3]),
+        ("grey-black.mkv", "color=black:s=64x48", "gray", "pc", [0; 3]),
+    ] {
+        let out = d.join(name);
+        // MJPEG in Matroska is what gives the J formats; it takes neither RGB nor grey.
+        let codec = if format.starts_with("yuv4") { "mjpeg" } else { "ffv1" };
+        let filter = format!("{filter}:r=30:d=0.2,scale=out_range={range},format={format}");
+        let encode = ["-c:v", codec, "-color_range", range, "-strict", "-1", "-q:v", "1"];
+        ffmpeg(&[&["-f", "lavfi", "-i", &filter][..], &encode, &[out.to_str().unwrap()]].concat());
+        let frame = Cursor::open(&out).unwrap().frame_at(0).unwrap();
+        let got = drawn(&frame, 20, 20);
+        assert!(near(got, want), "{name}: {got:?}, not {want:?}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}

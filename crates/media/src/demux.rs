@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN};
 use ffmpeg_next as ff;
-use one_core::{SECOND, Time};
+use one_core::{SECOND, Time, tick_time, ticks_in};
 use std::path::Path;
 
 /// Where the container starts, in AV_TIME_BASE units: zero when it does not say.
@@ -12,7 +12,18 @@ pub(crate) fn container_start(input: &format::context::Input) -> i64 {
     if start == ff::ffi::AV_NOPTS_VALUE { 0 } else { start }
 }
 
+/// FFmpeg takes names in UTF-8, and its wrapper panics at any other.
+pub(crate) fn check_name(path: &Path) -> Result<()> {
+    ensure!(
+        path.to_str().is_some(),
+        "파일 이름을 읽을 수 없습니다: {}",
+        path.display()
+    );
+    Ok(())
+}
+
 pub(crate) fn open(path: &Path) -> Result<format::context::Input> {
+    check_name(path)?;
     format::input(path).with_context(|| format!("open {}", path.display()))
 }
 
@@ -64,10 +75,7 @@ impl Demux {
         if input.format().name().contains("matroska") {
             let _ = input.seek(0, ..1);
         }
-        let indexed = input.stream(index).is_some_and(|stream| {
-            // SAFETY: the stream belongs to the open input borrowed here; counting only reads it.
-            unsafe { ff::ffi::avformat_index_get_entries_count(stream.as_ptr()) > 0 }
-        });
+        let indexed = lists_keyframes(&input, index);
         let stream = input.stream(index).unwrap();
         let (time_base, framing) = (stream.time_base(), slice_framing(stream.parameters()));
         let origin = container_start(&input);
@@ -89,8 +97,7 @@ impl Demux {
     pub(crate) fn time(&self, ts: i64) -> Time {
         let absolute =
             ts as i128 * self.time_base.numerator() as i128 * SECOND as i128 / self.time_base.denominator() as i128;
-        let origin = self.origin as i128 * SECOND as i128 / ff::ffi::AV_TIME_BASE as i128;
-        (absolute - origin) as Time
+        absolute as Time - tick_time(self.origin, ff::ffi::AV_TIME_BASE)
     }
 
     /// The keyframe at or before `t` in the container's index, which a seek to `t` lands on. None without an index
@@ -101,7 +108,7 @@ impl Demux {
             return None;
         }
         let stream = self.input.stream(self.index)?;
-        let ts = (t as i128 + self.origin as i128 * SECOND as i128 / ff::ffi::AV_TIME_BASE as i128)
+        let ts = (t as i128 + tick_time(self.origin, ff::ffi::AV_TIME_BASE) as i128)
             * self.time_base.denominator() as i128
             / (self.time_base.numerator() as i128 * SECOND as i128).max(1);
         // SAFETY: the stream belongs to the open input, which `&self` keeps alive and nothing else changes
@@ -121,7 +128,7 @@ impl Demux {
     pub(crate) fn seek(&mut self, to: Time) -> Result<()> {
         // FFmpeg keeps an error of the drive and gives it again at the end of the file, long after the drive is back.
         self.input.clear_eof();
-        let ts = (to as i128 * ff::ffi::AV_TIME_BASE as i128 / SECOND as i128) as i64 + self.origin;
+        let ts = ticks_in(to, ff::ffi::AV_TIME_BASE) + self.origin;
         if to <= 0 && self.input.format().name() == "mpegts" {
             // Without an index a seek by time is a guess, which can land past the first keyframe even for 0.
             // SAFETY: the context is open and `&mut self` is the only way to it.
@@ -202,6 +209,30 @@ impl Demux {
         }
         Ok(None)
     }
+}
+
+/// Whether the container listed the stream's keyframes. A demuxer also lists those it reads (Matroska without
+/// cues, from a recorder that crashed, and FLV), so entries only up to where the file was read are not a list.
+fn lists_keyframes(input: &format::context::Input, index: usize) -> bool {
+    let Some(stream) = input.stream(index) else {
+        return false;
+    };
+    let format = input.format();
+    // SAFETY: the stream and the reading context belong to the open input borrowed here, which nothing changes
+    // meanwhile; the count, the last entry and the number of bytes read are only read.
+    let (count, last, read) = unsafe {
+        let count = ff::ffi::avformat_index_get_entries_count(stream.as_ptr());
+        let last = ff::ffi::avformat_index_get_entry(stream.as_ptr().cast_mut(), count - 1);
+        let io = (*input.as_ptr()).pb;
+        if last.is_null() || io.is_null() {
+            return false;
+        }
+        (count, (*last).pos, (*io).bytes_read)
+    };
+    // The seek at opening reads a Matroska file on to its second keyframe: a single one is all there are.
+    let only = count == 1 && format.name().contains("matroska") && input.duration() > 0;
+    // MPEG program streams list what they came across while guessing the length, at the start and at the end.
+    format.name() != "mpeg" && (only || last > read)
 }
 
 /// How to find the slices of a stream whose packets say which pictures nothing else is built from.

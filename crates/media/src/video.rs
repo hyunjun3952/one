@@ -3,14 +3,13 @@ mod gpu;
 mod still;
 
 use crate::compose::Scaler;
-use crate::{Demux, hdr, is_picture, open, picture_stream, quarter_turns, shrunk, square_width, squared};
+use crate::{Demux, hdr, is_picture, open, picture_stream, shrunk, square_width, squared, upright};
 use anyhow::{Context as _, Result, bail, ensure};
-use deinterlace::keep_one_field;
+use deinterlace::{keep_one_field, own};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
 use gpu::{Pool, cuda, download};
-use one_core::to_seconds;
-use one_core::{SECOND, Time};
+use one_core::{SECOND, Time, to_seconds};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -63,6 +62,8 @@ pub struct Cursor {
     decoder: decoder::Video,
     pub hardware: bool,
     turn: u8,
+    /// The stored picture is mirrored left to right before it is turned.
+    mirrored: bool,
     scaler: Option<Scaler>,
     downloads: Option<Pool>,
     picture: bool,
@@ -128,22 +129,19 @@ impl Cursor {
 
     pub fn open(path: &Path) -> Result<Self> {
         // NVDEC rejects some formats (10-bit H.264) only once it sees data: try, then fall back.
-        let mut hardware = Self::with(path, true)?;
-        match hardware.restart(0) {
-            Ok(()) => Ok(hardware),
-            Err(_) => {
-                let mut software = Self::with(path, false)?;
-                software.restart(0)?;
-                Ok(software)
-            }
-        }
+        let started = |hardware| {
+            let mut cursor = Self::with(path, hardware)?;
+            cursor.restart(0)?;
+            Ok(cursor)
+        };
+        started(true).or_else(|_: anyhow::Error| started(false))
     }
 
     fn with(path: &Path, hardware: bool) -> Result<Self> {
         let input = open(path)?;
         let stream = picture_stream(&input).context("no video stream")?;
         let (index, id) = (stream.index(), stream.parameters().id());
-        let turn = quarter_turns(&stream);
+        let turn = upright(&stream);
         let picture = is_picture(&input);
         let stored = crate::stored_size(&stream.parameters()).0;
         let wide = (stored, square_width(&input, &stream, stored));
@@ -161,7 +159,11 @@ impl Cursor {
                 kind: codec::threading::Type::Frame,
                 count: 3,
             });
-            let decoder = context.video()?;
+            // The first AV1 decoder in the list, the one a codec's number gives, runs on the processor only.
+            let decoder = match id {
+                codec::Id::AV1 => context.open_as("av1")?.video()?,
+                _ => context.video()?,
+            };
             return Ok(Self::new(demux, decoder, true, turn, picture, wide));
         }
         let mut context = demux.decoder()?;
@@ -173,12 +175,20 @@ impl Cursor {
         Ok(Self::new(demux, decoder, false, turn, picture, wide))
     }
 
-    fn new(demux: Demux, decoder: decoder::Video, hardware: bool, turn: u8, picture: bool, wide: (u32, u32)) -> Self {
+    fn new(
+        demux: Demux,
+        decoder: decoder::Video,
+        hardware: bool,
+        (turn, mirrored): (u8, bool),
+        picture: bool,
+        wide: (u32, u32),
+    ) -> Self {
         Self {
             demux,
             decoder,
             hardware,
             turn,
+            mirrored,
             scaler: None,
             downloads: None,
             picture,
@@ -253,9 +263,12 @@ impl Cursor {
         } else if raw.format() == Pixel::NV12 && raw.width() == width {
             raw
         } else {
-            // swscale turns the J formats into limited range while converting.
-            if matches!(raw.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P) {
-                full_range = false;
+            // swscale makes limited range of RGB, of grey and of the J formats, and BT.601 of RGB.
+            if let Some(format) = raw.format().descriptor() {
+                let name = format.name();
+                let rgb = ["rgb", "bgr", "gbr", "pal8"].iter().any(|n| name.contains(n));
+                bt709 &= !rgb;
+                full_range &= !(rgb || name.starts_with("yuvj") || format.nb_components() < 3);
             }
             let from = (raw.format(), (raw.width(), raw.height()));
             let to = (Pixel::NV12, (width, raw.height()));
@@ -267,6 +280,9 @@ impl Cursor {
         };
         if let Some(top) = fields {
             keep_one_field(&mut nv12, top)?;
+        }
+        if self.mirrored {
+            mirror(&mut nv12)?;
         }
         Ok(Arc::new(Frame {
             pts,
@@ -290,7 +306,8 @@ impl Cursor {
         self.behind.clear();
         (self.current, self.next) = (None, None);
         // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
-        // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier.
+        // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier, each
+        // time twice as far back: how far apart the keyframes are is not known.
         let mut back = 0;
         loop {
             if !std::mem::take(&mut self.fresh) || t > 0 {
@@ -300,7 +317,7 @@ impl Cursor {
             }
             self.current = self.decode()?;
             let late = self.current.as_ref().is_none_or(|first| first.pts() > t);
-            if !late || t - back <= 0 || back >= 16 * SECOND {
+            if !late || t - back <= 0 {
                 break;
             }
             back = (back * 2).max(SECOND);
@@ -384,6 +401,10 @@ impl Cursor {
         } else if t < self.from {
             let before = self.behind.partition_point(|f| f.pts <= t);
             return Ok(Some(self.behind[before - 1].clone()));
+        } else if self.landed.is_some_and(|(_, to)| t > to + SECOND) {
+            // Played on, not one step back and one on: the memory is needed for other files.
+            self.backwards = false;
+            self.behind.clear();
         }
         // Pictures well before `t` are never shown. Reading backwards, those that fit in `behind` are.
         let margin = match (&self.current, &self.next) {
@@ -394,9 +415,10 @@ impl Cursor {
         if !self.read_to(t, give_up)? {
             return Ok(None);
         }
-        // A gap longer than the margin: the picture for `t` may be one that was left out.
+        // The picture for `t` may be one that was left out: before a gap longer than the margin, or on the way to
+        // a later time that was given up.
         let current = self.position();
-        if self.demux.dropped.is_some_and(|d| d > current && d <= t) {
+        if self.demux.dropped.is_some_and(|d| d > current) {
             self.restart(t)?;
             if !self.read_to(t, give_up)? {
                 return Ok(None);
@@ -429,7 +451,7 @@ impl Cursor {
 
     /// `frame_at(t)`, and the time from which the picture after it shows: until then it is the answer for any
     /// time after its own.
-    pub fn frame_span(&mut self, t: Time) -> Result<(Arc<Frame>, Time)> {
+    pub(crate) fn frame_span(&mut self, t: Time) -> Result<(Arc<Frame>, Time)> {
         let frame = self.frame_at(t)?;
         let end = if frame.pts >= self.from {
             self.next.as_ref().map_or(Time::MAX, Picture::pts)
@@ -472,6 +494,20 @@ impl Cursor {
     }
 }
 
+/// Turns an NV12 picture around left to right.
+fn mirror(nv12: &mut frame::Video) -> Result<()> {
+    own(nv12)?;
+    let width = nv12.width() as usize;
+    let (luma, chroma) = (nv12.stride(0), nv12.stride(1));
+    for row in nv12.data_mut(0).chunks_mut(luma) {
+        row[..width].reverse();
+    }
+    for row in nv12.data_mut(1).chunks_mut(chroma) {
+        row[..width.next_multiple_of(2)].as_chunks_mut::<2>().0.reverse();
+    }
+    Ok(())
+}
+
 /// Reads frames from a file by source timestamp.
 pub trait Reader {
     /// True when `t` is reachable without seeking.
@@ -499,7 +535,7 @@ impl Reader for Cursor {
 /// One picture of a file from the decoders of the last picture, the most recently used last. The last
 /// `taken` already serve other layers of this one. Kept by file, not by layer, so that a layer coming or
 /// going does not reopen the others.
-pub fn pooled<R: Reader>(
+pub(crate) fn pooled<R: Reader>(
     pool: &mut Vec<(PathBuf, R)>,
     path: PathBuf,
     open: impl FnOnce(&Path) -> Result<R>,
@@ -535,15 +571,24 @@ pub fn pick<R: Reader>(
 }
 
 /// Small RGB pictures (width, height, pixels) of a file at `times`, in order, for the media list and
-/// the timeline. Stops when `each` returns false.
+/// the timeline. A moment that cannot be read is black: what a picture shows is told by its place in the order.
+/// Stops when `each` returns false.
 pub fn thumbnails(path: &Path, times: &[Time], mut each: impl FnMut(u32, u32, Vec<u8>) -> bool) -> Result<()> {
     let mut cursor = Cursor::open(path)?;
+    let mut size = (160, 90);
     for &t in times {
-        let frame = cursor.frame_at(t)?;
-        let (width, height, pixels) = shrunk(&frame, (160, 90), false)?;
+        let (width, height, pixels) = match cursor.frame_at(t) {
+            Ok(frame) => shrunk(&frame, (160, 90), false)?,
+            Err(_) => (size.0, size.1, vec![0; (size.0 * size.1 * 3) as usize]),
+        };
+        size = (width, height);
         if !each(width, height, pixels) {
             break;
         }
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/video.rs"]
+mod tests;

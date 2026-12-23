@@ -1,6 +1,7 @@
 //! The timeline's pictures, decoded and put together one output frame at a time.
 use crate::ahead::Ahead;
-use crate::{Canvas, Colour, Cursor, Item, Renderer, Subtitles, pooled};
+use crate::video::pooled;
+use crate::{Canvas, Colour, Cursor, Item, Renderer, Subtitles};
 use anyhow::{Result, bail};
 use ffmpeg_next::frame;
 use one_core::Project;

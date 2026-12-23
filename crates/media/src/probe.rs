@@ -3,7 +3,7 @@ use crate::demux::{Demux, container_start, open, read_packet};
 use anyhow::{Context, Result, bail};
 use ff::{codec, format, media::Type, util::mathematics::rescale::Rescale as _};
 use ffmpeg_next as ff;
-use one_core::{Rate, SECOND, Time, VideoInfo};
+use one_core::{Rate, Time, VideoInfo, tick_time};
 use std::path::Path;
 
 pub struct Info {
@@ -13,30 +13,31 @@ pub struct Info {
 }
 
 pub fn probe(path: &Path) -> Result<Info> {
-    let input = open(path)?;
-    let duration = input.duration();
+    let mut input = open(path)?;
+    let picture = is_picture(&input);
     // A picture file has no length: zero says so.
-    let duration = if is_picture(&input) {
-        0
-    } else if duration == ff::ffi::AV_NOPTS_VALUE || duration <= 0 {
-        measure(path)?
-    } else {
-        duration
-    };
-    if !is_picture(&input) && duration <= 0 {
+    let duration = if picture { 0 } else { length(path, &mut input)? };
+    if !picture && duration <= 0 {
         bail!("{}: unknown length", path.display());
     }
-    let video = match picture_stream(&input) {
-        Some(s) => {
-            let params = s.parameters();
-            let (width, height) = stored_size(&params);
-            let width = square_width(&input, &s, width);
-            let average = s.avg_frame_rate();
-            let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
-            // A phone held upright records sideways and says so, a camera in a photo's EXIF.
-            let sideways = quarter_turns(&s) % 2 == 1
-                || is_picture(&input)
-                    && first_picture(path)?
+    let shown = picture_stream(&input).map(|s| {
+        let (width, height) = stored_size(&s.parameters());
+        let average = s.avg_frame_rate();
+        let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
+        // A phone held upright records sideways and says so.
+        let sideways = upright(&s).0 % 2 == 1;
+        ((square_width(&input, &s, width), height), rate, sideways)
+    });
+    let audio_streams = input
+        .streams()
+        .filter(|s| s.parameters().medium() == Type::Audio)
+        .count() as u32;
+    let video = match shown {
+        Some(((width, height), rate, sideways)) => {
+            // A camera says it in a photo's EXIF.
+            let sideways = sideways
+                || picture
+                    && first_picture(input)?
                         .as_ref()
                         .and_then(orientation)
                         .is_some_and(|m| m[0] == 0);
@@ -45,18 +46,33 @@ pub fn probe(path: &Path) -> Result<Info> {
         }
         None => None,
     };
-    let audio_streams = input
-        .streams()
-        .filter(|s| s.parameters().medium() == Type::Audio)
-        .count() as u32;
     if video.is_none() && audio_streams == 0 {
         bail!("{}: no picture and no sound", path.display());
     }
-    let duration = (duration as i128 * SECOND as i128 / ff::ffi::AV_TIME_BASE as i128) as Time;
     Ok(Info {
-        duration,
+        duration: tick_time(duration, ff::ffi::AV_TIME_BASE),
         video,
         audio_streams,
+    })
+}
+
+/// The length the header gives, in AV_TIME_BASE units, else a measured one. One that FFmpeg worked out from the bit
+/// rate is a guess, but for sound whose every sample takes the same room.
+fn length(path: &Path, input: &mut format::context::Input) -> Result<i64> {
+    let given = input.duration().max(0);
+    // SAFETY: reads one field of the open context.
+    let method = unsafe { (*input.as_ptr()).duration_estimation_method };
+    let guessed = method == ff::ffi::AVDurationEstimationMethod::AVFMT_DURATION_FROM_BITRATE
+        && input.streams().any(|s| {
+            // SAFETY: looks a codec's number up in a table.
+            unsafe { ff::ffi::av_get_exact_bits_per_sample(s.parameters().id().into()) == 0 }
+        });
+    if given > 0 && !guessed {
+        return Ok(given);
+    }
+    Ok(match measure(path, input)? {
+        0 => given,
+        measured => measured,
     })
 }
 
@@ -66,15 +82,14 @@ const TAIL: u64 = 32 << 20;
 /// The length of a file whose header does not give it (a Matroska file written as a stream, by a live or
 /// crashed recorder), in AV_TIME_BASE units: where its last packet ends. Reading every packet of hours of
 /// recording took seconds, so of a Matroska file only the header and the end are read.
-fn measure(path: &Path) -> Result<i64> {
-    let mut input = open(path)?;
-    let start = container_start(&input);
+fn measure(path: &Path, input: &mut format::context::Input) -> Result<i64> {
+    let start = container_start(input);
     let matroska = input.format().name().starts_with("matroska");
     let tail = if matroska { header_and_tail(path) } else { None };
     let end = tail.and_then(|url| last_packet_end(&mut format::input(&url).ok()?).ok()?);
     let end = match end {
         Some(end) => Some(end),
-        None => last_packet_end(&mut input)?,
+        None => last_packet_end(input)?,
     };
     Ok(end.map_or(0, |end| end.saturating_sub(start)))
 }
@@ -196,8 +211,7 @@ pub(crate) fn orientation(raw: &ff::frame::Video) -> Option<[i32; 4]> {
 }
 
 /// The first picture of a file, decoded.
-fn first_picture(path: &Path) -> Result<Option<ff::frame::Video>> {
-    let input = open(path)?;
+fn first_picture(input: format::context::Input) -> Result<Option<ff::frame::Video>> {
     let index = picture_stream(&input).context("no video stream")?.index();
     let mut demux = Demux::new(input, index);
     let mut decoder = demux.decoder()?.video()?;
@@ -212,20 +226,25 @@ pub(crate) fn stored_size(params: &codec::Parameters) -> (u32, u32) {
     (width.max(0) as u32, height.max(0) as u32)
 }
 
-/// Quarter turns clockwise needed to show the stream upright.
-pub(crate) fn quarter_turns(stream: &ff::format::stream::Stream) -> u8 {
+/// How the stream is shown upright: mirrored left to right first if the second is true, then turned by this many
+/// quarter turns clockwise.
+pub(crate) fn upright(stream: &ff::format::stream::Stream) -> (u8, bool) {
     let Some(side) = stream
         .side_data()
         .find(|d| matches!(d.kind(), ff::codec::packet::side_data::Type::DisplayMatrix))
     else {
-        return 0;
+        return (0, false);
     };
     let bytes = side.data();
     if bytes.len() < 36 {
-        return 0;
+        return (0, false);
     }
     // The 3 x 3 matrix of 16.16 numbers, row by row.
-    let m: [f64; 9] = std::array::from_fn(|i| i32::from_ne_bytes(bytes[i * 4..][..4].try_into().unwrap()) as f64);
+    let mut m: [f64; 9] = std::array::from_fn(|i| i32::from_ne_bytes(bytes[i * 4..][..4].try_into().unwrap()) as f64);
+    let mirrored = m[0] * m[4] - m[1] * m[3] < 0.0;
+    if mirrored {
+        (m[0], m[1]) = (-m[0], -m[1]);
+    }
     // As `av_display_rotation_get`: the angle of the first row, in degrees counterclockwise. NaN for a matrix
     // that is not a rotation, which comes out as no turn.
     let (across, down) = (m[0].hypot(m[3]), m[1].hypot(m[4]));
@@ -234,7 +253,7 @@ pub(crate) fn quarter_turns(stream: &ff::format::stream::Stream) -> u8 {
     } else {
         -(m[1] / down).atan2(m[0] / across).to_degrees()
     };
-    ((-angle / 90.0).round() as i32).rem_euclid(4) as u8
+    (((-angle / 90.0).round() as i32).rem_euclid(4) as u8, mirrored)
 }
 
 #[cfg(test)]

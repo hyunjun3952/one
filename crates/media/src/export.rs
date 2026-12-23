@@ -307,6 +307,7 @@ fn write(
     let fps = rate.num as f64 / rate.den as f64;
     let mut picture = Picture::default();
 
+    crate::demux::check_name(part)?;
     let mut octx = format::output_as(part, codec.muxer(&settings.path))?;
     let mut video = None;
     let mut canvas = None;

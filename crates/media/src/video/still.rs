@@ -33,21 +33,28 @@ pub(super) fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Fra
         scaler.run(from, &mut out)?;
         Ok(out)
     };
-    let mut rgba = convert(raw, Pixel::RGBA, size)?;
-    let nv12 = match orientation(raw) {
-        None => convert(raw, Pixel::NV12, size)?,
-        Some(matrix) => {
-            rgba = reorient(&rgba, matrix);
-            convert(&rgba, Pixel::NV12, (rgba.width(), rgba.height()))?
-        }
+    // Two components are grey and alpha, four are colours and alpha; a palette may have clear entries.
+    let see_through =
+        raw.format() == Pixel::PAL8 || raw.format().descriptor().is_none_or(|d| d.nb_components() % 2 == 0);
+    let turned = orientation(raw);
+    // Of a camera photo this copy would be 200 MB, made only to find it opaque.
+    let rgba = match turned {
+        Some(matrix) => Some(reorient(&convert(raw, Pixel::RGBA, size)?, matrix)),
+        None if see_through => Some(convert(raw, Pixel::RGBA, size)?),
+        None => None,
     };
-    let width = rgba.width() as usize;
-    let alpha: Vec<u8> = rgba
-        .data(0)
-        .chunks(rgba.stride(0))
-        .take(rgba.height() as usize)
-        .flat_map(|row| row[..width * 4].iter().skip(3).step_by(4).copied())
-        .collect();
+    let nv12 = match &rgba {
+        Some(rgba) if turned.is_some() => convert(rgba, Pixel::NV12, (rgba.width(), rgba.height()))?,
+        _ => convert(raw, Pixel::NV12, size)?,
+    };
+    let alpha: Option<Vec<u8>> = rgba.filter(|_| see_through).map(|rgba| {
+        let width = rgba.width() as usize;
+        rgba.data(0)
+            .chunks(rgba.stride(0))
+            .take(rgba.height() as usize)
+            .flat_map(|row| row[..width * 4].iter().skip(3).step_by(4).copied())
+            .collect()
+    });
     Ok(Frame {
         pts,
         nv12,
@@ -57,7 +64,7 @@ pub(super) fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Fra
         },
         turn,
         // An opaque picture can go straight to the screen.
-        alpha: alpha.iter().any(|&a| a < 255).then_some(alpha),
+        alpha: alpha.filter(|alpha| alpha.iter().any(|&a| a < 255)),
     })
 }
 
