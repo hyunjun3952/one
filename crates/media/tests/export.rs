@@ -214,3 +214,21 @@ fn an_export_does_not_write_over_a_font_or_a_lut() {
     assert!(error.to_string().contains("source"), "{error}");
     assert_eq!(std::fs::read(file).unwrap(), b"font");
 }
+
+/// Without the space for it a file past 4 GB (some 6 hours) could not say how long it is.
+#[test]
+fn a_wav_file_leaves_room_for_a_length_past_4_gb() {
+    one_media::init().unwrap();
+    let dir = dir("long-wav");
+    let tone = dir.join("tone.wav");
+    ffmpeg(&["-f", "lavfi", "-i", "sine=r=48000:d=1", tone.to_str().unwrap()]);
+    let (p, _) = common::project_of(&tone);
+    let out = dir.join("out.wav");
+    let mut settings = Export::youtube(&p, out.clone());
+    settings.codec = one_media::Codec::Wav;
+    export(&p, &settings, |_, _| true).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(bytes.starts_with(b"RIFF") && bytes[..100].windows(4).any(|w| w == b"JUNK"));
+    assert_eq!(probe(&out).unwrap().duration, SECOND);
+    std::fs::remove_dir_all(dir).unwrap();
+}

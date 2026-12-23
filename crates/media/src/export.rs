@@ -323,6 +323,8 @@ fn write(
 
     let mut options = Dictionary::new();
     options.set("movflags", "faststart");
+    // Past 4 GB, some 6 hours, a plain WAV cannot say how long it is.
+    options.set("rf64", "auto");
     octx.write_header_with(options)?;
 
     let sample_at = |t: Time| ticks_in(t, AUDIO_RATE);
