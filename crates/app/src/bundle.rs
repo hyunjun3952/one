@@ -70,10 +70,10 @@ pub fn copy_all(
 
 impl App {
     pub fn bundle_project(&mut self) {
-        let Some(parent) = rfd::FileDialog::new().set_title("묶음을 만들 폴더").pick_folder() else {
-            return;
-        };
-        self.bundle_into(&parent);
+        self.ask_file(
+            |dialog| dialog.set_title("묶음을 만들 폴더").pick_folder(),
+            |app, parent| app.bundle_into(&parent),
+        );
     }
 
     /// Makes a new folder under `parent` named after the project and starts copying into it.

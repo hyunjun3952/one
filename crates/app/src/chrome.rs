@@ -428,9 +428,7 @@ impl App {
     }
 
     pub fn import_dialog(&mut self) {
-        if let Some(files) = rfd::FileDialog::new().pick_files() {
-            self.import(files);
-        }
+        self.ask_file(|dialog| dialog.pick_files(), |app, files| app.import(files));
     }
 }
 

@@ -103,9 +103,9 @@ fn exported_message(path: &Path, note: Option<&str>) -> String {
 }
 
 /// One filter for each extension the format can go in. A name typed without one gets the usual.
-fn save_dialog(codec: Codec) -> Option<PathBuf> {
+fn save_dialog(dialog: rfd::FileDialog, codec: Codec) -> Option<PathBuf> {
     let extensions = codec.extensions();
-    let mut dialog = rfd::FileDialog::new().set_file_name(format!("video.{}", extensions[0]));
+    let mut dialog = dialog.set_file_name(format!("video.{}", extensions[0]));
     for extension in extensions {
         dialog = dialog.add_filter(extension.to_uppercase(), &[extension]);
     }
@@ -258,13 +258,15 @@ impl App {
     }
 
     fn save_chapters(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("텍스트", &["txt"])
-            .set_file_name("chapters.txt")
-            .save_file()
-        {
-            self.save_text(&path, &self.exported().0.chapters());
-        }
+        self.ask_file(
+            |dialog| {
+                dialog
+                    .add_filter("텍스트", &["txt"])
+                    .set_file_name("chapters.txt")
+                    .save_file()
+            },
+            |app, path| app.save_text(&path, &app.exported().0.chapters()),
+        );
     }
 
     /// Takes in a finished export and starts the next one.
@@ -399,9 +401,11 @@ impl App {
             ctx.copy_text(project.chapters());
             self.message = "챕터 복사됨".to_owned();
         }
-        if start && let Some(path) = save_dialog(form.codec) {
-            self.queue_export(form, path);
-            self.start_next(ctx);
+        if start {
+            self.ask_file(
+                move |dialog| save_dialog(dialog, form.codec),
+                move |app, path| app.queue_export(form, path),
+            );
         }
     }
 }

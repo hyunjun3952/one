@@ -94,9 +94,9 @@ impl App {
             });
         if save {
             self.pause();
-            if !self.save_thumbnail(&thumbnail.title, at) {
-                self.thumbnail = Some(thumbnail);
-            }
+            self.save_thumbnail(thumbnail.title.clone(), at);
+            // Open until a file is chosen.
+            self.thumbnail = Some(thumbnail);
         } else if open {
             if preview {
                 self.pause();
@@ -135,19 +135,21 @@ impl App {
         }
     }
 
-    fn save_thumbnail(&mut self, title: &str, at: one_core::Time) -> bool {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG", &["png"])
-            .set_file_name("thumbnail.png")
-            .save_file()
-        else {
-            return false;
-        };
-        let title = title.to_owned();
-        self.save_picture(path, move |project, path| {
-            one_media::thumbnail(project, at, path, &title, &style())
-        });
-        true
+    fn save_thumbnail(&mut self, title: String, at: one_core::Time) {
+        self.ask_file(
+            |dialog| {
+                dialog
+                    .add_filter("PNG", &["png"])
+                    .set_file_name("thumbnail.png")
+                    .save_file()
+            },
+            move |app, path| {
+                app.thumbnail = None;
+                app.save_picture(path, move |project, path| {
+                    one_media::thumbnail(project, at, path, &title, &style())
+                });
+            },
+        );
     }
 }
 

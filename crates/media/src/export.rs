@@ -10,6 +10,7 @@ use ff::{Dictionary, Rational, encoder, format, frame};
 use ffmpeg_next as ff;
 use one_core::{Project, Time, TrackKind, ticks_in, write_aside};
 pub(crate) use picture::Picture;
+use std::ffi::{c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 pub use video::prores_encoder;
@@ -389,7 +390,6 @@ fn write(
         Ok(())
     });
     encoded?;
-    // The end takes a while too: `faststart` moves the whole file.
     ensure!(progress(lead + total, lead + total), CANCELLED);
     if let Some(video) = &mut video {
         video.finish(&mut octx)?;
@@ -398,8 +398,36 @@ fn write(
         audio.finish(&mut octx)?;
     }
     ensure!(progress(lead + total, lead + total), CANCELLED);
-    octx.write_trailer().context("finish the file")?;
+    end_file(&mut octx, || progress(lead + total, lead + total))?;
     Ok(note)
+}
+
+/// Writes the end of the file. `go_on` is asked all along: `faststart` moves the whole file, minutes for a big one.
+fn end_file(octx: &mut format::context::Output, mut go_on: impl FnMut() -> bool) -> Result<()> {
+    type Stop<'a> = &'a mut dyn FnMut() -> bool;
+    extern "C" fn interrupt(stop: *mut c_void) -> c_int {
+        // SAFETY: the `stop` below, alive and used by nothing else while the end is written.
+        let stop = unsafe { &mut *stop.cast::<Stop>() };
+        stop() as c_int
+    }
+    let mut stopped = false;
+    let mut stop: Stop = &mut || {
+        stopped = stopped || !go_on();
+        stopped
+    };
+    // SAFETY: `octx` is live, and the pointer to `stop` is taken out again before `stop` ends.
+    let written = unsafe {
+        let callback = &raw mut (*octx.as_mut_ptr()).interrupt_callback;
+        (*callback).opaque = (&raw mut stop).cast();
+        (*callback).callback = Some(interrupt);
+        let written = octx.write_trailer();
+        (*callback).callback = None;
+        (*callback).opaque = std::ptr::null_mut();
+        written
+    };
+    // FFmpeg takes an interrupted read for the end of the file and calls the rewrite done.
+    ensure!(!stopped, CANCELLED);
+    written.context("finish the file")
 }
 
 #[cfg(test)]

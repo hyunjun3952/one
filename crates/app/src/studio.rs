@@ -4,7 +4,7 @@ use crate::inspector::{finished, slider};
 use crate::keys::Action;
 use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
-use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, Title, TrackKind};
+use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, SubtitleStyle, Title, TrackKind};
 use one_media::Colour;
 use one_media::{Canvas, VECTOR, WAVE, vectorscope, waveform};
 use std::sync::Arc;
@@ -141,9 +141,14 @@ impl App {
                     }
                 }
             });
-            if let Some(font) = crate::subtitles::font_picker(ui, "title font", &title.style.font) {
-                title.style.font = font;
-            }
+            crate::subtitles::font_picker(app, ui, "title font", &title.style.font, move |app, font| {
+                app.editor.edit(|p| {
+                    if let Some(Generated::Title(title)) = p.media(media).and_then(|m| m.generated.clone()) {
+                        let style = SubtitleStyle { font, ..title.style };
+                        p.set_title(media, Title { style, ..title });
+                    }
+                });
+            });
             let mut responses = Vec::new();
             slider(ui, &mut responses, &mut title.style.size, 0.03..=0.3, "크기 %", 100.0);
             slider(ui, &mut responses, &mut title.style.bottom, 0.1..=1.0, "높이 %", 100.0);
