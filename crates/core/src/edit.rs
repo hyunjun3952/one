@@ -1,9 +1,10 @@
 use crate::subtitle::CUE_LIMIT;
 use crate::{
     Clip, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
+    same_path,
 };
 use anyhow::{Result, ensure};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edge {
@@ -13,7 +14,7 @@ pub enum Edge {
 
 impl Project {
     pub fn add_media(&mut self, path: PathBuf, duration: Time, video: Option<VideoInfo>, audio_streams: u32) -> u32 {
-        if let Some(m) = self.media.iter().find(|m| m.path == path) {
+        if let Some(m) = self.media.iter().find(|m| same_path(&m.path, &path)) {
             return m.id;
         }
         let id = self.id();
@@ -31,10 +32,24 @@ impl Project {
         id
     }
 
+    /// Whether a clip shows it or could be switched to it, here or in a nested sequence.
     pub fn media_in_use(&self, media: u32) -> bool {
-        let angles = self.multicams.iter().find(|set| set.iter().any(|a| a.media == media));
-        self.clips()
-            .any(|c| c.media == media || angles.is_some_and(|set| set.iter().any(|a| a.media == c.media)))
+        let file = self.media(media).filter(|m| m.generated.is_none());
+        self.uses(media, file.map(|m| m.path.as_path()))
+    }
+
+    /// `media_in_use` for a file at `path`: imported inside a sequence it has an id of its own there.
+    fn uses(&self, media: u32, path: Option<&Path>) -> bool {
+        self.media.iter().any(|m| {
+            if let Some(Generated::Sequence(inner)) = &m.generated
+                && inner.uses(media, path)
+            {
+                return true;
+            }
+            let angles = self.angles(m.id).unwrap_or_default();
+            (m.id == media || m.generated.is_none() && path.is_some_and(|p| same_path(&m.path, p)))
+                && (self.clips()).any(|c| c.media == m.id || angles.iter().any(|a| a.media == c.media))
+        })
     }
 
     pub fn remove_media(&mut self, media: u32) -> bool {
@@ -262,10 +277,10 @@ impl Project {
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
             track.clips.retain(|c| c.group != group);
         }
-        if !ripple {
-            return true;
+        self.drop_unused();
+        if ripple {
+            self.close_gap(from, to, lowest);
         }
-        self.close_gap(from, to, lowest);
         true
     }
 

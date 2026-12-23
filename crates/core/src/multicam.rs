@@ -165,7 +165,7 @@ impl Project {
         Ok(Recording { group, picture, sound })
     }
 
-    fn angles(&self, media: u32) -> Option<&[Angle]> {
+    pub(crate) fn angles(&self, media: u32) -> Option<&[Angle]> {
         let set = self.multicams.iter().find(|set| set.iter().any(|a| a.media == media));
         set.map(Vec::as_slice)
     }

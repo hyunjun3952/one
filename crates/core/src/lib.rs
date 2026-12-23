@@ -101,6 +101,13 @@ pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
     (n as i128 * SECOND as i128 / rate.into() as i128) as Time
 }
 
+/// Whether two paths name one file as far as their spelling tells: Windows ignores case.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    // Asked for every file of the list at once: most differ in length.
+    a == b || cfg!(windows) && a.as_os_str().len() == b.as_os_str().len() && lower(a) == lower(b)
+}
+
 /// The one name a download is written under until it is whole, so that the next try goes on from where it broke
 /// off. Anything else goes through [`write_aside`].
 pub fn part_path(target: &Path) -> PathBuf {

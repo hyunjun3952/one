@@ -1,7 +1,7 @@
 //! Media that is not a file: titles, adjustment layers and nested sequences.
-use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo};
+use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,7 +47,45 @@ impl Title {
     }
 }
 
+/// Sequences inside each other that `nest` makes, and that a file can hold: JSON is read back only to a depth of
+/// 128, and each sequence takes four.
+const NEST_DEPTH: usize = 16;
+pub(crate) const FILE_DEPTH: usize = 28;
+
 impl Project {
+    /// How many sequences are inside each other.
+    pub(crate) fn depth(&self) -> usize {
+        let inside = self.media.iter().filter_map(|m| match &m.generated {
+            Some(Generated::Sequence(inner)) => Some(1 + inner.depth()),
+            _ => None,
+        });
+        inside.max().unwrap_or(0)
+    }
+
+    /// Forgets the titles, adjustment layers and sequences that no clip uses: nothing lists them, and what is in
+    /// them would hold files back. Undo has the state from before.
+    pub(crate) fn drop_unused(&mut self) {
+        let used: HashSet<u32> = self.clips().map(|c| c.media).collect();
+        let keep = |m: &Media| m.generated.is_none() || used.contains(&m.id);
+        if !self.media.iter().all(keep) {
+            self.media.retain(keep);
+        }
+    }
+
+    /// The entry of a file from another timeline: the one here with the same path, or a new one. Anything made up
+    /// gets a new one.
+    pub(crate) fn adopt(&mut self, m: &Media) -> u32 {
+        let known = |o: &&Media| o.generated.is_none() && same_path(&o.path, &m.path);
+        if m.generated.is_none()
+            && let Some(known) = self.media.iter().find(known)
+        {
+            return known.id;
+        }
+        let id = self.id();
+        self.media.push(Media { id, ..m.clone() });
+        id
+    }
+
     pub fn title(&self, media: u32) -> Option<&Title> {
         match &self.media(media)?.generated {
             Some(Generated::Title(t)) => Some(t),
@@ -181,7 +219,7 @@ impl Project {
     }
 
     /// Moves the groups of these clips into a sequence of their own and puts one clip of it in their
-    /// place. Returns its group.
+    /// place. Returns its group. None without clips, or when sequences are too deep in each other already.
     pub fn nest(&mut self, clips: &[u32]) -> Option<u32> {
         let open = clips.iter().filter(|&&id| !self.locked(id));
         let groups: Vec<u32> = open.filter_map(|&id| Some(self.clip(id)?.group)).collect();
@@ -201,6 +239,9 @@ impl Project {
             subtitles: Default::default(),
             ..self.clone()
         };
+        if inner.depth() >= NEST_DEPTH {
+            return None;
+        }
         let (mut video, mut sounds, mut solo) = (None, 0, false);
         for i in 0..self.tracks.len() {
             if self.tracks[i].locked {
@@ -241,6 +282,7 @@ impl Project {
             let id = self.id();
             self.put_sound(Clip::new(id, media, 0, group, from, duration), solo);
         }
+        self.drop_unused();
         Some(group)
     }
 
@@ -310,9 +352,7 @@ impl Project {
                 self.put_sound(clip, false);
             }
         }
-        if length == 0 && !self.clips().any(|c| c.media == media) {
-            self.media.retain(|m| m.id != media);
-        } else if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
+        if let Some(m) = self.media.iter_mut().find(|m| m.id == media) {
             m.duration = length;
             m.audio_streams = sound as u32;
             m.video = Some(VideoInfo {
@@ -322,6 +362,7 @@ impl Project {
             });
             m.generated = Some(Generated::Sequence(Box::new(inner)));
         }
+        self.drop_unused();
         true
     }
 
@@ -344,7 +385,6 @@ impl Project {
         }
         let mut groups = HashMap::new();
         let mut medias = HashMap::new();
-        let mut used = Vec::new();
         for (clip, kind, home, around) in outer {
             let mut inner = self.sequence(clip.media).unwrap().clone();
             let (from, to) = (clip.source_in, clip.source_in + clip.duration);
@@ -390,28 +430,15 @@ impl Project {
                     // Files keep their ids from before; anything made up gets a new one.
                     let m = inner.media(c.media).unwrap().clone();
                     if m.generated.is_some() || self.media(m.id).is_none() {
-                        c.media = *medias.entry(m.id).or_insert_with(|| {
-                            // A file imported inside may be listed here already.
-                            let same = |o: &&Media| o.generated.is_none() && o.path == m.path;
-                            if m.generated.is_none()
-                                && let Some(known) = self.media.iter().find(same)
-                            {
-                                return known.id;
-                            }
-                            let id = self.id();
-                            self.media.push(Media { id, ..m.clone() });
-                            id
-                        });
+                        // A file imported inside may be listed here already.
+                        c.media = *medias.entry(m.id).or_insert_with(|| self.adopt(&m));
                     }
                     self.insert(index, c);
                 }
                 self.tracks[index].locked = lock;
             }
-            used.push(clip.media);
         }
-        // Drop the sequence once nothing refers to it any more.
-        let left: Vec<u32> = self.clips().map(|c| c.media).collect();
-        self.media.retain(|m| !used.contains(&m.id) || left.contains(&m.id));
+        self.drop_unused();
         true
     }
 }

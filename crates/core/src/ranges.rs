@@ -98,6 +98,7 @@ impl Project {
             }
             self.cut_time(from, to);
         }
+        self.drop_unused();
         *self != before
     }
 

@@ -49,14 +49,7 @@ impl Project {
         if let Some(&(_, here)) = added.iter().find(|a| a.0 == id) {
             return Some(here);
         }
-        let here = match self.media.iter().find(|o| m.generated.is_none() && o.path == m.path) {
-            Some(file) => file.id,
-            None => {
-                let here = self.id();
-                self.media.push(Media { id: here, ..m.clone() });
-                here
-            }
-        };
+        let here = self.adopt(m);
         added.push((id, here));
         Some(here)
     }

@@ -19,6 +19,10 @@ struct File<P> {
 
 /// Writes a temporary file first, so a crash leaves either the old project or the new one.
 pub fn save(project: &Project, path: &Path) -> Result<()> {
+    ensure!(
+        project.depth() <= crate::compound::FILE_DEPTH,
+        "중첩이 너무 깊어 저장할 수 없습니다. 중첩을 풀고 다시 시도하세요"
+    );
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
@@ -42,7 +46,18 @@ pub fn load(path: &Path) -> Result<Project> {
         repair_overlaps(&mut p);
     }
     check(&p)?;
+    tidy(&mut p);
     Ok(p)
+}
+
+/// Older builds kept titles and sequences whose clips were deleted.
+fn tidy(p: &mut Project) {
+    p.drop_unused();
+    for m in &mut p.media {
+        if let Some(Generated::Sequence(inner)) = &mut m.generated {
+            tidy(inner);
+        }
+    }
 }
 
 /// 0.1.0 could append a clip a fraction of a frame early. Ends the clip before it there.
