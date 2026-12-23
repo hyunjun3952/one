@@ -60,6 +60,10 @@ impl App {
     }
 
     pub(crate) fn listen(&mut self, ctx: &egui::Context, request: Purpose) {
+        // The download it waited for may end inside a sequence.
+        if request == Purpose::Subtitles && self.editor.nested() {
+            return self.fail("자막은 중첩 밖에서 넣습니다".to_owned());
+        }
         if let Some(whisper) = self.find_whisper(request) {
             self.start_listening(whisper, ctx, request);
         }
@@ -162,6 +166,12 @@ impl App {
         if !same_timing(&script.heard, &self.editor.project) {
             return self.fail("타임라인이 바뀌어 자르지 않았습니다. 대본을 다시 여세요".to_owned());
         }
+        // The tracks that were listened to: a word cut from the script only would still be heard.
+        let voice = |t: &one_core::Track| t.kind == one_core::TrackKind::Audio && !t.muted && !t.mix.duck;
+        if self.editor.project.tracks.iter().any(|t| voice(t) && t.locked) {
+            self.speech.script = Some(script);
+            return self.fail("소리 트랙의 잠금을 푸세요".to_owned());
+        }
         let picked: Vec<Cue> = script
             .words
             .iter()
@@ -226,7 +236,12 @@ impl App {
             self.editor.edit(|p| p.set_cues(cues));
             return;
         }
-        let path = self.data.join("speech.srt");
+        // One that came late before was kept for the user too.
+        let names = std::iter::once("speech.srt".to_owned()).chain((2..).map(|n| format!("speech-{n}.srt")));
+        let path = names
+            .map(|name| self.data.join(name))
+            .find(|p| !p.exists())
+            .expect("a free number");
         let saved = std::fs::create_dir_all(&self.data).and_then(|()| one_core::write_whole(&path, srt::format(&cues)));
         self.fail(match saved {
             Ok(()) => format!("타임라인이 바뀌어 자막을 {} 에 따로 저장했습니다", path.display()),

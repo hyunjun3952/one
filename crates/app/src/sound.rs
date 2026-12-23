@@ -166,11 +166,12 @@ impl App {
         let p = &self.editor.project;
         clips
             .iter()
-            .filter(|c| {
+            // Asked of the disk last, and only for the few that have none.
+            .filter(|c| !self.library.peaks.contains_key(&(c.media, c.stream)))
+            .all(|c| {
                 p.media(c.media)
-                    .is_some_and(|m| m.generated.is_none() && m.path.exists())
+                    .is_none_or(|m| m.generated.is_some() || !m.path.exists())
             })
-            .all(|c| self.library.peaks.contains_key(&(c.media, c.stream)))
     }
 
     /// Markers after every long pause, at least a minute apart.
@@ -180,6 +181,9 @@ impl App {
             keep: 0.0,
             ..Silence::default()
         };
+        if self.audio_tracks().is_empty() {
+            return self.fail("소리 트랙이 없습니다".into());
+        }
         let Some(found) = self.found_silences(&pauses) else {
             return self.fail("파형 분석 중입니다".into());
         };

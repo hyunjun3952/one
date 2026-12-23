@@ -473,3 +473,57 @@ fn the_subtitle_menu_brings_the_list_up() {
     assert!(!app.view.closed.contains(&"자막 목록".to_owned()));
     assert!(app.view.inspector);
 }
+
+/// Each recognition that came too late is kept: the user was told where.
+#[test]
+fn a_second_late_recognition_does_not_replace_the_first() {
+    let mut app = talking("late-twice");
+    let before = app.editor.snapshot.clone();
+    app.editor.edit(|p| {
+        p.split(5 * one_core::SECOND, None);
+    });
+    for text in ["하나", "둘"] {
+        app.recognised(&before, vec![cue(1, text)]);
+        assert!(crate::tests::probe::failure(&app).contains("따로 저장"));
+    }
+    let kept: Vec<String> = std::fs::read_dir(&app.data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "srt"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept.concat().contains("하나") && kept.concat().contains("둘"));
+}
+
+/// Subtitles belong to the whole timeline: when the download ends inside a sequence they are not made there.
+#[test]
+fn subtitles_are_not_recognised_inside_a_sequence() {
+    let mut app = talking("nested-listen");
+    let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
+    app.editor.edit(|p| {
+        p.nest(&clips);
+    });
+    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.open_sequence();
+    assert!(app.editor.nested());
+    app.listen(&egui::Context::default(), Purpose::Subtitles);
+    assert!(app.speech.ask_fetch.is_none() && app.speech.listening.is_none());
+    assert!(!crate::tests::probe::failure(&app).is_empty());
+}
+
+/// Words on a locked track would leave the script and still be heard.
+#[test]
+fn words_are_not_cut_while_the_voice_track_is_locked() {
+    let mut app = talking("script-locked");
+    app.editor.edit(|p| p.tracks[1].locked = true);
+    app.speech.script = Some(super::Script {
+        fillers: false,
+        heard: app.editor.snapshot.clone(),
+        words: vec![cue(2, "하나"), cue(6, "두울")],
+        marked: vec![true, false],
+    });
+    app.cut_script();
+    assert_eq!(app.speech.script.as_ref().unwrap().words.len(), 2);
+    assert!(crate::tests::probe::failure(&app).contains("잠금"));
+}
