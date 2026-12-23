@@ -6,12 +6,12 @@ use one_core::{Project, SECOND};
 use one_media::{Canvas, Colour, Cursor, Frame, probe, rgb, still};
 use std::path::{Path, PathBuf};
 
-/// One picture of `filter`, in the format its name asks for.
 const COLOUR: Colour = Colour {
     bt709: true,
     full_range: false,
 };
 
+/// One picture of `filter`, in the format its name asks for.
 fn picture(dir: &Path, name: &str, filter: &str) -> PathBuf {
     let out = dir.join(name);
     ffmpeg(&["-f", "lavfi", "-i", filter, "-frames:v", "1", out.to_str().unwrap()]);
@@ -76,6 +76,7 @@ fn a_picture_file_is_media_without_a_length() {
             "{name}"
         );
     }
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -95,6 +96,7 @@ fn a_picture_is_read_at_any_time_in_its_colours() {
             );
         }
     }
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -106,6 +108,7 @@ fn a_clear_part_of_a_picture_stays_clear() {
         .unwrap();
     assert!(near(drawn(&f, 8, 8), [255, 0, 0]), "{:?}", drawn(&f, 8, 8));
     assert!(near(drawn(&f, 56, 8), [0, 0, 0]), "{:?}", drawn(&f, 56, 8));
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -116,6 +119,7 @@ fn a_picture_of_odd_size_can_be_read() {
         .frame_at(0)
         .unwrap();
     assert!(near(drawn(&f, 30, 20), [255, 0, 0]));
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -139,6 +143,7 @@ fn a_picture_on_the_timeline_is_exported() {
     );
 
     still(&p, SECOND, &d.join("frame.png")).unwrap();
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// A 4K timeline zoomed in on a camera photo shows more of its pixels than 4096 across; past what the GPU
@@ -154,6 +159,7 @@ fn a_large_photo_keeps_the_pixels_a_zoom_shows() {
     assert_eq!((read(6000), read(10_000)), (6000, 8192));
     one_media::set_picture_max(16384);
     assert_eq!(read(10_000), 10_000);
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// Video stored as RGB, grey or full range Y'CbCr is converted for showing: what it is then marked as must be what
