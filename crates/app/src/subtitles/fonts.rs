@@ -81,9 +81,16 @@ fn face_label(ui: &egui::Ui, font: &str, label: String) -> egui::RichText {
     }
 }
 
-/// The list of fonts, with a way to any other file. Returns the new choice.
-pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<String> {
+/// The list of fonts, with a way to any other file. `set` takes the new choice, for a file once it was picked.
+pub(crate) fn font_picker(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    salt: &str,
+    font: &str,
+    set: impl FnOnce(&mut App, String) + Send + 'static,
+) {
     let mut chosen = None;
+    let mut from_file = false;
     ui.horizontal(|ui| {
         ui.label("글꼴");
         load_faces(ui.ctx(), &[font.to_owned()]);
@@ -112,16 +119,17 @@ pub(crate) fn font_picker(ui: &mut egui::Ui, salt: &str, font: &str) -> Option<S
                 }
                 load_faces(ui.ctx(), &in_view);
             });
-        if ui.button("파일…").on_hover_text("글꼴 파일 선택").clicked()
-            && let Some(file) = rfd::FileDialog::new()
-                .add_filter("글꼴", &["ttf", "otf", "ttc"])
-                .pick_file()
-        {
-            chosen = Some(file.to_string_lossy().into_owned());
-        }
+        from_file = ui.button("파일…").on_hover_text("글꼴 파일 선택").clicked();
     });
     if !font.is_empty() && !one_media::font_available(font) {
         ui.colored_label(crate::chrome::DANGER, "글꼴 파일 없음, 기본 글꼴 사용 중");
     }
-    chosen.filter(|c| c != font)
+    if from_file {
+        app.ask_file(
+            |dialog| dialog.add_filter("글꼴", &["ttf", "otf", "ttc"]).pick_file(),
+            |app, file| set(app, file.to_string_lossy().into_owned()),
+        );
+    } else if let Some(chosen) = chosen.filter(|c| c != font) {
+        set(app, chosen);
+    }
 }

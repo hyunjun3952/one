@@ -10,6 +10,7 @@ mod crash;
 mod editor;
 mod edits;
 mod export_panel;
+mod file_dialog;
 mod gpu;
 mod inspector;
 mod job;
@@ -84,6 +85,9 @@ struct App {
     quality: Quality,
     proxy: ProxyUse,
     errors: Errors,
+    /// What every file dialog starts from: it knows the window it belongs to, which waits behind it.
+    file_dialog: rfd::FileDialog,
+    asking: Option<file_dialog::Asking>,
     /// For background threads to ask for a redraw.
     ctx: egui::Context,
     message: String,
@@ -159,6 +163,8 @@ impl App {
             looping: false,
             quality: Quality::Auto,
             proxy: Default::default(),
+            file_dialog: Default::default(),
+            asking: None,
             message: String::new(),
             followed: 0,
             message_since: None,
@@ -252,6 +258,7 @@ impl App {
 impl eframe::App for App {
     /// Also runs while the window is hidden, when nothing is drawn: what must not wait for a drawing belongs here.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.file_chosen();
         self.export_tick(ctx);
         self.recording_tick();
         self.follow_player();
@@ -398,6 +405,7 @@ fn run() -> anyhow::Result<()> {
                 .callback_resources
                 .insert(gpu::Nv12::new(&rs.device, rs.target_format));
             let mut app = App::new(&cc.egui_ctx, data_dir());
+            app.file_dialog = app.file_dialog.set_parent(cc);
             app.find_encoders();
             let shot_with_media = shot.is_some() && !files.is_empty();
             app.import(files);

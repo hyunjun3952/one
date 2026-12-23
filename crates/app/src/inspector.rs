@@ -554,10 +554,11 @@ impl App {
             slider(ui, r, &mut look.vignette, 0.0..=1.0, "비네트", 100.0);
             app.grading_controls(ui, r, &mut look);
             ui.horizontal(|ui| {
-                if ui.button("LUT 선택").clicked()
-                    && let Some(file) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
-                {
-                    app.set_lut(id, file);
+                if ui.button("LUT 선택").clicked() {
+                    app.ask_file(
+                        |dialog| dialog.add_filter("LUT", &["cube"]).pick_file(),
+                        move |app, file| app.set_lut(id, file),
+                    );
                 }
                 if lut.is_some() && ui.button("LUT 삭제").clicked() {
                     app.editor.edit(|p| {

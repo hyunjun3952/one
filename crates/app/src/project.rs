@@ -1,6 +1,10 @@
 //! Opening, saving and leaving projects, and closing windows.
 use super::*;
 
+fn only_projects(dialog: rfd::FileDialog) -> rfd::FileDialog {
+    dialog.add_filter("one 프로젝트", &["json"])
+}
+
 impl App {
     pub(crate) fn save_frame(&mut self) {
         let duration = self.editor.project.duration();
@@ -8,15 +12,16 @@ impl App {
             return;
         }
         self.pause();
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG", &["png"])
-            .set_file_name("frame.png")
-            .save_file()
-        else {
-            return;
-        };
         let t = self.playhead.min(duration - 1);
-        self.save_picture(path, move |project, path| one_media::still(project, t, path));
+        self.ask_file(
+            |dialog| {
+                dialog
+                    .add_filter("PNG", &["png"])
+                    .set_file_name("frame.png")
+                    .save_file()
+            },
+            move |app, path| app.save_picture(path, move |project, path| one_media::still(project, t, path)),
+        );
     }
 
     /// Writes a picture of the timeline as it is now, off the UI thread: it opens the videos again.
@@ -77,11 +82,13 @@ impl App {
             copied,
             returns,
             thumbnail,
+            asking,
             // Stays: the window, the machine and the settings.
             data: _,
             source: _,
             player: _,
             resume: _,
+            file_dialog: _,
             looping: _,
             quality: _,
             errors: _,
@@ -136,6 +143,8 @@ impl App {
         (*playhead, *followed) = (0, 0);
         *requested = None;
         *thumbnail = None;
+        // What a dialog was opened for was in the old project.
+        *asking = None;
         view.cue_find.clear();
         // Media ids mean other files in another project, and a file of the same name may have been rendered again.
         *copied = Default::default();
@@ -179,14 +188,11 @@ impl App {
         .filter_map(|(running, what)| running.then_some(what))
     }
 
-    pub(crate) fn project_dialog(&self) -> rfd::FileDialog {
-        rfd::FileDialog::new().add_filter("one 프로젝트", &["json"])
-    }
-
     pub(crate) fn new_project(&mut self) {
-        if let Some(path) = self.project_dialog().set_file_name("새 프로젝트.one.json").save_file() {
-            self.new_project_at(path);
-        }
+        self.ask_file(
+            |dialog| only_projects(dialog).set_file_name("새 프로젝트.one.json").save_file(),
+            Self::new_project_at,
+        );
     }
 
     pub(crate) fn new_project_at(&mut self, path: PathBuf) {
@@ -196,9 +202,7 @@ impl App {
     }
 
     pub(crate) fn open_project(&mut self) {
-        if let Some(path) = self.project_dialog().pick_file() {
-            self.open_project_at(path);
-        }
+        self.ask_file(|dialog| only_projects(dialog).pick_file(), Self::open_project_at);
     }
 
     pub(crate) fn open_project_at(&mut self, path: PathBuf) {
@@ -223,9 +227,10 @@ impl App {
     }
 
     pub(crate) fn save_as(&mut self) {
-        if let Some(path) = self.project_dialog().set_file_name("project.one.json").save_file() {
-            self.save_as_at(path);
-        }
+        self.ask_file(
+            |dialog| only_projects(dialog).set_file_name("project.one.json").save_file(),
+            Self::save_as_at,
+        );
     }
 
     pub(crate) fn save_as_at(&mut self, path: PathBuf) {

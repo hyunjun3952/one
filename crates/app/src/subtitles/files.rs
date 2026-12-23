@@ -1,6 +1,10 @@
 //! Subtitle files read and written, and the question before the ones there are replaced.
 use super::*;
 
+fn only_subtitles(dialog: rfd::FileDialog) -> rfd::FileDialog {
+    dialog.add_filter("자막", &["srt"])
+}
+
 /// What would replace the subtitles.
 pub(crate) enum Replace {
     Import(std::path::PathBuf),
@@ -9,10 +13,10 @@ pub(crate) enum Replace {
 
 impl App {
     pub fn import_subtitles(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("자막", &["srt"]).pick_file() else {
-            return;
-        };
-        self.request_subtitles(Replace::Import(path), &self.ctx.clone());
+        self.ask_file(
+            |dialog| only_subtitles(dialog).pick_file(),
+            |app, path| app.request_subtitles(Replace::Import(path), &app.ctx.clone()),
+        );
     }
 
     /// Brings new subtitles, asking first when there are some that would go.
@@ -81,10 +85,10 @@ impl App {
     }
 
     pub fn import_translation(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("자막", &["srt"]).pick_file() else {
-            return;
-        };
-        self.add_translation_from(&path);
+        self.ask_file(
+            |dialog| only_subtitles(dialog).pick_file(),
+            |app, path| app.add_translation_from(&path),
+        );
     }
 
     pub(crate) fn add_translation_from(&mut self, path: &std::path::Path) {
@@ -103,13 +107,10 @@ impl App {
     }
 
     pub fn export_subtitles(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("자막", &["srt"])
-            .set_file_name("subtitles.srt")
-            .save_file()
-        {
-            self.save_text(&path, &srt::format(&self.editor.project.subtitles));
-        }
+        self.ask_file(
+            |dialog| only_subtitles(dialog).set_file_name("subtitles.srt").save_file(),
+            |app, path| app.save_text(&path, &srt::format(&app.editor.project.subtitles)),
+        );
     }
 
     /// Writes a text export, never over a media file or a project.

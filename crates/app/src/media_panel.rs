@@ -748,9 +748,7 @@ impl App {
             }
             Some(Click::Proxy(id)) => self.make_proxy(ui.ctx(), id),
             Some(Click::Relink(id)) => {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    self.relink(id, path);
-                }
+                self.ask_file(|dialog| dialog.pick_file(), move |app, path| app.relink(id, path));
             }
             Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
             Some(Click::Tags(id, tags)) => self.editor.edit(|p| p.set_media_tags(id, &tags)),

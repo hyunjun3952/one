@@ -597,10 +597,11 @@ fn the_font_picker_writes_a_name_in_its_own_font() {
     let path = file.to_str().unwrap().to_owned();
     let stem = file.file_stem().unwrap().to_str().unwrap().to_owned();
     let ctx = egui::Context::default();
+    let mut app = app("face");
     let mut families = Vec::new();
     for _ in 0..3 {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::subtitles::font_picker(ui, "face", &path);
+            crate::subtitles::font_picker(&mut app, ui, "face", &path, |_, _| {});
         });
         output.textures_delta.clear();
         families = output

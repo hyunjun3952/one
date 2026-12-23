@@ -85,10 +85,10 @@ impl App {
                     }
                 }
             });
-            if let Some(font) = font_picker(ui, "subtitle font", &app.editor.project.style.font) {
+            font_picker(app, ui, "subtitle font", &style.font, |app, font| {
                 app.editor.edit(|p| p.style.font = font);
-                style = app.editor.project.style.clone();
-            }
+            });
+            style = app.editor.project.style.clone();
             let mut responses = Vec::new();
             for (value, range, name) in [
                 (&mut style.size, 0.03..=0.15, "크기 %"),
