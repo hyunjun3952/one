@@ -1,8 +1,8 @@
 use crate::file::SIDES;
 use crate::subtitle::CUE_LIMIT;
 use crate::{
-    Clip, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform, VideoInfo,
-    same_path,
+    Clip, ClipEdits, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform,
+    VideoInfo, same_path,
 };
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
@@ -359,14 +359,55 @@ impl Project {
         None
     }
 
+    /// Writes the clips of a `trimmed`, `rolled`, `slipped`, `slid` or `moved` result, made from this project
+    /// or from an earlier state of the same drag. True when that changed anything.
+    pub fn place(&mut self, edits: ClipEdits) -> bool {
+        let mut changed = false;
+        let mut unordered = Vec::new();
+        for (track, hint, clip) in edits {
+            let clips = &self.tracks[track].clips;
+            // An earlier frame of a move may have taken the clip past others.
+            let i = match clips.get(hint) {
+                Some(c) if c.id == clip.id => hint,
+                _ => match clips.iter().position(|c| c.id == clip.id) {
+                    Some(i) => i,
+                    None => continue,
+                },
+            };
+            if clips[i] != clip {
+                if clips[i].start != clip.start && !unordered.contains(&track) {
+                    unordered.push(track);
+                }
+                self.tracks[track].clips[i] = clip;
+                changed = true;
+            }
+        }
+        for track in unordered {
+            let clips = &mut self.tracks[track].clips;
+            if !clips.is_sorted_by_key(|c| c.start) {
+                clips.sort_by_key(|c| c.start);
+            }
+        }
+        changed
+    }
+
     /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
     pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
+        let (best, edits) = self.moved(group, delta);
+        self.place(edits);
+        best
+    }
+
+    /// `move_group` as a result: the delta used and every member, moved by it.
+    pub fn moved(&self, group: u32, delta: Time) -> (Time, ClipEdits) {
         let open = self.tracks.iter().filter(|t| !t.locked);
         let clips: Vec<(&Track, &Clip)> = open
             .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
             .filter(|(_, c)| c.group == group)
             .collect();
-        let Some((start, end)) = extent(&clips) else { return 0 };
+        let Some((start, end)) = extent(&clips) else {
+            return (0, Vec::new());
+        };
         // Further than a project can hold is right after everything.
         let delta = if delta < crate::TIMELINE_LIMIT - end {
             delta.max(-start)
@@ -379,33 +420,24 @@ impl Project {
             .flatten()
             .min_by_key(|d| (d - delta).abs())
             .unwrap_or(0);
-        if best != 0 {
-            for track in &mut self.tracks {
-                if !track.locked && track.clips.iter().any(|c| c.group == group) {
-                    for c in track.clips.iter_mut().filter(|c| c.group == group) {
-                        c.start += best;
-                    }
-                    track.clips.sort_by_key(|c| c.start);
-                }
+        let mut edits = Vec::new();
+        for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
+            for (i, c) in t.clips.iter().enumerate().filter(|(_, c)| c.group == group) {
+                let start = c.start + best;
+                edits.push((track, i, Clip { start, ..c.clone() }));
             }
         }
-        best
+        (best, edits)
     }
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
     pub fn trim(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
-        let mut changed = false;
-        for (track, i, c) in self.trimmed(clip, edge, to) {
-            if self.tracks[track].clips[i] != c {
-                self.tracks[track].clips[i] = c;
-                changed = true;
-            }
-        }
-        changed
+        let edits = self.trimmed(clip, edge, to);
+        self.place(edits)
     }
 
     /// Trim results by track and clip index, including the originals when dragged back to the starting edge.
-    pub fn trimmed(&self, clip: u32, edge: Edge, to: Time) -> Vec<(usize, usize, Clip)> {
+    pub fn trimmed(&self, clip: u32, edge: Edge, to: Time) -> ClipEdits {
         let Some(target) = self.unlocked(clip) else {
             return Vec::new();
         };

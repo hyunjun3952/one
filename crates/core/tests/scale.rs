@@ -168,3 +168,35 @@ fn dragging_an_edge() {
         );
     }
 }
+
+/// One frame of each other drag, written into the shown project as `Editor::drag_clips` does.
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn dragging_a_clip() {
+    for clips in SIZES {
+        let mut before = cut_up("long.mp4".as_ref(), clips, 1);
+        let clip = before.tracks[0].clips[before.tracks[0].clips.len() / 2].clone();
+        // A second of room after the clip, so that a move has somewhere to go.
+        before.trim(clip.id, one_core::Edge::End, clip.end() - SECOND / 2);
+        type Drag = fn(&Project, &one_core::Clip, Time) -> one_core::ClipEdits;
+        let drags: [(&str, Drag); 4] = [
+            ("move", |p, c, d| p.moved(c.group, d).1),
+            ("roll", |p, c, d| p.rolled(c.id, one_core::Edge::Start, c.start + d)),
+            ("slip", |p, c, d| p.slipped(c.id, d)),
+            ("slide", |p, c, d| p.slid(c.id, d)),
+        ];
+        for (name, drag) in drags {
+            let mut shown = before.clone();
+            // The first frame parts the shown tracks from the ones before the drag.
+            shown.place(drag(&before, &clip, SECOND / 40));
+            let start = Instant::now();
+            for n in 2..=11 {
+                black_box(shown.place(drag(&before, &clip, n * SECOND / 40)));
+            }
+            println!(
+                "{clips} clips: {name} {:.2} ms a frame",
+                start.elapsed().as_secs_f64() * 100.0
+            );
+        }
+    }
+}

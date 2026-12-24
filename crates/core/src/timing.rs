@@ -2,7 +2,7 @@
 use crate::MAX_TRACKS;
 use crate::effects::clamp_sides;
 use crate::within;
-use crate::{Clip, Edge, Project, Time, Track, TrackKind, Transform};
+use crate::{Clip, ClipEdits, Edge, Project, Time, Track, TrackKind, Transform};
 
 impl Transform {
     /// The nearest usable value. Not-a-number falls back to the default.
@@ -65,8 +65,14 @@ impl Project {
 
     /// Moves the cut at one edge of a clip: one side gets longer as the other gets shorter.
     pub fn roll(&mut self, clip: u32, edge: Edge, to: Time) -> bool {
+        let edits = self.rolled(clip, edge, to);
+        self.place(edits)
+    }
+
+    /// `roll` as a result: both sides of every cut that moves.
+    pub fn rolled(&self, clip: u32, edge: Edge, to: Time) -> ClipEdits {
         let Some(target) = self.unlocked(clip) else {
-            return false;
+            return Vec::new();
         };
         let (group, at) = match edge {
             Edge::Start => (target.group, target.start),
@@ -75,34 +81,36 @@ impl Project {
         let frame = self.rate.frame_time(1);
         let (mut low, mut high) = (0, Time::MAX);
         let mut pairs = Vec::new();
-        for track in self.tracks.iter().filter(|t| !t.locked) {
-            let left = track.clips.iter().find(|c| c.end() == at);
-            let right = track.clips.iter().find(|c| c.start == at);
-            if !left.iter().chain(&right).any(|c| c.group == group) {
+        for (index, track) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
+            let left = track.clips.iter().enumerate().find(|(_, c)| c.end() == at);
+            let right = track.clips.iter().enumerate().find(|(_, c)| c.start == at);
+            if !left.iter().chain(&right).any(|(_, c)| c.group == group) {
                 continue;
             }
-            let (Some(l), Some(r)) = (left, right) else {
-                return false;
+            let (Some((i, l)), Some((j, r))) = (left, right) else {
+                return Vec::new();
             };
             low = low
                 .max(l.start + frame)
                 .max(r.start - r.head_room(self.source_length(r.media)));
             let left_source_end = at.saturating_add(l.tail_room(self.source_length(l.media)));
             high = high.min(r.end() - frame).min(left_source_end);
-            pairs.push((l.id, r.id));
+            pairs.push((index, (i, l), (j, r)));
         }
-        let to = self.rate.snap(to);
-        if pairs.is_empty() || low > high || to.clamp(low, high) == at {
-            return false;
+        if pairs.is_empty() || low > high {
+            return Vec::new();
         }
-        let to = to.clamp(low, high);
-        for (l, r) in pairs {
-            let c = self.clip_mut(l).unwrap();
-            c.cut_end(c.end() - to);
-            let c = self.clip_mut(r).unwrap();
-            c.cut_start(to - c.start);
+        let to = self.rate.snap(to).clamp(low, high);
+        let mut edits = Vec::new();
+        for (track, (i, l), (j, r)) in pairs {
+            let (mut l, mut r) = (l.clone(), r.clone());
+            if to != at {
+                l.cut_end(l.end() - to);
+                r.cut_start(to - r.start);
+            }
+            edits.extend([(track, i, l), (track, j, r)]);
         }
-        true
+        edits
     }
 
     /// The clip, unless its track is locked.
@@ -112,8 +120,14 @@ impl Project {
 
     /// Shows an earlier or later part of the source without moving the clip.
     pub fn slip(&mut self, clip: u32, delta: Time) -> bool {
+        let edits = self.slipped(clip, delta);
+        self.place(edits)
+    }
+
+    /// `slip` as a result: every member that has a source to slip.
+    pub fn slipped(&self, clip: u32, delta: Time) -> ClipEdits {
         let Some(group) = self.unlocked(clip).map(|c| c.group) else {
-            return false;
+            return Vec::new();
         };
         let (mut low, mut high) = (Time::MIN, Time::MAX);
         // A frozen member (title, still) shows one picture and has no source to slip.
@@ -122,69 +136,92 @@ impl Project {
             high = high.min((self.source_length(c.media) - c.source_len() - c.source_in).max(0));
         }
         let delta = self.rate.snap(delta).clamp(low.min(0), high.max(0));
-        if delta == 0 {
-            return false;
+        let mut edits = Vec::new();
+        for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
+            let members = t.clips.iter().enumerate();
+            for (i, c) in members.filter(|(_, c)| c.group == group && c.speed != 0) {
+                let source_in = c.source_in + delta;
+                edits.push((track, i, Clip { source_in, ..c.clone() }));
+            }
         }
-        for c in self.open_clips_where(move |c| c.group == group && c.speed != 0) {
-            c.source_in += delta;
-        }
-        true
+        edits
     }
 
     /// Moves a clip along its track; touching neighbours stretch and shrink to make room.
     pub fn slide(&mut self, clip: u32, delta: Time) -> bool {
+        let edits = self.slid(clip, delta);
+        self.place(edits)
+    }
+
+    /// `slide` as a result: every member and the neighbours that touch it.
+    pub fn slid(&self, clip: u32, delta: Time) -> ClipEdits {
         let Some(group) = self.unlocked(clip).map(|c| c.group) else {
-            return false;
+            return Vec::new();
         };
         let frame = self.rate.frame_time(1);
         let (mut low, mut high) = (Time::MIN, Time::MAX);
-        // (clip, previous that touches it, next that touches it)
+        // (track, clip, previous that touches it, next that touches it), as indices
         let mut moved = Vec::new();
-        for track in self.tracks.iter().filter(|t| !t.locked) {
-            for c in track.clips.iter().filter(|c| c.group == group) {
-                let others = || track.clips.iter().filter(|o| o.group != group);
-                let previous = others().filter(|o| o.end() <= c.start).max_by_key(|o| o.start);
-                let next = others().filter(|o| o.start >= c.end()).min_by_key(|o| o.start);
+        for (index, track) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
+            for (i, c) in track.clips.iter().enumerate().filter(|(_, c)| c.group == group) {
+                let others = || track.clips.iter().enumerate().filter(|(_, o)| o.group != group);
+                let previous = others()
+                    .filter(|(_, o)| o.end() <= c.start)
+                    .max_by_key(|(_, o)| o.start);
+                let next = others()
+                    .filter(|(_, o)| o.start >= c.end())
+                    .min_by_key(|(_, o)| o.start);
                 low = low.max(-c.start);
                 high = high.min(crate::TIMELINE_LIMIT - 1 - c.end());
-                let previous = previous.and_then(|o| {
+                let previous = previous.and_then(|(p, o)| {
                     if o.end() < c.start {
                         low = low.max(o.end() - c.start);
                         return None;
                     }
                     low = low.max(o.start + frame - o.end());
                     high = high.min(o.tail_room(self.source_length(o.media)));
-                    Some(o.id)
+                    Some(p)
                 });
-                let next = next.and_then(|o| {
+                let next = next.and_then(|(n, o)| {
                     if o.start > c.end() {
                         high = high.min(o.start - c.end());
                         return None;
                     }
                     high = high.min(o.duration - frame);
                     low = low.max(-o.head_room(self.source_length(o.media)));
-                    Some(o.id)
+                    Some(n)
                 });
-                moved.push((c.id, previous, next));
+                moved.push((index, i, previous, next));
             }
         }
         // Whole frames inside the limits, which come from source lengths that need not be.
         let low = if low == Time::MIN { low } else { self.rate.ceil(low) };
         let high = if high == Time::MAX { high } else { self.rate.floor(high) };
         let delta = self.rate.snap(delta).clamp(low.min(0), high.max(0));
-        if delta == 0 {
-            return false;
-        }
-        for (id, previous, next) in moved {
-            self.clip_mut(id).unwrap().start += delta;
-            if let Some(o) = previous.and_then(|id| self.clip_mut(id)) {
-                o.cut_end(-delta);
+        // By place: one neighbour may lie between two members and is then cut at both ends.
+        let mut edits = std::collections::BTreeMap::new();
+        for (track, i, previous, next) in moved {
+            let clips = &self.tracks[track].clips;
+            let mut edit = |i: usize, change: &dyn Fn(&mut Clip)| {
+                change(edits.entry((track, i)).or_insert_with(|| clips[i].clone()));
+            };
+            edit(i, &|c| c.start += delta);
+            if let Some(p) = previous {
+                edit(p, &|o| {
+                    if delta != 0 {
+                        o.cut_end(-delta);
+                    }
+                });
             }
-            if let Some(o) = next.and_then(|id| self.clip_mut(id)) {
-                o.cut_start(delta);
+            if let Some(n) = next {
+                edit(n, &|o| {
+                    if delta != 0 {
+                        o.cut_start(delta);
+                    }
+                });
             }
         }
-        true
+        edits.into_iter().map(|((track, i), c)| (track, i, c)).collect()
     }
 
     /// Removes everything between `t` and the nearest cut before (`Start`) or after (`End`) it, on every track.

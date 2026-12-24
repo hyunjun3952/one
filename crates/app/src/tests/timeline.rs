@@ -803,8 +803,19 @@ fn timing_drawing_and_dragging_many_clips() {
         b.editor.finish_gesture();
         let dropping = start.elapsed().as_secs_f64() * 1000.0;
         assert!(b.editor.can_undo(), "the drag trimmed a clip");
+        // The body of a clip further on, moved into the room after the one just trimmed.
+        let body = x(5.5);
+        b.frame(vec![Event::PointerMoved(body)]);
+        b.frame(vec![button(true, body)]);
+        let start = std::time::Instant::now();
+        for step in 1..=10 {
+            b.frame(vec![Event::PointerMoved(body - vec2(step as f32 * 2.0, 0.0))]);
+        }
+        let moving = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
+        b.frame(vec![button(false, body - vec2(20.0, 0.0))]);
+        b.editor.finish_gesture();
         println!(
-            "{clips} clips: idle {idle:.2} ms a frame, dragging {dragging:.2} ms a frame, dropping {dropping:.2} ms"
+            "{clips} clips: idle {idle:.2} ms a frame, trimming {dragging:.2} ms a frame, dropping {dropping:.2} ms, moving {moving:.2} ms a frame"
         );
     }
 }
