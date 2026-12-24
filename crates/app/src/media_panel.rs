@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub enum Finished {
     Thumbnail(u32, u64, egui::ColorImage),
     Peaks(u32, u64, u32, Vec<u8>),
-    Proxy(u32, PathBuf),
+    /// A proxy is done with, and why the GPU's encoder was given up for it, if it was.
+    Proxy(u32, PathBuf, Option<String>),
     /// A picture of the timeline was written, or why not.
     Saved(PathBuf, Result<(), String>),
 }
@@ -275,12 +276,16 @@ impl App {
                     .map_err(|e| format!("{e:#}"))
             })
             .and_then(|result| result);
-            if let Err(e) = result
-                && !ended.load(Relaxed)
-            {
-                *errors.locked() = Some(format!("프록시 생성 실패: {e}"));
-            }
-            let _ = jobs.send(Finished::Proxy(media, source));
+            let note = match result {
+                Ok(note) => note,
+                Err(e) => {
+                    if !ended.load(Relaxed) {
+                        *errors.locked() = Some(format!("프록시 생성 실패: {e}"));
+                    }
+                    None
+                }
+            };
+            let _ = jobs.send(Finished::Proxy(media, source, note));
             ctx.request_repaint();
         });
     }
@@ -396,8 +401,11 @@ impl App {
                 }
                 Finished::Saved(path, Ok(())) => self.message = format!("저장: {}", path.display()),
                 Finished::Saved(_, Err(e)) => self.fail(format!("저장 실패: {e}")),
-                Finished::Proxy(media, source) => {
+                Finished::Proxy(media, source, note) => {
                     self.proxy.making.remove(&(media, source));
+                    if let Some(why) = note {
+                        self.message = format!("프록시를 CPU로 생성 (GPU 인코더 실패: {why})");
+                    }
                     new = true;
                 }
             }
