@@ -9,7 +9,8 @@ one-core = { path = "../core" }
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"] }
 anyhow = "1"
 rayon = "1"
-ab_glyph = "0.2"
+skrifa = "0.49"
+ab_glyph_rasterizer = "0.1"
 ureq = "3.6.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha2 = "0.11.3"
