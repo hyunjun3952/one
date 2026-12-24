@@ -425,6 +425,9 @@ impl Track {
     }
 }
 
+/// New states of single clips: track, index in the track, clip.
+pub type ClipEdits = Vec<(usize, usize, Clip)>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub media: Shared<Vec<Media>>,

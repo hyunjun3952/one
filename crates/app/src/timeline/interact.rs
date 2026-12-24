@@ -492,7 +492,7 @@ impl Timeline {
             Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[]))),
             Drag::Move { group, start, offset } if response.dragged() || response.drag_stopped() => {
                 let head = *playhead;
-                editor.gesture(|project| {
+                editor.drag_clips(|project| {
                     // Snap whichever edge of the grabbed clip is closer to something.
                     let length = project
                         .group(group)
@@ -507,7 +507,7 @@ impl Timeline {
                         by_end
                     };
                     let to = project.rate.snap(wanted + nudge);
-                    project.move_group(group, to - start);
+                    project.moved(group, to - start).1
                 });
             }
             Drag::Move { .. } => {}
@@ -527,16 +527,10 @@ impl Timeline {
                     set_volume(editor, track, volume);
                 }
             }
-            Drag::Roll { clip, edge } => editor.gesture(|project| {
-                project.roll(clip, edge, t);
-            }),
-            Drag::Slip { clip, from } => editor.gesture(|project| {
-                // The picture follows the pointer, so dragging left shows later material.
-                project.slip(clip, from - t);
-            }),
-            Drag::Slide { clip, from } => editor.gesture(|project| {
-                project.slide(clip, t - from);
-            }),
+            Drag::Roll { clip, edge } => editor.drag_clips(|project| project.rolled(clip, edge, t)),
+            // The picture follows the pointer, so dragging left shows later material.
+            Drag::Slip { clip, from } => editor.drag_clips(|project| project.slipped(clip, from - t)),
+            Drag::Slide { clip, from } => editor.drag_clips(|project| project.slid(clip, t - from)),
             Drag::Trim { clip, edge, last } => {
                 let head = *playhead;
                 if editor.dragging() && last == Some((t, near, head)) {
