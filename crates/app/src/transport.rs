@@ -14,6 +14,10 @@ impl App {
     /// Playback holds a copy of the project: an edit made while playing that can be heard restarts it.
     pub(crate) fn follow_edits(&mut self) {
         self.keep_source();
+        if std::mem::take(&mut self.editor.steadied_away) {
+            self.message =
+                "손떨림 보정 키프레임을 지웠습니다. 그 클립에 직접 넣은 키프레임도 함께 사라졌습니다.".to_owned();
+        }
         if self.followed != self.editor.revision {
             self.followed = self.editor.revision;
             self.playhead = self.editor.clamp(self.playhead);

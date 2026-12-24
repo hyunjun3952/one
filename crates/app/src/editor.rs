@@ -85,6 +85,14 @@ pub struct Editor {
     dirty_first: Option<Instant>,
     /// The last save did not work: what is on disk is older than what is on the screen.
     save_failed: bool,
+    /// The last change dropped keyframes that held the picture still, until the app has said so.
+    pub steadied_away: bool,
+}
+
+/// How many clips hold their picture still. Those keyframes are dropped whole, and the user's own on the
+/// same clip go with them, so a drop is worth telling about wherever it comes from.
+fn steadied(p: &Project) -> usize {
+    p.clips().filter(|c| c.stabilized).count()
 }
 
 /// Whether what is on the screen is in the project file.
@@ -109,6 +117,7 @@ impl Editor {
             dirty_since: None,
             dirty_first: None,
             save_failed: false,
+            steadied_away: false,
         }
     }
 
@@ -144,6 +153,13 @@ impl Editor {
     /// one project does not belong in another, so a background job notes this and waits for it to come back.
     pub fn open_chain(&self) -> Vec<u32> {
         self.parents.iter().map(|p| p.media).collect()
+    }
+
+    /// Whether every sequence of `chain` is still there, so that it can be opened again. Background work
+    /// that holds its result for a sequence that was deleted would wait for ever.
+    pub fn has_chain(&self, chain: &[u32]) -> bool {
+        let ids = self.media_ids();
+        chain.iter().all(|id| ids.contains(id))
     }
 
     /// The whole project, whichever sequence in it is being edited.
@@ -225,6 +241,7 @@ impl Editor {
         let before = self.project.clone();
         change(&mut self.project);
         if self.project != before {
+            self.steadied_away |= steadied(&self.project) < steadied(&before);
             self.history.record(before);
             self.changed();
         }
@@ -246,6 +263,7 @@ impl Editor {
         let mut next = before.clone();
         change(&mut next);
         if next != self.project {
+            self.steadied_away |= steadied(&next) < steadied(&self.project);
             self.project = next;
             self.changed();
         }
@@ -267,6 +285,14 @@ impl Editor {
         if edits.iter().all(same) {
             return;
         }
+        // A slip drops the keys that held the picture still, so it is told about here too.
+        self.steadied_away |= edits.iter().any(|(track, i, c)| {
+            !c.stabilized
+                && self.project.tracks[*track]
+                    .clips
+                    .get(*i)
+                    .is_some_and(|old| old.stabilized)
+        });
         // Release our snapshot's tracks before writing. Active readers still get copy-on-write.
         if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
             snapshot.tracks.clear();

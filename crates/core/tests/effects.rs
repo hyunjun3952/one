@@ -126,13 +126,15 @@ fn a_matte_has_to_reach_as_far_as_the_dissolve_after_the_clip() {
 #[test]
 fn keys_that_steady_the_footage_go_when_other_footage_is_shown() {
     type Edit = fn(&mut Project, u32, u32);
-    let edits: [(&str, Edit); 3] = [
+    let edits: [(&str, Edit); 4] = [
         ("slip", |p, clip, _| {
             assert!(p.trim(clip, Edge::End, 6 * S));
             assert!(p.slip(clip, 2 * S));
         }),
         ("freeze", |p, _, group| assert!(p.freeze(group, 0))),
         ("reverse", |p, _, group| assert!(p.set_speed(group, -100))),
+        // A ramp spreads the source over the clip unevenly, so stretching the keys does not line them up.
+        ("ramp", |p, _, group| assert!(p.set_ramp(group, 100, 200))),
     ];
     for (name, edit) in edits {
         let (mut p, clip) = steadied();

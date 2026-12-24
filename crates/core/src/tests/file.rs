@@ -278,3 +278,50 @@ fn an_undone_id_is_not_given_out_again() {
     h.redo(&mut p);
     assert_ne!(p.add_media("c".into(), crate::SECOND, None, 1), first);
 }
+
+/// A moved bundle holds the paths of the folder it was made in. The project is the one file whose own path
+/// is known, so a file gone from its old place but sitting beside it is that file.
+#[test]
+fn a_moved_bundle_finds_its_files_beside_the_project() {
+    let dir = std::env::temp_dir().join(format!("one-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    let moved = p.add_media("D:/gone/a.mkv".into(), crate::SECOND, None, 1);
+    let still_there = p.add_media(dir.join("b.mkv"), crate::SECOND, None, 1);
+    for name in ["a.mkv", "b.mkv"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    let file = dir.join("p.one.json");
+    save(&p, &file).unwrap();
+    let back = load(&file).unwrap();
+    assert_eq!(back.media(moved).unwrap().path, dir.join("a.mkv"));
+    assert_eq!(back.media(still_there).unwrap().path, dir.join("b.mkv"));
+    // A file that is nowhere keeps the path it had: the user is shown which one is missing.
+    std::fs::remove_file(dir.join("a.mkv")).unwrap();
+    let gone = load(&file).unwrap();
+    assert_eq!(gone.media(moved).unwrap().path, Path::new("D:/gone/a.mkv"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writing a subtitle or any other text over a project file would lose it, so a project is known by its
+/// shape, not by whether this build can open it.
+#[test]
+fn a_project_file_is_known_even_when_it_cannot_be_opened() {
+    let dir = std::env::temp_dir().join(format!("one-isproject-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let newer = dir.join("newer.one.json");
+    std::fs::write(&newer, br#"{"version":99,"project":{"rate":{"num":30,"den":1}}}"#).unwrap();
+    assert!(load(&newer).is_err());
+    assert!(is_project(&newer));
+    let damaged = dir.join("damaged.one.json");
+    std::fs::write(&damaged, br#"{"version":9,"project":{"tracks":"nonsense"}}"#).unwrap();
+    assert!(load(&damaged).is_err());
+    assert!(is_project(&damaged));
+    let plain = dir.join("subtitles.srt");
+    std::fs::write(&plain, b"1\n00:00:00,000 --> 00:00:01,000\nhello\n").unwrap();
+    assert!(!is_project(&plain));
+    assert!(!is_project(&dir.join("nothing.json")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

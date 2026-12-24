@@ -96,3 +96,65 @@ fn an_analysis_waits_while_another_sequence_is_open() {
     assert!(!app.editor.project.clip(id).unwrap().keys.is_empty());
     let _ = std::fs::remove_dir_all(data);
 }
+
+/// A result waits while another sequence is open, but a sequence that was deleted never comes back. It is
+/// dropped with a word about it, instead of leaving a window at 100% that nothing can finish.
+#[test]
+fn a_result_for_a_sequence_that_was_deleted_is_dropped_with_a_message() {
+    let data = crate::tests::support::data_dir("motion-gone");
+    let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
+    let (mut job, keys) = job(&app, Kind::Stabilize);
+    let mut sequence = 0;
+    app.editor.edit(|p| {
+        let added = p.append(media).unwrap();
+        let clip = p.group(added).next().unwrap().id;
+        sequence = p.nest(&[clip]).unwrap();
+    });
+    let inside = app.editor.project.group(sequence).next().unwrap().media;
+    job.inside = vec![inside];
+    let worker = job.work.worker();
+    app.motion = Some(job);
+    worker.finish(Ok(Some(keys)));
+    // The nested clip, and with it the sequence, is deleted while the analysis runs.
+    app.editor.edit(|p| {
+        p.delete(sequence, false);
+    });
+    app.motion_done();
+    assert!(app.motion.is_none(), "it waits for a sequence that is gone");
+    let said = app.errors.lock().unwrap().clone().unwrap_or_default();
+    assert!(said.contains("없어져"), "said nothing: {said}");
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// Opening a sequence and closing it again makes a new copy of the same project. A tracking result still
+/// fits it, so it must be judged by what is in the project, not by which copy it is.
+#[test]
+fn a_tracking_result_survives_opening_and_closing_a_sequence() {
+    let data = crate::tests::support::data_dir("track-reopen");
+    let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
+    let mut adjustment = None;
+    app.editor.edit(|p| adjustment = p.add_adjustment(0, SECOND));
+    let adjustment = adjustment.unwrap();
+    let (mut analysis, keys) = job(&app, Kind::Track);
+    analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
+    analysis.project = app.editor.snapshot.clone();
+    let mut sequence = 0;
+    app.editor.edit(|p| {
+        let added = p.append(media).unwrap();
+        let clip = p.group(added).next().unwrap().id;
+        sequence = p.nest(&[clip]).unwrap();
+    });
+    analysis.project = app.editor.snapshot.clone();
+    analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
+    let inside = app.editor.project.group(sequence).next().unwrap().media;
+    assert!(app.editor.open_sequence(inside));
+    assert!(app.editor.close_sequence());
+    app.finish_motion(&analysis, Ok(Some(keys)));
+    assert_eq!(
+        app.editor.project.clip(adjustment).unwrap().keys.len(),
+        1,
+        "{}",
+        app.message
+    );
+    let _ = std::fs::remove_dir_all(data);
+}

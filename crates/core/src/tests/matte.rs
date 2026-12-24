@@ -70,3 +70,27 @@ fn a_clip_is_analysed_once_its_source_range_is_covered() {
     assert_eq!(back.media(media).unwrap().matte, p.media(media).unwrap().matte);
     assert!(back.clip(clip).unwrap().look.matte);
 }
+
+/// Nesting copies a media entry into the sequence under the same id. The mattes have to reach every copy,
+/// or the nested one still shows its background, and `media_nested` has to find it again afterwards.
+#[test]
+fn mattes_reach_a_copy_of_the_file_inside_a_nested_sequence() {
+    let mut p = Project::default();
+    let media = p.add_media(
+        "a.mp4".into(),
+        10 * SECOND,
+        crate::tests::support::video_info(1920, 1080),
+        1,
+    );
+    let group = p.append(media).unwrap();
+    let picked: Vec<u32> = p.clips().filter(|c| c.group == group).map(|c| c.id).collect();
+    let nested = p.nest(&picked).unwrap();
+    let inside = p.clips().find(|c| c.group == nested).unwrap().media;
+    p.set_matte(media, Matte::default().with((0, 10 * SECOND)));
+    let inner = p.open_sequence(inside).unwrap();
+    assert!(
+        inner.media(media).unwrap().matte.is_some(),
+        "the nested copy kept its background"
+    );
+    assert_eq!(p.media_nested(media).unwrap().path.to_str(), Some("a.mp4"));
+}

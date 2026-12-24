@@ -781,8 +781,9 @@ impl Project {
             let (mut first_end, mut last_end, mut grow) = (Time::MAX, 0, Time::MIN);
             for (id, source) in sources {
                 let c = self.clip_mut(id).unwrap();
-                // Frozen, or running the other way, the footage no longer shakes as the keys undo.
-                if speed == 0 || (speed < 0) != (c.speed < 0) {
+                // Frozen, running the other way, or on a ramp, the footage no longer shakes as the keys undo:
+                // a ramp spreads the source unevenly, so stretching the keys below no longer lines them up.
+                if speed == 0 || (speed < 0) != (c.speed < 0) || ramp.is_some() || c.ramp.is_some() {
                     c.unsteady();
                 }
                 let (old, span) = (c.duration, c.source_len());

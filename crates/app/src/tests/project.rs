@@ -416,3 +416,45 @@ fn closing_over_unfinished_analysis_asks_first() {
     assert!(app.quit_question.is_some_and(|q| q.contains("음성 인식")));
     std::fs::remove_dir_all(data).unwrap();
 }
+
+/// Opening or starting a project throws away recognition, matting and analysis, as closing the window does.
+/// It asks first, and only goes ahead once that is agreed to.
+#[test]
+fn opening_another_project_asks_before_running_work_is_thrown_away() {
+    let mut app = app("leave");
+    let other = app.data.join("other.one.json");
+    one_core::save(&Project::default(), &other).unwrap();
+    app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
+    app.open_project_at(other.clone());
+    assert_eq!(app.editor.path, app.data.join("project.one.json"), "it opened anyway");
+    let why = app
+        .leave_question
+        .as_ref()
+        .map(|(why, _)| why.clone())
+        .unwrap_or_default();
+    assert!(why.contains("음성 인식 중"), "said nothing: {why}");
+    // Agreed to: the same open runs again and goes through, without asking a second time.
+    let (_, then) = app.leave_question.take().unwrap();
+    app.leave_confirmed = true;
+    then(&mut app);
+    app.leave_confirmed = false;
+    assert_eq!(app.editor.path, other);
+    assert!(app.leave_question.is_none());
+    std::fs::remove_dir_all(&app.data).unwrap();
+}
+
+/// A text export must never be written over a project file, whether or not this build can open it.
+#[test]
+fn a_subtitle_export_refuses_a_project_file_that_cannot_be_opened() {
+    let mut app = app("over-project");
+    std::fs::create_dir_all(&app.data).unwrap();
+    let newer = app.data.join("newer.one.json");
+    std::fs::write(&newer, br#"{"version":99,"project":{"rate":{"num":30,"den":1}}}"#).unwrap();
+    let before = std::fs::read(&newer).unwrap();
+    app.save_text(&newer, "1\n00:00:00,000 --> 00:00:01,000\nhello\n");
+    assert_eq!(std::fs::read(&newer).unwrap(), before, "the project was written over");
+    let plain = app.data.join("out.srt");
+    app.save_text(&plain, "hello");
+    assert_eq!(std::fs::read_to_string(&plain).unwrap(), "hello");
+    std::fs::remove_dir_all(&app.data).unwrap();
+}

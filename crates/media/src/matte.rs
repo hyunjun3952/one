@@ -121,6 +121,8 @@ pub fn find_person(
         .matte
         .as_ref()
         .and_then(|m| Some((m, zip::ZipArchive::new(File::open(&m.path).ok()?).ok()?)));
+    // Only an earlier file that opened is copied into the new one, so only then are its ranges done here too.
+    let inherited = old.is_some();
     let mut cursor = Cursor::open(&media.path)?;
     let first = cursor.frame_at(range.0)?;
     let size = model_size(&first);
@@ -186,13 +188,14 @@ pub fn find_person(
                 }
             }
         }
-        zip.finish()?;
+        // On the disk before it is moved into place: a file moved there first is empty after a power cut.
+        zip.finish()?.sync_all()?;
         Ok::<_, anyhow::Error>(true)
     })();
     match written {
         Ok(true) => {
             std::fs::rename(&part, &fresh)?;
-            let before = media.matte.clone().filter(|m| m.path.is_file()).unwrap_or_default();
+            let before = media.matte.clone().filter(|_| inherited).unwrap_or_default();
             let matte = Matte { path: fresh, ..before }.with(range);
             Ok(Some(Found::new(matte, out)))
         }

@@ -15,7 +15,7 @@ impl Project {
     }
 
     /// Calls `change` for the path of every file of [`Self::files_read`] and puts what it returns in its place.
-    fn map_files(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
+    pub(crate) fn map_files(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
         for m in &mut self.media {
             match &mut m.generated {
                 None => {

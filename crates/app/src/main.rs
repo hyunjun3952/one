@@ -138,6 +138,10 @@ struct App {
     quit_question: Option<String>,
     /// The user chose to close all the same.
     quit_confirmed: bool,
+    /// Why leaving this project was held back, and what to do once it is agreed to.
+    leave_question: Option<(String, file_dialog::Then)>,
+    /// The user chose to leave it all the same.
+    leave_confirmed: bool,
 }
 
 impl App {
@@ -194,6 +198,8 @@ impl App {
             angles: false,
             angle_grid: None,
             quit_question: None,
+            leave_question: None,
+            leave_confirmed: false,
             quit_confirmed: false,
         };
         app.apply_layout(layout);
@@ -317,6 +323,7 @@ impl eframe::App for App {
         self.motion_ui(&ctx);
         self.matting_ui(&ctx);
         self.quit_ui(&ctx);
+        self.leave_ui(&ctx);
         self.scopes_ui(&ctx);
         self.angles_ui(&ctx);
         self.keep_layout();

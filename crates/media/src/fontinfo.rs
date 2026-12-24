@@ -165,7 +165,11 @@ fn glyph(sub: &[u8], c: u32) -> Option<u32> {
             u16_at(sub, 10 + 2 * usize::try_from(i).ok()?).map(u32::from)
         }
         format @ (12 | 13) => {
-            let groups = usize::try_from(u32_at(sub, 12)?).ok()?;
+            // The count is the file's word: no more groups than the table has room for, or a made-up one
+            // sends the search over billions of reads that all fall outside it.
+            let groups = usize::try_from(u32_at(sub, 12)?)
+                .ok()?
+                .min(sub.len().saturating_sub(16) / 12);
             (0..groups).find_map(|i| {
                 let g = 16 + 12 * i;
                 let (start, end, first) = (u32_at(sub, g)?, u32_at(sub, g + 4)?, u32_at(sub, g + 8)?);

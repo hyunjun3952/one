@@ -684,7 +684,10 @@ impl App {
                 }
             });
         }
-        let unused = picked <= 1 && self.editor.project.duration() > 0 && !self.unused_media().is_empty();
+        // Asked every frame: it stops at the first file nobody uses instead of listing them all.
+        let p = &self.editor.project;
+        let any_unused = || (p.media.iter().filter(|m| m.generated.is_none())).any(|m| !p.media_in_use(m.id));
+        let unused = picked <= 1 && p.duration() > 0 && any_unused();
         let mut open_bin = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();

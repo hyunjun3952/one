@@ -256,6 +256,8 @@ impl App {
             self.adjust(field.id, |p| p.set_marker(at, color, &note));
         }
         if field.lost_focus() {
+            // The spaces typed stay while the field is open, so that one can be typed at all; the ends go now.
+            self.adjust(field.id, |p| p.set_marker(at, color, note.trim()));
             self.editor.finish_gesture();
         }
         ui.horizontal(|ui| {

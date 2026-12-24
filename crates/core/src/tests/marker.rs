@@ -5,7 +5,12 @@ use crate::SECOND;
 fn a_marker_takes_a_colour_and_a_one_line_note() {
     let mut p = Project::default();
     p.toggle_marker(5 * SECOND);
+    // Spaces are kept as typed, or one could never be typed at all; the field trims when it is left.
+    p.set_marker(5 * SECOND, MarkerColor::Red, "인트로 ");
+    assert_eq!(p.markers[0].note, "인트로 ");
     p.set_marker(5 * SECOND, MarkerColor::Red, "  인트로\n끝  ");
+    assert_eq!(p.markers[0].note, "  인트로 끝  ");
+    p.set_marker(5 * SECOND, MarkerColor::Red, "  인트로\n끝  ".trim());
     assert_eq!(p.markers[0].note, "인트로 끝");
     assert_eq!(p.markers[0].color, MarkerColor::Red);
     // Nothing there: nothing is made.
