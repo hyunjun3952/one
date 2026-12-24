@@ -15,6 +15,9 @@
 #                 dist/one-<version>-setup.exe from the same files; on Linux dist/one-<version>-linux.tar.gz.
 #                 Does not run tests.
 #   ffmpeg        downloads FFmpeg into ffmpeg/
+#   version       prints the version a release made now would have (HeadVer: head.yearweek.build)
+#   stamp <version> [date]
+#                 writes that version into Cargo.toml, Cargo.lock and CHANGELOG.md, as the release does
 #   notes <x.y.z> prints that version's section of CHANGELOG.md, the text of its GitHub release
 #   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
 #   scope         reads changed file names on stdin; prints which tests they need
@@ -185,6 +188,45 @@ test_notes() {
     return $fail
 }
 
+# HeadVer (github.com/line/headver): the head is the first number of Cargo.toml's version and the only one
+# changed by hand, then the ISO year and week, then the number of commits.
+version() {
+    [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "version: needs the whole history" >&2; return 1; }
+    head=$(sed -n 's/^version = "\([0-9]*\)\..*/\1/p' Cargo.toml)
+    echo "$head.$(date -u +%g%V).$(git rev-list --count HEAD)"
+}
+
+# cut_changelog <version> <date>: what was unreleased becomes that version's section.
+cut_changelog() {
+    awk -v version="$1" -v day="$2" '
+        { print }
+        $0 == "## [Unreleased]" { printf "\n## [%s] - %s\n", version, day }
+    '
+}
+
+stamp() {
+    day=${2:-$(date -u +%F)}
+    cut=$(mktemp)
+    cut_changelog "$1" "$day" <CHANGELOG.md >"$cut"
+    notes "$1" "$cut" >/dev/null || { echo "stamp: nothing under [Unreleased] in CHANGELOG.md" >&2; rm "$cut"; return 1; }
+    cat "$cut" >CHANGELOG.md
+    rm "$cut"
+    sed -i "s/^version = \".*\"/version = \"$1\"/" Cargo.toml
+    # Only the versions of this repository's own crates move in Cargo.lock.
+    cargo update --workspace
+}
+
+test_release() {
+    got=$(printf '%s\n' '## [Unreleased]' '' '- new' '## [1.0.0] - 2026-01-01' | cut_changelog 1.2601.5 2026-01-02)
+    want='## [Unreleased]
+
+## [1.2601.5] - 2026-01-02
+
+- new
+## [1.0.0] - 2026-01-01'
+    [ "$got" = "$want" ] || { echo "cut_changelog: got '$got'" >&2; return 1; }
+}
+
 setup() {
     git config core.hooksPath .husky
     get_ffmpeg
@@ -204,6 +246,7 @@ setup() {
 # What the Rust checks need first. The script's own tests are here so that every check runs them.
 prepare() {
     test_notes
+    test_release
     test_changed
     get_ffmpeg
     tools_on_path
@@ -246,7 +289,6 @@ suite() {
 gpu() (
     sha=$(git rev-parse HEAD)
     [ -z "$(git status --porcelain)" ] || { echo "GPU checks require a clean checkout" >&2; exit 1; }
-    [ "$sha" = "${ONE_EXPECTED_SHA:-$sha}" ] || { echo "GPU checkout does not match requested commit" >&2; exit 1; }
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     summary=${GITHUB_STEP_SUMMARY:-/dev/null}
@@ -361,6 +403,8 @@ quick) quick ;;
 ci) ci ;;
 gpu) get_ffmpeg; tools_on_path; gpu ;;
 audio) get_ffmpeg; tools_on_path; cargo test --locked -p one audio_ -- --ignored --test-threads=1;;
+version) version ;;
+stamp) shift; stamp "${1:?stamp <version> [date]}" "${2:-}" ;;
 notes) notes "${2:?notes <version>}" ;;
 bench) sh scripts/bench-report.sh ;;
 bench-run) bench_run ;;

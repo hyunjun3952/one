@@ -1,12 +1,12 @@
 # 변경 기록
 
-형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르고, 버전은 [유의적 버전](https://semver.org/lang/ko/)(x.y.z)을 따른다.
+형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르고, 버전은 [HeadVer](https://github.com/line/headver)(`head.yearweek.build`)를 따른다. 0.24.0까지는 유의적 버전을 썼다.
 
-- x: 1.0.0 전에는 0. 이후에는 이전 프로젝트 파일을 못 열게 되는 변경에서 올린다.
-- y: 기능 추가. 1.0.0 전에는 단계(M1, M2, ...)마다 올린다.
-- z: 버그 수정.
+- head: 큰 변화가 있을 때 손으로 올리는 유일한 숫자.
+- yearweek: 릴리스한 ISO 연도와 주차.
+- build: 커밋 수.
 
-버전은 `Cargo.toml`의 `[workspace.package]` 한 곳에서 정한다.
+버전은 `Cargo.toml`의 `[workspace.package]` 한 곳에 있고, 릴리스 workflow가 채운다.
 
 ## [Unreleased]
 

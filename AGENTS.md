@@ -48,10 +48,10 @@ For work that does not touch background removal (`matting`), add `--no-default-f
 
 ## Releases
 
-- Record the version in `Cargo.toml` and `CHANGELOG.md`. Pushing a `vX.Y.Z` tag builds, tests and publishes it.
-- pre-push skips the timing checks, so run `gpu` yourself before a release.
-- pre-push runs `check` on the tests the pushed files need (`sh scripts/dev.sh scope`), so run `check` yourself before a release.
+- Versions are [HeadVer](https://github.com/line/headver): `head.yearweek.build`. Only the head, the first number of the version in `Cargo.toml`, is changed by hand.
+- Release with Actions > Release > Run workflow on `main`. It checks, builds, writes the version into `Cargo.toml` and `CHANGELOG.md`, commits, tags and publishes. It needs something under `[Unreleased]`.
+- CI needs no dedicated hardware, so run `check` and `gpu` yourself before a release.
+- pre-push runs `check` on the tests the pushed files need (`sh scripts/dev.sh scope`).
 - pre-push records a commit in `.git/one-verified` only when every test passed, and does not check it again.
 - Release builds use a dependency cache saved only on main. If it looks wrong, change `shared-key` in `release.yml`.
-- Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, check tools in `.github/workflows/maintenance.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.
-- `ONE_GPU_RUNNER` (label of a Windows runner with an NVIDIA driver and an audio output) enables nightly checks and release validation. Restrict that runner to `gpu.yml` from the protected `main` ([runner groups](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)).
+- Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, `cargo-deny` in `.github/workflows/ci.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.

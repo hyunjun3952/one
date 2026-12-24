@@ -1,4 +1,4 @@
-# Format, lint and the tests that need no NVIDIA GPU, on a clean machine. The rest runs in the pre-push hook.
+# Lint and test on every change, on clean machines. The tests that need an NVIDIA GPU run in the pre-push hook.
 name: CI
 
 on:
@@ -7,19 +7,23 @@ on:
     paths: ["**", "!**.md", "!assets/preview.png", "DESIGN.md"]
   pull_request:
     paths: ["**", "!**.md", "!assets/preview.png", "DESIGN.md"]
+  # A new advisory can appear without any change here.
+  schedule:
+    - cron: "20 19 * * 0"
   # release.yml runs this before it packages.
   workflow_call:
 
 permissions:
   contents: read
 
-# A new push to a pull request stops the run it replaces. Runs on main and for a release each finish.
+# A new push to a pull request stops the run it replaces.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   check:
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -53,3 +57,11 @@ jobs:
         with:
           name: render-differences-${{ runner.os }}
           path: ${{ env.ONE_TEST_ARTIFACTS }}
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install --locked cargo-deny --version 0.22.3
+      - run: cargo deny --locked check advisories licenses sources
