@@ -269,7 +269,7 @@ impl App {
                 responses.push(ui.radio_value(&mut mask.ellipse, true, "타원"));
                 responses.push(crate::chrome::check(ui, &mut mask.invert, "반전"));
             });
-            for (i, name) in ["왼쪽", "위", "오른쪽", "아래"].into_iter().enumerate() {
+            for (i, name) in crate::inspector::SIDES.into_iter().enumerate() {
                 slider(ui, responses, &mut mask.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);
             }
             slider(ui, responses, &mut mask.feather, 0.0..=0.5, "가장자리 흐림", 100.0);

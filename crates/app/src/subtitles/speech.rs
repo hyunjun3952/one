@@ -188,7 +188,7 @@ impl App {
         let total: Time = ranges.iter().map(|r| r.1 - r.0).sum();
         self.cut_ranges(&ranges);
         let words = one_core::after_cut(&script.words, &ranges);
-        self.message = format!("{:.1}초 삭제", total as f64 / one_core::SECOND as f64);
+        self.message = format!("{:.1}초 삭제", one_core::to_seconds(total));
         if !words.is_empty() {
             self.speech.script = Some(Script {
                 heard: self.editor.snapshot.clone(),

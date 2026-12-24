@@ -72,7 +72,7 @@ impl Timeline {
 
     /// The on/off switch in the header of the track in row `row`.
     pub(super) fn switch(&self, area: Rect, row: usize) -> Rect {
-        let top = area.top() + RULER + row as f32 * self.row;
+        let top = self.row_top(area, row);
         Rect::from_min_size(pos2(area.left() + 32.0, top + 6.0), vec2(24.0, 24.0))
     }
 
@@ -96,7 +96,7 @@ impl Timeline {
 
     /// The volume bar under the switches: the left end is silence, the right end 400 %.
     pub(super) fn volume_bar(&self, area: Rect, row: usize) -> Rect {
-        let top = area.top() + RULER + row as f32 * self.row;
+        let top = self.row_top(area, row);
         Rect::from_min_max(
             pos2(area.left() + 8.0, top + 36.0),
             pos2(area.left() + HEADER - 8.0, top + 42.0),

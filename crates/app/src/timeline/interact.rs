@@ -41,7 +41,7 @@ impl Timeline {
         playhead: &mut Time,
         p: Pos2,
     ) {
-        let row = ((p.y - area.top() - RULER) / self.row) as usize;
+        let row = self.row_at(area, p.y);
         self.clicked = -1;
         self.menu = if p.y < area.top() + RULER {
             if p.x >= area.left() + HEADER {
@@ -118,7 +118,7 @@ impl Timeline {
         if p.x < area.left() + HEADER || p.y < area.top() + RULER {
             return None;
         }
-        let (track, _) = rows.get(((p.y - area.top() - RULER) / self.row) as usize)?;
+        let (track, _) = rows.get(self.row_at(area, p.y))?;
         let track = &editor.project.tracks[*track];
         self.reaching(area, track, p.x, p.x).iter().find_map(|c| {
             let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
@@ -235,9 +235,8 @@ impl Timeline {
 
     /// The row whose lower line the pointer is on, in the headers.
     fn divider(&self, area: Rect, rows: usize, p: Pos2) -> Option<usize> {
-        let below = |row: usize| area.top() + RULER + (row + 1) as f32 * self.row;
         (p.x < area.left() + HEADER)
-            .then(|| (0..rows).find(|&row| (p.y - below(row)).abs() <= 3.0))
+            .then(|| (0..rows).find(|&row| (p.y - self.row_top(area, row + 1)).abs() <= 3.0))
             .flatten()
     }
 
@@ -521,10 +520,10 @@ impl Timeline {
                 self.marquee = Some(boxed);
                 self.selected = self.clips_in(area, rows, editor, boxed);
             }
-            // Handled by `interact_cues`, `interact_bar` and `drag_height`.
             Drag::Hand { scroll, x } => {
                 self.scroll = (scroll - self.span(p.x - x)).clamp(0, editor.project.duration());
             }
+            // Handled by `interact_cues`, `interact_bar` and `drag_height`.
             Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
             Drag::Volume { track } => {
                 if let Some(row) = rows.iter().position(|r| r.0 == track) {
@@ -589,7 +588,7 @@ impl Timeline {
         let mut found = Vec::new();
         // Bottom row first: the last one selected is what the panels show, and that is the top picture.
         for (row, &(track, _)) in rows.iter().enumerate().rev() {
-            let top = area.top() + RULER + row as f32 * self.row;
+            let top = self.row_top(area, row);
             if top > boxed.bottom() || top + self.row < boxed.top() {
                 continue;
             }

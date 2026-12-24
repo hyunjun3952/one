@@ -257,6 +257,7 @@ impl App {
         }
         self.restart_loop();
     }
+
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
         if let Some(action) = self.shortcuts.rebinding {
             let pressed = ctx.input(|i| {

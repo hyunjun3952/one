@@ -2,7 +2,7 @@
 use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
-use one_core::{Media, SECOND, Time};
+use one_core::{Media, Project, SECOND, Time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -199,17 +199,14 @@ impl App {
     fn relink(&mut self, media: u32, path: PathBuf) {
         let path = stored_path(path);
         // Clips outside an open sequence must be able to use the new file too.
-        let mut result = one_media::probe(&path).and_then(|i| {
-            let mut root = self.editor.root();
-            root.relink(media, path.clone(), i.duration, i.video, i.audio_streams)
-        });
-        if result.is_ok() {
+        let result = one_media::probe(&path).and_then(|i| {
+            let relink = |p: &mut Project| p.relink(media, path.clone(), i.duration, i.video.clone(), i.audio_streams);
+            relink(&mut self.editor.root())?;
             self.pause();
-            self.editor.edit(|p| {
-                result = one_media::probe(&path)
-                    .and_then(|i| p.relink(media, path.clone(), i.duration, i.video, i.audio_streams));
-            });
-        }
+            let mut result = Ok(());
+            self.editor.edit(|p| result = relink(p));
+            result
+        });
         match result {
             Ok(()) => {
                 self.forget(media);

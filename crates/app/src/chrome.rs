@@ -200,7 +200,6 @@ pub fn side() -> egui::Frame {
     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))
 }
 
-/// Every action by menu; each inner slice is separated from the next by a line.
 /// The look of every panel and control.
 pub fn theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -459,7 +458,6 @@ impl App {
     }
 }
 
-/// Says on a greyed out control of an action what to do first.
 /// A question in a dialog, answered by the `yes` button or "취소". None while it waits. A `yes` that destroys
 /// something is not the primary button (DESIGN.md).
 pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes: egui::Button) -> Option<bool> {
@@ -480,6 +478,7 @@ pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes:
     answer
 }
 
+/// Says on a greyed out control of an action what to do first.
 pub(crate) fn explain(response: egui::Response, why: Option<&'static str>) -> egui::Response {
     match why {
         Some(why) => response.on_disabled_hover_text(why),
@@ -495,7 +494,7 @@ pub(crate) fn progress(ctx: &egui::Context, title: &'static str, body: impl FnOn
         body(ui);
         cancel = footer(ui, |ui| ui.button("취소").clicked());
     });
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    ctx.request_repaint_after(Duration::from_millis(200));
     cancel
 }
 

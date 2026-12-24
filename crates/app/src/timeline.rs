@@ -365,7 +365,7 @@ impl Timeline {
         }
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
-        let top = self.cue_row(area, rows.len());
+        let top = self.row_top(area, rows.len());
         // The scroll bar stays at the bottom of what is in sight, only when the film runs past the view.
         let bar = Rect::from_min_max(
             pos2(area.left() + HEADER, area.bottom().min(ui.clip_rect().bottom()) - BAR),
@@ -420,9 +420,14 @@ impl Timeline {
         Rect::from_min_size(pos2(left, bar.top() + 2.0), vec2(width, bar.height() - 4.0))
     }
 
-    /// The y of the subtitle row, below the tracks.
-    fn cue_row(&self, area: Rect, rows: usize) -> f32 {
-        area.top() + RULER + rows as f32 * self.row
+    /// The y where a row starts. The subtitles have the row below the tracks.
+    fn row_top(&self, area: Rect, row: usize) -> f32 {
+        area.top() + RULER + row as f32 * self.row
+    }
+
+    /// The row at a height below the ruler.
+    fn row_at(&self, area: Rect, y: f32) -> usize {
+        ((y - area.top() - RULER) / self.row) as usize
     }
 
     /// A two-second subtitle at `at`, selected.

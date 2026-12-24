@@ -14,17 +14,18 @@ fn a_saved_look_comes_back_and_the_same_name_is_replaced() {
         temperature: 0.4,
         ..Look::default()
     };
-    assert!(p.put_look(" 따뜻하게 ", warm.clone()));
-    assert!(p.put_look(
+    assert!(put(&mut p.looks, " 따뜻하게 ", warm.clone()));
+    assert!(put(
+        &mut p.looks,
         "따뜻하게",
         Look {
             temperature: 0.6,
             ..warm
         }
     ));
-    assert!(!p.put_look("   ", Look::default()));
+    assert!(!put(&mut p.looks, "   ", Look::default()));
     assert_eq!(p.looks.len(), 1);
-    p.put_style("굵게", SubtitleStyle::default());
+    put(&mut p.styles, "굵게", SubtitleStyle::default());
     p.save(&d).unwrap();
     let again = Presets::load(&d);
     assert_eq!(again, p);
@@ -39,7 +40,7 @@ fn a_damaged_file_gives_no_presets_and_is_kept_aside_from_the_next_save() {
     std::fs::write(d.join(FILE), "{ half").unwrap();
     assert_eq!(Presets::load(&d), Presets::default());
     let mut saved = Presets::default();
-    saved.put_style("굵게", SubtitleStyle::default());
+    put(&mut saved.styles, "굵게", SubtitleStyle::default());
     saved.save(&d).unwrap();
     assert_eq!(
         std::fs::read_to_string(d.join("presets.json.broken")).unwrap(),

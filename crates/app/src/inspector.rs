@@ -22,11 +22,11 @@ const RATES: [Rate; 8] = [
     Rate { num: 60, den: 1 },
 ];
 
-fn size_name((w, h): (u32, u32)) -> String {
+pub(crate) fn size_name((w, h): (u32, u32)) -> String {
     format!("{w}x{h}")
 }
 
-fn rate_name(r: Rate) -> String {
+pub(crate) fn rate_name(r: Rate) -> String {
     format!("{:.2}fps", r.num as f64 / r.den as f64)
 }
 
@@ -647,7 +647,7 @@ impl App {
     }
 }
 
-const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
+pub(crate) const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
 
 /// The bottom of the volume slider, which stands for silence.
 const SILENT_DB: f32 = -60.0;

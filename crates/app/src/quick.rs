@@ -67,12 +67,10 @@ impl App {
             None => self.fail("소리가 일치하지 않으니 같은 장면인지와 속도 100%를 확인하세요".to_owned()),
             Some((wanted, used)) if wanted != used => self.message = "자리가 겹쳐 가장 가까운 곳에 배치".to_owned(),
             Some((_, 0)) => self.message = "이미 맞춰져 있습니다".to_owned(),
-            Some((_, used)) => self.message = format!("{:+.3}초 이동", used as f64 / one_core::SECOND as f64),
+            Some((_, used)) => self.message = format!("{:+.3}초 이동", one_core::to_seconds(used)),
         }
     }
-}
 
-impl App {
     /// Makes the selected recordings one multicam, lined up by the sound of the one picked first.
     pub(crate) fn make_multicam(&mut self) {
         let picked = self.timeline.selected.clone();
