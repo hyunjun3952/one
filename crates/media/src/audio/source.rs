@@ -4,8 +4,7 @@ use crate::demux::{DAMAGED, Demux, open};
 use anyhow::{Context as _, Result};
 use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
-use one_core::{SECOND, Time};
-use one_core::{tick_time, ticks_in};
+use one_core::{SECOND, Time, tick_time, ticks_in};
 use std::collections::VecDeque;
 use std::path::Path;
 

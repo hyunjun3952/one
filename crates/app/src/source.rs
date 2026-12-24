@@ -5,8 +5,7 @@
 use crate::timeline::Marks;
 use crate::{Action, App, chrome};
 use eframe::egui::{self, vec2};
-use one_core::to_seconds;
-use one_core::{Project, SECOND, Time};
+use one_core::{Project, SECOND, Time, to_seconds};
 use std::path::PathBuf;
 use std::sync::Arc;
 

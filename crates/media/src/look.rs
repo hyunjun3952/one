@@ -3,9 +3,8 @@
 mod filters;
 mod lut;
 
-use crate::Colour;
-use crate::Frame;
 use crate::compose::{byte, cores, each_pixel, from_rgb, parallel_rows, to_rgb, turned, upright_size, weights};
+use crate::{Colour, Frame};
 use anyhow::Result;
 use ff::{frame, util::format::Pixel};
 use ffmpeg_next as ff;

@@ -5,8 +5,7 @@ use crate::keys::Action;
 use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
 use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, SubtitleStyle, Title, TrackKind};
-use one_media::Colour;
-use one_media::{Canvas, VECTOR, WAVE, vectorscope, waveform};
+use one_media::{Canvas, Colour, VECTOR, WAVE, vectorscope, waveform};
 use std::sync::Arc;
 
 /// How long a new title or adjustment layer lasts.

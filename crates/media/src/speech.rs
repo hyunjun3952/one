@@ -1,8 +1,7 @@
 //! Speech recognition with the `whisper-cli` program of whisper.cpp, which the user puts next to the editor.
 use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
-use one_core::ticks_in;
-use one_core::{Cue, Project, TrackMix, srt, whisper};
+use one_core::{Cue, Project, TrackMix, srt, ticks_in, whisper};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};

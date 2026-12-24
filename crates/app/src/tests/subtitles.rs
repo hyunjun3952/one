@@ -1,7 +1,6 @@
-use super::Purpose;
-use super::Replace;
 use super::fonts::{font_label, row_label, writes_in_own_face};
 use super::speech::Recognised;
+use super::{Purpose, Replace};
 use eframe::egui;
 
 fn app(name: &str) -> crate::App {

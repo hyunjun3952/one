@@ -1,8 +1,7 @@
 //! Turns a moment of the timeline into things to draw. Export, preview and the saved frame all go
 //! through here; they differ only in how a file's pictures are decoded.
-use crate::Colour;
 use crate::matte::Mattes;
-use crate::{Canvas, Frame, Grader, Item, Subtitles, compose};
+use crate::{Canvas, Colour, Frame, Grader, Item, Subtitles, compose};
 use anyhow::{Context as _, Result};
 use one_core::{Generated, Look, Media, Project, Time, Title, Transform};
 use std::collections::{HashMap, HashSet};

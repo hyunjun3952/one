@@ -1,7 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
-use crate::within;
-use crate::{Clip, Generated, Marker, Project, Rate, Time, Transform};
+use crate::{Clip, Generated, Marker, Project, Rate, Time, Transform, within};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

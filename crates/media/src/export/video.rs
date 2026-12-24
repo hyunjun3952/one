@@ -1,9 +1,7 @@
 //! The picture side of a file being written: its encoder and what a composed picture goes through to reach it.
 use super::{Codec, Export, write_packets};
-use crate::Colour;
 use crate::compose::Scaler;
-use crate::encoders;
-use crate::vulkan;
+use crate::{Colour, encoders, vulkan};
 use anyhow::{Context as _, Result, ensure};
 use ff::{Dictionary, Rational, codec, color, encoder, filter, format, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;

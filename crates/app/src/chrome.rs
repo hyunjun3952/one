@@ -8,8 +8,7 @@ use crate::{App, sound};
 use Action::*;
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
 pub use menu::{in_source, watches};
-use one_core::MAX_TRACKS;
-use one_core::{Rate, SECOND, Time, Zoom};
+use one_core::{MAX_TRACKS, Rate, SECOND, Time, Zoom};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 

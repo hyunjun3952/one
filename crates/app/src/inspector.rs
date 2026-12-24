@@ -1,10 +1,9 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
-use one_core::from_seconds;
 use one_core::{
     Anim, Blend, Ease, Generated, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time, TrackKind, Transition,
-    TransitionKind,
+    TransitionKind, from_seconds,
 };
 use one_media::Lut;
 use std::path::PathBuf;

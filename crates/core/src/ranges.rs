@@ -1,7 +1,6 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
-use crate::to_seconds;
-use crate::{Clip, Generated, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind};
+use crate::{Clip, Generated, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind, to_seconds};
 
 impl Project {
     /// Takes `from .. to` out of the subtitles and markers; later ones move earlier.

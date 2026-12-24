@@ -4,8 +4,7 @@ mod blend;
 mod colour;
 mod scale;
 
-use crate::Colour;
-use crate::{Bitmap, Frame, Grader};
+use crate::{Bitmap, Colour, Frame, Grader};
 use anyhow::{Result, ensure};
 use blend::*;
 use colour::recolour;

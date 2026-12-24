@@ -1,6 +1,5 @@
 use super::*;
-use crate::Colour;
-use crate::{Grader, Item};
+use crate::{Colour, Grader, Item};
 use one_core::{Blend, Look, Mask, Transform};
 use std::sync::Arc;
 

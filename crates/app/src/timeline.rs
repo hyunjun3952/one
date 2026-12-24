@@ -4,8 +4,7 @@ use crate::editor::Editor;
 use crate::keys::Action;
 use crate::media_panel::{strip_index, strip_len};
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom};
-use one_core::{from_seconds, to_seconds};
+use one_core::{Edge, Generated, SECOND, Time, TrackKind, Zoom, from_seconds, to_seconds};
 use std::collections::{HashMap, HashSet};
 
 mod header;
