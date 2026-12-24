@@ -470,12 +470,18 @@ fn draw(
         face.advance(glyph)
     };
     let lines = wrap(&advance, text.trim(), canvas.0 as f32 * 0.92);
+    // The block sits on `bottom` and grows upward, so a cue or title longer than the screen runs off the top.
+    // Those lines are dropped: drawing them would make a bitmap of gigabytes that nobody would ever see.
+    let line_height = fonts[0].line_height.max(1.0);
+    let fits = (style.bottom * canvas.1 as f32 / line_height).ceil() as usize + 1;
+    let dropped = lines.len().saturating_sub(fits);
+    let word = word.and_then(|w| w.checked_sub(lines[..dropped].iter().map(|l| l.split_whitespace().count()).sum()));
+    let lines = &lines[dropped..];
     let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
     let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
     if widest <= 0.0 {
         return None;
     }
-    let line_height = fonts[0].line_height;
     let outline = (style.outline * size).round() as isize;
     let shadow = (style.shadow * size).round() as isize;
     let pad = outline + shadow + (size * 0.25) as isize;

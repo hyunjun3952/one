@@ -558,22 +558,32 @@ impl Project {
         video: Option<VideoInfo>,
         audio_streams: u32,
     ) -> Result<()> {
+        let was = self.media(media).map(|m| m.path.clone()).unwrap_or_default();
         let mut relinked = self.clone();
-        relinked.point_at(media, path, duration, video, audio_streams)?;
+        relinked.point_at(media, &was, path, duration, video, audio_streams)?;
         *self = relinked;
         Ok(())
     }
 
+    /// `was` is the file being left: the same one imported inside a nested sequence has an id of its own
+    /// there, and a relink that left it behind would point one project at two files.
     fn point_at(
         &mut self,
         media: u32,
+        was: &Path,
         path: PathBuf,
         duration: Time,
         video: Option<VideoInfo>,
         audio_streams: u32,
     ) -> Result<()> {
+        let pointed: Vec<u32> = self
+            .media
+            .iter()
+            .filter(|m| m.id == media || m.generated.is_none() && same_path(&m.path, was))
+            .map(|m| m.id)
+            .collect();
         for track in &self.tracks {
-            for c in track.clips.iter().filter(|c| c.media == media) {
+            for c in track.clips.iter().filter(|c| pointed.contains(&c.media)) {
                 ensure!(
                     c.source_in.saturating_add(c.source_len()) <= duration,
                     "파일이 클립보다 짧습니다"
@@ -584,16 +594,18 @@ impl Project {
                 }
             }
         }
-        if let Some(m) = self.media_mut(media) {
-            // Mattes are of the old pictures. A file that was only moved keeps them.
-            if (m.duration, &m.video) != (duration, &video) {
-                m.matte = None;
+        for id in pointed {
+            if let Some(m) = self.media_mut(id) {
+                // Mattes are of the old pictures. A file that was only moved keeps them.
+                if (m.duration, &m.video) != (duration, &video) {
+                    m.matte = None;
+                }
+                (m.path, m.duration, m.video, m.audio_streams) = (path.clone(), duration, video.clone(), audio_streams);
             }
-            (m.path, m.duration, m.video, m.audio_streams) = (path.clone(), duration, video.clone(), audio_streams);
         }
         for m in &mut self.media {
             if let Some(Generated::Sequence(inner)) = &mut m.generated {
-                inner.point_at(media, path.clone(), duration, video.clone(), audio_streams)?;
+                inner.point_at(media, was, path.clone(), duration, video.clone(), audio_streams)?;
             }
         }
         Ok(())

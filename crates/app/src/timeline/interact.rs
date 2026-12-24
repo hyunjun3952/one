@@ -501,7 +501,11 @@ impl Timeline {
                         .map_or(0, |c| c.duration);
                     let wanted = (t - offset).max(0);
                     let by_start = project.snap(wanted, near, Some(group), &[head]) - wanted;
-                    let by_end = project.snap(wanted + length, near, Some(group), &[head]) - wanted - length;
+                    // Dragged to the very start it stays there: the end must not pull it back off 0.
+                    let by_end = match wanted {
+                        0 => 0,
+                        _ => project.snap(wanted + length, near, Some(group), &[head]) - wanted - length,
+                    };
                     let nudge = if by_start != 0 && (by_end == 0 || by_start.abs() <= by_end.abs()) {
                         by_start
                     } else {
@@ -530,7 +534,11 @@ impl Timeline {
             }
             Drag::Roll { clip, edge } => editor.drag_clips(response.id, |project| project.rolled(clip, edge, t)),
             // The picture follows the pointer, so dragging left shows later material.
-            Drag::Slip { clip, from } => editor.drag_clips(response.id, |project| project.slipped(clip, from - t)),
+            Drag::Slip { clip, from } => editor.drag_clips(response.id, |project| {
+                // The source moves by what the clip shows over that stretch, backwards on a reversed clip.
+                let speed = project.clip(clip).map_or(100, |c| c.speed) as Time;
+                project.slipped(clip, (from - t).saturating_mul(speed) / 100)
+            }),
             Drag::Slide { clip, from } => editor.drag_clips(response.id, |project| project.slid(clip, t - from)),
             Drag::Trim { clip, edge, last } => {
                 let head = *playhead;

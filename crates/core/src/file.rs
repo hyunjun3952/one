@@ -51,7 +51,30 @@ pub fn load(path: &Path) -> Result<Project> {
     }
     check(&p).context("손상된 프로젝트 파일")?;
     tidy(&mut p);
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        beside(&mut p, dir);
+    }
     Ok(p)
+}
+
+/// Whether `path` holds a project file, whether or not [`load`] would take it: a newer version and a damaged
+/// one are projects too, and writing anything else over one would lose it.
+pub fn is_project(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else { return false };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .is_ok_and(|v| v.get("version").is_some() && v.get("project").is_some())
+}
+
+/// A file the project reads that is gone, but whose name sits beside the project file, is that one: a bundle
+/// holds the paths of the folder it was made in, and the folder is often copied somewhere else.
+fn beside(p: &mut Project, dir: &Path) {
+    p.map_files(&mut |from| {
+        let moved = from.file_name().map(|name| dir.join(name));
+        match moved {
+            Some(moved) if !from.is_file() && moved.is_file() => moved,
+            _ => from.to_owned(),
+        }
+    });
 }
 
 /// Older builds kept titles and sequences whose clips were deleted.

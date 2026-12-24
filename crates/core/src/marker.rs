@@ -82,11 +82,16 @@ impl Project {
     }
 
     /// Gives the marker at `t` a colour and a note. There is none to give it to: nothing happens.
+    /// Spaces are kept as typed, so that a space can be typed at all; the caller trims when the field is
+    /// left. A line break becomes a space: the note is one line.
     pub fn set_marker(&mut self, t: Time, color: MarkerColor, note: &str) {
         let Some(i) = self.marker_at(t) else { return };
-        let one_line = note.split_whitespace().collect::<Vec<_>>().join(" ");
         self.markers[i].color = color;
-        self.markers[i].note = one_line.chars().take(NOTE_LIMIT).collect();
+        self.markers[i].note = note
+            .chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .take(NOTE_LIMIT)
+            .collect();
     }
 }
 

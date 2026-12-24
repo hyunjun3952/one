@@ -171,6 +171,38 @@ fn a_result_not_taken_leaves_the_earlier_file_as_it_was() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// An earlier file that will not open is started over, so the new one holds nothing of it. It must not
+/// claim the ranges of that analysis either, or the parts it never did would count as done and keep their
+/// background with nothing to say so.
+#[test]
+fn ranges_of_an_earlier_file_that_will_not_open_are_not_claimed() {
+    let d = dir("unopenable");
+    let (mut p, clip) = project(&video(&d));
+    let media = p.clip(clip).unwrap().media;
+    p.split(SECOND / 2, None);
+    let second = p.clips().find(|c| c.id != clip).unwrap().id;
+    let calls = AtomicUsize::new(0);
+    let first = find_person(&p, clip, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap()
+        .settle();
+    p.set_matte(media, first.clone());
+    assert!(p.matte_analysed(clip));
+    // The zip is damaged, by a drive fault or an editor: nothing of it can be read back.
+    std::fs::write(&first.path, b"not a zip at all").unwrap();
+    let again = find_person(&p, second, &d, &left_half(&calls), &mut |_| true)
+        .unwrap()
+        .unwrap()
+        .settle();
+    p.set_matte(media, again);
+    assert!(p.matte_analysed(second));
+    assert!(
+        !p.matte_analysed(clip),
+        "the first half is claimed as done, but its mattes were never written again"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn a_cancelled_analysis_leaves_no_file() {
     let d = dir("cancel");

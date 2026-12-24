@@ -224,6 +224,8 @@ impl App {
     }
 
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
+        // The timeline is not what is on screen: nothing here may edit it unseen.
+        let source = (self.source.is_some(), "원본 보기를 닫으세요");
         let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
         let listening = (self.speech.listening.is_some(), "음성 인식 중입니다");
         // The automatic edits come first: the menu is taller than a usual window and scrolls.
@@ -232,22 +234,22 @@ impl App {
             ui.add_space(ui.spacing().button_padding.x);
             ui.weak("자동 편집");
         });
-        if item(ui, "무음 삭제", None) {
+        if item(ui, "무음 삭제", blocked(&[source])) {
             self.silence_window = match self.silence_window {
                 Some(_) => None,
                 None => Some(sound::Silence::default()),
             };
         }
-        if item(ui, "군말 삭제", blocked(&[empty, listening])) {
+        if item(ui, "군말 삭제", blocked(&[source, empty, listening])) {
             self.find_fillers(ui.ctx());
         }
-        if item(ui, "대본으로 편집", blocked(&[empty, listening])) {
+        if item(ui, "대본으로 편집", blocked(&[source, empty, listening])) {
             self.open_script(ui.ctx());
         }
-        if item(ui, "챕터 자동 제안", blocked(&[empty])) {
+        if item(ui, "챕터 자동 제안", blocked(&[source, empty])) {
             self.suggest_chapters();
         }
-        if item(ui, "하이라이트 추천", blocked(&[empty])) {
+        if item(ui, "하이라이트 추천", blocked(&[source, empty])) {
             self.suggest_highlights();
         }
         ui.separator();
@@ -255,7 +257,7 @@ impl App {
         ui.menu_button("멀티캠", |ui| self.actions(ui, MULTICAM));
         ui.separator();
         let two = (self.timeline.selected.len() != 2, "클립 두 개를 선택하세요");
-        if item(ui, "소리로 맞추기", blocked(&[two])) {
+        if item(ui, "소리로 맞추기", blocked(&[source, two])) {
             self.sync_sound();
         }
         ui.separator();
@@ -264,7 +266,7 @@ impl App {
             ("천천히 축소", Zoom::SlowOut),
             ("강조 확대", Zoom::Punch),
         ] {
-            if item(ui, label, blocked(&[empty])) {
+            if item(ui, label, blocked(&[source, empty])) {
                 self.zoom_clip(kind);
             }
         }

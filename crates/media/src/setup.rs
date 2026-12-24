@@ -156,7 +156,8 @@ pub fn download(
         progress(label, done, total);
     }
     ensure!(total.is_none_or(|t| t == done), "받다가 끊겼습니다");
-    file.flush()?;
+    // On the disk before it is moved into place: a file moved there first is empty after a power cut.
+    file.sync_all()?;
     drop(file);
     if !hex(&hash.finalize()).eq_ignore_ascii_case(sha256) {
         std::fs::remove_file(&part)?;
@@ -217,6 +218,11 @@ fn move_in(zip: &Path, dir: &Path, cancelled: &impl Fn() -> bool) -> Result<()> 
         ensure!(program.is_file(), "받은 묶음에 {PROGRAM}가 없습니다");
         for entry in std::fs::read_dir(&aside)? {
             let from = entry?.path();
+            // Whisper-cli's presence says the program is complete, so every file is on the disk before any of
+            // them moves in: half a library after a power cut would look like a whole install.
+            if from.is_file() {
+                std::fs::OpenOptions::new().write(true).open(&from)?.sync_all()?;
+            }
             if from != program {
                 std::fs::rename(&from, dir.join(from.file_name().context("파일 이름이 없습니다")?))?;
             }

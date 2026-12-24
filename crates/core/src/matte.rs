@@ -58,10 +58,25 @@ impl Project {
             .is_some_and(|m| m.covers(range))
     }
 
+    /// Nesting copies a media entry into the sequence under the same id, so every copy of it gets the
+    /// mattes: one left behind would still show its background.
     pub fn set_matte(&mut self, media: u32, matte: Matte) {
-        if let Some(m) = self.media_mut(media) {
-            m.matte = Some(matte);
+        for m in &mut self.media {
+            if m.id == media {
+                m.matte = Some(matte.clone());
+            } else if let Some(crate::Generated::Sequence(inner)) = &mut m.generated {
+                inner.set_matte(media, matte.clone());
+            }
         }
+    }
+
+    /// The media entry wherever it is, inside nested sequences too: nesting a clip moves its file in there.
+    pub fn media_nested(&self, media: u32) -> Option<&crate::Media> {
+        self.media.iter().find_map(|m| match &m.generated {
+            _ if m.id == media => Some(m),
+            Some(crate::Generated::Sequence(inner)) => inner.media_nested(media),
+            _ => None,
+        })
     }
 }
 

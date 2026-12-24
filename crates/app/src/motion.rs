@@ -116,12 +116,16 @@ impl App {
 
     pub(crate) fn motion_done(&mut self) {
         // Another sequence is open: the result waits there rather than being thrown away.
-        if self
-            .motion
-            .as_ref()
-            .is_some_and(|job| job.inside != self.editor.open_chain())
+        if let Some(job) = &self.motion
+            && job.inside != self.editor.open_chain()
         {
-            return;
+            if self.editor.has_chain(&job.inside) {
+                return;
+            }
+            // That sequence is gone, so the result can never be put anywhere.
+            let name = job.kind.name();
+            self.motion = None;
+            return self.fail(format!("분석한 중첩 시퀀스가 없어져 {name}을 적용하지 않았습니다"));
         }
         if let Some(outcome) = self.motion.as_ref().and_then(|job| job.work.take())
             && let Some(job) = self.motion.take()
@@ -134,10 +138,18 @@ impl App {
     pub fn motion_ui(&mut self, ctx: &egui::Context) {
         self.motion_done();
         let Some(job) = &self.motion else { return };
-        let (done, name) = (job.done.load(Relaxed), job.kind.name());
+        let (done, name, waiting) = (
+            job.done.load(Relaxed),
+            job.kind.name(),
+            job.inside != self.editor.open_chain(),
+        );
         let cancel = crate::chrome::progress(ctx, name, |ui| {
-            ui.label("영상 분석 중");
-            ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
+            if waiting {
+                ui.label("분석한 중첩 시퀀스로 돌아가면 적용됩니다");
+            } else {
+                ui.label("영상 분석 중");
+                ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
+            }
         });
         if cancel {
             self.motion = None;
@@ -152,7 +164,9 @@ impl App {
             Err(e) => return self.fail(format!("{name} 실패: {e}")),
         };
         let id = job.before.id;
-        if job.kind == Kind::Track && !Arc::ptr_eq(&job.project, &self.editor.snapshot) {
+        // By what is in it, not which copy it is: opening a sequence and closing it again makes a new copy
+        // of the same project, and the result still fits it.
+        if job.kind == Kind::Track && job.project != self.editor.snapshot {
             return self.fail("분석 중 프로젝트가 바뀌어 대상 따라가기를 적용하지 않았습니다".to_owned());
         }
         if !self

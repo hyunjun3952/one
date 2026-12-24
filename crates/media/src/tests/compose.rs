@@ -433,3 +433,30 @@ fn a_scaled_picture_is_what_one_thread_would_make() {
         }
     }
 }
+
+/// A turned blur or mosaic area works the filter out in the box around it. The mask of the adjustment still
+/// says where the look applies at all, as it does without a turn.
+#[test]
+fn a_turned_area_still_obeys_the_mask_of_the_adjustment() {
+    let look = Look {
+        exposure: 1.0,
+        // Only the left half is the adjustment's.
+        mask: Some(Mask {
+            area: [0.0, 0.0, 0.5, 0.0],
+            ..Mask::default()
+        }),
+        mosaic: 1.0,
+        area: [8.0 / 64.0, 14.0 / 32.0, 8.0 / 64.0, 14.0 / 32.0],
+        ..Look::default()
+    };
+    let adjust = Item::Adjust {
+        look: Box::new(look),
+        opacity: 1.0,
+        angle: std::f32::consts::FRAC_PI_2,
+        slot: 1,
+    };
+    let below = picture(flat((64, 32), 80, true), 1.0, Blend::Normal);
+    let (out, _) = composed(&[below, adjust], false);
+    assert!(luma_at(&out, 10, 10) > 95, "inside the mask: {}", luma_at(&out, 10, 10));
+    assert_eq!(luma_at(&out, 50, 10), 80, "outside the mask");
+}

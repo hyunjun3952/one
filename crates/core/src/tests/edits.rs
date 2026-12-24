@@ -379,6 +379,40 @@ fn relink_needs_a_file_that_covers_the_clips() {
     assert_eq!(p.media[0].path.to_str(), Some("moved.mkv"));
 }
 
+/// A file imported again inside a nested sequence has an id of its own there. Relinking by id alone would
+/// leave that copy pointing at the file that moved away.
+#[test]
+fn a_relink_follows_the_same_file_imported_inside_a_nested_sequence() {
+    let (mut p, _, other) = project();
+    let info = video_info(1920, 1080);
+    // Only b.mkv goes inside, so a.mkv imported in there is new to that project and gets an id of its own.
+    let picked: Vec<u32> = p.clips().filter(|c| c.group == other).map(|c| c.id).collect();
+    let nested = p.nest(&picked).unwrap();
+    let inside = p.clips().find(|c| c.group == nested).unwrap().media;
+    let mut inner = p.open_sequence(inside).unwrap();
+    let again = inner.add_media("a.mkv".into(), 10 * S, info.clone(), 2);
+    inner.append(again).unwrap();
+    let outer = p.media.iter().find(|m| m.path.to_str() == Some("a.mkv")).unwrap().id;
+    assert_ne!(again, outer);
+    assert!(p.set_sequence(inside, inner));
+    p.relink(outer, "moved/a.mkv".into(), 10 * S, info, 2).unwrap();
+    let mut paths: Vec<String> = Vec::new();
+    collect_paths(&p, &mut paths);
+    assert!(
+        paths.iter().all(|path| path != "a.mkv"),
+        "a.mkv was left behind: {paths:?}"
+    );
+}
+
+fn collect_paths(p: &Project, out: &mut Vec<String>) {
+    for m in &p.media {
+        match &m.generated {
+            Some(Generated::Sequence(inner)) => collect_paths(inner, out),
+            _ => out.push(m.path.to_string_lossy().into_owned()),
+        }
+    }
+}
+
 #[test]
 fn version_one_files_still_open() {
     let dir = std::env::temp_dir().join(format!("one-core-v1-{}", std::process::id()));

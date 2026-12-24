@@ -80,17 +80,25 @@ pub(super) fn sound(format: ff::format::Sample, mixed: &[f32]) -> frame::Audio {
 }
 
 impl Audio {
+    /// The packets ready, as the sound encoder's own trouble: `write_packets` marks what goes wrong as
+    /// `EncoderFailed`, which would have the export dropped and started over once for every video encoder,
+    /// though none of them is at fault and this one would fail the same way again.
+    fn written(&mut self, octx: &mut format::context::Output) -> Result<()> {
+        write_packets(&mut self.encoder, octx, self.stream, AUDIO_TIME, 0)
+            .map_err(|e| anyhow::anyhow!("소리를 인코딩하지 못했습니다: {e:#}"))
+    }
+
     /// `mixed` starts `at` samples into the file.
     pub(super) fn encode(&mut self, mixed: &[f32], at: i64, octx: &mut format::context::Output) -> Result<()> {
         let mut f = sound(self.format, mixed);
         f.set_pts(Some(at));
         self.encoder.send_frame(&f)?;
-        write_packets(&mut self.encoder, octx, self.stream, AUDIO_TIME, 0)
+        self.written(octx)
     }
 
     pub(super) fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
         self.encoder.send_eof()?;
-        write_packets(&mut self.encoder, octx, self.stream, AUDIO_TIME, 0)
+        self.written(octx)
     }
 
     /// Encodes the mix from `sample` up to `reached` of the `total` samples of the file, which starts `first`

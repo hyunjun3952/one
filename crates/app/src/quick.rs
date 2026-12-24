@@ -7,12 +7,14 @@ use one_core::{TrackKind, Zoom};
 impl App {
     /// Does what the clip menu of the timeline was asked for.
     pub(crate) fn run_picked(&mut self) {
+        // The timeline is not what is on screen: nothing may edit it unseen. `run` keeps that gate itself.
+        let shown = self.source.is_none();
         match self.timeline.picked.take() {
             Some(Pick::Do(action)) => self.run(action),
-            Some(Pick::Zoom(kind)) => self.zoom_clip(kind),
-            Some(Pick::SyncSound) => self.sync_sound(),
-            Some(Pick::CloseGap(t)) => self.close_gap(t),
-            None => {}
+            Some(Pick::Zoom(kind)) if shown => self.zoom_clip(kind),
+            Some(Pick::SyncSound) if shown => self.sync_sound(),
+            Some(Pick::CloseGap(t)) if shown => self.close_gap(t),
+            _ => {}
         }
     }
 

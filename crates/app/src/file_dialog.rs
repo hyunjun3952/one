@@ -2,7 +2,7 @@
 use crate::App;
 use crate::job::{Job, caught};
 
-type Then = Box<dyn FnOnce(&mut App) + Send>;
+pub(crate) type Then = Box<dyn FnOnce(&mut App) + Send>;
 
 /// The dialog on screen: what to do once a file is chosen, None when it was dismissed.
 pub(crate) type Asking = Job<Result<Option<Then>, String>>;

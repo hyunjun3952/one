@@ -139,3 +139,58 @@ fn zooming_a_sound_clip_asks_for_a_picture() {
     app.zoom_clip(Zoom::SlowIn);
     assert!(crate::tests::probe::failure(&app).contains("영상 클립을 선택하세요"));
 }
+
+/// The timeline is not what is on screen while a source is: the clip menu's own entries must not edit it
+/// unseen, as `run` already stops the ordinary actions from doing.
+#[test]
+fn the_clip_menu_does_not_edit_the_timeline_while_a_source_is_shown() {
+    let mut app = app("in-source");
+    let media = app.editor.project.media[0].id;
+    app.open_source(media);
+    assert!(app.source.is_some(), "the source did not open");
+    let keys = |app: &App| app.editor.project.tracks[0].clips[0].keys.len();
+    let before = app.editor.revision;
+    for pick in [
+        crate::timeline::Pick::Zoom(Zoom::SlowIn),
+        crate::timeline::Pick::SyncSound,
+        crate::timeline::Pick::CloseGap(0),
+    ] {
+        app.timeline.picked = Some(pick);
+        app.run_picked();
+    }
+    assert_eq!(
+        (keys(&app), app.editor.revision),
+        (0, before),
+        "the timeline was edited behind the source"
+    );
+    // With the source closed the same pick works.
+    app.close_source();
+    app.timeline.picked = Some(crate::timeline::Pick::Zoom(Zoom::SlowIn));
+    app.run_picked();
+    assert_eq!(keys(&app), 2);
+    let _ = std::fs::remove_dir_all(&app.data);
+}
+
+/// Stabilization keyframes are dropped whole, and anything the user put on that clip goes with them, so a
+/// change that does it says so.
+#[test]
+fn dropping_the_keys_that_steady_a_clip_is_told_about() {
+    let mut app = app("steady");
+    let clip = app.editor.project.clips().next().unwrap().id;
+    let group = app.editor.project.clip(clip).unwrap().group;
+    let key = one_core::Keyframe {
+        at: 0,
+        transform: Default::default(),
+        ease: Default::default(),
+    };
+    app.editor.edit(|p| p.set_stabilized(clip, vec![key]));
+    app.follow_edits();
+    assert!(app.message.is_empty(), "nothing lost yet: {}", app.message);
+    app.editor.edit(|p| {
+        p.set_speed(group, -100);
+    });
+    assert!(app.editor.project.clip(clip).unwrap().keys.is_empty());
+    app.follow_edits();
+    assert!(app.message.contains("손떨림 보정"), "said nothing: {}", app.message);
+    let _ = std::fs::remove_dir_all(&app.data);
+}

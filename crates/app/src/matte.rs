@@ -135,12 +135,15 @@ impl App {
 
     pub(crate) fn matting_done(&mut self) {
         // Another sequence is open: the result waits there rather than being thrown away.
-        if self
-            .matting
-            .as_ref()
-            .is_some_and(|job| job.inside != self.editor.open_chain())
+        if let Some(job) = &self.matting
+            && job.inside != self.editor.open_chain()
         {
-            return;
+            if self.editor.has_chain(&job.inside) {
+                return;
+            }
+            // That sequence is gone, so the result can never be put anywhere.
+            self.matting = None;
+            return self.fail("분석한 중첩 시퀀스가 없어져 배경 제거를 적용하지 않았습니다".to_owned());
         }
         if let Some(outcome) = self.matting.as_ref().and_then(|job| job.work.take())
             && let Some(job) = self.matting.take()
@@ -154,7 +157,12 @@ impl App {
         self.matting_done();
         let Some(job) = &self.matting else { return };
         let (text, done) = job.stage.locked().clone();
+        let waiting = job.inside != self.editor.open_chain();
         let cancel = crate::chrome::progress(ctx, "배경 제거", |ui| {
+            if waiting {
+                ui.label("분석한 중첩 시퀀스로 돌아가면 적용됩니다");
+                return;
+            }
             ui.label(if text.is_empty() { "준비 중" } else { &text });
             ui.add(egui::ProgressBar::new(done as f32 / 1000.0).show_percentage());
         });
@@ -165,7 +173,8 @@ impl App {
 
     fn finish_matte(&mut self, media: u32, path: &Path, outcome: Outcome) {
         match outcome {
-            Ok(Some(_)) if self.editor.project.media(media).is_none_or(|m| m.path != path) => {
+            // Nested sequences too: nesting the clip while it was analysed moved its file in there.
+            Ok(Some(_)) if self.editor.project.media_nested(media).is_none_or(|m| m.path != path) => {
                 self.fail("분석 중 파일이 바뀌어 배경 제거를 적용하지 않았습니다".to_owned());
             }
             Ok(Some(found)) => {

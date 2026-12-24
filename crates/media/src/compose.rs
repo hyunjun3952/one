@@ -451,7 +451,8 @@ impl Canvas {
             nv12: result,
             colour: self.colour,
             turn: 0,
-            alpha: None,
+            // Where the look applies at all is still the adjustment's mask and key, as without a turn.
+            alpha: colour.alpha.clone(),
         }))
     }
 

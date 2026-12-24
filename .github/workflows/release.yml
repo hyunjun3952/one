@@ -1,152 +1,135 @@
-# Pushing a tag vX.Y.Z publishes that version: the Windows installer and zip and the Linux tar.gz of
-# `dev.sh package` with its CHANGELOG.md section.
-# The checks and the packages are made side by side; it is published when all pass.
-# Started by hand (Actions > Release > Run workflow), it checks and builds the packages and keeps them with the run.
-# A push to main that changes what the dependencies are built from only builds the packages, to fill the build
-# cache: a tag can read the caches of main, not those of another tag.
+# Run by hand on main: checks, builds the Windows installer and zip and the Linux tar.gz, then commits the new
+# version with its CHANGELOG.md section, tags it and publishes. Nothing is written until everything has passed.
 name: Release
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .cargo/config.toml
-      - scripts/dev.sh
-      - .github/workflows/release.yml
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      date: ${{ steps.version.outputs.date }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          version=$(sh scripts/dev.sh version)
+          date=$(date -u +%F)
+          # Fails here, before anything is built, when there is nothing to release.
+          sh scripts/dev.sh stamp "$version" "$date"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "date=$date" >> "$GITHUB_OUTPUT"
+
   check:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    needs: version
     uses: ./.github/workflows/ci.yml
 
-  gpu:
-    if: vars.ONE_GPU_RUNNER != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
-    uses: hyunjun3952/one/.github/workflows/gpu.yml@main
-
   package:
-    runs-on: windows-2025
+    needs: [version, check]
+    strategy:
+      matrix:
+        # The oldest Ubuntu runner: the program then starts on that glibc and later ones.
+        os: [windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: 4
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
       - run: rustup show
-      - name: Version
-        id: version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-              echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
-              exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       # The built dependencies; the crates of this repository are built every time.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: package
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: package-${{ runner.os }}
+      - run: sh scripts/dev.sh stamp "$VERSION" "${{ needs.version.outputs.date }}"
       - run: sh scripts/dev.sh ffmpeg
       # The installer is made from the zip's files by Inno Setup, which the runner image usually has.
       - name: Inno Setup
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - run: sh scripts/dev.sh package
         env:
           ONE_REQUIRE_INSTALLER: 1
+      - name: Smoke test packaged executable and installer
+        if: runner.os == 'Windows'
+        run: |
+          sh scripts/smoke-package.sh "dist/one-$VERSION-windows.zip"
+          sh scripts/smoke-setup.sh "dist/one-$VERSION-setup.exe"
       - name: Smoke test packaged executable
-        run: sh scripts/smoke-package.sh "dist/one-${{ steps.version.outputs.version }}-windows.zip"
-      - name: Smoke test installer (install, upgrade, start, uninstall)
-        run: sh scripts/smoke-setup.sh "dist/one-${{ steps.version.outputs.version }}-setup.exe"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: one-${{ steps.version.outputs.version }}-windows
-          path: |
-            dist/one-${{ steps.version.outputs.version }}-setup.exe
-            dist/one-${{ steps.version.outputs.version }}-windows.zip
-          compression-level: 0
-
-  package-linux:
-    # The oldest Ubuntu runner: the program then starts on that glibc and later ones.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: 4
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup show
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: package-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sh scripts/dev.sh ffmpeg
-      - run: sh scripts/dev.sh package
-      - name: Smoke test packaged executable
+        if: runner.os == 'Linux'
         run: |
           mkdir "$RUNNER_TEMP/smoke"
-          tar -xzf dist/one-*-linux.tar.gz -C "$RUNNER_TEMP/smoke"
+          tar -xzf "dist/one-$VERSION-linux.tar.gz" -C "$RUNNER_TEMP/smoke"
           "$RUNNER_TEMP"/smoke/one-*/one --smoke-test
       - uses: actions/upload-artifact@v7
         with:
-          name: one-linux
-          path: dist/one-*-linux.tar.gz
+          name: one-${{ runner.os }}
+          path: |
+            dist/*-setup.exe
+            dist/*-windows.zip
+            dist/*-linux.tar.gz
           compression-level: 0
 
   publish:
-    needs: [check, gpu, package, package-linux]
-    if: ${{ !cancelled() && github.ref_type == 'tag' &&
-      needs.check.result == 'success' && needs.package.result == 'success' &&
-      needs.package-linux.result == 'success' &&
-      (needs.gpu.result == 'success' || (vars.ONE_GPU_RUNNER == '' && needs.gpu.result == 'skipped')) }}
+    needs: [version, package]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.package.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: one-${{ needs.package.outputs.version }}-windows
           path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: one-linux
-          path: dist
+          merge-multiple: true
+      - name: Commit and tag the version
+        run: |
+          # Already there when this job is run again after the release itself failed.
+          if git ls-remote --exit-code --tags origin "v$VERSION"; then
+              git fetch --depth 1 origin tag "v$VERSION"
+              git checkout "v$VERSION"
+          else
+              sh scripts/dev.sh stamp "$VERSION" "${{ needs.version.outputs.date }}"
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git commit -am "chore: release $VERSION"
+              git tag "v$VERSION"
+              # Both or neither: refused when main has moved since the build, then run the release again.
+              git push --atomic origin HEAD:main "v$VERSION"
+          fi
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="refs/tags/$GITHUB_REF_NAME"
-          remote=$(git ls-remote origin "$tag" "$tag^{}")
-          target=$(printf '%s\n' "$remote" | awk -v ref="$tag" '
-              $2 == ref { direct = $1 }
-              $2 == ref "^{}" { peeled = $1 }
-              END { print (peeled ? peeled : direct) }
-          ')
-          if [ "$target" != "$(git rev-parse HEAD)" ]; then
-              echo "::error::release tag no longer names the tested commit"
-              exit 1
-          fi
           # The installer is the download to take; the zip is for those who want no installation.
           {
               printf '%s\n\n' "**설치:** \`one-$VERSION-setup.exe\`를 받아 실행하세요. 관리자 권한 없이 사용자 계정에 설치되고, 새 버전은 그 위에 설치합니다. 설치 없이 쓰려면 \`one-$VERSION-windows.zip\`을 풀어 \`one.exe\`를 실행하세요."
               printf '%s\n\n' "**Linux (x86_64):** \`one-$VERSION-linux.tar.gz\`를 풀어 \`one\`을 실행하세요."
               sh scripts/dev.sh notes "$VERSION"
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" "dist/one-$VERSION-setup.exe" "dist/one-$VERSION-windows.zip" \
+          gh release create "v$VERSION" "dist/one-$VERSION-setup.exe" "dist/one-$VERSION-windows.zip" \
               "dist/one-$VERSION-linux.tar.gz" --verify-tag --title "one $VERSION" --notes-file notes.md

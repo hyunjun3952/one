@@ -29,7 +29,7 @@ pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
-pub use file::{History, load, save};
+pub use file::{History, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
@@ -122,9 +122,16 @@ pub fn tick_time(n: i64, rate: impl Into<i64>) -> Time {
 
 /// Whether two paths name one file as far as their spelling tells: Windows ignores case.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-    // Asked for every file of the list at once: most differ in length.
-    a == b || cfg!(windows) && a.as_os_str().len() == b.as_os_str().len() && lower(a) == lower(b)
+    // Either slash parts a Windows path. Asked for every file of the list against every other on every
+    // frame: most differ in length, and the rest are read letter by letter, with no copy of either.
+    let part = |c: char| if c == '\\' { '/' } else { c };
+    a == b
+        || cfg!(windows)
+            && a.as_os_str().len() == b.as_os_str().len()
+            && a.to_string_lossy()
+                .chars()
+                .flat_map(|c| part(c).to_lowercase())
+                .eq(b.to_string_lossy().chars().flat_map(|c| part(c).to_lowercase()))
 }
 
 /// The one name a download is written under until it is whole, so that the next try goes on from where it broke

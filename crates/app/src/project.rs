@@ -115,6 +115,9 @@ impl App {
             angle_grid: _,
             quit_question: _,
             quit_confirmed: _,
+            // Answered before the project is let go, so there is nothing of the old one left in them.
+            leave_question: _,
+            leave_confirmed: _,
         } = self;
         let state::Library {
             search,
@@ -176,6 +179,46 @@ impl App {
         }
     }
 
+    /// Holds back leaving this project while background work would be thrown away, and asks. True when the
+    /// caller must stop: `leave_ui` runs `again` once the user agrees, and then this lets it through.
+    fn ask_before_leaving(&mut self, again: impl FnOnce(&mut App) + Send + 'static) -> bool {
+        if std::mem::take(&mut self.leave_confirmed) || self.leave_question.is_some() {
+            return false;
+        }
+        let why: Vec<String> = self
+            .unfinished()
+            .map(|what| format!("{what}입니다. 다른 프로젝트를 열면 작업이 취소됩니다."))
+            .collect();
+        if why.is_empty() {
+            return false;
+        }
+        self.leave_question = Some((why.join("\n"), Box::new(again)));
+        true
+    }
+
+    pub(crate) fn leave_ui(&mut self, ctx: &egui::Context) {
+        let Some(why) = self.leave_question.as_ref().map(|(why, _)| why.clone()) else {
+            return;
+        };
+        let (mut leave, mut stay) = (false, false);
+        chrome::dialog(ctx, "프로젝트를 열까요?").show(ctx, |ui| {
+            ui.label(why);
+            chrome::footer(ui, |ui| {
+                stay = ui.add(chrome::primary("계속 작업")).clicked();
+                leave = ui.button("그래도 열기").clicked();
+            });
+        });
+        if stay {
+            self.leave_question = None;
+        }
+        if leave && let Some((_, then)) = self.leave_question.take() {
+            self.leave_confirmed = true;
+            then(self);
+            // Nothing took it: the work would be asked about again on the next try.
+            self.leave_confirmed = false;
+        }
+    }
+
     /// The background work that closing the window would throw away, besides exports.
     fn unfinished(&self) -> impl Iterator<Item = &'static str> {
         [
@@ -196,6 +239,10 @@ impl App {
     }
 
     pub(crate) fn new_project_at(&mut self, path: PathBuf) {
+        let again = path.clone();
+        if self.ask_before_leaving(move |app| app.new_project_at(again)) {
+            return;
+        }
         // Replace first: it saves the old project, and the new one must be written (and remembered) last.
         self.replace(Editor::new(Project::default(), path));
         self.save();
@@ -206,6 +253,10 @@ impl App {
     }
 
     pub(crate) fn open_project_at(&mut self, path: PathBuf) {
+        let again = path.clone();
+        if self.ask_before_leaving(move |app| app.open_project_at(again)) {
+            return;
+        }
         // The take and the last edits are written first: it may be the very file that is opened.
         if self.recording() {
             self.toggle_recording();
@@ -322,9 +373,12 @@ impl App {
         let layers: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         // Each window by its title, which is its id, and how to close it.
         type Close = fn(&mut App);
-        let windows: [(&str, bool, Close); 12] = [
+        let windows: [(&str, bool, Close); 13] = [
             ("끝낼까요?", self.quit_question.is_some(), |a| {
                 a.quit_question = None
+            }),
+            ("프로젝트를 열까요?", self.leave_question.is_some(), |a| {
+                a.leave_question = None
             }),
             ("내보내기", self.exporting.window.is_some(), |a| {
                 a.exporting.window = None

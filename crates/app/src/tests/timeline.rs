@@ -475,6 +475,39 @@ fn alt_drag_slips() {
     assert_eq!(picture(&b, 1), (2, 6, 3));
 }
 
+/// The pointer moves over timeline time, the source under it moves over source time: at another speed the
+/// clip shows that much more or less of the file, and a reversed one shows it the other way.
+#[test]
+fn a_slip_moves_the_source_by_what_the_clip_shows_over_that_stretch() {
+    // The drag is one second of the timeline, within the clip at each speed.
+    for (speed, from, to, want) in [(100, 4.0, 3.0, 1), (200, 3.5, 2.5, 2), (-100, 4.0, 3.0, -1)] {
+        let mut b = three();
+        let group = b.editor.project.tracks[0].clips[1].group;
+        b.editor.edit(|p| {
+            p.set_speed(group, speed);
+        });
+        let (_, _, before) = picture(&b, 1);
+        b.drag_with(Modifiers::ALT, at(from), at(to));
+        let (_, _, after) = picture(&b, 1);
+        assert_eq!(after - before, want, "at {speed}%: {before} to {after}");
+    }
+}
+
+/// Dragged onto the very start it stays there: snapping the end instead would push it off 0 again.
+#[test]
+fn a_clip_dragged_to_the_start_lands_on_zero() {
+    let mut b = three();
+    let first = b.editor.project.tracks[0].clips[0].group;
+    b.editor.edit(|p| {
+        p.delete(first, false);
+    });
+    // The clip that now starts at 2 s is 4 s long, and the playhead sits just past where its end would land.
+    assert_eq!(picture(&b, 0), (2, 6, 2));
+    b.playhead = 4 * SECOND + SECOND / 10;
+    b.drag(at(2.5), at(0.5));
+    assert_eq!(b.editor.project.tracks[0].clips[0].start, 0);
+}
+
 #[test]
 fn ctrl_drag_slides_the_middle_and_rolls_an_edge() {
     let mut b = three();

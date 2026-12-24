@@ -126,13 +126,15 @@ fn a_matte_has_to_reach_as_far_as_the_dissolve_after_the_clip() {
 #[test]
 fn keys_that_steady_the_footage_go_when_other_footage_is_shown() {
     type Edit = fn(&mut Project, u32, u32);
-    let edits: [(&str, Edit); 3] = [
+    let edits: [(&str, Edit); 4] = [
         ("slip", |p, clip, _| {
             assert!(p.trim(clip, Edge::End, 6 * S));
             assert!(p.slip(clip, 2 * S));
         }),
         ("freeze", |p, _, group| assert!(p.freeze(group, 0))),
         ("reverse", |p, _, group| assert!(p.set_speed(group, -100))),
+        // A ramp spreads the source over the clip unevenly, so stretching the keys does not line them up.
+        ("ramp", |p, _, group| assert!(p.set_ramp(group, 100, 200))),
     ];
     for (name, edit) in edits {
         let (mut p, clip) = steadied();
@@ -153,4 +155,38 @@ fn a_slip_keeps_keys_that_the_user_set() {
     p.set_keys(clip, keys.clone());
     assert!(p.slip(clip, 2 * S));
     assert_eq!(p.clip(clip).unwrap().keys, keys);
+}
+
+/// Placing the area of a tracked adjustment at one time moves it there and leaves its path at the others.
+#[test]
+fn placing_a_tracked_area_keeps_its_path() {
+    let mut p = Project::default();
+    let id = p.add_adjustment(0, 10 * SECOND).unwrap();
+    let mut look = p.clip(id).unwrap().look.clone();
+    look.area = [0.1, 0.2, 0.5, 0.4];
+    p.set_look(id, look);
+    for (t, x) in [(0, 0.0), (8 * SECOND, 0.2)] {
+        p.set_key(
+            id,
+            t,
+            Transform {
+                x,
+                ..Transform::default()
+            },
+        );
+    }
+    // Where the middle of the area shows.
+    let shown = |p: &Project, t| {
+        let c = p.clip(id).unwrap();
+        let [l, top, r, b] = c.look.area;
+        let now = c.transform_at(t);
+        [(l + 1.0 - r) / 2.0 + now.x, (top + 1.0 - b) / 2.0 + now.y]
+    };
+    let ends = [shown(&p, 0), shown(&p, 8 * SECOND)];
+    p.place_area(id, 4 * SECOND, [0.7, 0.3], [0.2, 0.2]);
+    let near =
+        |a: [f32; 2], b: [f32; 2]| assert!((a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5, "{a:?} {b:?}");
+    near(shown(&p, 4 * SECOND), [0.7, 0.3]);
+    near(shown(&p, 0), ends[0]);
+    near(shown(&p, 8 * SECOND), ends[1]);
 }

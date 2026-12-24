@@ -112,3 +112,29 @@ fn a_long_line_is_wrapped_inside_the_picture() {
     );
     assert_eq!(one.rgba[3], 128, "the box fills the corner");
 }
+
+/// The block sits on `bottom` and grows upward, so a cue with no end runs off the top of the screen. Its
+/// bitmap must not grow with it: at 4K an unbounded one is gigabytes and the process is killed.
+#[test]
+fn a_cue_longer_than_the_screen_is_cut_to_what_fits() {
+    let canvas = (3840, 2160);
+    let style = SubtitleStyle {
+        size: 0.02,
+        ..SubtitleStyle::default()
+    };
+    let mut s = Subtitles::default();
+    let short = s.bitmap("가나다라", &style, canvas).unwrap().unwrap();
+    let long = s
+        .bitmap(&"가나다라마바사 ".repeat(4000), &style, canvas)
+        .unwrap()
+        .unwrap();
+    assert!(long.height > short.height, "it wraps onto more lines than one");
+    assert!(
+        long.height <= canvas.1 as usize,
+        "{} pixels tall on a {} pixel screen",
+        long.height,
+        canvas.1
+    );
+    // The end of the text is what is on the screen: the start is what ran off the top.
+    assert!(long.y >= -(long.height as i32));
+}

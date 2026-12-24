@@ -1,0 +1,32 @@
+# Git hooks, installed by `sh scripts/dev.sh setup` (needs https://pre-commit.com).
+minimum_pre_commit_version: "3.2.0"
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+
+repos:
+  - repo: local
+    hooks:
+      - id: quick
+        name: format and lint
+        entry: sh scripts/dev.sh quick
+        language: system
+        stages: [pre-commit]
+        # A change to documentation alone has nothing to check. The tests read DESIGN.md, so it counts as code.
+        exclude: &docs '^(?!DESIGN\.md$).*\.md$|^assets/preview\.png$'
+        pass_filenames: false
+      # One more verification before anything leaves this machine. It needs an NVIDIA GPU; the timing checks
+      # are left to `scripts/dev.sh gpu`, before a release.
+      - id: check
+        name: tests of what is pushed
+        entry: sh scripts/dev.sh push-check
+        language: system
+        stages: [pre-push]
+        exclude: *docs
+        pass_filenames: false
+        verbose: true
+      # Commits in this repository carry no Claude attribution lines. Human co-authors stay.
+      - id: no-attribution
+        name: strip attribution lines
+        # No backslashes: on Windows they do not reach sed as written.
+        entry: sed -i -E -e '/^Co-Authored-By:.*(Claude|anthropic[.]com)/Id' -e '/^Claude-Session:/Id'
+        language: system
+        stages: [commit-msg]

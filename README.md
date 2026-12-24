@@ -1,6 +1,6 @@
 # one
 
-Windows 11용 긴 녹화 영상 편집기. 멀티트랙 컷 편집, 자동 자막, 오디오 보정, 색보정을 지원한다.
+Windows 11·Linux(x86_64)용 긴 녹화 영상 편집기. 멀티트랙 컷 편집, 자동 자막, 오디오 보정, 색보정을 지원한다.
 
 ![one 편집 화면](assets/preview.png)
 
@@ -20,6 +20,8 @@ Windows 11용 긴 녹화 영상 편집기. 멀티트랙 컷 편집, 자동 자�
 2. 왼쪽 위 미디어 목록에서 파일을 타임라인으로 끈다.
 3. `Ctrl+K`(또는 `S`)로 자르고 필요 없는 조각을 삭제한다.
 4. `Ctrl+M`으로 내보낸다.
+
+다른 PC로 옮길 때는 파일 메뉴의 "프로젝트 파일 모으기"를 쓴다. 옮긴 폴더에서 프로젝트를 열면 옆에 있는 같은 이름의 파일을 찾아 연결한다.
 
 타임라인 왼쪽에서 마우스 도구를 고른다.
 
@@ -42,7 +44,7 @@ Windows 11용 긴 녹화 영상 편집기. 멀티트랙 컷 편집, 자동 자�
 
 ## 개발
 
-Windows는 Git Bash, Rust(MSVC), Visual Studio C++ Build Tools, LLVM을 설치한다. Linux는 Git, Rust, clang, pkg-config, ALSA 개발 패키지(Ubuntu는 `libasound2-dev`)를 설치한다.
+Windows는 Git Bash, Rust(MSVC), Visual Studio C++ Build Tools, LLVM, [pre-commit](https://pre-commit.com)을 설치한다. Linux는 Git, Rust, clang, pkg-config, ALSA 개발 패키지(Ubuntu는 `libasound2-dev`), pre-commit을 설치한다.
 
 LLVM의 `libclang.dll`을 못 찾으면 `LIBCLANG_PATH`에 그 파일이 있는 폴더를 지정한다. 빌드하면 FFmpeg DLL이 `one.exe` 옆에 복사되어 PATH 설정 없이 실행된다.
 
