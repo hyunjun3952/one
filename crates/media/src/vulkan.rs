@@ -21,7 +21,7 @@ pub(crate) fn available() -> bool {
     *AVAILABLE.get_or_init(|| {
         device(VULKAN).is_some_and(|mut device| {
             // SAFETY: `device` is the live Vulkan device just made.
-            let gpu = unsafe { !on_processor(device) };
+            let gpu = unsafe { properties(device) }.is_none_or(|p| !p.on_processor());
             // SAFETY: the only reference to the device just made.
             unsafe { ffi::av_buffer_unref(&mut device) };
             gpu
@@ -44,21 +44,34 @@ struct Properties([u32; 256]);
 
 const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
 
+/// None where the driver has no function to ask.
+///
 /// # Safety
 /// `device` is a live Vulkan device of `av_hwdevice_ctx_create`.
-unsafe fn on_processor(device: *mut ffi::AVBufferRef) -> bool {
+unsafe fn properties(device: *mut ffi::AVBufferRef) -> Option<Properties> {
     // SAFETY: the data of such a buffer is an `AVHWDeviceContext`, whose `hwctx` starts as `VulkanContext` does.
     // The function asked for by name has the signature it is cast to, and writes no more than `Properties` holds.
     unsafe {
         let context = (*device).data as *const ffi::AVHWDeviceContext;
         let vulkan = &*((*context).hwctx as *const VulkanContext);
-        let Some(found) = (vulkan.get_proc_addr)(vulkan.instance, c"vkGetPhysicalDeviceProperties".as_ptr()) else {
-            return false;
-        };
+        let found = (vulkan.get_proc_addr)(vulkan.instance, c"vkGetPhysicalDeviceProperties".as_ptr())?;
         let get: unsafe extern "system" fn(*mut c_void, *mut Properties) = std::mem::transmute(found);
         let mut properties = Properties([0; 256]);
         get(vulkan.physical_device, &mut properties);
-        properties.0[4] == VK_PHYSICAL_DEVICE_TYPE_CPU
+        Some(properties)
+    }
+}
+
+impl Properties {
+    fn on_processor(&self) -> bool {
+        self.0[4] == VK_PHYSICAL_DEVICE_TYPE_CPU
+    }
+
+    /// `deviceName`: 256 bytes from the sixth word on, after four version and id words and the device type.
+    fn name(&self) -> String {
+        let bytes: Vec<u8> = self.0[5..][..64].iter().flat_map(|word| word.to_ne_bytes()).collect();
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
     }
 }
 
@@ -69,30 +82,12 @@ pub(crate) fn name() -> Option<String> {
     NAME.get_or_init(|| {
         let mut device = device(VULKAN)?;
         // SAFETY: `device` is the live Vulkan device just made, and the only reference to it.
-        let found = unsafe { device_name(device) };
+        let found = unsafe { properties(device) }.map(|p| p.name());
         // SAFETY: as above.
         unsafe { ffi::av_buffer_unref(&mut device) };
         found
     })
     .clone()
-}
-
-/// # Safety
-/// `device` is a live Vulkan device of `av_hwdevice_ctx_create`.
-unsafe fn device_name(device: *mut ffi::AVBufferRef) -> Option<String> {
-    // SAFETY: as in `on_processor`, which reads the same properties of the same device.
-    unsafe {
-        let context = (*device).data as *const ffi::AVHWDeviceContext;
-        let vulkan = &*((*context).hwctx as *const VulkanContext);
-        let found = (vulkan.get_proc_addr)(vulkan.instance, c"vkGetPhysicalDeviceProperties".as_ptr())?;
-        let get: unsafe extern "system" fn(*mut c_void, *mut Properties) = std::mem::transmute(found);
-        let mut properties = Properties([0; 256]);
-        get(vulkan.physical_device, &mut properties);
-        // `deviceName` is 256 bytes from the sixth word on: four version and id words, then the device type.
-        let bytes: &[u8; 256] = &*properties.0.as_ptr().add(5).cast();
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
-    }
 }
 
 /// The pool of Vulkan pictures of one size that an encoder reads from, and where system memory is copied to.

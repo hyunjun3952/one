@@ -5,7 +5,7 @@ mod lut;
 
 use crate::Colour;
 use crate::Frame;
-use crate::compose::{byte, cores, each_pixel, from_rgb, parallel_rows, to_rgb, turned, weights};
+use crate::compose::{byte, cores, each_pixel, from_rgb, parallel_rows, to_rgb, turned, upright_size, weights};
 use anyhow::Result;
 use ff::{frame, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -95,7 +95,7 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
     });
     let (chroma, stride) = (source.nv12.data(1), source.nv12.stride(1));
     // The mask is given on the upright picture.
-    let (uw, uh) = if source.turn % 2 == 1 { (h, w) } else { (w, h) };
+    let (uw, uh) = upright_size((w, h), source.turn);
     let side = uw.min(uh) as f32;
     each_pixel(&mut alpha, w, |x, y, a| {
         let mut keep = 1.0;

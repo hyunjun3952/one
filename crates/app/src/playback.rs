@@ -1,5 +1,5 @@
 //! Audio output (the master clock) and the preview decode thread.
-use crate::job::{Server, caught};
+use crate::job::caught;
 use crate::sync::Locked;
 use anyhow::{Context as _, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -8,7 +8,7 @@ use eframe::egui;
 use one_core::ticks_in;
 use one_core::{Blend, Media, Project, SECOND, Time, TrackKind, Transform, tick_time};
 use one_media::Colour;
-use one_media::{Canvas, Cursor, Frame, Item, Mixer, Reader, Renderer, pick, plain, smaller};
+use one_media::{Canvas, Cursor, Frame, Item, Mixer, Reader, Renderer, Server, pick, plain, smaller};
 use ringbuf::{HeapCons, HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};

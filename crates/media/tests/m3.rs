@@ -170,21 +170,23 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
     let mut progress = Vec::new();
     let cues = whisper
-        .recognise_with_progress(&p, &d.join("work"), false, || false, |value| progress.push(value))
+        .recognise(&p, &d.join("work"), false, || false, |value| progress.push(value))
         .unwrap();
     assert_eq!(progress, [50]);
     assert_eq!(cues.len(), 1);
     assert_eq!((cues[0].start, cues[0].text.as_str()), (SECOND / 2, "ko"));
     // Words with the prompt came back empty: asked again without it.
-    let words = whisper.words(&p, &d.join("work"), || false).unwrap();
+    let words = whisper.recognise(&p, &d.join("work"), true, || false, |_| {}).unwrap();
     assert_eq!(words.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["ko"]);
     whisper.language = "en".to_owned();
-    let cues = whisper.transcribe(&p, &d.join("work"), || false).unwrap();
+    let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
     assert_eq!(cues[0].text, "en");
     whisper.language = "fail".to_owned();
-    let error = whisper.transcribe(&p, &d.join("work"), || false).unwrap_err();
+    let error = whisper
+        .recognise(&p, &d.join("work"), false, || false, |_| {})
+        .unwrap_err();
     assert!(error.to_string().contains("could not load the speech model"), "{error}");
-    assert!(whisper.transcribe(&p, &d.join("work"), || true).is_err());
+    assert!(whisper.recognise(&p, &d.join("work"), false, || true, |_| {}).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }
 

@@ -44,7 +44,7 @@ pub(crate) fn read_packet(input: &mut format::context::Input) -> Result<Option<P
 
 /// How many packets in a row may fail to decode: a damaged spot in a long recording is skipped, a file or a
 /// decoder that gives nothing but errors is a failure.
-const DAMAGED: u32 = 50;
+pub(crate) const DAMAGED: u32 = 50;
 
 /// One demuxer for one stream.
 pub(crate) struct Demux {

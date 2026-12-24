@@ -216,7 +216,7 @@ impl App {
             let cancelled = || worker.cancelled() || quitting.load(Relaxed);
             worker.run(|| {
                 whisper
-                    .recognise_with_progress(&project, &work, purpose != Purpose::Subtitles, cancelled, |value| {
+                    .recognise(&project, &work, purpose != Purpose::Subtitles, cancelled, |value| {
                         progress.store(value, Relaxed);
                         ctx.request_repaint();
                     })

@@ -1,6 +1,6 @@
 //! Background removal. A portrait matting model (MODNet) finds the person in every source frame of a clip
 //! once; the opacity is saved per frame, and preview and export read it back as the frame's alpha.
-use crate::compose::{byte, each_pixel, to_rgb, turned};
+use crate::compose::{byte, cores, each_pixel, to_rgb, turned, upright_size};
 use crate::{Cursor, Frame};
 use anyhow::{Context as _, Result, bail, ensure};
 use one_core::{Matte, Project, SECOND, Time};
@@ -21,7 +21,7 @@ pub type Infer<'a> = dyn Fn(&[f32], (usize, usize)) -> Result<Vec<f32>> + Sync +
 /// The model's picture size for a frame: upright, 512 on the long side, both sides a multiple of 32.
 fn model_size(frame: &Frame) -> (usize, usize) {
     let (w, h) = (frame.nv12.width() as f64, frame.nv12.height() as f64);
-    let (uw, uh) = if frame.turn % 2 == 1 { (h, w) } else { (w, h) };
+    let (uw, uh) = upright_size((w, h), frame.turn);
     let side = |v: f64| ((v / 32.0).round() as usize).max(1) * 32;
     if uw >= uh {
         (512, side(512.0 * uh / uw))
@@ -150,12 +150,11 @@ pub fn find_person(
         zip.start_file(SIZE, options)?;
         zip.write_all(format!("{} {}", size.0, size.1).as_bytes())?;
         let mut old = old.map(|(_, a)| a);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let (mut next, mut done) = (Some(first), 0usize);
         while next.is_some() {
             // A batch of frames, one per core, that the earlier analysis has not done.
             let mut batch = Vec::new();
-            while batch.len() < threads
+            while batch.len() < cores()
                 && let Some(frame) = next.take()
             {
                 next = cursor.advance()?.filter(|f| f.pts < range.1);

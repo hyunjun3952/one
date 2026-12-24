@@ -2,9 +2,7 @@
 use crate::sync::Locked;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 
 /// The app's side of it. Dropping it tells the thread to stop.
 pub(crate) struct Job<T>(Worker<T>);
@@ -73,40 +71,6 @@ impl<T> Worker<Result<T, String>> {
 pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work))
         .map_err(|payload| format!("작업 실패: 내부 오류, {}", crate::crash::payload_text(&payload)))
-}
-
-/// A thread that serves what is sent to it, and is waited for when dropped: a decoder still being torn down
-/// when the process exits crashes it.
-pub(crate) struct Server<T> {
-    /// None once the thread was told to end.
-    requests: Option<Sender<T>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl<T: Send + 'static> Server<T> {
-    /// `serve` runs until the channel it is given ends.
-    pub fn new(serve: impl FnOnce(Receiver<T>) + Send + 'static) -> Self {
-        let (requests, inbox) = channel();
-        Self {
-            requests: Some(requests),
-            thread: Some(std::thread::spawn(move || serve(inbox))),
-        }
-    }
-
-    pub fn send(&self, request: T) {
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(request);
-        }
-    }
-}
-
-impl<T> Drop for Server<T> {
-    fn drop(&mut self) {
-        self.requests = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
 }
 
 #[cfg(test)]

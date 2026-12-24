@@ -38,19 +38,10 @@ impl Whisper {
         })
     }
 
-    /// Subtitles of what is said on the timeline. Background tracks (those that duck) are left out.
-    /// `cancelled` is asked while waiting.
-    pub fn transcribe(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        self.recognise_with_progress(project, work, false, cancelled, |_| {})
-    }
-
-    /// One cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
-    pub fn words(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        self.recognise_with_progress(project, work, true, cancelled, |_| {})
-    }
-
-    /// Reports percent complete once Whisper starts reporting progress.
-    pub fn recognise_with_progress(
+    /// Subtitles of what is said on the timeline. Background tracks (those that duck) are left out. With `words`
+    /// one cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
+    /// `cancelled` is asked while waiting. `report` gets the percent done once whisper says one.
+    pub fn recognise(
         &self,
         project: &Project,
         work: &Path,

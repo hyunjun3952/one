@@ -51,9 +51,10 @@ impl Lut {
                 }
                 "LUT_3D_INPUT_RANGE" => {
                     words.next();
-                    let range = numbers(&mut words)?;
-                    ensure!(range.len() == 2, "two numbers expected");
-                    (min, max) = ([range[0]; 3], [range[1]; 3]);
+                    let [low, high] = numbers(&mut words)?[..] else {
+                        bail!("two numbers expected");
+                    };
+                    (min, max) = ([low; 3], [high; 3]);
                 }
                 _ => {
                     ensure!(size > 0 && table.len() < size * size * size, "not a 3D .cube file");

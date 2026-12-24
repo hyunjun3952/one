@@ -1,8 +1,8 @@
 //! A picture file read as one frame.
 use super::{Colour, Frame};
-use crate::orientation;
+use crate::{converted, orientation};
 use anyhow::Result;
-use ff::{frame, software, util::format::Pixel};
+use ff::{frame, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::Time;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -25,27 +25,19 @@ pub(super) fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Fra
     let shrink = (w.max(h) as f64 / PICTURE_MAX.load(Relaxed) as f64).max(1.0);
     let side = |v: u32| ((v as f64 / shrink) as u32 & !1).max(2);
     let size = (side(w), side(h));
-    let convert = |from: &frame::Video, format, (width, height): (u32, u32)| -> Result<frame::Video> {
-        let flags = software::scaling::Flags::BILINEAR;
-        let (fw, fh) = (from.width(), from.height());
-        let mut scaler = software::scaling::Context::get(from.format(), fw, fh, format, width, height, flags)?;
-        let mut out = frame::Video::empty();
-        scaler.run(from, &mut out)?;
-        Ok(out)
-    };
     // Two components are grey and alpha, four are colours and alpha; a palette may have clear entries.
     let see_through =
         raw.format() == Pixel::PAL8 || raw.format().descriptor().is_none_or(|d| d.nb_components() % 2 == 0);
     let turned = orientation(raw);
     // Of a camera photo this copy would be 200 MB, made only to find it opaque.
     let rgba = match turned {
-        Some(matrix) => Some(reorient(&convert(raw, Pixel::RGBA, size)?, matrix)),
-        None if see_through => Some(convert(raw, Pixel::RGBA, size)?),
+        Some(matrix) => Some(reorient(&converted(raw, Pixel::RGBA, size)?, matrix)),
+        None if see_through => Some(converted(raw, Pixel::RGBA, size)?),
         None => None,
     };
     let nv12 = match &rgba {
-        Some(rgba) if turned.is_some() => convert(rgba, Pixel::NV12, (rgba.width(), rgba.height()))?,
-        _ => convert(raw, Pixel::NV12, size)?,
+        Some(rgba) if turned.is_some() => converted(rgba, Pixel::NV12, (rgba.width(), rgba.height()))?,
+        _ => converted(raw, Pixel::NV12, size)?,
     };
     let alpha: Option<Vec<u8>> = rgba.filter(|_| see_through).map(|rgba| {
         let width = rgba.width() as usize;

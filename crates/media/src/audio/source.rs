@@ -1,6 +1,6 @@
 //! One audio stream of a file, resampled, and cleaned of noise when asked.
 use super::CHANNELS;
-use crate::{Demux, open};
+use crate::demux::{DAMAGED, Demux, open};
 use anyhow::{Context as _, Result};
 use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
@@ -78,7 +78,7 @@ impl Source {
                 // A damaged packet in a long recording is skipped. Nothing but errors is a failure.
                 Err(e) => {
                     errors += 1;
-                    if errors > 50 {
+                    if errors > DAMAGED {
                         return Err(e);
                     }
                     continue;
@@ -222,14 +222,7 @@ impl Source {
 pub(super) const DENOISE_DELAY: Time = SECOND / 40;
 
 pub(super) fn noise_filter(rate: u32) -> Result<filter::Graph> {
-    let mut graph = filter::Graph::new();
     let input = format!("sample_rate={rate}:sample_fmt=flt:channel_layout=stereo:time_base=1/{rate}");
-    graph.add(&filter::find("abuffer").context("abuffer")?, "in", &input)?;
-    graph.add(&filter::find("abuffersink").context("abuffersink")?, "out", "")?;
-    graph
-        .output("in", 0)?
-        .input("out", 0)?
-        .parse("afftdn=nr=20:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo")?;
-    graph.validate()?;
-    Ok(graph)
+    let chain = "afftdn=nr=20:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo";
+    crate::filter_graph(["abuffer", "abuffersink"], &input, chain)
 }
