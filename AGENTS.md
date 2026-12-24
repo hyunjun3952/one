@@ -33,6 +33,16 @@ For work that does not touch background removal (`matting`), add `--no-default-f
 - Project files are versioned JSON. A format change needs a migration from every older version.
 - Decoding prefers NVDEC and must keep working with software decoding.
 
+## Code quality
+
+The lints in `Cargo.toml` and `clippy.toml` catch what they can. They cannot see these.
+
+- Look for an existing helper before you write one. Share code only when that makes it shorter.
+- Nothing exists for tests alone: a function, a trait impl or a parameter needs a caller in the product.
+- Write one `use` for each module.
+- After checking the length of a slice, take it apart with a pattern or `first()`. Indexing is for the pixel and sample loops.
+- For our own types, write `_` or `..Default::default()` only where that is the right answer for a variant or field added later. Otherwise name them all, so that a new one is a compile error.
+
 ## Tests
 
 - Integration tests go in `crates/*/tests/`. Gate GPU-only ones with `gpu-tests`.
