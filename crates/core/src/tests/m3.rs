@@ -1,4 +1,4 @@
-use crate::tests::support::video_info;
+use crate::tests::support::{marker_times, video_info};
 use crate::*;
 
 const S: Time = SECOND;
@@ -80,7 +80,7 @@ fn removing_stretches_closes_every_gap_and_moves_subtitles_and_markers() {
     assert!(p.remove_ranges(&[(7 * S, 8 * S), (10 * S, 13 * S)]));
     assert_eq!(p.duration(), 16 * S);
     assert_eq!(cues(&p), [(1, 3, "stays"), (5, 8, "shortened"), (11, 12, "moves")]);
-    assert_eq!(p.markers, [12 * S]);
+    assert_eq!(marker_times(&p), [12 * S]);
     for track in &p.tracks {
         assert_eq!(track.clips.len(), 3);
         assert_eq!(track.clips[2].source_in, 13 * S);

@@ -43,3 +43,7 @@ pub(crate) fn tiny_recording(seconds: i64, streams: u32) -> Project {
     p.append(media);
     p
 }
+
+pub(crate) fn marker_times(p: &crate::Project) -> Vec<crate::Time> {
+    p.markers.iter().map(|m| m.at).collect()
+}

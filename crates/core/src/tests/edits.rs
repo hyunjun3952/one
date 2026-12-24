@@ -1,4 +1,4 @@
-use crate::tests::support::video_info;
+use crate::tests::support::{marker_times, video_info};
 use crate::*;
 
 const S: Time = SECOND;
@@ -300,9 +300,9 @@ fn markers_stay_sorted_toggle_and_follow_ripple_deletes() {
     p.toggle_marker(5 * S);
     p.toggle_marker(12 * S);
     p.toggle_marker(12 * S);
-    assert_eq!(p.markers, [5 * S, 15 * S]);
+    assert_eq!(marker_times(&p), [5 * S, 15 * S]);
     p.delete(a, true);
-    assert_eq!(p.markers, [5 * S], "the one inside goes, the later one moves");
+    assert_eq!(marker_times(&p), [5 * S], "the one inside goes, the later one moves");
 }
 
 #[test]
