@@ -281,17 +281,24 @@ fn a_cancelled_download_that_answers_late_leaves_the_next_try_alone() {
     // The next try gets three bytes, then waits while the first answer comes.
     let head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhel";
     let (new_url, new_go) = serve_held(head, b"lo", asked);
+    let (wrote, written) = std::sync::mpsc::channel();
     let new = {
         let dest = dest.clone();
-        std::thread::spawn(move || download(&new_url, &sha(b"hello"), &dest, "m", &mut |_, _, _| {}, &|| false))
+        std::thread::spawn(move || {
+            let mut progress = |_: &str, done, _| {
+                let _ = wrote.send(done);
+            };
+            download(&new_url, &sha(b"hello"), &dest, "m", &mut progress, &|| false)
+        })
     };
     heard.recv().unwrap();
-    std::thread::sleep(Duration::from_millis(150));
+    // The next try holds the part with three bytes in it.
+    while written.recv().unwrap() < 3 {}
     old_go.send(()).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // The cancelled one is done with its late answer before the next try goes on.
+    assert!(old.join().unwrap().is_err(), "the cancelled one gives up");
     new_go.send(()).unwrap();
     new.join().unwrap().unwrap();
-    assert!(old.join().unwrap().is_err(), "the cancelled one gives up");
     assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
     std::fs::remove_dir_all(dir).unwrap();
 }
