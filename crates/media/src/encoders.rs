@@ -179,7 +179,10 @@ fn look_for(slot: &Search, search: impl FnOnce() -> Option<&'static str>) -> Opt
         return Some(name);
     }
     let name = search();
-    *kept() = Some(name);
+    let mut kept = kept();
+    // A search that overlapped this one may have found an encoder meanwhile.
+    let name = name.or((*kept).flatten());
+    *kept = Some(name);
     name
 }
 
@@ -191,8 +194,18 @@ pub(crate) fn drain(encoder: &mut encoder::Encoder, mut each: impl FnMut(&mut Pa
         match encoder.receive_packet(&mut packet) {
             Ok(()) => each(&mut packet)?,
             Err(ff::Error::Eof | ff::Error::Other { errno: EAGAIN }) => return Ok(()),
-            Err(e) => return Err(e).context("the encoder failed"),
+            Err(e) => return Err(e).context(EncoderFailed),
         }
+    }
+}
+
+/// Marks an error as the encoder's own, apart from one of reading the source or writing the file.
+#[derive(Debug)]
+pub(crate) struct EncoderFailed;
+
+impl std::fmt::Display for EncoderFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the encoder failed")
     }
 }
 

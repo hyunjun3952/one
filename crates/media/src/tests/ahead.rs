@@ -1,7 +1,6 @@
 use super::*;
 use one_core::SECOND;
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// A 2 s test pattern at `rate` frames a second, its frames told apart by the clock drawn on them.
 fn clip(name: &str, rate: u32) -> PathBuf {
@@ -55,17 +54,14 @@ fn it_answers_as_a_plain_decoder_does() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// While the caller works on one picture the next is being decoded: asked for after some work, it is there.
+/// The next picture is decoded before the next ask is taken up, so how long the caller works does not matter.
 #[test]
-#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
 fn the_next_picture_is_ready_when_it_is_asked_for() {
     let path = clip("ready", 60);
     let mut ahead = Ahead::new(Cursor::open(&path).unwrap());
     let tick = SECOND / 60;
     for n in 0..60 {
         ahead.frame_at(n * tick).unwrap();
-        // The work on the picture.
-        std::thread::sleep(Duration::from_millis(30));
     }
     // The first two make the pace known; every other one after is decoded before it is asked for.
     assert!(ahead.hits >= 55, "{} of 60 were ready", ahead.hits);

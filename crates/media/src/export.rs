@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 pub use video::prores_encoder;
 use video::video_stream;
-pub(crate) use video::{GpuLost, GpuShort, PRORES_ON_CPU, PRORES_ON_GPU, tag_colour};
+pub(crate) use video::{GpuLost, GpuShort, PRORES_ON_CPU, PRORES_ON_GPU, hardware_failure, tag_colour};
 #[cfg(test)]
 use video::{gpu_copy_failure, gpu_start_failure, open_video};
 
@@ -186,7 +186,7 @@ pub fn export(
     let mut note = None;
     write_aside(&settings.path, |part| {
         note = match write(project, settings, part, false, &mut progress) {
-            // The GPU took no picture any more after its encoder had started: once more, without it.
+            // The GPU or its encoder failed after the encoder had started: once more, without it.
             Err(e) if e.is::<GpuShort>() || e.is::<GpuLost>() => {
                 write(project, settings, part, true, &mut progress)?;
                 Some(format!("{PRORES_ON_GPU}: {e:#}"))

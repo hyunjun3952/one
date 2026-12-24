@@ -19,6 +19,8 @@ pub(super) struct Video {
     pub(super) prep: Option<Prep>,
     /// Why the GPU's encoder was passed over, when it was asked for and did not start.
     pub(super) note: Option<String>,
+    /// Whether the encoder is the GPU's ProRes one, whose failures are retried on the processor.
+    pub(super) on_gpu: bool,
 }
 
 /// What a composed picture goes through before the encoder: it takes the processor's cores to change the
@@ -124,13 +126,22 @@ pub(super) fn gpu_copy_failure(e: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// Marks the failure of an encoder on the card as one the processor's can take over from.
+pub(crate) fn hardware_failure(on_card: bool, e: anyhow::Error) -> anyhow::Error {
+    if on_card && e.is::<encoders::EncoderFailed>() {
+        gpu_copy_failure(e)
+    } else {
+        e
+    }
+}
+
 /// The GPU failed at a picture for another reason than its memory.
 #[derive(Debug)]
 pub(crate) struct GpuLost;
 
 impl std::fmt::Display for GpuLost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("GPU로 화면을 옮기지 못했습니다")
+        f.write_str("GPU가 화면을 처리하지 못했습니다")
     }
 }
 
@@ -263,18 +274,24 @@ pub(super) fn open_video(
         step,
         prep: Some(Prep { change, upload }),
         note: None,
+        on_gpu,
     })
 }
 
 impl Video {
     pub(super) fn send(&mut self, picture: &frame::Video, octx: &mut format::context::Output) -> Result<()> {
-        self.encoder.send_frame(picture).context("send picture")?;
-        self.write_out(octx).context("encode picture")
+        let sent = self.encoder.send_frame(picture).context(encoders::EncoderFailed);
+        let sent = sent.context("send picture");
+        sent.and_then(|()| self.write_out(octx).context("encode picture"))
+            .map_err(|e| hardware_failure(self.on_gpu, e))
     }
 
     pub(super) fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
-        self.encoder.send_eof().context("end pictures")?;
-        self.write_out(octx).context("flush pictures")
+        let ended = self.encoder.send_eof().context(encoders::EncoderFailed);
+        let ended = ended.context("end pictures");
+        ended
+            .and_then(|()| self.write_out(octx).context("flush pictures"))
+            .map_err(|e| hardware_failure(self.on_gpu, e))
     }
 
     fn write_out(&mut self, octx: &mut format::context::Output) -> Result<()> {

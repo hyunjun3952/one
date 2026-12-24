@@ -1,6 +1,7 @@
 //! Smaller copies with a keyframe twice a second, for footage that is slow to seek or decode.
 use crate::compose::Scaler;
-use crate::encoders::{self, EncoderUse};
+use crate::encoders::{self, EncoderFailed, EncoderUse};
+use crate::export::{GpuLost, GpuShort, hardware_failure};
 use crate::{Canvas, Cursor};
 use anyhow::{Context as _, Result, ensure};
 use ff::{Rational, codec, format, software, util::format::Pixel};
@@ -12,11 +13,33 @@ const HEIGHT: u32 = 720;
 const CLOCK: i64 = 90_000;
 
 /// Picture only, upright, with the source's frame times. `progress(time)` returns false to cancel.
-pub fn make_proxy(source: &Path, target: &Path, mut progress: impl FnMut(Time) -> bool) -> Result<()> {
+/// What comes back is why the GPU's encoder was given up midway for the processor's, if it was.
+pub fn make_proxy(source: &Path, target: &Path, mut progress: impl FnMut(Time) -> bool) -> Result<Option<String>> {
     // Its own file: the work of an earlier project may still be running on the same target.
+    let mut note = None;
     write_aside(target, |part| {
-        write(source, part, &mut progress, encoders::encoders(crate::Codec::H264))
-    })
+        note = retry_on_processor(encoders::encoders(crate::Codec::H264), |names| {
+            write(source, part, &mut progress, names)
+        })?;
+        Ok::<_, anyhow::Error>(())
+    })?;
+    Ok(note)
+}
+
+/// Runs `write` with `names`, and once more with those on the processor if a card's encoder failed midway.
+fn retry_on_processor(
+    names: &[&'static str],
+    mut write: impl FnMut(&[&'static str]) -> Result<()>,
+) -> Result<Option<String>> {
+    match write(names) {
+        Err(e) if e.is::<GpuShort>() || e.is::<GpuLost>() => {
+            let why = format!("{e:#}");
+            let processor: Vec<_> = names.iter().copied().filter(|n| encoders::on_processor(n)).collect();
+            write(&processor).with_context(|| why.clone())?;
+            Ok(Some(why))
+        }
+        written => written.map(|()| None),
+    }
 }
 
 fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, names: &[&'static str]) -> Result<()> {
@@ -67,26 +90,30 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
     let frame_ticks = (CLOCK * rate.denominator() as i64 / rate.numerator().max(1) as i64).max(1);
     let mut canvas = Canvas::new(size, colour);
     let mut last = -1;
-    loop {
-        match &frame {
-            Some(f) => {
-                ensure!(progress(f.pts), crate::export::CANCELLED);
-                let mut out = canvas.compose(&[(f, Transform::default(), 1.0)])?;
-                if let Some(scaler) = &mut convert {
-                    out = scaler.run(&out)?;
+    let mut encode = || -> Result<()> {
+        loop {
+            match &frame {
+                Some(f) => {
+                    ensure!(progress(f.pts), crate::export::CANCELLED);
+                    let mut out = canvas.compose(&[(f, Transform::default(), 1.0)])?;
+                    if let Some(scaler) = &mut convert {
+                        out = scaler.run(&out)?;
+                    }
+                    last = ticks_in(f.pts.max(0), CLOCK).max(last + 1);
+                    out.set_pts(Some(last));
+                    venc.send_frame(&out).context(EncoderFailed)?;
                 }
-                last = ticks_in(f.pts.max(0), CLOCK).max(last + 1);
-                out.set_pts(Some(last));
-                venc.send_frame(&out)?;
+                None => venc.send_eof().context(EncoderFailed)?,
             }
-            None => venc.send_eof()?,
+            crate::export::write_packets(&mut venc, &mut octx, 0, time, frame_ticks)?;
+            if frame.is_none() {
+                break;
+            }
+            frame = cursor.advance()?;
         }
-        crate::export::write_packets(&mut venc, &mut octx, 0, time, frame_ticks)?;
-        if frame.is_none() {
-            break;
-        }
-        frame = cursor.advance()?;
-    }
+        Ok(())
+    };
+    encode().map_err(|e| hardware_failure(!encoders::on_processor(opened.name), e))?;
     octx.write_trailer()?;
     Ok(())
 }

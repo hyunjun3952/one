@@ -218,6 +218,34 @@ fn a_failed_copy_to_the_gpu_says_short_of_memory_only_when_it_was() {
     assert!(!format!("{lost:#}").contains("메모리"), "{lost:#}");
 }
 
+/// An encoder that dies after it started, at a picture or at the flush: the export goes on without the GPU only if
+/// it was the GPU's.
+#[test]
+fn a_gpu_encoder_that_dies_midway_is_marked_for_the_processor() {
+    crate::init().unwrap();
+    let p = Project::default();
+    let path = std::env::temp_dir().join(format!("one-dies-{}.mov", std::process::id()));
+    let mut settings = Export::youtube(&p, path.clone());
+    settings.codec = Codec::ProRes;
+    for on_gpu in [true, false] {
+        let mut octx = format::output_as(&path, "mov").unwrap();
+        let colour = Colour::usual(720);
+        let mut video = open_video(&p, &settings, &mut octx, (1280, 720), colour, PRORES_ON_CPU).unwrap();
+        octx.write_header().unwrap();
+        video.finish(&mut octx).unwrap();
+        // An encoder that was told of the end refuses both, as a dead one does; it stands in for the GPU's.
+        video.on_gpu = on_gpu;
+        let picture = frame::Video::new(Pixel::YUV422P10LE, 1280, 720);
+        let sent = video.send(&picture, &mut octx).unwrap_err();
+        let flushed = video.finish(&mut octx).unwrap_err();
+        for e in [sent, flushed] {
+            assert_eq!(e.is::<GpuLost>(), on_gpu, "{e:#}");
+        }
+        drop((video, octx));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn sixteen_bit_sound_is_rounded_to_the_nearest_step() {
     let format = ff::format::Sample::I16(ff::format::sample::Type::Packed);
