@@ -601,3 +601,41 @@ fn a_source_holds_the_one_file_whole() {
     assert_eq!((source.size, source.rate), ((1920, 1080), Rate { num: 60, den: 1 }));
     assert_eq!(p.source(999), None);
 }
+
+#[test]
+fn a_drag_written_in_place_matches_one_made_from_a_fresh_copy() {
+    let (mut before, middle) = in_three();
+    // Gaps on both sides, so that a move can also pass the neighbours and come back.
+    let ids: Vec<u32> = before.tracks[0].clips.iter().map(|c| c.id).collect();
+    before.move_group(before.clip(ids[2]).unwrap().group, 40 * S);
+    before.move_group(before.clip(ids[1]).unwrap().group, 20 * S);
+    let group = before.clip(middle).unwrap().group;
+    let start = before.clip(middle).unwrap().start;
+    type Plan<'a> = Box<dyn Fn(&Project, Time) -> ClipEdits + 'a>;
+    let plans: [(&str, Plan); 4] = [
+        ("move", Box::new(|p, d| p.moved(group, d).1)),
+        ("roll", Box::new(|p, d| p.rolled(middle, Edge::Start, start + d))),
+        ("slip", Box::new(|p, d| p.slipped(middle, d))),
+        ("slide", Box::new(|p, d| p.slid(middle, d))),
+    ];
+    for (name, plan) in plans {
+        let mut live = before.clone();
+        for d in [S, 45 * S, -22 * S, 0, 30 * S, -S, 0] {
+            let mut fresh = before.clone();
+            fresh.place(plan(&before, d));
+            live.place(plan(&before, d));
+            assert!(live == fresh, "{name} by {}", d / S);
+        }
+        assert!(live == before, "{name} back where it began");
+    }
+}
+
+#[test]
+fn a_clip_between_two_members_is_cut_at_both_ends_by_a_slide() {
+    let (mut p, _) = in_three();
+    let [a, last] = [p.tracks[0].clips[0].id, p.tracks[0].clips[2].id];
+    p.clip_mut(last).unwrap().group = p.clip(a).unwrap().group;
+    assert!(p.slide(a, S));
+    assert_eq!(spans(&p, 0), [(1, 3), (3, 7), (7, 11), (11, 20)]);
+    assert_eq!(p.tracks[0].clips[1].source_in, 3 * S);
+}

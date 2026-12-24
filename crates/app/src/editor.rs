@@ -1,6 +1,6 @@
 //! The open project, its undo history and where it is kept on disk.
 use anyhow::Result;
-use one_core::{Edge, History, Project, Time, load, save};
+use one_core::{Clip, ClipEdits, Edge, History, Project, Time, load, save};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -229,25 +229,31 @@ impl Editor {
         }
     }
 
-    pub fn drag_trim(&mut self, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
+    /// Like `gesture` for a drag that changes single clips: `plan` reads the state from before the drag, and only
+    /// what it returns is written, so a frame does not copy every clip of a track.
+    pub fn drag_clips(&mut self, plan: impl FnOnce(&Project) -> ClipEdits) {
         let before = self.gesture.get_or_insert_with(|| self.project.clone());
-        let group = before.clip(clip).map(|c| c.group);
-        let to = before.snap(t, near, group, &[head]);
-        let edits = before.trimmed(clip, edge, to);
-        if edits
-            .iter()
-            .all(|(track, i, c)| self.project.tracks[*track].clips[*i] == *c)
-        {
+        let edits = plan(before);
+        let same = |(track, i, c): &(usize, usize, Clip)| self.project.tracks[*track].clips.get(*i) == Some(c);
+        if edits.iter().all(same) {
             return;
         }
         // Release our snapshot's tracks before writing. Active readers still get copy-on-write.
         if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
             snapshot.tracks.clear();
         }
-        for (track, i, c) in edits {
-            self.project.tracks[track].clips[i] = c;
+        if self.project.place(edits) {
+            self.changed();
+        } else {
+            self.snapshot = Arc::new(self.project.clone());
         }
-        self.changed();
+    }
+
+    pub fn drag_trim(&mut self, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
+        self.drag_clips(|before| {
+            let group = before.clip(clip).map(|c| c.group);
+            before.trimmed(clip, edge, before.snap(t, near, group, &[head]))
+        });
     }
 
     pub fn dragging(&self) -> bool {
