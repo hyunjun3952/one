@@ -185,14 +185,14 @@ pub fn export(
     }
     let mut note = None;
     write_aside(&settings.path, |part| {
-        note = match write(project, settings, part, false, &mut progress) {
-            // The GPU or its encoder failed after the encoder had started: once more, without it.
-            Err(e) if e.is::<GpuShort>() || e.is::<GpuLost>() => {
-                write(project, settings, part, true, &mut progress)?;
-                Some(format!("{PRORES_ON_GPU}: {e:#}"))
-            }
-            written => written?,
-        };
+        // An encoder that failed after it had started is dropped and the next one writes the file instead.
+        let mut passed_over = None;
+        let retried = encoders::retry_next(encoders::encoders(settings.codec), |names, used| {
+            passed_over = write(project, settings, part, names, used, &mut progress)?;
+            Ok(())
+        })?;
+        let said: Vec<String> = [retried, passed_over].into_iter().flatten().collect();
+        note = (!said.is_empty()).then(|| said.join("; "));
         Ok::<_, anyhow::Error>(())
     })?;
     Ok(note)
@@ -292,7 +292,8 @@ fn write(
     project: &Project,
     settings: &Export,
     part: &Path,
-    on_cpu: bool,
+    list: &[&'static str],
+    used: &mut Option<&'static str>,
     progress: &mut impl FnMut(i64, i64) -> bool,
 ) -> Result<Option<String>> {
     let size = (project.size.0 & !1, project.size.1 & !1);
@@ -312,7 +313,9 @@ fn write(
         // The output is tagged like the first picture; the others are converted to match.
         let first = first_shown(project, (from, to), first_frame..first_frame + total);
         let colour = picture.colour(project, first.unwrap_or(first_frame))?;
-        video = Some(video_stream(project, settings, &mut octx, size, colour, on_cpu)?);
+        let opened = video_stream(project, settings, &mut octx, size, colour, list)?;
+        *used = Some(opened.name);
+        video = Some(opened);
         canvas = Some(Canvas::new(size, colour));
     }
     let mut audio = codec.has_sound().then(|| audio_stream(codec, &mut octx)).transpose()?;

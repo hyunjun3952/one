@@ -238,6 +238,15 @@ fn ramp(distance: Time, length: Time) -> f32 {
 }
 
 impl Clip {
+    /// Drops keyframes that take the shake out of the footage this clip shows. They hold one frame of it
+    /// still at a time, so they fit nothing once the clip shows other footage, or shows it at another rate
+    /// or the other way round.
+    pub(crate) fn unsteady(&mut self) {
+        if std::mem::take(&mut self.stabilized) {
+            self.keys.clear();
+        }
+    }
+
     pub(crate) fn new(id: u32, media: u32, stream: u32, group: u32, start: Time, duration: Time) -> Self {
         Self {
             id,
@@ -772,6 +781,10 @@ impl Project {
             let (mut first_end, mut last_end, mut grow) = (Time::MAX, 0, Time::MIN);
             for (id, source) in sources {
                 let c = self.clip_mut(id).unwrap();
+                // Frozen, or running the other way, the footage no longer shakes as the keys undo.
+                if speed == 0 || (speed < 0) != (c.speed < 0) {
+                    c.unsteady();
+                }
                 let (old, span) = (c.duration, c.source_len());
                 (first_end, last_end) = (first_end.min(c.end()), last_end.max(c.end()));
                 if speed == 0 {

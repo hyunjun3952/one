@@ -69,9 +69,10 @@ pub(crate) fn finished(r: &egui::Response) -> bool {
 const OUTSIDE: &str = "재생 위치를 클립 안으로 옮기세요";
 
 impl App {
-    /// One frame of dragging a control. Playback stops by itself and comes back when the drag ends.
-    pub(crate) fn adjust(&mut self, change: impl FnOnce(&mut Project)) {
-        self.editor.gesture(change);
+    /// One frame of dragging a control. `held` names it, so an unfinished step of another control is closed
+    /// instead of its starting point being shared. Playback stops by itself and comes back when the drag ends.
+    pub(crate) fn adjust(&mut self, held: egui::Id, change: impl FnOnce(&mut Project)) {
+        self.editor.gesture(held, change);
     }
 
     /// A part that folds away under its heading, and stays folded for the next clip and the next run.
@@ -252,7 +253,7 @@ impl App {
                 .desired_width(f32::INFINITY),
         );
         if field.changed() {
-            self.adjust(|p| p.set_marker(at, color, &note));
+            self.adjust(field.id, |p| p.set_marker(at, color, &note));
         }
         if field.lost_focus() {
             self.editor.finish_gesture();
@@ -335,7 +336,7 @@ impl App {
                         p.set_speed(group, wanted);
                     });
                 } else if value.changed() {
-                    app.adjust(|p| {
+                    app.adjust(value.id, |p| {
                         p.set_speed(group, wanted);
                     });
                 }
@@ -366,7 +367,7 @@ impl App {
                 p.set_speed(group, from);
             });
         } else if start.changed() || last.changed() {
-            self.adjust(|p| {
+            self.adjust(start.id, |p| {
                 p.set_ramp(group, percent, to);
             });
         }
@@ -402,7 +403,7 @@ impl App {
             slider(ui, r, &mut scale, 0.05..=4.0, "크기 %", 100.0);
             slider(ui, r, &mut rotate, -180.0..=180.0, "회전 °", 1.0);
             if responses.iter().any(|r| r.changed()) {
-                app.adjust(|p| p.set_area_shape(id, scale, rotate));
+                app.adjust(responses[0].id, |p| p.set_area_shape(id, scale, rotate));
             }
             app.settle(&responses);
         });
@@ -437,7 +438,7 @@ impl App {
                 });
             });
             if responses.iter().any(|r| r.changed()) {
-                app.adjust(|p| p.place_at(id, now, t));
+                app.adjust(responses[0].id, |p| p.place_at(id, now, t));
             }
             app.settle(&responses);
 
@@ -514,13 +515,15 @@ impl App {
                         .suffix("초"),
                 );
                 if drag.changed() {
-                    app.adjust(|p| p.set_transition(id, Some(transition(kind, length))));
+                    app.adjust(drag.id, |p| p.set_transition(id, Some(transition(kind, length))));
                 }
                 app.settle(&[drag]);
             }
             let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
             if responses.iter().any(|r| r.changed()) {
-                app.adjust(|p| p.set_sound(id, volume, ticks(fade_in), ticks(fade_out)));
+                app.adjust(responses[0].id, |p| {
+                    p.set_sound(id, volume, ticks(fade_in), ticks(fade_out))
+                });
             }
             app.settle(&responses);
             app.defaults_button(ui, Section::Transition);
@@ -588,7 +591,7 @@ impl App {
             if responses.iter().any(|r| r.changed()) {
                 // The LUT is not a slider: take the one in the project now.
                 let now = app.editor.project.clip(id).unwrap().look.lut.clone();
-                app.adjust(|p| p.set_look(id, Look { lut: now, ..look }));
+                app.adjust(responses[0].id, |p| p.set_look(id, Look { lut: now, ..look }));
             }
             app.settle(&responses);
             app.defaults_button(ui, Section::Colour);
@@ -632,7 +635,9 @@ impl App {
             let now = if volume.changed() { level(db) } else { before };
             let responses = [volume, first, second];
             if responses.iter().any(|r| r.changed()) {
-                app.adjust(|p| p.set_sound(id, now, ticks(fade_in), ticks(fade_out)));
+                app.adjust(responses[0].id, |p| {
+                    p.set_sound(id, now, ticks(fade_in), ticks(fade_out))
+                });
             }
             app.settle(&responses);
             app.defaults_button(ui, Section::Sound);

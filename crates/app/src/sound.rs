@@ -122,7 +122,7 @@ impl App {
                 ui.weak("-14 LUFS는 내보낼 때 적용");
             });
         for (track, mix) in changes {
-            self.adjust(|p| p.set_mix(track, mix));
+            self.adjust(egui::Id::unique("mixer"), |p| p.set_mix(track, mix));
         }
         if responses.iter().any(finished) {
             self.editor.finish_gesture();

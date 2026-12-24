@@ -227,19 +227,19 @@ fn a_gpu_encoder_that_dies_midway_is_marked_for_the_processor() {
     let path = std::env::temp_dir().join(format!("one-dies-{}.mov", std::process::id()));
     let mut settings = Export::youtube(&p, path.clone());
     settings.codec = Codec::ProRes;
-    for on_gpu in [true, false] {
+    for on_card in [true, false] {
         let mut octx = format::output_as(&path, "mov").unwrap();
         let colour = Colour::usual(720);
         let mut video = open_video(&p, &settings, &mut octx, (1280, 720), colour, PRORES_ON_CPU).unwrap();
         octx.write_header().unwrap();
         video.finish(&mut octx).unwrap();
         // An encoder that was told of the end refuses both, as a dead one does; it stands in for the GPU's.
-        video.on_gpu = on_gpu;
+        video.on_card = on_card;
         let picture = frame::Video::new(Pixel::YUV422P10LE, 1280, 720);
         let sent = video.send(&picture, &mut octx).unwrap_err();
         let flushed = video.finish(&mut octx).unwrap_err();
         for e in [sent, flushed] {
-            assert_eq!(e.is::<GpuLost>(), on_gpu, "{e:#}");
+            assert_eq!(e.is::<GpuLost>(), on_card, "{e:#}");
         }
         drop((video, octx));
     }

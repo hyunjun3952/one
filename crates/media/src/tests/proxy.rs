@@ -19,7 +19,7 @@ fn a_proxy_made_on_the_processor_matches_its_source() {
         .expect("ffmpeg command");
     assert!(status.success());
     let proxy = dir.join("proxy.mp4");
-    write(&source, &proxy, &mut |_| true, &["libopenh264"]).unwrap();
+    write(&source, &proxy, &mut |_| true, &["libopenh264"], &mut None).unwrap();
     let mut a = Cursor::open(&source).unwrap();
     let mut b = Cursor::open_proxy(&proxy).unwrap();
     for n in [0, 1, 14, 29] {
@@ -36,49 +36,4 @@ fn a_proxy_made_on_the_processor_matches_its_source() {
     }
     drop((a, b));
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// The card's encoder dies with half a file written: the processor's writes it over, once, and why is kept.
-#[test]
-fn a_card_that_fails_midway_is_retried_once_on_the_processor() {
-    let names = ["h264_nvenc", "libopenh264"];
-    let dies = || hardware_failure(true, anyhow::anyhow!("card gone").context(EncoderFailed));
-    let mut tries = vec![];
-    let note = retry_on_processor(&names, |names| {
-        tries.push(names.to_vec());
-        if tries.len() == 1 { Err(dies()) } else { Ok(()) }
-    })
-    .unwrap()
-    .unwrap();
-    assert_eq!(tries, [names.to_vec(), vec!["libopenh264"]]);
-    assert!(note.contains("card gone"), "{note}");
-
-    // The retry fails too: both reasons, and no third try.
-    let mut count = 0;
-    let failed = retry_on_processor(&names, |_| {
-        count += 1;
-        Err(if count == 1 {
-            dies()
-        } else {
-            anyhow::anyhow!("disk full")
-        })
-    })
-    .unwrap_err();
-    let said = format!("{failed:#}");
-    assert!(said.contains("card gone") && said.contains("disk full"), "{said}");
-    assert_eq!(count, 2);
-
-    // A cancel, or an encoder that was on the processor already, is not tried again.
-    for error in [
-        || anyhow::anyhow!(crate::export::CANCELLED),
-        || hardware_failure(false, anyhow::anyhow!("gone").context(EncoderFailed)),
-    ] {
-        let mut count = 0;
-        let result = retry_on_processor(&names, |_| {
-            count += 1;
-            Err(error())
-        });
-        assert!(result.is_err());
-        assert_eq!(count, 1);
-    }
 }

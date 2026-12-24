@@ -1,5 +1,6 @@
 //! The open project, its undo history and where it is kept on disk.
 use anyhow::Result;
+use eframe::egui;
 use one_core::{Clip, ClipEdits, Edge, History, Project, Time, load, save};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -76,10 +77,12 @@ pub struct Editor {
     history: History,
     /// The projects around the sequence being edited, outermost first.
     parents: Vec<Parent>,
-    /// State before a drag that is still going on.
-    gesture: Option<Project>,
+    /// The control that holds a drag that is still going on, and the state from before it.
+    gesture: Option<(egui::Id, Project)>,
     pub path: PathBuf,
+    /// When the project last changed, and when it first changed after the last save.
     dirty_since: Option<Instant>,
+    dirty_first: Option<Instant>,
     /// The last save did not work: what is on disk is older than what is on the screen.
     save_failed: bool,
 }
@@ -104,6 +107,7 @@ impl Editor {
             gesture: None,
             path,
             dirty_since: None,
+            dirty_first: None,
             save_failed: false,
         }
     }
@@ -134,6 +138,12 @@ impl Editor {
 
     pub fn nested(&self) -> bool {
         !self.parents.is_empty()
+    }
+
+    /// The sequences that are open around the one being edited, outermost first. A result worked out for
+    /// one project does not belong in another, so a background job notes this and waits for it to come back.
+    pub fn open_chain(&self) -> Vec<u32> {
+        self.parents.iter().map(|p| p.media).collect()
     }
 
     /// The whole project, whichever sequence in it is being edited.
@@ -204,7 +214,9 @@ impl Editor {
 
     fn changed(&mut self) {
         self.show();
-        self.dirty_since = Some(Instant::now());
+        let now = Instant::now();
+        self.dirty_since = Some(now);
+        self.dirty_first.get_or_insert(now);
     }
 
     /// One undo step.
@@ -218,9 +230,19 @@ impl Editor {
         }
     }
 
+    /// `owner` took hold: the frames of its drag are all computed from the state now. What another control
+    /// still had open is its own undo step, so the two do not share one starting point.
+    pub fn start_gesture(&mut self, owner: egui::Id) {
+        self.finish_gesture();
+        self.gesture = Some((owner, self.project.clone()));
+    }
+
     /// A drag in progress: `change` is applied to the state from before the drag, every frame.
-    pub fn gesture(&mut self, change: impl FnOnce(&mut Project)) {
-        let before = self.gesture.get_or_insert_with(|| self.project.clone());
+    pub fn gesture(&mut self, owner: egui::Id, change: impl FnOnce(&mut Project)) {
+        if self.gesture.as_ref().is_none_or(|(held, _)| *held != owner) {
+            self.start_gesture(owner);
+        }
+        let Some((_, before)) = &self.gesture else { return };
         let mut next = before.clone();
         change(&mut next);
         if next != self.project {
@@ -231,8 +253,15 @@ impl Editor {
 
     /// Like `gesture` for a drag that changes single clips: `plan` reads the state from before the drag, and only
     /// what it returns is written, so a frame does not copy every clip of a track.
-    pub fn drag_clips(&mut self, plan: impl FnOnce(&Project) -> ClipEdits) {
-        let before = self.gesture.get_or_insert_with(|| self.project.clone());
+    ///
+    /// Nothing happens without a gesture of `owner`'s: an edit in between (a background job that landed, a
+    /// shortcut) ended it, and the drag measures from where it started, so a new starting point here would
+    /// apply the whole distance a second time.
+    pub fn drag_clips(&mut self, owner: egui::Id, plan: impl FnOnce(&Project) -> ClipEdits) {
+        let Some((held, before)) = &self.gesture else { return };
+        if *held != owner {
+            return;
+        }
         let edits = plan(before);
         let same = |(track, i, c): &(usize, usize, Clip)| self.project.tracks[*track].clips.get(*i) == Some(c);
         if edits.iter().all(same) {
@@ -249,8 +278,8 @@ impl Editor {
         }
     }
 
-    pub fn drag_trim(&mut self, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
-        self.drag_clips(|before| {
+    pub fn drag_trim(&mut self, owner: egui::Id, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
+        self.drag_clips(owner, |before| {
             let group = before.clip(clip).map(|c| c.group);
             before.trimmed(clip, edge, before.snap(t, near, group, &[head]))
         });
@@ -262,7 +291,7 @@ impl Editor {
 
     /// The drag ended: the whole of it is one undo step.
     pub fn finish_gesture(&mut self) {
-        if let Some(before) = self.gesture.take()
+        if let Some((_, before)) = self.gesture.take()
             && before != self.project
         {
             self.history.record(before);
@@ -317,17 +346,22 @@ impl Editor {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         replace_file(&data.join("recent.txt"), list.join("\n").as_bytes())?;
-        self.dirty_since = None;
+        (self.dirty_since, self.dirty_first) = (None, None);
         self.save_failed = false;
         Ok(())
     }
 
-    /// Saves a moment after the last change, so a crash loses at most that moment.
+    /// Saves a moment after the last change, so a crash loses at most that moment. Changes that keep coming
+    /// never leave that moment, so ten seconds of them are written too.
     pub fn autosave(&mut self, data: &Path) -> Result<()> {
-        if self.dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1)) {
+        let idle = self.dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1));
+        let waited = self.dirty_first.is_some_and(|t| t.elapsed() >= Duration::from_secs(10));
+        if idle || waited {
             let result = self.save_now(data);
             if result.is_err() {
-                self.dirty_since = Some(Instant::now()); // try again, not on every frame
+                // Try again in a second, not on every frame.
+                let now = Instant::now();
+                (self.dirty_since, self.dirty_first) = (Some(now), Some(now));
                 self.save_failed = true;
             }
             return result;

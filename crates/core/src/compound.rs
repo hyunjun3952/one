@@ -191,12 +191,14 @@ impl Project {
     pub(crate) fn separate_titles(&mut self) {
         let mut seen = std::collections::HashSet::new();
         // Locked clips claim their text first: they are not the ones to change.
-        let locked = self.tracks.iter().filter(|t| t.locked);
+        let locked = self.tracks.iter().filter(|t| t.locked).map(|t| (true, t));
         let again: Vec<(u32, u32)> = locked
-            .chain(self.tracks.iter().filter(|t| !t.locked))
-            .flat_map(|t| &t.clips)
-            .filter(|c| self.title(c.media).is_some() && !seen.insert(c.media))
-            .map(|c| (c.id, c.media))
+            .chain(self.tracks.iter().filter(|t| !t.locked).map(|t| (false, t)))
+            .flat_map(|(lock, t)| t.clips.iter().map(move |c| (lock, c)))
+            .filter(|(_, c)| self.title(c.media).is_some() && !seen.insert(c.media))
+            // Two locked clips of one text: no edit may change either, so they keep sharing it.
+            .filter(|(lock, _)| !lock)
+            .map(|(_, c)| (c.id, c.media))
             .collect();
         for (clip, media) in again {
             let title = self.title(media).unwrap().clone();
@@ -427,6 +429,8 @@ impl Project {
                 self.tracks[index].locked = lock;
             }
         }
+        // Linked copies of the sequence took the same text out of it; each needs its own.
+        self.separate_titles();
         self.drop_unused();
         true
     }

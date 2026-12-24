@@ -125,7 +125,7 @@ impl App {
             app.pick(coloured.then(|| style.clone()), held);
             if responses.iter().any(|r| r.changed()) {
                 let style = style.clamped();
-                app.adjust(|p| p.style = style);
+                app.adjust(egui::Id::unique("subtitle-style"), |p| p.style = style);
             }
             if responses.iter().any(finished) {
                 app.editor.finish_gesture();
@@ -191,7 +191,7 @@ impl App {
 
     /// Only the text: times from files and speech fall between frames and must not move.
     pub(crate) fn set_cue_text(&mut self, start: Time, text: &str) {
-        self.adjust(|p| {
+        self.adjust(egui::Id::unique(("cue-text", start)), |p| {
             if let Some(c) = p.subtitles.iter_mut().find(|c| c.start == start && c.text != text) {
                 // The heard word times were of the old words.
                 (c.text, c.words) = (text.to_owned(), Vec::new());
@@ -203,7 +203,7 @@ impl App {
     pub(crate) fn pick(&mut self, style: Option<SubtitleStyle>, held: bool) {
         if let Some(style) = style {
             self.view.picking = true;
-            self.adjust(|p| p.style = style);
+            self.adjust(egui::Id::unique("subtitle-picker"), |p| p.style = style);
         }
         if self.view.picking && !held {
             self.view.picking = false;

@@ -230,9 +230,7 @@ impl Project {
             .or_else(|| to.style.as_deref().cloned());
         let Some(c) = self.clip_mut(clip) else { return false };
         (c.media, c.source_in) = (new, source_in);
-        if std::mem::take(&mut c.stabilized) {
-            c.keys.clear();
-        }
+        c.unsteady();
         if let Some(style) = taken {
             (c.look, c.transform) = (style.look, style.transform);
         }

@@ -1,7 +1,7 @@
 //! Speed, freezing, overlays, zooms and mattes at their edges.
 mod common;
 use common::*;
-use one_core::{Keyframe, Project, SECOND, TrackKind, Transform, Transition, TransitionKind, Zoom};
+use one_core::{Edge, Keyframe, Project, SECOND, TrackKind, Transform, Transition, TransitionKind, Zoom};
 
 const FRAME: i64 = SECOND / 60;
 
@@ -119,4 +119,38 @@ fn a_matte_has_to_reach_as_far_as_the_dissolve_after_the_clip() {
     p.slip(first, S / 2);
     p.set_speed(group, -100);
     assert_eq!(p.matte_range(first), Some((0, 9 * S / 2)));
+}
+
+/// The keys steady the shake of the footage frame by frame. Showing other footage, or showing it at
+/// another rate or backwards, leaves them matching nothing, so they go.
+#[test]
+fn keys_that_steady_the_footage_go_when_other_footage_is_shown() {
+    type Edit = fn(&mut Project, u32, u32);
+    let edits: [(&str, Edit); 3] = [
+        ("slip", |p, clip, _| {
+            assert!(p.trim(clip, Edge::End, 6 * S));
+            assert!(p.slip(clip, 2 * S));
+        }),
+        ("freeze", |p, _, group| assert!(p.freeze(group, 0))),
+        ("reverse", |p, _, group| assert!(p.set_speed(group, -100))),
+    ];
+    for (name, edit) in edits {
+        let (mut p, clip) = steadied();
+        let group = p.clip(clip).unwrap().group;
+        edit(&mut p, clip, group);
+        let after = p.clip(clip).unwrap();
+        assert!(!after.stabilized, "{name}");
+        assert!(after.keys.is_empty(), "{name}: {} keys left", after.keys.len());
+    }
+}
+
+/// Keys the user set are not the footage's: a slip leaves them where they are.
+#[test]
+fn a_slip_keeps_keys_that_the_user_set() {
+    let (mut p, clip) = steadied();
+    assert!(p.trim(clip, Edge::End, 6 * S));
+    let keys = p.clip(clip).unwrap().keys.clone();
+    p.set_keys(clip, keys.clone());
+    assert!(p.slip(clip, 2 * S));
+    assert_eq!(p.clip(clip).unwrap().keys, keys);
 }

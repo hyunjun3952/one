@@ -140,3 +140,24 @@ fn the_deepest_project_that_saves_opens_again() {
     }
     assert!(saved > 20, "{saved}");
 }
+
+/// Two linked copies of one sequence clip come out as two sets of clips. A title in the sequence must not
+/// end up as one text that both show, or typing in one would change the other.
+#[test]
+fn unnesting_linked_copies_gives_each_title_its_own_text() {
+    let (mut p, _) = film(5);
+    title(&mut p, 0, 2);
+    let group = nest_all(&mut p).unwrap();
+    let sequence = p.group(group).next().unwrap().media;
+    let copy = p.overlay(sequence, 10 * S).unwrap();
+    let pair: Vec<u32> = [group, copy].iter().flat_map(|&g| p.group(g).map(|c| c.id)).collect();
+    assert!(p.link(&pair));
+    assert!(p.unnest(group));
+    let titles: Vec<u32> = p
+        .clips()
+        .filter(|c| p.title(c.media).is_some())
+        .map(|c| c.media)
+        .collect();
+    assert_eq!(titles.len(), 2, "both copies have a title");
+    assert_ne!(titles[0], titles[1], "the two titles are one text");
+}

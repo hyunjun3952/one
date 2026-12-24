@@ -17,10 +17,12 @@ pub(super) struct Video {
     pub(super) step: i64,
     /// Made ready for the encoder on a thread of its own while the file is written; None once it was handed there.
     pub(super) prep: Option<Prep>,
-    /// Why the GPU's encoder was passed over, when it was asked for and did not start.
+    /// Why the encoders before this one were passed over, when they were asked for and did not start.
     pub(super) note: Option<String>,
-    /// Whether the encoder is the GPU's ProRes one, whose failures are retried on the processor.
-    pub(super) on_gpu: bool,
+    /// The encoder writing the pictures, for the retry that drops it.
+    pub(super) name: &'static str,
+    /// Whether the encoder is on a card, whose failures another encoder is tried after.
+    pub(super) on_card: bool,
 }
 
 /// What a composed picture goes through before the encoder: it takes the processor's cores to change the
@@ -187,12 +189,8 @@ pub(super) fn video_stream(
     octx: &mut format::context::Output,
     size: (u32, u32),
     colour: Colour,
-    on_cpu: bool,
+    list: &[&'static str],
 ) -> Result<Video> {
-    let mut list = encoders::encoders(settings.codec);
-    if on_cpu && settings.codec == Codec::ProRes {
-        list = &[PRORES_ON_CPU];
-    }
     ensure!(!list.is_empty(), "no picture in this format");
     let opened = encoders::first_that_opens(list, |name| open_video(project, settings, octx, size, colour, name))?;
     let mut video = opened.encoder;
@@ -210,7 +208,10 @@ pub(super) fn open_video(
 ) -> Result<Video> {
     let rate = project.rate;
     let codec = settings.codec;
-    let (on_gpu, pixel) = (name == PRORES_ON_GPU, encoders::pixel(name));
+    // Two different things: only the Vulkan ProRes encoder reads its pictures from the GPU's memory, while
+    // every encoder on a card is one another can take over from.
+    let (on_vulkan, on_card) = (name == PRORES_ON_GPU, !encoders::on_processor(name));
+    let pixel = encoders::pixel(name);
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
         (fps / 15.0).ceil().max(1.0) as i64
@@ -226,7 +227,7 @@ pub(super) fn open_video(
     let frame_rate = Rational(rate.num as i32, rate.den as i32 * step as i32);
     let (mut v, found) = encoders::unopened(name, out_size, time, frame_rate)?;
     // The pictures the encoder reads are in the GPU's memory; they are copied there from `pixel`.
-    let upload = on_gpu.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
+    let upload = on_vulkan.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
     if let Some(frames) = &upload {
         // SAFETY: the context is ours and not yet opened; `share` gives it a reference to the frames of its own.
         unsafe {
@@ -253,7 +254,7 @@ pub(super) fn open_video(
     let options = tune(name, &mut v, settings);
     let encoder = match v.open_with(options) {
         Ok(encoder) => encoder,
-        Err(e) if on_gpu => return Err(gpu_start_failure(e)),
+        Err(e) if on_vulkan => return Err(gpu_start_failure(e)),
         Err(e) => return Err(anyhow::Error::new(e).context(format!("{name} did not start"))),
     };
     let change = match codec {
@@ -274,7 +275,8 @@ pub(super) fn open_video(
         step,
         prep: Some(Prep { change, upload }),
         note: None,
-        on_gpu,
+        name,
+        on_card,
     })
 }
 
@@ -283,7 +285,7 @@ impl Video {
         let sent = self.encoder.send_frame(picture).context(encoders::EncoderFailed);
         let sent = sent.context("send picture");
         sent.and_then(|()| self.write_out(octx).context("encode picture"))
-            .map_err(|e| hardware_failure(self.on_gpu, e))
+            .map_err(|e| hardware_failure(self.on_card, e))
     }
 
     pub(super) fn finish(&mut self, octx: &mut format::context::Output) -> Result<()> {
@@ -291,7 +293,7 @@ impl Video {
         let ended = ended.context("end pictures");
         ended
             .and_then(|()| self.write_out(octx).context("flush pictures"))
-            .map_err(|e| hardware_failure(self.on_gpu, e))
+            .map_err(|e| hardware_failure(self.on_card, e))
     }
 
     fn write_out(&mut self, octx: &mut format::context::Output) -> Result<()> {

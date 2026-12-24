@@ -13,8 +13,8 @@ fn quiet() -> one_core::TrackMix {
 fn a_control_dragged_while_playing_does_not_stop_playback_for_good() {
     let mut app = app("adjust");
     app.play(1);
-    app.adjust(|p| p.toggle_marker(SECOND));
-    app.adjust(|p| p.set_mix(1, quiet()));
+    app.adjust(egui::Id::unique("marker"), |p| p.toggle_marker(SECOND));
+    app.adjust(egui::Id::unique("mix"), |p| p.set_mix(1, quiet()));
     app.follow_edits();
     assert_eq!(app.speed(), 0);
     app.editor.finish_gesture();
@@ -54,7 +54,7 @@ fn looping_goes_round_the_marks_only_when_on_and_playing_from_before_the_out_poi
 fn playback_resumes_after_a_drag() {
     let mut app = app("resume");
     app.play(1);
-    app.editor.gesture(|p| p.set_mix(1, quiet()));
+    app.editor.gesture(egui::Id::unique("mix"), |p| p.set_mix(1, quiet()));
     app.follow_edits();
     assert_eq!(app.speed(), 0, "no sound device churn during the drag");
     app.editor.finish_gesture();

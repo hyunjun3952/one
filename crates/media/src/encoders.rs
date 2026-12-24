@@ -86,6 +86,13 @@ pub(crate) fn tune(name: &str, v: &mut encoder::video::Video, use_for: EncoderUs
             options.set("rc", "vbr");
         }
         (_, "mf") => options.set("hw_encoding", "1"),
+        ("h264_amf", _) => {
+            options.set("quality", if quick { "speed" } else { "balanced" });
+            // h264_amf pays no attention to max_b_frames: its own option is the only way to turn them off.
+            if quick {
+                options.set("bf", "0");
+            }
+        }
         (_, "amf") => options.set("quality", if quick { "speed" } else { "balanced" }),
         (_, "qsv") => options.set("preset", if quick { "veryfast" } else { "medium" }),
         ("libopenh264", _) => {
@@ -115,16 +122,56 @@ pub(crate) fn first_that_opens<T>(
     for &name in names {
         match open(name) {
             Ok(encoder) => {
+                crate::log::note(format_args!("{name} started"));
                 return Ok(OpenedEncoder {
                     encoder,
                     name,
                     earlier_failures: (!passed.is_empty()).then(|| passed.join("; ")),
                 });
             }
-            Err(e) => passed.push(format!("{name}: {e:#}")),
+            Err(e) => {
+                crate::log::note(format_args!("{name} did not start: {e:#}"));
+                passed.push(format!("{name}: {e:#}"));
+            }
         }
     }
     Err(anyhow!("no encoder started ({})", passed.join("; ")))
+}
+
+/// Whether an encoder that had started is what failed, so the next one is worth a try. A cancel, a full disk
+/// or a source that cannot be read would fail the same way for every encoder.
+fn its_own_fault(e: &anyhow::Error) -> bool {
+    e.is::<EncoderFailed>() || e.is::<crate::export::GpuShort>() || e.is::<crate::export::GpuLost>()
+}
+
+/// Runs `attempt` with the encoders left to try, which it picks the first working one of; it says in `used`
+/// which it took. One that fails after it started is dropped and the rest are tried, so one encoder's fault
+/// does not leave the file unwritten. What the encoders before the one that worked said comes back.
+pub(crate) fn retry_next(
+    names: &[&'static str],
+    mut attempt: impl FnMut(&[&'static str], &mut Option<&'static str>) -> Result<()>,
+) -> Result<Option<String>> {
+    let mut left = names.to_vec();
+    let mut failed: Vec<String> = Vec::new();
+    loop {
+        let mut used = None;
+        let Err(e) = attempt(&left, &mut used) else {
+            return Ok((!failed.is_empty()).then(|| failed.join("; ")));
+        };
+        let Some(used) = used.filter(|_| its_own_fault(&e)) else {
+            crate::log::note(format_args!("gave up: {e:#}"));
+            return Err(match failed.is_empty() {
+                true => e,
+                false => e.context(failed.join("; ")),
+            });
+        };
+        crate::log::note(format_args!("{used} failed midway: {e:#}"));
+        failed.push(format!("{used}: {e:#}"));
+        left.retain(|&n| n != used);
+        if left.is_empty() {
+            return Err(anyhow!("every encoder failed ({})", failed.join("; ")));
+        }
+    }
 }
 
 pub(crate) fn processor_note(name: &str, passed: Option<String>) -> Option<String> {

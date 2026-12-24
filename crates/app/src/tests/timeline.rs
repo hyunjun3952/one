@@ -312,12 +312,14 @@ fn dragging_back_restores_the_original_trim_without_changing_playback_snapshots(
     let mut b = Bench::new();
     let id = b.editor.project.tracks[0].clips[0].id;
     let original = b.editor.project.clone();
-    b.editor.drag_trim(id, Edge::End, 7 * SECOND, 0, 0);
+    let held = egui::Id::unique("trim");
+    b.editor.start_gesture(held);
+    b.editor.drag_trim(held, id, Edge::End, 7 * SECOND, 0, 0);
     let playing = b.editor.snapshot.clone();
-    b.editor.drag_trim(id, Edge::End, 5 * SECOND, 0, 0);
+    b.editor.drag_trim(held, id, Edge::End, 5 * SECOND, 0, 0);
     assert_eq!(b.video(), (0.0, 5.0));
     assert_eq!(playing.tracks[0].clips[0].end(), 7 * SECOND);
-    b.editor.drag_trim(id, Edge::End, 10 * SECOND, 0, 0);
+    b.editor.drag_trim(held, id, Edge::End, 10 * SECOND, 0, 0);
     b.editor.finish_gesture();
     assert_eq!(b.editor.project, original);
     b.editor.undo();
@@ -444,7 +446,8 @@ fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step()
 fn a_drag_keeps_an_unfinished_volume_change() {
     let mut b = Bench::new();
     let sound = b.editor.project.tracks[1].clips[0].id;
-    b.editor.gesture(|p| p.set_sound(sound, 0.5, 0, 0));
+    b.editor
+        .gesture(egui::Id::unique("sound"), |p| p.set_sound(sound, 0.5, 0, 0));
     b.drag(at(5.0), at(8.0));
     assert_eq!(b.video(), (3.0, 13.0));
     assert_eq!(b.editor.project.clip(sound).unwrap().volume, 0.5);

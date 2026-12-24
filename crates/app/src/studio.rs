@@ -173,7 +173,7 @@ impl App {
                 ui.label("글자색");
             });
             if title != before {
-                app.adjust(|p| p.set_title(media, title));
+                app.adjust(egui::Id::unique(("title", media)), |p| p.set_title(media, title));
             }
             // The colour picker reports no end of a drag: its step ends when the button is up.
             let released = !ui.input(|i| i.pointer.any_down()) && !field.has_focus();

@@ -16,6 +16,7 @@ fn job(app: &App, kind: Kind) -> (Analysis, Vec<Keyframe>) {
         before: clip,
         project: app.editor.snapshot.clone(),
         done: Default::default(),
+        inside: Vec::new(),
         work: Default::default(),
     };
     (job, keys)
@@ -63,5 +64,35 @@ fn a_result_is_one_undo_step_unless_the_clip_changed_meanwhile() {
     assert_eq!(app.editor.project.clip(id).unwrap().keys.len(), 1);
     app.editor.undo();
     assert!(app.editor.project.clip(id).unwrap().keys.is_empty());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn an_analysis_waits_while_another_sequence_is_open() {
+    let data = crate::tests::support::data_dir("motion-nested");
+    let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
+    let id = app.editor.project.clips().next().unwrap().id;
+    let (job, keys) = job(&app, Kind::Stabilize);
+    let worker = job.work.worker();
+    app.motion = Some(job);
+    // A second clip of the same file, nested and opened while the analysis runs.
+    let mut sequence = 0;
+    app.editor.edit(|p| {
+        let added = p.append(media).unwrap();
+        let clip = p.group(added).next().unwrap().id;
+        sequence = p.nest(&[clip]).unwrap();
+    });
+    let sequence = app.editor.project.group(sequence).next().unwrap().media;
+    assert!(app.editor.open_sequence(sequence));
+    worker.finish(Ok(Some(keys)));
+    app.motion_done();
+    assert!(
+        app.motion.is_some(),
+        "it is kept until the sequence it belongs to is back"
+    );
+    assert!(app.editor.close_sequence());
+    app.motion_done();
+    assert!(app.motion.is_none());
+    assert!(!app.editor.project.clip(id).unwrap().keys.is_empty());
     let _ = std::fs::remove_dir_all(data);
 }

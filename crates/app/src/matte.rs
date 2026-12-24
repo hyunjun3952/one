@@ -22,6 +22,8 @@ pub struct Removing {
     path: PathBuf,
     /// What it does now, and thousandths of it done.
     stage: Arc<Mutex<(String, u32)>>,
+    /// The sequences that were open when it started: the matte belongs to that project.
+    inside: Vec<u32>,
     work: Job<Outcome>,
 }
 
@@ -80,6 +82,7 @@ impl App {
             media: media.id,
             path: media.path.clone(),
             stage: Default::default(),
+            inside: self.editor.open_chain(),
             work: Default::default(),
         };
         let (stage, worker) = (job.stage.clone(), job.work.worker());
@@ -131,6 +134,14 @@ impl App {
     }
 
     pub(crate) fn matting_done(&mut self) {
+        // Another sequence is open: the result waits there rather than being thrown away.
+        if self
+            .matting
+            .as_ref()
+            .is_some_and(|job| job.inside != self.editor.open_chain())
+        {
+            return;
+        }
         if let Some(outcome) = self.matting.as_ref().and_then(|job| job.work.take())
             && let Some(job) = self.matting.take()
         {

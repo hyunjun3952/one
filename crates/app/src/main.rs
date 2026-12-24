@@ -381,6 +381,8 @@ fn main() -> anyhow::Result<()> {
 
 fn run() -> anyhow::Result<()> {
     one_media::init()?;
+    // A release build has no console: what the encoders said is only readable afterwards.
+    one_media::log_to(Some(data_dir().join("encoders.log")));
     let (files, shot, open) = arguments(std::env::args_os().skip(1).map(PathBuf::from).collect());
     // Held until the app ends.
     let Ok(_lock) = lock_data(&data_dir()) else {

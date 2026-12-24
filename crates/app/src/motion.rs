@@ -32,6 +32,8 @@ pub struct Analysis {
     project: Arc<Project>,
     /// Thousandths done.
     done: Arc<AtomicU32>,
+    /// The sequences that were open when it started: the keys belong to that project.
+    inside: Vec<u32>,
     work: Job<Outcome>,
 }
 
@@ -89,6 +91,7 @@ impl App {
             before,
             project: project.clone(),
             done: Default::default(),
+            inside: self.editor.open_chain(),
             work: Default::default(),
         };
         let (done, worker) = (job.done.clone(), job.work.worker());
@@ -112,6 +115,14 @@ impl App {
     }
 
     pub(crate) fn motion_done(&mut self) {
+        // Another sequence is open: the result waits there rather than being thrown away.
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|job| job.inside != self.editor.open_chain())
+        {
+            return;
+        }
         if let Some(outcome) = self.motion.as_ref().and_then(|job| job.work.take())
             && let Some(job) = self.motion.take()
         {

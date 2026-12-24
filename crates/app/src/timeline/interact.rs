@@ -15,8 +15,8 @@ fn edge_at(x: f32, left: f32, right: f32, grab: f32) -> Option<Option<Edge>> {
 }
 
 /// One step of dragging a track's volume bar.
-fn set_volume(editor: &mut Editor, track: usize, volume: f32) {
-    editor.gesture(|project| {
+fn set_volume(editor: &mut Editor, held: egui::Id, track: usize, volume: f32) {
+    editor.gesture(held, |project| {
         let mut mix = project.tracks[track].mix;
         mix.volume = volume;
         project.set_mix(track, mix);
@@ -202,7 +202,7 @@ impl Timeline {
         {
             let (t, near) = (self.time(area, p.x), self.near());
             let mut now = start;
-            editor.gesture(|project| {
+            editor.gesture(response.id, |project| {
                 let Some(i) = project.subtitles.iter().position(|c| c.start == start) else {
                     return;
                 };
@@ -279,6 +279,7 @@ impl Timeline {
             if !self.begin_drag(&at, editor, p) {
                 return;
             }
+            editor.start_gesture(response.id);
         }
         if let Some(p) = pointer {
             self.apply_drag(&at, editor, playhead, p);
@@ -329,7 +330,7 @@ impl Timeline {
             let track = rows[row].0;
             editor.finish_gesture();
             let volume = Self::volume_at(self.volume_bar(area, row), p.x);
-            set_volume(editor, track, volume);
+            set_volume(editor, response.id, track, volume);
             self.drag = Some(Drag::Volume { track });
             if response.clicked() {
                 self.drag = None;
@@ -492,7 +493,7 @@ impl Timeline {
             Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[]))),
             Drag::Move { group, start, offset } if response.dragged() || response.drag_stopped() => {
                 let head = *playhead;
-                editor.drag_clips(|project| {
+                editor.drag_clips(response.id, |project| {
                     // Snap whichever edge of the grabbed clip is closer to something.
                     let length = project
                         .group(group)
@@ -524,19 +525,19 @@ impl Timeline {
             Drag::Volume { track } => {
                 if let Some(row) = rows.iter().position(|r| r.0 == track) {
                     let volume = Self::volume_at(self.volume_bar(area, row), p.x);
-                    set_volume(editor, track, volume);
+                    set_volume(editor, response.id, track, volume);
                 }
             }
-            Drag::Roll { clip, edge } => editor.drag_clips(|project| project.rolled(clip, edge, t)),
+            Drag::Roll { clip, edge } => editor.drag_clips(response.id, |project| project.rolled(clip, edge, t)),
             // The picture follows the pointer, so dragging left shows later material.
-            Drag::Slip { clip, from } => editor.drag_clips(|project| project.slipped(clip, from - t)),
-            Drag::Slide { clip, from } => editor.drag_clips(|project| project.slid(clip, t - from)),
+            Drag::Slip { clip, from } => editor.drag_clips(response.id, |project| project.slipped(clip, from - t)),
+            Drag::Slide { clip, from } => editor.drag_clips(response.id, |project| project.slid(clip, t - from)),
             Drag::Trim { clip, edge, last } => {
                 let head = *playhead;
                 if editor.dragging() && last == Some((t, near, head)) {
                     return;
                 }
-                editor.drag_trim(clip, edge, t, near, head);
+                editor.drag_trim(response.id, clip, edge, t, near, head);
                 self.drag = Some(Drag::Trim {
                     clip,
                     edge,
