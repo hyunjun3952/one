@@ -46,6 +46,10 @@ fn a_damaged_file_gives_no_presets_and_is_kept_aside_from_the_next_save() {
         "{ half"
     );
     assert_eq!(Presets::load(&d), saved);
+    // Bytes that are no text at all are kept the same way.
+    std::fs::write(d.join(FILE), b"\xff\xfe{").unwrap();
+    assert_eq!(Presets::load(&d), Presets::default());
+    assert_eq!(std::fs::read(d.join("presets.json.broken")).unwrap(), b"\xff\xfe{");
     std::fs::remove_dir_all(d).unwrap();
 }
 

@@ -40,10 +40,10 @@ impl Presets {
     /// save does not write over what was in it.
     pub fn load(data: &Path) -> Self {
         let path = data.join(FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = std::fs::read(&path) else {
             return Self::default();
         };
-        match serde_json::from_str(&text) {
+        match serde_json::from_slice(&bytes) {
             Ok(presets) => presets,
             Err(_) => {
                 let _ = std::fs::rename(&path, path.with_extension("json.broken"));
