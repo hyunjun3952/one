@@ -126,6 +126,7 @@ impl App {
                 ui.painter().line_segment([a, b], stroke);
             }
         }
+        self.area_overlay(ui, canvas);
         if self.source.is_none() {
             self.next_step_ui(ui, canvas);
         }

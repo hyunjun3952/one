@@ -4,6 +4,7 @@
 
 mod actions;
 mod angles;
+mod area;
 mod bundle;
 mod chrome;
 mod crash;

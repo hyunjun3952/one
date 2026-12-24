@@ -652,6 +652,25 @@ impl Project {
         }
     }
 
+    /// Puts the blur and mosaic area of an adjustment layer around `centre` at `size`, both fractions of the
+    /// canvas, as they are to show at `t`. A tracked area keeps its path.
+    // shortcut: the size cannot pass the size slider's factor, raise the factor there when it is in the way.
+    pub fn place_area(&mut self, clip: u32, t: Time, centre: [f32; 2], size: [f32; 2]) {
+        let Some(c) = self.clip_mut(clip) else { return };
+        // The area goes to the middle of the canvas and its offset into the position, at every keyframe, so
+        // that nothing moves at any other time.
+        let [l, top, r, b] = c.look.area;
+        let shift = [(l - r) / 2.0, (top - b) / 2.0];
+        for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.transform)) {
+            (t.x, t.y) = (t.x + shift[0], t.y + shift[1]);
+        }
+        let mut now = c.transform_at(t - c.start);
+        let [x, y] = size.map(|s| ((1.0 - s / now.scale) / 2.0).clamp(0.0, 0.475));
+        c.look.area = [x, y, x, y];
+        (now.x, now.y) = (centre[0] - 0.5, centre[1] - 0.5);
+        self.place_at(clip, t, now);
+    }
+
     /// The size and rotation of the blur and mosaic area of an adjustment layer. They hold at every
     /// keyframe, so that a tracked area keeps its path.
     pub fn set_area_shape(&mut self, clip: u32, scale: f32, rotate: f32) {
