@@ -4,13 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# What winit's defaults would add, with window decorations that have no title text.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 [dependencies]
 one-core = { path = "../core" }
 one-media = { path = "../media" }
-eframe = { version = "0.38", features = ["wgpu"] }
+# Its default features but for winit's, which draw the title of a Wayland window with the unmaintained
+# ttf-parser. Compare with eframe's `default` when updating it.
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "web_screen_reader", "wgpu", "x11",
+] }
 rfd = "0.18"
 cpal = "0.18"
 ringbuf = "0.6"

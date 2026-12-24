@@ -63,9 +63,13 @@ fn every_font_of_the_program_draws_korean_and_latin() {
         .map(|b| (b.0, b.1))
         .chain([("ui", ui_font()), ("default", default_font())])
     {
-        let font = FontVec::try_from_vec_and_index(bytes.to_vec(), 0).unwrap_or_else(|_| panic!("{name}"));
+        let font = Face::new(bytes, 100.0).unwrap_or_else(|| panic!("{name}"));
         for c in "Ab1글".chars() {
-            assert!(font.outline(font.glyph_id(c)).is_some(), "{name} {c}");
+            let mut drawn = false;
+            font.draw(font.glyph(c), point(0.0, 100.0), |_, _, coverage| {
+                drawn |= coverage > 0.5
+            });
+            assert!(drawn, "{name} {c}");
         }
         // Two different syllables look different: neither is the box of a missing letter.
         let style = SubtitleStyle {

@@ -1,7 +1,10 @@
 //! Subtitles as pictures. The export and the preview draw the same bitmap.
-use ab_glyph::{Font, FontArc, FontVec, PxScale, PxScaleFont, ScaleFont, point};
-use anyhow::{Context as _, Result};
+use ab_glyph_rasterizer::{Point, Rasterizer, point};
+use anyhow::Result;
 use one_core::SubtitleStyle;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlineGlyphCollection, OutlinePen};
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -129,7 +132,7 @@ pub fn font_bytes(font: &str) -> Option<Vec<u8>> {
             None => read_font(&resolve(&files(), font)?)?,
         },
     };
-    FontVec::try_from_vec_and_index(bytes.clone(), 0).ok().map(|_| bytes)
+    Face::new(&bytes, 1.0).is_some().then_some(bytes)
 }
 
 /// The path comes from the project file: only a file of a sensible size is read.
@@ -149,8 +152,145 @@ pub struct Bitmap {
     pub rgba: Vec<u8>,
 }
 
-fn parse(bytes: Vec<u8>) -> Option<FontVec> {
-    FontVec::try_from_vec_and_index(bytes, 0).ok()
+/// A font at one size: the height from its ascent to its descent.
+struct Face<'a> {
+    font: FontRef<'a>,
+    outlines: OutlineGlyphCollection<'a>,
+    /// Pixels per font unit.
+    scale: f32,
+    ascent: f32,
+    line_height: f32,
+}
+
+impl<'a> Face<'a> {
+    /// The first font of the bytes, when it has what drawing needs.
+    fn new(bytes: &'a [u8], size: f32) -> Option<Self> {
+        let font = FontRef::from_index(bytes, 0).ok()?;
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        let height = metrics.ascent - metrics.descent;
+        if metrics.glyph_count == 0 || height <= 0.0 {
+            return None;
+        }
+        let scale = size / height;
+        Some(Self {
+            outlines: font.outline_glyphs(),
+            scale,
+            ascent: metrics.ascent * scale,
+            line_height: size + metrics.leading * scale,
+            font,
+        })
+    }
+
+    /// Glyph 0 stands for a letter the font does not have.
+    fn glyph(&self, c: char) -> GlyphId {
+        self.font.charmap().map(c).unwrap_or_default()
+    }
+
+    fn advance(&self, glyph: GlyphId) -> f32 {
+        let metrics = self.font.glyph_metrics(Size::unscaled(), LocationRef::default());
+        metrics.advance_width(glyph).unwrap_or(0.0) * self.scale
+    }
+
+    /// Calls `draw` with the coverage of every pixel around the glyph whose origin is at `at`.
+    fn draw(&self, glyph: GlyphId, at: Point, draw: impl FnMut(isize, isize, f32)) {
+        let Some(outline) = self.outlines.get(glyph) else {
+            return;
+        };
+        let mut path = Path2d::default();
+        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+        if outline.draw(settings, &mut path).is_err() {
+            return;
+        }
+        path.rasterize(self.scale, at, draw);
+    }
+}
+
+/// An outline in font units, y upwards.
+#[derive(Default)]
+struct Path2d(Vec<Segment>);
+
+enum Segment {
+    Move(Point),
+    Line(Point),
+    Quad(Point, Point),
+    Curve(Point, Point, Point),
+    Close,
+}
+
+impl OutlinePen for Path2d {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(Segment::Move(point(x, y)));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(Segment::Line(point(x, y)));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.0.push(Segment::Quad(point(cx, cy), point(x, y)));
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        self.0.push(Segment::Curve(point(ax, ay), point(bx, by), point(x, y)));
+    }
+    fn close(&mut self) {
+        self.0.push(Segment::Close);
+    }
+}
+
+impl Path2d {
+    fn rasterize(&self, scale: f32, at: Point, mut draw: impl FnMut(isize, isize, f32)) {
+        let place = |p: Point| point(at.x + p.x * scale, at.y - p.y * scale);
+        let (mut min, mut max) = (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN));
+        for segment in &self.0 {
+            let points = match *segment {
+                Segment::Move(a) | Segment::Line(a) => [Some(a), None, None],
+                Segment::Quad(a, b) => [Some(a), Some(b), None],
+                Segment::Curve(a, b, c) => [Some(a), Some(b), Some(c)],
+                Segment::Close => [None; 3],
+            };
+            for p in points.into_iter().flatten().map(place) {
+                (min.x, min.y) = (min.x.min(p.x), min.y.min(p.y));
+                (max.x, max.y) = (max.x.max(p.x), max.y.max(p.y));
+            }
+        }
+        if min.x >= max.x || min.y >= max.y {
+            return;
+        }
+        let (left, top) = (min.x.floor(), min.y.floor());
+        let (width, height) = ((max.x.ceil() - left) as usize, (max.y.ceil() - top) as usize);
+        // Sizes no letter has belong to a damaged font.
+        if width.saturating_mul(height) > 1 << 24 {
+            return;
+        }
+        let within = |p: Point| {
+            let p = place(p);
+            point(p.x - left, p.y - top)
+        };
+        let mut raster = Rasterizer::new(width, height);
+        let (mut start, mut last) = (point(0.0, 0.0), point(0.0, 0.0));
+        for segment in &self.0 {
+            match *segment {
+                Segment::Move(a) => (start, last) = (within(a), within(a)),
+                Segment::Line(a) => {
+                    raster.draw_line(last, within(a));
+                    last = within(a);
+                }
+                Segment::Quad(a, b) => {
+                    raster.draw_quad(last, within(a), within(b));
+                    last = within(b);
+                }
+                Segment::Curve(a, b, c) => {
+                    raster.draw_cubic(last, within(a), within(b), within(c));
+                    last = within(c);
+                }
+                Segment::Close => {
+                    raster.draw_line(last, start);
+                    last = start;
+                }
+            }
+        }
+        raster.for_each_pixel_2d(|x, y, coverage| {
+            draw(left as isize + x as isize, top as isize + y as isize, coverage);
+        });
+    }
 }
 
 /// Splits into lines no wider than `width`, between words where possible.
@@ -220,13 +360,17 @@ fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
 }
 
 /// The face that draws `c`: the chosen font, or the other one for a letter it does not have.
-fn face(fonts: [&FontArc; 2], size: f32, c: char) -> PxScaleFont<&FontArc> {
-    fonts[(fonts[0].glyph_id(c).0 == 0) as usize].as_scaled(PxScale::from(size))
+fn face<'f, 'a>(fonts: &'f [Face<'a>; 2], c: char) -> (&'f Face<'a>, GlyphId) {
+    let glyph = fonts[0].glyph(c);
+    if glyph.to_u32() != 0 {
+        (&fonts[0], glyph)
+    } else {
+        (&fonts[1], fonts[1].glyph(c))
+    }
 }
 
 /// Where the letters of a cue go in its bitmap.
 struct Layout {
-    size: f32,
     widest: f32,
     line_height: f32,
     pad: isize,
@@ -235,9 +379,8 @@ struct Layout {
 }
 
 /// How much of each pixel the letters cover: all of them, and those of the word being said.
-fn cover(fonts: [&FontArc; 2], lines: &[(&str, f32)], at: &Layout, word: Option<usize>) -> (Vec<f32>, Vec<f32>) {
+fn cover(fonts: &[Face; 2], lines: &[(&str, f32)], at: &Layout, word: Option<usize>) -> (Vec<f32>, Vec<f32>) {
     let (width, height) = (at.width, at.height);
-    let scaled = fonts[0].as_scaled(PxScale::from(at.size));
     let mut fill = vec![0.0f32; width * height];
     // The letters of the word being said, drawn again in the highlight colour.
     let mut lit = vec![0.0f32; if word.is_some() { width * height } else { 0 }];
@@ -245,7 +388,7 @@ fn cover(fonts: [&FontArc; 2], lines: &[(&str, f32)], at: &Layout, word: Option<
     let mut counted = 0;
     for (i, &(line, w)) in lines.iter().enumerate() {
         let mut x = at.pad as f32 + (at.widest - w) / 2.0;
-        let baseline = at.pad as f32 + i as f32 * at.line_height + scaled.ascent();
+        let baseline = at.pad as f32 + i as f32 * at.line_height + fonts[0].ascent;
         let mut inside = false;
         for c in line.chars() {
             if c.is_whitespace() {
@@ -254,23 +397,17 @@ fn cover(fonts: [&FontArc; 2], lines: &[(&str, f32)], at: &Layout, word: Option<
                 (inside, counted) = (true, counted + 1);
             }
             let spoken = word.is_some_and(|w| w + 1 == counted) && !c.is_whitespace();
-            let face = face(fonts, at.size, c);
-            let mut glyph = face.scaled_glyph(c);
-            glyph.position = point(x, baseline);
-            x += face.h_advance(glyph.id);
-            if let Some(g) = face.font.outline_glyph(glyph) {
-                let bounds = g.px_bounds();
-                g.draw(|gx, gy, coverage| {
-                    let (px, py) = (bounds.min.x as isize + gx as isize, bounds.min.y as isize + gy as isize);
-                    if (0..width as isize).contains(&px) && (0..height as isize).contains(&py) {
-                        let i = py as usize * width + px as usize;
-                        fill[i] = fill[i].max(coverage);
-                        if spoken {
-                            lit[i] = lit[i].max(coverage);
-                        }
+            let (face, glyph) = face(fonts, c);
+            face.draw(glyph, point(x, baseline), |px, py, coverage| {
+                if (0..width as isize).contains(&px) && (0..height as isize).contains(&py) {
+                    let i = py as usize * width + px as usize;
+                    fill[i] = fill[i].max(coverage);
+                    if spoken {
+                        lit[i] = lit[i].max(coverage);
                     }
-                });
-            }
+                }
+            });
+            x += face.advance(glyph);
         }
     }
     (fill, lit)
@@ -320,23 +457,25 @@ fn paint(
 }
 /// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font).
 fn draw(
-    fonts: [&FontArc; 2],
+    fonts: [&[u8]; 2],
     text: &str,
     style: &SubtitleStyle,
     canvas: (u32, u32),
     word: Option<usize>,
 ) -> Option<Bitmap> {
     let size = style.size * canvas.1 as f32;
-    // PxScale is the height from ascent to descent.
-    let scaled = fonts[0].as_scaled(PxScale::from(size));
-    let advance = |c: char| face(fonts, size, c).h_advance(face(fonts, size, c).glyph_id(c));
+    let fonts = [Face::new(fonts[0], size)?, Face::new(fonts[1], size)?];
+    let advance = |c: char| {
+        let (face, glyph) = face(&fonts, c);
+        face.advance(glyph)
+    };
     let lines = wrap(&advance, text.trim(), canvas.0 as f32 * 0.92);
     let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
     let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
     if widest <= 0.0 {
         return None;
     }
-    let line_height = scaled.height() + scaled.line_gap();
+    let line_height = fonts[0].line_height;
     let outline = (style.outline * size).round() as isize;
     let shadow = (style.shadow * size).round() as isize;
     let pad = outline + shadow + (size * 0.25) as isize;
@@ -345,14 +484,13 @@ fn draw(
 
     let lines: Vec<(&str, f32)> = lines.iter().map(String::as_str).zip(widths).collect();
     let at = Layout {
-        size,
         widest,
         line_height,
         pad,
         width,
         height,
     };
-    let (fill, lit) = cover(fonts, &lines, &at, word);
+    let (fill, lit) = cover(&fonts, &lines, &at, word);
     let edge = grow(&fill, width, outline);
     let rgba = paint(style, width, height, &fill, &lit, &edge, (outline, shadow));
     Some(Bitmap {
@@ -369,30 +507,18 @@ type Key = (String, SubtitleStyle, (u32, u32), Option<usize>);
 /// Draws cues, keeping the last one: a cue stays on screen for many frames.
 #[derive(Default)]
 pub struct Subtitles {
-    font: Option<(String, FontArc)>,
-    system: Option<FontArc>,
+    font: Option<(String, Arc<[u8]>)>,
     last: Option<(Key, Option<Arc<Bitmap>>)>,
 }
 
 impl Subtitles {
-    fn system(&mut self) -> Result<FontArc> {
-        if self.system.is_none() {
-            let bytes = default_font().to_vec();
-            self.system = Some(parse(bytes).context("unusable built-in font")?.into());
-        }
-        Ok(self.system.clone().unwrap())
-    }
-
-    /// The chosen font, or the system's when that cannot be used (a project moved to another PC).
-    fn font(&mut self, path: &str) -> Result<FontArc> {
+    /// The chosen font, or the program's when that cannot be used (a project moved to another PC).
+    fn font(&mut self, path: &str) -> Arc<[u8]> {
         if self.font.as_ref().is_none_or(|(p, _)| p != path) {
-            let font = match font_bytes(path).and_then(parse) {
-                Some(font) => font.into(),
-                None => self.system()?,
-            };
+            let font = font_bytes(path).map_or_else(|| default_font().into(), Arc::from);
             self.font = Some((path.to_owned(), font));
         }
-        Ok(self.font.as_ref().unwrap().1.clone())
+        self.font.as_ref().unwrap().1.clone()
     }
 
     /// None when there is nothing to see.
@@ -411,9 +537,8 @@ impl Subtitles {
         let word = word.filter(|_| style.highlight.is_some());
         let key = (text.to_owned(), style.clone(), canvas, word);
         if self.last.as_ref().is_none_or(|l| l.0 != key) {
-            let font = self.font(&style.font)?;
-            let system = self.system()?;
-            let bitmap = draw([&font, &system], text, style, canvas, word).map(Arc::new);
+            let font = self.font(&style.font);
+            let bitmap = draw([&font, default_font()], text, style, canvas, word).map(Arc::new);
             self.last = Some((key, bitmap));
         }
         Ok(self.last.as_ref().unwrap().1.clone())
