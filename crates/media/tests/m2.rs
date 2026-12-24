@@ -44,7 +44,7 @@ fn a_missing_file_silences_only_its_own_clips() {
 }
 
 #[test]
-fn a_rotated_recording_is_upright_in_probe_and_export() {
+fn a_rotated_recording_is_upright_in_probe_export_and_proxy() {
     one_media::init().unwrap();
     let dir = dir("rotate");
     let flat = grey_clip(&dir, &[]);
@@ -71,6 +71,10 @@ fn a_rotated_recording_is_upright_in_probe_and_export() {
         luma(&out, SECOND, 8, 8).abs_diff(118) <= 5,
         "the picture fills the frame"
     );
+    let proxy = dir.join("proxy.mp4");
+    make_proxy(&phone, &proxy, |_| true).unwrap();
+    let info = probe(&proxy).unwrap().video.unwrap();
+    assert_eq!((info.width, info.height), (360, 640));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

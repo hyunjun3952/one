@@ -126,6 +126,26 @@ fn a_cube_file_is_applied_and_reread_after_it_changes() {
     assert!(grader.apply(0, &f, &look).is_err(), "a missing file is an error");
 }
 
+#[test]
+fn a_cube_file_says_which_values_its_table_covers() {
+    let path = std::env::temp_dir().join(format!("one-lut-range-{}.cube", std::process::id()));
+    let graded = |range: &str| {
+        std::fs::write(&path, format!("LUT_3D_INPUT_RANGE {range}\n{}", cube(5, |v| v))).unwrap();
+        let look = Look {
+            lut: Some(path.clone()),
+            ..Default::default()
+        };
+        Grader::default().apply(0, &grey((16, 16), 71), &look)
+    };
+    // A quarter of the way to white is half of a table that ends at 0.5.
+    let brighter = graded("0 0.5").unwrap();
+    assert!(luma(&brighter, 3, 3).abs_diff(126) <= 1, "{}", luma(&brighter, 3, 3));
+    for wrong in ["0", "0 0.5 1", "0 x", "1 0"] {
+        assert!(graded(wrong).is_err(), "{wrong}");
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// Going through many LUT files keeps only the last used in memory; one let go is read again when it is needed.
 #[test]
 fn only_the_lut_files_used_last_are_kept() {
