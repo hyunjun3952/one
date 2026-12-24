@@ -7,6 +7,36 @@ version = "0.24.0"
 edition = "2024"
 license = "MIT"
 
+# On top of clippy's defaults. The hook and the CI turn every warning into an error. A lint is here because it
+# found something worth changing, or forbids what must never come in, and needs no exceptions in good code.
+[workspace.lints.clippy]
+# Code that says one thing twice, or does nothing.
+branches_sharing_code = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+match_same_arms = "warn"
+needless_continue = "warn"
+redundant_clone = "warn"
+redundant_else = "warn"
+unnecessary_wraps = "warn"
+unused_self = "warn"
+# What hides a mistake.
+fallible_impl_from = "warn"
+fn_params_excessive_bools = "warn"
+match_wildcard_for_single_variants = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+return_self_not_must_use = "warn"
+# An exception gives its reason, and goes when it is no longer one.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Left from working on it.
+dbg_macro = "warn"
+todo = "warn"
+# One way to write it.
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+semicolon_if_nothing_returned = "warn"
+
 # The timing checks of the pre-push hook: release, but a change rebuilds only what it touched, a third of
 # the time. `package` builds with release.
 [profile.timing]

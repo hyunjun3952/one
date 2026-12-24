@@ -94,6 +94,7 @@ pub(crate) fn upright_size<T>((w, h): (T, T), turn: u8) -> (T, T) {
     if turn % 2 == 1 { (h, w) } else { (w, h) }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the one place that asks")]
 pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
