@@ -131,7 +131,7 @@ fn a_drag_is_one_undo_step() {
     add_a_second(&mut e);
     let group = e.project.clips().next().unwrap().group;
     for d in 1..=5 {
-        e.gesture(|p| {
+        e.gesture(egui::Id::unique("drag"), |p| {
             p.move_group(group, d * one_core::SECOND);
         });
     }
@@ -229,4 +229,50 @@ fn files_relinked_or_imported_inside_a_sequence_are_so_outside_it_too() {
     }
     editor.undo();
     assert_eq!(editor.project.media(id).unwrap().path, PathBuf::from("a.mp4"));
+}
+
+#[test]
+fn a_job_that_lands_during_a_drag_does_not_move_the_clips_twice() {
+    let mut e = Editor::new(Project::default(), "unused".into());
+    add_a_second(&mut e);
+    let group = e.project.clips().next().unwrap().group;
+    let at = |e: &Editor| e.project.clips().next().unwrap().start;
+    let held = egui::Id::unique("timeline");
+    // A drag measures from where it started, so every frame asks for the same place.
+    e.start_gesture(held);
+    e.drag_clips(held, |p| p.moved(group, one_core::SECOND).1);
+    assert_eq!(at(&e), one_core::SECOND);
+    // A background job finishes between two frames of the drag.
+    e.edit(|p| p.markers.push(one_core::Marker::new(0)));
+    e.drag_clips(held, |p| p.moved(group, one_core::SECOND).1);
+    assert_eq!(at(&e), one_core::SECOND, "the drag's distance was applied twice");
+}
+
+#[test]
+fn a_slider_keeps_what_was_typed_in_a_field_that_still_has_focus() {
+    let mut e = Editor::new(Project::default(), "unused".into());
+    e.edit(|p| p.toggle_marker(0));
+    let color = e.project.markers[0].color;
+    // Typing in the marker's note is one undo step that is still open.
+    e.gesture(egui::Id::unique("note"), |p| p.set_marker(0, color, "챕터"));
+    // The field keeps the focus while another control is dragged.
+    e.gesture(egui::Id::unique("size"), |p| p.style.size = 40.0);
+    assert_eq!(e.project.markers[0].note, "챕터", "what was typed was lost");
+    assert_eq!(e.project.style.size, 40.0);
+}
+
+#[test]
+fn changes_that_keep_coming_are_saved_even_so() {
+    let dir = data("postpone");
+    let mut e = Editor::new(Project::default(), dir.join("a.one.json"));
+    // Thirty seconds of changes, each of them less than a second after the one before.
+    for _ in 0..30 {
+        add_a_second(&mut e);
+        let ago = Duration::from_millis(900);
+        e.dirty_since = Some(Instant::now() - ago);
+        e.dirty_first = e.dirty_first.map(|t| t - ago);
+        e.autosave(&dir).unwrap();
+    }
+    assert!(e.path.exists(), "nothing was written in thirty seconds of editing");
+    std::fs::remove_dir_all(dir).unwrap();
 }

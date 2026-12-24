@@ -23,6 +23,7 @@ fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
         media,
         path: "a.mp4".into(),
         stage: Default::default(),
+        inside: Vec::new(),
         work: Default::default(),
     };
     let worker = job.work.worker();
@@ -73,6 +74,7 @@ fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
         media,
         path: "a.mp4".into(),
         stage: Default::default(),
+        inside: Vec::new(),
         work: Default::default(),
     };
     let mut probe = crate::tests::probe::Probe::default();
@@ -188,5 +190,40 @@ fn a_found_background_is_turned_off_and_on_again_and_kept() {
         // Nothing is looked for again: it was all found.
         assert!(app.matting.is_none());
     }
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn a_matte_waits_while_another_sequence_is_open() {
+    let data = crate::tests::support::data_dir("matte-nested");
+    let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
+    // A second clip of the same file, nested, so the file stays in the project around it.
+    let mut sequence = 0;
+    app.editor.edit(|p| {
+        let added = p.append(media).unwrap();
+        let clip = p.group(added).next().unwrap().id;
+        sequence = p.nest(&[clip]).unwrap();
+    });
+    let sequence = app.editor.project.group(sequence).next().unwrap().media;
+    let job = Removing {
+        media,
+        path: "a.mp4".into(),
+        stage: Default::default(),
+        inside: app.editor.open_chain(),
+        work: Default::default(),
+    };
+    let worker = job.work.worker();
+    app.matting = Some(job);
+    assert!(app.editor.open_sequence(sequence));
+    worker.finish(Ok(Some(found(Matte::default()))));
+    app.matting_done();
+    assert!(
+        app.matting.is_some(),
+        "it is kept until the sequence it belongs to is back"
+    );
+    assert!(app.editor.close_sequence());
+    app.matting_done();
+    assert!(app.matting.is_none());
+    assert!(app.editor.project.media(media).unwrap().matte.is_some());
     let _ = std::fs::remove_dir_all(data);
 }

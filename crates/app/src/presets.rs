@@ -36,12 +36,20 @@ impl Presets {
         put(&mut self.styles, name, style)
     }
 
-    /// A missing or damaged file gives none, and is not touched until something is saved.
+    /// A missing file gives none. A damaged one is moved to `presets.json.broken` first, so that the next
+    /// save does not write over what was in it.
     pub fn load(data: &Path) -> Self {
-        std::fs::read_to_string(data.join(FILE))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        let path = data.join(FILE);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        match serde_json::from_str(&text) {
+            Ok(presets) => presets,
+            Err(_) => {
+                let _ = std::fs::rename(&path, path.with_extension("json.broken"));
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, data: &Path) -> std::io::Result<()> {

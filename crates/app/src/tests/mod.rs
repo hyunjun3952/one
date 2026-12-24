@@ -530,7 +530,7 @@ fn a_control_let_go_ends_its_undo_step_and_not_before() {
         )],
         ..Default::default()
     };
-    app.adjust(|p| p.toggle_marker(SECOND));
+    app.adjust(egui::Id::unique("test"), |p| p.toggle_marker(SECOND));
     let mut output = ctx.run_ui(held, |ui| {
         app.release_gesture(ui.ctx());
         let mut changed = ui.button("x");
