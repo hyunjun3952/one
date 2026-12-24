@@ -74,8 +74,9 @@ function Find-Control($process, [scriptblock]$wanted, $seconds) {
     do {
         $process.Refresh()
         if ($process.HasExited) { throw 'the app ended' }
-        # A control may go while the list is read.
-        $found = @(Get-Controls $process | Where-Object { try { & $wanted $_.Current } catch { $false } })
+        # A control, or the list itself, may go while it is read: read it again.
+        $found = @(try { Get-Controls $process | Where-Object { try { & $wanted $_.Current } catch { $false } } }
+            catch [System.Windows.Automation.ElementNotAvailableException] { })
         if ($found.Count -gt $Nth) { return $found[$Nth] }
         Start-Sleep -Milliseconds 100
     } while ((Get-Date) -lt $until)
@@ -222,9 +223,10 @@ switch ($Command) {
         "pressed '$Name$Type' (pointer)"
     }
     'wait' {
-        $e = Find-Control (Get-Instance) { $args[0].Name -like $Name } $Seconds
+        # The name as it was found: the control may be gone by now.
+        $e = Find-Control (Get-Instance) { if ($args[0].Name -like $Name) { $script:seen = $args[0].Name; $true } } $Seconds
         if (-not $e) { throw "nothing like '$Name' in $Seconds s" }
-        $e.Current.Name
+        $seen
     }
     'key' {
         $p = Get-Instance
