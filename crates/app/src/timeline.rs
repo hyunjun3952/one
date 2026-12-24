@@ -36,6 +36,7 @@ fn ruler_label_x(x: f32, right: f32, width: f32) -> (f32, bool) {
         (x + 8.0, false)
     }
 }
+
 const SNAP: f32 = 8.0;
 /// The outline of the clip under the pointer, and the bar on an edge that can be dragged.
 pub(crate) const HOVER: Color32 = Color32::from_rgb(170, 172, 178);

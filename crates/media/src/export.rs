@@ -134,17 +134,15 @@ pub struct Export {
     pub range: Option<(Time, Time)>,
 }
 
+/// What YouTube plays videos at.
+pub const YOUTUBE_LOUDNESS: f32 = -14.0;
+
 impl Export {
     fn span(&self, project: &Project) -> (Time, Time) {
         let end = project.duration();
         self.range.map_or((0, end), |(from, to)| (from.max(0), to.min(end)))
     }
-}
 
-/// What YouTube plays videos at.
-pub const YOUTUBE_LOUDNESS: f32 = -14.0;
-
-impl Export {
     /// YouTube's recommended H.264 upload rates for this output.
     pub fn youtube(project: &Project, path: PathBuf) -> Self {
         let fast = project.rate.num / project.rate.den > 40;

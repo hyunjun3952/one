@@ -80,6 +80,7 @@ struct Mixed {
     rgb: [[Lanes; 3]; 2],
     y: [[u8; LANES]; 2],
 }
+
 impl Layer<'_> {
     pub(super) fn band(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
         for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {

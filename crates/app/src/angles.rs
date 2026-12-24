@@ -133,6 +133,7 @@ impl Grid {
         std::thread::spawn(move || drop(decoder))
     }
 }
+
 /// A camera that cannot be read stays empty: the preview reports the file when its turn comes.
 fn picture(cursors: &mut HashMap<PathBuf, Cursor>, want: &Want) -> Option<egui::ColorImage> {
     let source = want.source?;

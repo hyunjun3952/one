@@ -574,6 +574,7 @@ fn timing_the_audio_clock_reaches_the_end() {
         assert!(if speed > 0 { at >= SECOND } else { at <= 0 }, "speed {speed}: {at}");
     }
 }
+
 /// The device keeps asking after the last sample, while that sample is still on its way to the speaker.
 #[test]
 fn the_clock_runs_on_to_the_end_after_the_last_samples() {

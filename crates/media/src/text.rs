@@ -455,6 +455,7 @@ fn paint(
     }
     rgba
 }
+
 /// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font).
 fn draw(
     fonts: [&[u8]; 2],

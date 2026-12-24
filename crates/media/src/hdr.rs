@@ -139,9 +139,6 @@ fn look_up(table: &[[u16; 4]], y: u16, cb: u16, cr: u16) -> [u8; 3] {
     }
     [(sum[0] >> 10) as u8, (sum[1] >> 10) as u8, (sum[2] >> 10) as u8]
 }
-#[cfg(test)]
-#[path = "tests/hdr.rs"]
-mod tests;
 
 /// An HDR picture as BT.709 SDR NV12 in limited range, `width` wide.
 pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
@@ -214,3 +211,7 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     out.set_color_range(color::Range::MPEG);
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "tests/hdr.rs"]
+mod tests;

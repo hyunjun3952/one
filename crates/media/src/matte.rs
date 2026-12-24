@@ -331,10 +331,6 @@ struct Cut {
     done: Arc<Frame>,
 }
 
-#[cfg(test)]
-#[path = "tests/matte.rs"]
-mod tests;
-
 impl Mattes {
     /// The frame with the background removed. Unchanged when its frame was not analysed.
     pub fn apply(&mut self, slot: usize, frame: Arc<Frame>, matte: &Path) -> Result<Arc<Frame>> {
@@ -384,3 +380,7 @@ impl Mattes {
         Ok(&mut self.open.last_mut().expect("just pushed").1)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/matte.rs"]
+mod tests;

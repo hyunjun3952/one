@@ -117,6 +117,7 @@ impl App {
         }
     }
 }
+
 #[cfg(test)]
 #[path = "tests/quick.rs"]
 mod tests;

@@ -221,6 +221,7 @@ fn export_and_sound() {
     drop(mixer);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
 /// A fresh folder for one of the exports below: each is a test of its own, so that none runs for long.
 fn exports_dir(tag: &str) -> PathBuf {
     one_media::init().unwrap();

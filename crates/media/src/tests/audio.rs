@@ -189,6 +189,7 @@ fn a_reversed_nest_is_mixed_once_for_each_block_not_once_for_each_sample() {
     drop(mixer);
     std::fs::remove_file(path).unwrap();
 }
+
 /// A recording whose clock starts over leaves stamps far behind: what follows is still sound.
 #[test]
 fn a_clock_that_jumps_back_does_not_silence_what_follows() {

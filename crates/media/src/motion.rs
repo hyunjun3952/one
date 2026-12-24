@@ -489,6 +489,7 @@ pub fn track(
     }
     Ok(Some(thin(&keys)))
 }
+
 #[cfg(test)]
 #[path = "tests/motion.rs"]
 mod tests;

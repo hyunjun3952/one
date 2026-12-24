@@ -41,6 +41,7 @@ fn only_a_font_of_a_few_megabytes_writes_its_name_in_itself() {
     assert!(!writes_in_own_face((3 << 20) + 1));
     assert!(!writes_in_own_face(35 << 20));
 }
+
 #[test]
 fn asking_again_while_downloading_only_changes_what_follows() {
     let data = crate::tests::support::data_dir("fetch-again");
