@@ -4,6 +4,7 @@ use crate::{Clip, ClipEdits, Edge, MAX_TRACKS, Project, Time, Track, TrackKind, 
 
 impl Transform {
     /// The nearest usable value. Not-a-number falls back to the default.
+    #[must_use]
     pub fn clamped(self) -> Self {
         Self {
             x: within(self.x, 0.0, -2.0, 2.0),

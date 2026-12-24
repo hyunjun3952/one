@@ -246,7 +246,7 @@ impl App {
     /// The proxy view was switched.
     pub(crate) fn switch_proxies(&mut self, ctx: &egui::Context) {
         let media = self.editor.project.media.clone();
-        for m in media.iter() {
+        for m in &media {
             if m.generated.is_none() {
                 self.auto_proxy(ctx, m);
             }

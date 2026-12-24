@@ -241,7 +241,7 @@ impl App {
         curve(ui, responses, &mut look.curves[self.view.curve]);
     }
 
-    pub fn cut_out_controls(&mut self, ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
+    pub fn cut_out_controls(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
         let mut keyed = look.key.is_some();
         let toggled = crate::chrome::check(ui, &mut keyed, "크로마키");
         if toggled.changed() {

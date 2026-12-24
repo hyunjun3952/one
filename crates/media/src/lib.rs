@@ -2,7 +2,7 @@
 //!
 //! This is the only crate with `unsafe`: where FFmpeg has no safe wrapper (hardware devices, swscale, a few
 //! fields of its structs). Each use says why it holds.
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "files in a scratch folder"))]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod ahead;

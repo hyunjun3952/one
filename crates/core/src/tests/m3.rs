@@ -6,7 +6,7 @@ const S: Time = SECOND;
 /// One 20 s recording with picture and one sound stream.
 fn project() -> Project {
     let mut p = Project::default();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     let a = p.add_media("a.mkv".into(), 20 * S, info, 1);
     p.append(a);
     p

@@ -1,5 +1,5 @@
 //! Jumps through a file with keyframes far apart, as a recorder writes it: what is read again and what is shown.
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 mod common;
 
 use common::{dir, ffmpeg};

@@ -4,8 +4,8 @@ use crate::{Clip, Look, Project, SECOND, Time, TrackKind, Transform};
 /// Camera `a` from 0 s and camera `b` laid at 5 s, whose first sound is 0.7 s into `a`'s.
 fn two_cameras() -> (Project, [u32; 2], Vec<u8>) {
     let mut p = Project::default();
-    let a = p.add_media("a.mkv".into(), 40 * SECOND, video_info(640, 360), 1);
-    let b = p.add_media("b.mkv".into(), 40 * SECOND, video_info(640, 360), 1);
+    let a = p.add_media("a.mkv".into(), 40 * SECOND, Some(video_info(640, 360)), 1);
+    let b = p.add_media("b.mkv".into(), 40 * SECOND, Some(video_info(640, 360)), 1);
     p.append(a);
     p.overlay(b, 5 * SECOND);
     let picked = [p.tracks[0].clips[0].id, p.tracks[2].clips[0].id];
@@ -231,7 +231,7 @@ fn a_cameras_look_is_remembered_when_no_part_shows_it_any_more() {
     assert!(p.set_angle(part, 1));
     assert_eq!(grade(&p, 3 * SECOND), (-1.0, 2.0));
     reads_back_unless("style", p, |p| {
-        p.multicams[0][0].style.as_mut().unwrap().look.exposure = 1000.0
+        p.multicams[0][0].style.as_mut().unwrap().look.exposure = 1000.0;
     });
 }
 
@@ -302,7 +302,7 @@ fn a_recording_without_sound_or_off_speed_is_refused_with_the_reason() {
     let peaks = |media, _| Some(if media == 1 { &heard[..] } else { &heard[70..] });
     let mut silent = p.clone();
     silent.tracks[3].clips.clear();
-    let mut fast = p.clone();
+    let mut fast = p;
     let group = fast.tracks[0].clips[0].group;
     fast.set_speed(group, 200);
     for (mut p, why) in [

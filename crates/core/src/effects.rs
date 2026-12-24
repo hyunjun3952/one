@@ -173,6 +173,7 @@ impl Look {
         b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
     }
 
+    #[must_use]
     pub fn clamped(self) -> Self {
         Self {
             exposure: within(self.exposure, 0.0, -3.0, 3.0),

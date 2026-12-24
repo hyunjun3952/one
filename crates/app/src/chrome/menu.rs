@@ -171,7 +171,7 @@ impl App {
             menu(ui, "자막", shown == Some("자막"), |ui| self.subtitle_menu(ui));
             menu(ui, "보기", shown == Some("보기"), |ui| self.view_menu(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.menu_buttons(ui)
+                self.menu_buttons(ui);
             });
         });
     }

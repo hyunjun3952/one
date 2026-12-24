@@ -6,7 +6,7 @@ const S: Time = SECOND;
 /// Two 10 s recordings, each with picture and two audio streams.
 fn project() -> (Project, u32, u32) {
     let mut p = Project::default();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     let a = p.add_media("a.mkv".into(), 10 * S, info.clone(), 2);
     let b = p.add_media("b.mkv".into(), 10 * S, info, 2);
     let (a, b) = (p.append(a).unwrap(), p.append(b).unwrap());
@@ -384,7 +384,7 @@ fn relink_needs_a_file_that_covers_the_clips() {
 #[test]
 fn a_relink_follows_the_same_file_imported_inside_a_nested_sequence() {
     let (mut p, _, other) = project();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     // Only b.mkv goes inside, so a.mkv imported in there is new to that project and gets an id of its own.
     let picked: Vec<u32> = p.clips().filter(|c| c.group == other).map(|c| c.id).collect();
     let nested = p.nest(&picked).unwrap();

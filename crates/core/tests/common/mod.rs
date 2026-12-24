@@ -1,28 +1,33 @@
 //! What the integration tests of this crate share.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "no test target uses all of it")]
 use one_core::{Cue, Project, Rate, SECOND, Time, VideoInfo, load, save};
 
 pub const S: Time = SECOND;
 
-pub fn video(width: u32, height: u32) -> Option<VideoInfo> {
-    Some(VideoInfo {
+pub fn video(width: u32, height: u32) -> VideoInfo {
+    VideoInfo {
         width,
         height,
         rate: Rate { num: 60, den: 1 },
-    })
+    }
 }
 
 /// A project with one film of `seconds` and one sound stream on V1 and A1, and its group.
 pub fn film(seconds: i64) -> (Project, u32) {
     let mut p = Project::default();
-    let media = p.add_media("film.mkv".into(), seconds * S, video(1920, 1080), 1);
+    let media = p.add_media("film.mkv".into(), seconds * S, Some(video(1920, 1080)), 1);
     let group = p.append(media).unwrap();
     (p, group)
 }
 
 /// Puts a silent film of `seconds` over the others at `at` seconds. Returns its group.
 pub fn cover(p: &mut Project, at: i64, seconds: i64) -> u32 {
-    let media = p.add_media(format!("cover{seconds}.mkv").into(), seconds * S, video(1920, 1080), 0);
+    let media = p.add_media(
+        format!("cover{seconds}.mkv").into(),
+        seconds * S,
+        Some(video(1920, 1080)),
+        0,
+    );
     p.overlay(media, at * S).unwrap()
 }
 

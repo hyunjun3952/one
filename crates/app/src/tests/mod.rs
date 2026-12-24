@@ -312,7 +312,7 @@ fn typing_in_a_subtitle_that_is_off_the_frame_grid_keeps_it_selected() {
             duration: SECOND,
             text: "a".into(),
             words: Vec::new(),
-        }])
+        }]);
     });
     app.timeline.cue = Some(start);
     app.set_cue_text(start, "ab");

@@ -51,7 +51,7 @@ fn a_clip_frozen_on_the_last_frame_does_not_run_past_the_file() {
 #[test]
 fn an_overlay_goes_over_every_picture_that_is_there() {
     let mut p = Project::default();
-    let media = p.add_media("a.mkv".into(), 4 * S, video(640, 360), 0);
+    let media = p.add_media("a.mkv".into(), 4 * S, Some(video(640, 360)), 0);
     for _ in 0..2 {
         p.add_track(TrackKind::Video);
     }

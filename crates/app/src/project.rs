@@ -375,27 +375,27 @@ impl App {
         type Close = fn(&mut App);
         let windows: [(&str, bool, Close); 13] = [
             ("끝낼까요?", self.quit_question.is_some(), |a| {
-                a.quit_question = None
+                a.quit_question = None;
             }),
             ("프로젝트를 열까요?", self.leave_question.is_some(), |a| {
-                a.leave_question = None
+                a.leave_question = None;
             }),
             ("내보내기", self.exporting.window.is_some(), |a| {
-                a.exporting.window = None
+                a.exporting.window = None;
             }),
             ("썸네일 만들기", self.thumbnail.is_some(), |a| a.thumbnail = None),
             ("무음 삭제", self.silence_window.is_some(), |a| {
-                a.silence_window = None
+                a.silence_window = None;
             }),
             ("버전", self.versions_name.is_some(), |a| a.versions_name = None),
             ("음성 인식 구성 요소", self.speech.ask_fetch.is_some(), |a| {
-                a.speech.ask_fetch = None
+                a.speech.ask_fetch = None;
             }),
             ("자막 바꾸기", self.speech.ask_replace.is_some(), |a| {
-                a.speech.ask_replace = None
+                a.speech.ask_replace = None;
             }),
             ("대본으로 편집", self.speech.script.is_some(), |a| {
-                a.speech.script = None
+                a.speech.script = None;
             }),
             ("단축키", self.shortcuts.window, |a| a.shortcuts.window = false),
             ("믹서", self.view.mixer, |a| a.view.mixer = false),

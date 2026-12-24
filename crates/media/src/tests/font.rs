@@ -67,7 +67,7 @@ fn every_font_of_the_program_draws_korean_and_latin() {
         for c in "Ab1글".chars() {
             let mut drawn = false;
             font.draw(font.glyph(c), point(0.0, 100.0), |_, _, coverage| {
-                drawn |= coverage > 0.5
+                drawn |= coverage > 0.5;
             });
             assert!(drawn, "{name} {c}");
         }

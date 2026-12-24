@@ -21,7 +21,7 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
     let mut unreadable = false;
     let copied = one_core::write_aside(to, |part| {
         let mut input = std::fs::File::open(from).inspect_err(|_| unreadable = true)?;
-        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
+        #[expect(clippy::disallowed_methods, reason = "the part file of write_aside")]
         let mut output = std::fs::File::create(part)?;
         let mut block = vec![0u8; 8 << 20];
         loop {

@@ -104,7 +104,7 @@ impl SettingsFile for Layout {
                         .parse::<usize>()
                         .ok()
                         .and_then(|n| Quality::ALL.get(n).copied())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
                 }
                 "sizes" => {
                     let n: Vec<u16> = value.split(',').filter_map(|v| v.parse().ok()).collect();

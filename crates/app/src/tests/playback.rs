@@ -131,7 +131,7 @@ fn a_scrubbed_picture_is_followed_by_the_exact_one_without_asking_again() {
     let preview = Preview::new(egui::Context::default(), Default::default());
     // Keyframes at frames 0, 250 and 500: frame 420 is far from the one before it.
     let t = project.rate.frame_time(420);
-    preview.scrub(project.clone(), Default::default(), t);
+    preview.scrub(project, Default::default(), t);
     assert_eq!(shown(&preview, t), Some(t));
     drop(preview);
     std::fs::remove_file(path).unwrap();
@@ -149,7 +149,7 @@ fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
     while preview.begun() == 0 {
         std::thread::yield_now();
     }
-    preview.request(project.clone(), Default::default(), t, false);
+    preview.request(project, Default::default(), t, false);
     assert_eq!(shown(&preview, t), Some(t));
     assert_eq!(preview.given_up(), 1);
     drop(preview);
@@ -168,7 +168,7 @@ fn quitting_gives_up_the_picture_being_made() {
     while preview.begun() == 0 {
         std::thread::yield_now();
     }
-    preview.request(project.clone(), Default::default(), 0, true);
+    preview.request(project, Default::default(), 0, true);
     drop(preview);
     assert_eq!((begun.load(Relaxed), given_up.load(Relaxed)), (1, 1));
     std::fs::remove_file(path).unwrap();

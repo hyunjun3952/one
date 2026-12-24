@@ -228,8 +228,12 @@ fn store(
         (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(cb), byte(cr));
     }
 }
+
 /// Draws one plane of one layer, on all cores. `step` is both the bytes per pixel and the subsampling.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call for each plane, all of it the plane's own"
+)]
 pub(super) fn draw_plane(
     out: &mut [u8],
     stride: usize,

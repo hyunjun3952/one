@@ -73,7 +73,7 @@ impl Whisper {
     }
 
     /// One run of the program on `wav`, writing next to `out`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "`recognise` cut in two, for its two tries")]
     fn run(
         &self,
         wav: &Path,
@@ -87,7 +87,7 @@ impl Whisper {
         let srt_file = out.with_extension("srt");
         let _ = std::fs::remove_file(&srt_file);
         let _ = std::fs::remove_file(out.with_extension("json"));
-        #[allow(clippy::disallowed_methods)] // A log.
+        #[expect(clippy::disallowed_methods, reason = "a log")]
         let errors = File::create(log).context("create whisper error log")?;
         let mut command = Command::new(&self.program);
         command

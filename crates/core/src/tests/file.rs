@@ -146,7 +146,7 @@ fn random_edits_keep_every_invariant() {
         let b = p.add_media(
             "b.mkv".into(),
             7 * SECOND,
-            crate::tests::support::video_info(1280, 720),
+            Some(crate::tests::support::video_info(1280, 720)),
             2,
         );
         let c = p.add_media("c.wav".into(), 4 * SECOND, None, 1);

@@ -211,7 +211,7 @@ impl Timeline {
                     None => {
                         now = project
                             .move_cue(i, project.snap(t - offset, near, None, &[]))
-                            .unwrap_or(start)
+                            .unwrap_or(start);
                     }
                     Some(edge) => {
                         let to = project.snap(t, near, None, &[]);
@@ -297,7 +297,6 @@ impl Timeline {
             response,
             area,
             rows,
-            ..
         } = *at;
         let clicked = response.interact_pointer_pos().filter(|_| response.clicked());
         let on = |p: Pos2, rect: fn(&Self, Rect, usize) -> Rect| {
@@ -353,7 +352,6 @@ impl Timeline {
             response,
             area,
             rows,
-            ..
         } = *at;
         let pressed_at = ui.input(|i| i.pointer.press_origin());
         if response.drag_started_by(PointerButton::Primary)
@@ -388,7 +386,6 @@ impl Timeline {
             response,
             area,
             rows,
-            ..
         } = *at;
         // Anything still open (a volume slider) is its own undo step.
         editor.finish_gesture();
@@ -514,7 +511,6 @@ impl Timeline {
                     project.moved(group, to - start).1
                 });
             }
-            Drag::Move { .. } => {}
             Drag::Marquee { from } => {
                 let boxed = Rect::from_two_pos(from, p);
                 self.marquee = Some(boxed);
@@ -523,8 +519,8 @@ impl Timeline {
             Drag::Hand { scroll, x } => {
                 self.scroll = (scroll - self.span(p.x - x)).clamp(0, editor.project.duration());
             }
-            // Handled by `interact_cues`, `interact_bar` and `drag_height`.
-            Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
+            // A clip pressed and not moved yet; the others belong to `interact_cues`, `interact_bar` and `drag_height`.
+            Drag::Move { .. } | Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
             Drag::Volume { track } => {
                 if let Some(row) = rows.iter().position(|r| r.0 == track) {
                     let volume = Self::volume_at(self.volume_bar(area, row), p.x);

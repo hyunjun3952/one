@@ -44,7 +44,7 @@ fn the_silence_window_cuts_the_quiet_part_out() {
     app.silence_window = Some(Silence::default());
     let mut probe = crate::tests::probe::Probe::default();
     probe.click("모든 트랙에서 잘라내고 당기기", |ui| {
-        app.silence_ui(&ui.ctx().clone())
+        app.silence_ui(&ui.ctx().clone());
     });
     let left = app.editor.project.duration();
     assert!((left - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30, "{left}");

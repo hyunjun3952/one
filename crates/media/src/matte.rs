@@ -144,7 +144,7 @@ pub fn find_person(
         .filter(|path| path.parent() == Some(dir));
     let part = one_core::part_path(&fresh);
     let written = (|| {
-        #[allow(clippy::disallowed_methods)] // A part file, moved into place when complete.
+        #[expect(clippy::disallowed_methods, reason = "a part file, moved into place when complete")]
         let mut zip = zip::ZipWriter::new(File::create(&part)?);
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         zip.start_file(SIZE, options)?;

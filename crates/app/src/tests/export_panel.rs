@@ -106,7 +106,7 @@ fn the_export_queue_shows_destinations_and_can_remove_one_job() {
     let form = app.exporting.window.unwrap();
     let first = data.join("first.mp3");
     let second = data.join("second.wav");
-    app.queue_export(form, first.clone());
+    app.queue_export(form, first);
     app.queue_export(
         Form {
             codec: Codec::Wav,

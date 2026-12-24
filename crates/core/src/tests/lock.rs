@@ -5,7 +5,7 @@ use crate::{Clip, Edge, Project, SECOND, Time, Title, Track, TrackKind, Transfor
 /// A film of 10 s cut at 2 s and 6 s, its sound on A1 linked to it, and A1 locked.
 fn locked_sound() -> Project {
     let mut p = Project::default();
-    let m = p.add_media("a.mkv".into(), 20 * SECOND, video_info(640, 360), 1);
+    let m = p.add_media("a.mkv".into(), 20 * SECOND, Some(video_info(640, 360)), 1);
     p.append(m).unwrap();
     for c in [0, 1].map(|t| p.tracks[t].clips[0].id) {
         p.trim(c, Edge::End, 10 * SECOND);
@@ -120,7 +120,7 @@ fn nothing_new_is_put_on_a_locked_track() {
         let mut p = locked_sound();
         // Everything there is, locked, with room after the film.
         p.tracks[0].locked = true;
-        let m = p.add_media("b.mkv".into(), 2 * SECOND, video_info(640, 360), 1);
+        let m = p.add_media("b.mkv".into(), 2 * SECOND, Some(video_info(640, 360)), 1);
         (p, m)
     };
     let kept = |p: &Project, before: &Project| assert_eq!(p.tracks[..2], before.tracks[..2]);

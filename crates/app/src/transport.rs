@@ -102,9 +102,9 @@ impl App {
 
     pub(crate) fn toggle_play(&mut self) {
         if self.player.is_some() {
-            self.pause()
+            self.pause();
         } else {
-            self.play(1)
+            self.play(1);
         }
     }
 

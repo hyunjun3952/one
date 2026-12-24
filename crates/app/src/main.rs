@@ -1,4 +1,4 @@
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "files in a scratch folder"))]
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
@@ -292,7 +292,7 @@ impl eframe::App for App {
 
         // The meters belong to the timeline's tracks, not to a source's.
         let heard = self.player.as_ref().filter(|_| self.source.is_none());
-        let peaks = heard.map(Player::peaks).unwrap_or_default();
+        let peaks = heard.map_or_default(Player::peaks);
         if self.timeline.hear(&peaks) {
             ctx.request_repaint();
         }

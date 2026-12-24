@@ -451,9 +451,9 @@ impl Clip {
                 let delta = ((excess as i128 * 100 + speed - 1) / speed) as Time;
                 // Backwards, the end of the source is what the clip shows first.
                 if self.speed > 0 {
-                    self.cut_end(delta)
+                    self.cut_end(delta);
                 } else {
-                    self.cut_start(delta)
+                    self.cut_start(delta);
                 }
             }
         }

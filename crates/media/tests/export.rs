@@ -1,5 +1,5 @@
 //! Needs the ffmpeg command (to make sources) and an NVIDIA GPU (to export).
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 mod common;
 
 use common::{dir, ffmpeg, level};
@@ -130,7 +130,7 @@ fn cut_and_export_keeps_the_right_frames_and_sound() {
 
     // Cancelling leaves neither the file nor the partial one.
     let cancelled = dir.join("cancelled.mp4");
-    assert!(export(&p, &Export::youtube(&p, cancelled.clone()), |n, _| n < 10).is_err());
+    assert!(export(&p, &Export::youtube(&p, cancelled), |n, _| n < 10).is_err());
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

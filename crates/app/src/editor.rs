@@ -112,9 +112,7 @@ impl Editor {
     /// Opens the project used last. A file that cannot be read is left untouched and a new one is used.
     pub fn restore(data: &Path) -> (Self, Option<String>) {
         let fallback = data.join("project.one.json");
-        let last = std::fs::read_to_string(data.join("last.txt"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| fallback.clone());
+        let last = std::fs::read_to_string(data.join("last.txt")).map_or_else(|_| fallback.clone(), PathBuf::from);
         if !last.exists() && last == fallback {
             return (Self::new(Project::default(), last), None);
         }

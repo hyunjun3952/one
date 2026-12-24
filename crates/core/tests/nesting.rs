@@ -55,7 +55,7 @@ fn a_deleted_sequence_leaves_the_project_and_undo_brings_it_back() {
     p.relink(file.id, "short.mkv".into(), 5 * S, file.video, 1).unwrap();
     assert_eq!(p.files_read().len(), 1);
     let mut history = one_core::History::default();
-    history.record(before.clone());
+    history.record(before);
     assert!(history.undo(&mut p));
     assert_eq!(sequences(&p), 1);
 }

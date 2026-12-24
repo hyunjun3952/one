@@ -27,8 +27,7 @@ fn heard_peaks(blocks: &Blocks, heard: i64) -> Vec<(usize, f32)> {
     blocks
         .iter()
         .find(|b| b.0 <= heard && heard < b.1)
-        .map(|b| b.2.clone())
-        .unwrap_or_default()
+        .map_or_default(|b| b.2.clone())
 }
 
 #[derive(Clone, Default)]
@@ -490,9 +489,8 @@ impl Quality {
     fn width(self, blended: bool) -> u32 {
         match self {
             Quality::Auto if blended => 640,
-            Quality::Auto => 960,
             Quality::Full => u32::MAX,
-            Quality::Medium => 960,
+            Quality::Auto | Quality::Medium => 960,
             Quality::Fast => 480,
         }
     }

@@ -113,6 +113,7 @@ impl SubtitleStyle {
         ]
     }
 
+    #[must_use]
     pub fn clamped(&self) -> Self {
         Self {
             size: within(self.size, 0.065, 0.02, 0.3),
