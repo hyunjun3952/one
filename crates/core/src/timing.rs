@@ -140,8 +140,15 @@ impl Project {
         for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
             let members = t.clips.iter().enumerate();
             for (i, c) in members.filter(|(_, c)| c.group == group && c.speed != 0) {
-                let source_in = c.source_in + delta;
-                edits.push((track, i, Clip { source_in, ..c.clone() }));
+                let mut slipped = Clip {
+                    source_in: c.source_in + delta,
+                    ..c.clone()
+                };
+                // A frame of the drag that is back where it started changes nothing, keys included.
+                if delta != 0 {
+                    slipped.unsteady();
+                }
+                edits.push((track, i, slipped));
             }
         }
         edits

@@ -225,3 +225,22 @@ fn a_locked_track_is_not_cleaned_up_and_stays_locked_in_the_file() {
     assert!(crate::load(&path).unwrap().tracks.iter().all(|t| !t.locked));
     std::fs::remove_file(path).unwrap();
 }
+
+/// Two clips of one title can be in a file written by an older build. Giving each its own text again must
+/// leave the one on a locked track alone rather than reach for a clip that no edit may change.
+#[test]
+fn a_cut_leaves_a_title_shared_with_a_locked_track_alone() {
+    let mut p = Project::default();
+    let clip = p.add_title(0, 4 * SECOND, Title::default()).unwrap();
+    let mut locked = Track::new(TrackKind::Video);
+    for (n, at) in [(500, 0), (502, 5 * SECOND)] {
+        let mut copy = p.clip(clip).unwrap().clone();
+        (copy.id, copy.group, copy.start) = (n, n + 1, at);
+        locked.clips.push(copy);
+    }
+    locked.locked = true;
+    p.tracks.push(locked);
+    p.split(2 * SECOND, None);
+    let on_lock = p.tracks[1].clips[0].clone();
+    assert_eq!((on_lock.id, on_lock.start, on_lock.duration), (500, 0, 4 * SECOND));
+}
