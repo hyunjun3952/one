@@ -19,7 +19,7 @@ fn window(n: usize) -> [f64; 2] {
 
 /// An adjustment over `length` with a 300 x 300 mosaic box in the middle of the picture.
 fn boxed(p: &mut Project, length: one_core::Time) -> u32 {
-    let adjust = p.add_adjustment(0, length).unwrap();
+    let adjust = p.add_adjustment(0, length);
     let (side_x, side_y) = ((1920.0 - 300.0) / 2.0 / 1920.0, (1080.0 - 300.0) / 2.0 / 1080.0);
     let area = [side_x, side_y, side_x, side_y];
     p.set_look(

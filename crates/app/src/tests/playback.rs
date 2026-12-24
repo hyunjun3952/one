@@ -411,7 +411,7 @@ fn heard_to_the_end(project: Arc<Project>, rate: u32, speed: i32, start: Time) -
 fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
     let mut project = Project::default();
     project.size = (1920, 1080);
-    project.add_title(0, SECOND, Default::default()).unwrap();
+    project.add_title(0, SECOND, Default::default());
     let project = Arc::new(project);
     let preview = Preview::new(egui::Context::default(), Default::default());
     for (playing, size) in [(true, (960, 540)), (false, (1920, 1080))] {
@@ -430,7 +430,7 @@ fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
 fn a_title_reaches_the_preview_composed() {
     let mut project = Project::default();
     project.size = (320, 180);
-    project.add_title(0, SECOND, Default::default()).unwrap();
+    project.add_title(0, SECOND, Default::default());
     let preview = Preview::new(egui::Context::default(), Default::default());
     preview.request(Arc::new(project), Default::default(), 0, false);
     let end = Instant::now() + Duration::from_secs(5);
@@ -495,7 +495,7 @@ fn reopening_shows_the_file_as_it_is_now() {
 fn a_request_from_before_a_clear_shows_nothing() {
     let mut project = Project::default();
     project.size = (320, 180);
-    project.add_title(0, SECOND, Default::default()).unwrap();
+    project.add_title(0, SECOND, Default::default());
     let project = Arc::new(project);
     let preview = Preview::new(egui::Context::default(), Default::default());
     for _ in 0..20 {

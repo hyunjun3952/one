@@ -28,7 +28,7 @@ pub fn cover(p: &mut Project, at: i64, seconds: i64) -> u32 {
 
 /// A title of `seconds` over everything at `at` seconds. Returns its group.
 pub fn title(p: &mut Project, at: i64, seconds: i64) -> u32 {
-    let clip = p.add_title(at * S, seconds * S, Default::default()).unwrap();
+    let clip = p.add_title(at * S, seconds * S, Default::default());
     p.clip(clip).unwrap().group
 }
 

@@ -41,7 +41,7 @@ impl App {
         }
         let (at, mut clip) = (self.playhead, None);
         let title = Title::templates()[template].1.clone();
-        self.editor.edit(|p| clip = p.add_title(at, NEW, title));
+        self.editor.edit(|p| clip = Some(p.add_title(at, NEW, title)));
         self.select_new(clip);
     }
 
@@ -50,7 +50,7 @@ impl App {
             return;
         }
         let (at, mut clip) = (self.playhead, None);
-        self.editor.edit(|p| clip = p.add_adjustment(at, NEW));
+        self.editor.edit(|p| clip = Some(p.add_adjustment(at, NEW)));
         self.select_new(clip);
     }
 

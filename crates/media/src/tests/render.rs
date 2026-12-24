@@ -26,11 +26,11 @@ fn brightness(project: &Project, renderer: &mut Renderer) -> (u8, usize) {
 fn a_title_is_drawn_over_black_and_an_adjustment_darkens_it() {
     let mut p = Project::default();
     p.size = (640, 360);
-    p.add_title(0, SECOND, Title::default()).unwrap();
+    p.add_title(0, SECOND, Title::default());
     let mut r = Renderer::default();
     let (max, lit) = brightness(&p, &mut r);
     assert!(max > 220 && lit > 200, "{max} {lit}");
-    let adjust = p.add_adjustment(0, SECOND).unwrap();
+    let adjust = p.add_adjustment(0, SECOND);
     p.set_look(
         adjust,
         Look {
@@ -48,7 +48,7 @@ fn what_was_kept_for_layers_that_are_gone_is_let_go() {
         let mut p = Project::default();
         p.size = (320, 180);
         for _ in 0..n {
-            let id = p.add_title(0, SECOND, Title::default()).unwrap();
+            let id = p.add_title(0, SECOND, Title::default());
             p.set_look(
                 id,
                 Look {
@@ -66,7 +66,7 @@ fn what_was_kept_for_layers_that_are_gone_is_let_go() {
     assert_eq!(r.titles.keys().copied().collect::<Vec<_>>(), [0]);
     // A layer of another kind in the same place: the title kept there goes too.
     let mut other = Project::default();
-    other.add_adjustment(0, SECOND).unwrap();
+    other.add_adjustment(0, SECOND);
     r.items(&other, SECOND / 2, &mut nothing()).unwrap();
     assert!(r.titles.is_empty());
 }
@@ -74,7 +74,7 @@ fn what_was_kept_for_layers_that_are_gone_is_let_go() {
 #[test]
 fn moving_an_adjustment_moves_where_its_blur_goes() {
     let mut p = Project::default();
-    let adjust = p.add_adjustment(0, SECOND).unwrap();
+    let adjust = p.add_adjustment(0, SECOND);
     p.set_look(
         adjust,
         Look {
@@ -105,7 +105,7 @@ fn moving_an_adjustment_moves_where_its_blur_goes() {
 fn a_nested_title_looks_the_same_and_leaves_the_rest_see_through() {
     let mut p = Project::default();
     p.size = (640, 360);
-    let title = p.add_title(0, SECOND, Title::default()).unwrap();
+    let title = p.add_title(0, SECOND, Title::default());
     let mut r = Renderer::default();
     let direct = brightness(&p, &mut r);
     p.nest(&[title]).unwrap();
@@ -127,7 +127,7 @@ fn a_nested_sequence_of_another_colour_gets_a_canvas_of_its_own() {
         p.size = size;
         let mut title = Title::default();
         title.style.color = [255, 0, 0];
-        let title = p.add_title(0, SECOND, title).unwrap();
+        let title = p.add_title(0, SECOND, title);
         p.nest(&[title]).unwrap();
         p
     };

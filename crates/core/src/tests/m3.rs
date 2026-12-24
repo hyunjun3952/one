@@ -99,7 +99,7 @@ fn ripple_edits_take_subtitles_along() {
 #[test]
 fn ripple_deleting_a_title_over_one_recording_leaves_its_subtitles() {
     let mut p = project();
-    let title = p.add_title(0, 3 * S, Title::default()).unwrap();
+    let title = p.add_title(0, 3 * S, Title::default());
     let group = p.clip(title).unwrap().group;
     p.add_cue(0, 4 * S, "words");
     p.add_cue(6 * S, S, "later");
@@ -478,7 +478,7 @@ fn word_times_come_from_the_tokens_whisper_writes_with_its_subtitles() {
 #[test]
 fn the_size_and_angle_of_an_area_hold_for_the_whole_clip_and_leave_its_path() {
     let mut p = Project::default();
-    let adjust = p.add_adjustment(0, 4 * S).unwrap();
+    let adjust = p.add_adjustment(0, 4 * S);
     let at = |x| Transform {
         x,
         ..Transform::default()

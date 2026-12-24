@@ -161,7 +161,7 @@ fn a_slip_keeps_keys_that_the_user_set() {
 #[test]
 fn placing_a_tracked_area_keeps_its_path() {
     let mut p = Project::default();
-    let id = p.add_adjustment(0, 10 * SECOND).unwrap();
+    let id = p.add_adjustment(0, 10 * SECOND);
     let mut look = p.clip(id).unwrap().look.clone();
     look.area = [0.1, 0.2, 0.5, 0.4];
     p.set_look(id, look);

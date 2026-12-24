@@ -535,7 +535,7 @@ fn a_new_speed_leaves_a_linked_title_alone() {
     let mut p = Project::default();
     let media = p.add_media("a.mp4".into(), 10 * S, None, 1);
     let sound = p.append(media).unwrap();
-    let title = p.add_title(0, 3 * S, Title::default()).unwrap();
+    let title = p.add_title(0, 3 * S, Title::default());
     let clip = p.group(sound).next().unwrap().id;
     assert!(p.link(&[clip, title]));
     let group = p.clip(title).unwrap().group;

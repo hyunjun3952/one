@@ -52,7 +52,7 @@ fn a_clip_pasted_elsewhere_brings_its_media() {
 #[test]
 fn a_pasted_title_has_the_text_it_was_copied_with() {
     let mut p = Project::default();
-    let id = p.add_title(0, SECOND, Title::templates()[0].1.clone()).unwrap();
+    let id = p.add_title(0, SECOND, Title::templates()[0].1.clone());
     let media = p.clip(id).unwrap().media;
     let copied = p.copy_clips(&[id]);
     let copied_text = p.media(media).unwrap().generated.clone();
