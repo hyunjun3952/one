@@ -74,8 +74,10 @@ fn sound_is_only_lined_up_for_two_sound_clips() {
     let before = app.editor.project.clone();
     app.timeline.selected = vec![sound];
     app.sync_sound();
+    assert!(crate::tests::probe::failure(&app).contains("두 개를 선택"));
     app.timeline.selected = vec![video, sound];
     app.sync_sound();
+    assert!(crate::tests::probe::failure(&app).contains("소리 클립만"));
     assert_eq!(app.editor.project, before);
 }
 

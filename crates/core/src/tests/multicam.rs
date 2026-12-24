@@ -132,11 +132,13 @@ fn recordings_that_cannot_be_a_multicam_are_refused_unchanged() {
 #[test]
 fn a_locked_picture_does_not_change_camera() {
     let mut p = made();
+    // Both edits work until the track is locked.
+    assert!(p.switch_angle(3 * SECOND, 1));
+    let id = p.multicam_at(3 * SECOND).unwrap().id;
     p.tracks[0].locked = true;
     let before = p.clone();
-    let id = p.multicam_at(0).unwrap().id;
-    assert!(!p.switch_angle(3 * SECOND, 1));
-    assert!(!p.set_angle(id, 1));
+    assert!(!p.switch_angle(6 * SECOND, 0));
+    assert!(!p.set_angle(id, 0));
     assert_eq!(p, before);
 }
 
@@ -172,7 +174,7 @@ fn the_angles_are_kept_in_the_file_and_a_wild_one_is_refused() {
 fn reads_back_unless(name: &str, mut p: Project, damage: fn(&mut Project)) {
     let path = std::env::temp_dir().join(format!("one-{name}-{}.json", std::process::id()));
     crate::save(&p, &path).unwrap();
-    assert_eq!(crate::load(&path).unwrap().multicams, p.multicams);
+    assert_eq!(crate::load(&path).unwrap(), p);
     damage(&mut p);
     crate::save(&p, &path).unwrap();
     assert!(crate::load(&path).is_err());

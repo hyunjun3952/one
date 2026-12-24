@@ -159,9 +159,9 @@ fn the_others_are_sorted_by_their_names_without_regard_to_case() {
         dir.join(file)
     };
     // All three carry the same name inside, so the order is the file names'.
-    let list = list(&[make("b.otf"), make("A.otf"), make("c.otf")]);
+    let list = list(&[make("a.otf"), make("B.otf"), make("c.otf")]);
     let files: Vec<&str> = list[BUNDLED.len()..].iter().map(|f| f.file.as_str()).collect();
-    assert_eq!(files, ["A.otf", "b.otf", "c.otf"]);
+    assert_eq!(files, ["a.otf", "B.otf", "c.otf"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -292,7 +292,9 @@ fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() 
     let mut probe = crate::tests::probe::Probe::default();
     assert!(probe.shows("다시 연결", |ui| app.media_list(ui)));
     assert!(probe.shows("인터뷰", |ui| app.media_list(ui)));
-    assert!(!probe.shows("타임라인에 추가", |ui| app.media_list(ui)));
+    for add in ["타임라인에 추가", "끝에 붙이기", "재생 위치에 겹치기"] {
+        assert!(!probe.shows(add, |ui| app.media_list(ui)), "{add}");
+    }
     app.library.search = "other".to_owned();
     assert!(probe.shows("other.mp4", |ui| app.media_list(ui)));
     assert!(!probe.shows("gone.mp4", |ui| app.media_list(ui)));

@@ -467,6 +467,7 @@ fn thousands_of_cues_draw_only_the_rows_in_view() {
     let mut probe = crate::tests::probe::Probe::tall();
     let words = probe.words(|ui| app.subtitle_list(ui));
     assert!(words.len() < 100, "{}", words.len());
+    assert!(words.iter().any(|w| w.0.contains("줄 0")), "{words:?}");
 }
 
 #[test]

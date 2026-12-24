@@ -201,8 +201,12 @@ fn a_clock_that_jumps_back_does_not_silence_what_follows() {
     };
     source.clock = None;
     source.realign(block(), Some(1000 * SECOND));
-    let (next, _) = source.realign(block(), Some(0));
+    let (next, pts) = source.realign(block(), Some(0));
     assert_eq!(next.samples(), 1024);
+    assert!(
+        pts > 1000 * SECOND,
+        "placed after what came before, not at the broken time: {pts}"
+    );
     drop(source);
     std::fs::remove_file(path).unwrap();
 }

@@ -92,9 +92,10 @@ fn a_source_plays_on_its_own_and_an_edit_does_not_restart_it() {
     app.open_source(media);
     app.run(Action::PlayPause);
     assert_eq!(app.speed(), 1);
+    let started = app.player.as_ref().unwrap().begun();
     app.editor.edit(|p| p.tracks[1].muted = true);
     app.follow_edits();
-    assert!(app.player.is_some() && app.resume.is_none());
+    assert_eq!(app.player.as_ref().unwrap().begun(), started);
 }
 
 #[test]

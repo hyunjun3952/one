@@ -63,20 +63,6 @@ fn a_subtitle_is_added_and_deleted_from_the_keyboard() {
 }
 
 #[test]
-fn silent_stretches_are_cut_from_the_whole_timeline() {
-    let mut app = app("silence");
-    let mut wave = vec![200u8; 1000];
-    wave[300..600].fill(0);
-    app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
-    let found = app.found_silences(&sound::Silence::default()).unwrap();
-    assert_eq!(found.len(), 1);
-    app.cut_ranges(&found);
-    assert!((app.editor.project.duration() - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30);
-    app.editor.undo();
-    assert_eq!(app.editor.project.duration(), 10 * SECOND);
-}
-
-#[test]
 fn a_dissolving_clip_is_selected_only_where_it_is() {
     let mut app = app("select");
     app.editor.edit(|p| {

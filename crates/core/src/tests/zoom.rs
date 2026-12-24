@@ -77,8 +77,9 @@ fn a_punch_over_another_takes_its_place() {
 #[test]
 fn a_punch_near_the_end_stays_inside_the_clip() {
     let (mut p, id) = project();
-    p.zoom(id, Zoom::Punch, 9 * SECOND + SECOND / 2);
+    assert!(p.zoom(id, Zoom::Punch, 9 * SECOND + SECOND / 2));
     let keys = &p.tracks[0].clips[0].keys;
+    assert_eq!(keys.len(), 3, "{keys:?}");
     assert!(keys.windows(2).all(|w| w[0].at < w[1].at));
     assert!(keys.iter().all(|k| k.at <= 10 * SECOND));
 }
@@ -105,7 +106,7 @@ fn a_punch_between_keyframes_stores_only_what_a_file_may_hold() {
             };
             p.set_key(id, at, t);
         }
-        p.zoom(id, Zoom::Punch, (r() * 7.0 * SECOND as f32) as Time);
+        assert!(p.zoom(id, Zoom::Punch, (r() * 7.0 * SECOND as f32) as Time));
         let keys = &p.tracks[0].clips[0].keys;
         assert!(keys.iter().all(|k| k.transform == k.transform.clamped()), "{keys:?}");
     }

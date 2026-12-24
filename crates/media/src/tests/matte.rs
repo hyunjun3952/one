@@ -55,6 +55,11 @@ fn a_matte_file_of_impossible_size_or_length_is_refused() {
         write_raw(&path, size, &[0; 4]);
         let e = Mattes::default().apply(0, picture.clone(), &path).err();
         assert!(e.is_some(), "{}", &size[..size.len().min(30)]);
+        // Refused for the size itself, before memory is taken for it, not later for the length.
+        if ["0 2", "2 0", "99999 99999", "18446744073709551615 2"].contains(&size) {
+            let e = format!("{:#}", e.unwrap());
+            assert!(e.contains("damaged matte file: size"), "{size}: {e}");
+        }
     }
     write_raw(&path, &long, &[0; 4]);
     let e = Mattes::default()

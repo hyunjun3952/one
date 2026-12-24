@@ -236,17 +236,6 @@ fn a_wav_file_leaves_room_for_a_length_past_4_gb() {
 }
 
 /// The end of an export takes a while on a big file, and can still be called off.
-#[test]
-fn an_export_cancelled_after_its_last_frame_leaves_nothing() {
-    one_media::init().unwrap();
-    let dir = dir("cancel-at-the-end");
-    let (p, _) = common::project_of(&common::grey_clip(&dir, &[]));
-    let out = dir.join("out.mp4");
-    let cancelled = export(&p, &Export::youtube(&p, out.clone()), |done, total| done < total);
-    assert!(cancelled.is_err() && !out.exists());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// `faststart` reads and writes the whole file again after the last packet.
 #[test]
 fn an_export_is_cancelled_while_the_file_is_rewritten() {

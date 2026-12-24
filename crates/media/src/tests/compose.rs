@@ -213,7 +213,19 @@ fn an_adjustment_changes_everything_below_it_but_not_above() {
         slot: 1,
     };
     let below = picture(flat((64, 32), 80, true), 1.0, Blend::Normal);
-    let (out, _) = composed(&[below, adjust], false);
+    // A picture above the adjustment, inside the masked half.
+    let above = Item::Picture {
+        frame: Arc::new(flat((64, 32), 80, true)),
+        transform: Transform {
+            x: -0.25,
+            scale: 0.25,
+            ..Default::default()
+        },
+        opacity: 1.0,
+        blend: Blend::Normal,
+    };
+    let (out, _) = composed(&[below, adjust, above], false);
+    assert_eq!(luma_at(&out, 16, 16), 80, "above the adjustment");
     assert!(luma_at(&out, 10, 10) > 95, "{}", luma_at(&out, 10, 10));
     assert_eq!(luma_at(&out, 50, 10), 80, "outside the mask");
 }

@@ -58,6 +58,8 @@ fn load_bytes(bytes: &[u8], name: &str) -> Option<Project> {
 #[test]
 fn a_damaged_project_file_is_refused_or_works_but_never_panics() {
     let bytes = saved();
+    // Undamaged it loads: otherwise every case below could be refused for that alone.
+    assert!(load_bytes(&bytes, "one").is_some());
     let step = (bytes.len() / 100).max(1);
     for at in (0..bytes.len()).step_by(step) {
         // Cut short, a byte changed to each of a few others, and a byte missing.

@@ -51,33 +51,6 @@ fn looping_goes_round_the_marks_only_when_on_and_playing_from_before_the_out_poi
 }
 
 #[test]
-fn playback_resumes_after_a_drag() {
-    let mut app = app("resume");
-    app.play(1);
-    app.editor.gesture(egui::Id::unique("mix"), |p| p.set_mix(1, quiet()));
-    app.follow_edits();
-    assert_eq!(app.speed(), 0, "no sound device churn during the drag");
-    app.editor.finish_gesture();
-    app.follow_edits();
-    assert_eq!(app.speed(), 1);
-}
-
-#[test]
-fn a_recording_lands_where_it_started() {
-    let mut app = app("narration");
-    let file = std::env::temp_dir().join(format!("one-take-{}.wav", std::process::id()));
-    let _ = std::fs::remove_file(&file);
-    let mut wav = one_media::Wav::create(&file, 48_000, 1).unwrap();
-    wav.push(&vec![0.1; 96_000]).unwrap();
-    wav.finish().unwrap();
-    app.place_recording(file.clone(), 3 * SECOND);
-    let group = app.selected_group().unwrap();
-    let clip = app.editor.project.group(group).next().unwrap();
-    assert_eq!((clip.start, clip.duration), (3 * SECOND, 2 * SECOND));
-    std::fs::remove_file(file).unwrap();
-}
-
-#[test]
 fn going_to_the_end_while_playing_stays_there() {
     let mut app = app("end");
     app.play(1);

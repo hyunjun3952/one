@@ -644,7 +644,7 @@ fn a_drag_written_in_place_matches_one_made_from_a_fresh_copy() {
     before.move_group(before.clip(ids[2]).unwrap().group, 40 * S);
     before.move_group(before.clip(ids[1]).unwrap().group, 20 * S);
     let group = before.clip(middle).unwrap().group;
-    let start = before.clip(middle).unwrap().start;
+    let start = in_three().0.clip(middle).unwrap().start;
     type Plan<'a> = Box<dyn Fn(&Project, Time) -> ClipEdits + 'a>;
     let plans: [(&str, Plan); 4] = [
         ("move", Box::new(|p, d| p.moved(group, d).1)),
@@ -653,13 +653,18 @@ fn a_drag_written_in_place_matches_one_made_from_a_fresh_copy() {
         ("slide", Box::new(|p, d| p.slid(middle, d))),
     ];
     for (name, plan) in plans {
+        // A roll needs a neighbour that touches: with the gaps it plans nothing.
+        let before = if name == "roll" { in_three().0 } else { before.clone() };
         let mut live = before.clone();
+        let mut changed = false;
         for d in [S, 45 * S, -22 * S, 0, 30 * S, -S, 0] {
             let mut fresh = before.clone();
             fresh.place(plan(&before, d));
             live.place(plan(&before, d));
             assert!(live == fresh, "{name} by {}", d / S);
+            changed |= live != before;
         }
+        assert!(changed, "{name} never did anything");
         assert!(live == before, "{name} back where it began");
     }
 }

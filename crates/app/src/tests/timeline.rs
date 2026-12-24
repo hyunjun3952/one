@@ -440,6 +440,11 @@ fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step()
     assert_eq!(sound.len(), 1);
     assert_eq!(sound[0].start, 5 * SECOND);
     assert!(b.editor.revision > steps);
+    b.editor.undo();
+    assert!(
+        b.editor.project.clips().all(|c| c.media != id),
+        "one undo takes it all back"
+    );
 }
 
 #[test]
@@ -468,13 +473,6 @@ fn picture(b: &Bench, i: usize) -> (i64, i64, i64) {
     (c.start / SECOND, c.end() / SECOND, c.source_in / SECOND)
 }
 
-#[test]
-fn alt_drag_slips() {
-    let mut b = three();
-    b.drag_with(Modifiers::ALT, at(4.0), at(3.0));
-    assert_eq!(picture(&b, 1), (2, 6, 3));
-}
-
 /// The pointer moves over timeline time, the source under it moves over source time: at another speed the
 /// clip shows that much more or less of the file, and a reversed one shows it the other way.
 #[test]
@@ -486,9 +484,10 @@ fn a_slip_moves_the_source_by_what_the_clip_shows_over_that_stretch() {
         b.editor.edit(|p| {
             p.set_speed(group, speed);
         });
-        let (_, _, before) = picture(&b, 1);
+        let (start, end, before) = picture(&b, 1);
         b.drag_with(Modifiers::ALT, at(from), at(to));
-        let (_, _, after) = picture(&b, 1);
+        let (new_start, new_end, after) = picture(&b, 1);
+        assert_eq!((new_start, new_end), (start, end), "a slip leaves the clip where it is");
         assert_eq!(after - before, want, "at {speed}%: {before} to {after}");
     }
 }

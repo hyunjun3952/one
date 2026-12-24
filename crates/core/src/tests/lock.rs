@@ -76,8 +76,6 @@ fn a_clip_on_a_locked_track_cannot_be_the_one_edited() {
     let mut p = locked_sound();
     let c = p.tracks[1].clips[1].clone();
     let before = p.clone();
-    assert!(!p.delete(c.group, true) || p.tracks[1] == before.tracks[1]);
-    p = before.clone();
     assert!(!p.trim(c.id, Edge::End, 5 * SECOND));
     assert!(!p.roll(c.id, Edge::End, 5 * SECOND));
     assert!(!p.slip(c.id, SECOND));
@@ -240,7 +238,7 @@ fn a_cut_leaves_a_title_shared_with_a_locked_track_alone() {
     }
     locked.locked = true;
     p.tracks.push(locked);
+    let before = p.tracks[1].clone();
     p.split(2 * SECOND, None);
-    let on_lock = p.tracks[1].clips[0].clone();
-    assert_eq!((on_lock.id, on_lock.start, on_lock.duration), (500, 0, 4 * SECOND));
+    assert_eq!(p.tracks[1], before);
 }

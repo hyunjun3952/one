@@ -47,7 +47,7 @@ fn the_silence_window_cuts_the_quiet_part_out() {
         app.silence_ui(&ui.ctx().clone())
     });
     let left = app.editor.project.duration();
-    assert!((7 * SECOND..8 * SECOND).contains(&left), "{left}");
+    assert!((left - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30, "{left}");
     assert!(app.message.starts_with("무음 1곳 삭제, 2.7초"), "{}", app.message);
     app.editor.undo();
     assert_eq!(app.editor.project.duration(), 10 * SECOND);

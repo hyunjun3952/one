@@ -233,9 +233,9 @@ fn the_delete_button_says_that_it_pulls_the_gap_shut() {
     let ctx = egui::Context::default();
     let drawn = texts(&ctx, |ui| app.tool_strip(ui));
     assert!(drawn.iter().any(|t| t.0 == "삭제하고 당기기"), "{drawn:?}");
-    // The longer name still leaves the strip one row in a window of 1280 pixels.
-    let end = drawn.iter().map(|t| t.1.x).fold(0.0, f32::max);
-    assert!(end < 1000.0, "{end}: {drawn:?}");
+    // The longer name still leaves the strip one row: it wraps where it does not fit.
+    let top = drawn.iter().map(|t| t.1.y).fold(f32::MAX, f32::min);
+    assert!(drawn.iter().all(|t| t.1.y - top < 8.0), "{drawn:?}");
 }
 
 #[test]
@@ -289,18 +289,6 @@ fn a_volume_slider_value_is_a_level() {
 }
 
 #[test]
-fn the_inspector_draws_every_section_without_changing_the_project() {
-    let mut app = app("inspector");
-    app.editor.edit(|p| {
-        *p = Project::default();
-        let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
-        p.append(id);
-    });
-    app.timeline.selected = vec![app.editor.project.tracks[0].clips[0].id];
-    draws_the_inspector_and_changes_nothing(&mut app);
-}
-
-#[test]
 fn the_marker_under_the_playhead_is_shown_in_the_inspector_and_left_alone() {
     let mut app = app("marker");
     app.editor.edit(|p| {
@@ -308,6 +296,8 @@ fn the_marker_under_the_playhead_is_shown_in_the_inspector_and_left_alone() {
         p.set_marker(2 * SECOND, one_core::MarkerColor::Blue, "소개");
     });
     app.playhead = 2 * SECOND;
+    let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    assert!(drawn.iter().any(|t| t.0.contains("소개")), "{drawn:?}");
     draws_the_inspector_and_changes_nothing(&mut app);
 }
 
@@ -420,6 +410,8 @@ fn the_inspector_draws_titles_adjustments_and_ramps_without_changing_them() {
     let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
     let before = app.editor.project.clone();
     let ctx = egui::Context::default();
+    // The speed ramp is in a section that starts folded.
+    app.view.closed.clear();
     app.view.scopes = true;
     for id in clips {
         app.timeline.selected = vec![id];
@@ -839,6 +831,7 @@ fn switches_of_the_view_flip_and_say_so() {
     app.run(Action::ZoomOut);
     app.run(Action::ZoomOut);
     assert!(app.timeline.zoom < zoom);
+    app.play(1);
     app.run(Action::Stop);
     assert!(app.player.is_none());
 }

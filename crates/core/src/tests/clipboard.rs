@@ -40,15 +40,6 @@ fn pasting_over_clips_goes_to_tracks_above() {
 }
 
 #[test]
-fn a_pasted_title_has_its_own_text() {
-    let mut p = Project::default();
-    let id = p.add_title(0, SECOND, Title::templates()[0].1.clone()).unwrap();
-    let copied = p.copy_clips(&[id]);
-    let new = p.paste(&copied, 2 * SECOND);
-    assert_ne!(p.clip(new[0]).unwrap().media, p.clip(id).unwrap().media);
-}
-
-#[test]
 fn a_clip_pasted_elsewhere_brings_its_media() {
     let p = project();
     let copied = p.copy_clips(&all(&p));

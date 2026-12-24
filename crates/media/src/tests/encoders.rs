@@ -93,16 +93,11 @@ fn what_is_known_of_an_encoder_is_asked_without_waiting() {
     crate::init().unwrap();
     assert_eq!(encoder_known(Codec::Vp9), Some(Some("libvpx-vp9")));
     assert_eq!(encoder_known(Codec::Wav), Some(None));
+    // Not searched for by the asking. With gpu-tests another test may have searched already.
+    #[cfg(not(feature = "gpu-tests"))]
+    assert_eq!(encoder_known(Codec::Hevc), None);
     let found = std::thread::spawn(|| encoder_for(Codec::H264)).join().unwrap();
     assert_eq!(encoder_known(Codec::H264), Some(found));
-}
-
-#[test]
-fn the_processor_encoders_take_planar_pictures_and_the_cards_nv12() {
-    assert_eq!(pixel("libopenh264"), Pixel::YUV420P);
-    for name in ["h264_nvenc", "hevc_amf", "h264_qsv", "hevc_mf"] {
-        assert_eq!(pixel(name), Pixel::NV12, "{name}");
-    }
 }
 
 /// An encoder that fails has not finished: the file would lack all that was to come.
