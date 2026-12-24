@@ -55,7 +55,7 @@ impl Presets {
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data)?;
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::editor::replace_file(&data.join(FILE), text.as_bytes())
+        one_core::write_whole(&data.join(FILE), text)
     }
 }
 

@@ -163,7 +163,7 @@ fn quitting_gives_up_the_picture_being_made() {
     let path = cpu_pattern("quit", 10);
     let project = whole(&path);
     let preview = Preview::new(egui::Context::default(), Default::default());
-    let (begun, given_up) = (preview.begun.clone(), preview.given_up.clone());
+    let (begun, given_up) = (preview.shared.begun.clone(), preview.shared.given_up.clone());
     preview.request(project.clone(), Default::default(), project.rate.frame_time(480), true);
     while preview.begun() == 0 {
         std::thread::yield_now();

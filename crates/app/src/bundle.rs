@@ -34,7 +34,7 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
             }
             output.write_all(&block[..n])?;
         }
-        output.sync_all()
+        Ok(())
     });
     if unreadable { Ok(false) } else { copied.map(|()| true) }
 }
@@ -113,7 +113,7 @@ impl App {
                         })
                     })
             })
-            .and_then(|outcome| outcome);
+            .flatten();
             if outcome.is_err() {
                 // The folder is new, made for this: what was half done is of no use.
                 let _ = std::fs::remove_dir_all(&folder);

@@ -275,7 +275,7 @@ impl App {
                     .and_then(|()| one_media::make_proxy(&source, &target, |_| !ended.load(Relaxed)))
                     .map_err(|e| format!("{e:#}"))
             })
-            .and_then(|result| result);
+            .flatten();
             let note = match result {
                 Ok(note) => note,
                 Err(e) => {

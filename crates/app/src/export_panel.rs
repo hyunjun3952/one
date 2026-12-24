@@ -225,7 +225,7 @@ impl App {
                 .map(|note| (settings.path.clone(), note))
                 .map_err(|e| format!("{e:#}"))
             })
-            .and_then(|outcome| outcome);
+            .flatten();
             *r.locked() = Some(outcome);
             ctx.request_repaint();
         });

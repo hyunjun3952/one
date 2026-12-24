@@ -516,6 +516,14 @@ struct Request {
 
 /// Decodes the picture for the newest requested time on its own thread.
 pub struct Preview {
+    shared: Shared,
+    decoder: Server<Request>,
+    latest: Arc<Mutex<Layers>>,
+}
+
+/// What the preview thread shares with the app.
+#[derive(Clone, Default)]
+struct Shared {
     quality: Arc<AtomicU8>,
     /// Counts the calls to `reopen`.
     stale: Arc<AtomicU64>,
@@ -524,23 +532,8 @@ pub struct Preview {
     /// No picture is wanted any more: the thread ends at the next one decoded.
     quit: Arc<AtomicBool>,
     /// Counts the pictures given up for a newer request, which tests look at.
-    #[cfg(test)]
     given_up: Arc<AtomicU64>,
     /// Counts the pictures started on, so that a test can tell when one is being made.
-    #[cfg(test)]
-    begun: Arc<AtomicU64>,
-    decoder: Server<Request>,
-    latest: Arc<Mutex<Layers>>,
-}
-
-/// What the preview thread shares with the app.
-#[derive(Default)]
-struct Shared {
-    quality: Arc<AtomicU8>,
-    stale: Arc<AtomicU64>,
-    asked: Arc<AtomicU64>,
-    quit: Arc<AtomicBool>,
-    given_up: Arc<AtomicU64>,
     begun: Arc<AtomicU64>,
 }
 
@@ -555,28 +548,11 @@ impl Preview {
     pub fn new(ctx: egui::Context, errors: Errors) -> Self {
         let latest = Arc::new(Mutex::new(Layers::new()));
         let out = latest.clone();
-        let [stale, asked, given_up, begun] = [(); 4].map(|()| Arc::new(AtomicU64::new(0)));
-        let quality = Arc::new(AtomicU8::new(0));
-        let quit = Arc::new(AtomicBool::new(false));
-        let shared = Shared {
-            quality: quality.clone(),
-            stale: stale.clone(),
-            asked: asked.clone(),
-            quit: quit.clone(),
-            given_up: Arc::clone(&given_up),
-            begun: Arc::clone(&begun),
-        };
-        let decoder = Server::new(move |inbox| Worker::new(shared).run(inbox, out, ctx, errors));
+        let shared = Shared::default();
+        let theirs = shared.clone();
         Self {
-            quality,
-            stale,
-            asked,
-            quit,
-            #[cfg(test)]
-            given_up,
-            #[cfg(test)]
-            begun,
-            decoder,
+            shared,
+            decoder: Server::new(move |inbox| Worker::new(theirs).run(inbox, out, ctx, errors)),
             latest,
         }
     }
@@ -584,23 +560,23 @@ impl Preview {
     /// Pictures given up so far because a newer one was asked for first.
     #[cfg(test)]
     pub fn given_up(&self) -> u64 {
-        self.given_up.load(Relaxed)
+        self.shared.given_up.load(Relaxed)
     }
 
     /// Pictures started on so far.
     #[cfg(test)]
     pub fn begun(&self) -> u64 {
-        self.begun.load(Relaxed)
+        self.shared.begun.load(Relaxed)
     }
 
     /// Tells the thread to end, without waiting for it: dropping the preview does.
     pub fn quit(&self) {
-        self.quit.store(true, Relaxed);
+        self.shared.quit.store(true, Relaxed);
     }
 
     /// Drops the open decoders before the next picture: a file changed under its name.
     pub fn reopen(&self) {
-        self.stale.fetch_add(1, Relaxed);
+        self.shared.stale.fetch_add(1, Relaxed);
     }
 
     /// For another project: the picture shown goes as well as the decoders, and a picture being made for the
@@ -612,7 +588,7 @@ impl Preview {
 
     pub fn set_quality(&self, quality: Quality) {
         let n = Quality::ALL.iter().position(|&q| q == quality).unwrap_or(0);
-        self.quality.store(n as u8, Relaxed);
+        self.shared.quality.store(n as u8, Relaxed);
     }
 
     pub fn request(&self, project: Arc<Project>, proxies: Proxies, t: Time, playing: bool) {
@@ -631,8 +607,8 @@ impl Preview {
             t,
             playing,
             scrubbing,
-            generation: self.stale.load(Relaxed),
-            number: self.asked.fetch_add(1, Relaxed) + 1,
+            generation: self.shared.stale.load(Relaxed),
+            number: self.shared.asked.fetch_add(1, Relaxed) + 1,
         });
     }
 

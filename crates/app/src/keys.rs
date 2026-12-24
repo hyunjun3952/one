@@ -297,7 +297,7 @@ impl Keymap {
             })
             .collect();
         std::fs::create_dir_all(data)?;
-        crate::editor::replace_file(&data.join(FILE), text.as_bytes())
+        one_core::write_whole(&data.join(FILE), text)
     }
 }
 

@@ -62,7 +62,7 @@ impl<T> Worker<Result<T, String>> {
     /// Does the work and gives what it came to. A panic is a result too: the window waits for one, and
     /// without it the progress stays on the screen for good.
     pub fn run(&self, work: impl FnOnce() -> Result<T, String>) {
-        let outcome = caught(work).and_then(|outcome| outcome);
+        let outcome = caught(work).flatten();
         self.finish(outcome);
     }
 }
