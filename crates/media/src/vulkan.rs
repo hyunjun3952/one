@@ -62,6 +62,39 @@ unsafe fn on_processor(device: *mut ffi::AVBufferRef) -> bool {
     }
 }
 
+/// What the Vulkan driver calls the GPU, for the encoder log. None where there is no device. The device it
+/// makes to ask is kept for no longer than the question.
+pub(crate) fn name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut device = device(VULKAN)?;
+        // SAFETY: `device` is the live Vulkan device just made, and the only reference to it.
+        let found = unsafe { device_name(device) };
+        // SAFETY: as above.
+        unsafe { ffi::av_buffer_unref(&mut device) };
+        found
+    })
+    .clone()
+}
+
+/// # Safety
+/// `device` is a live Vulkan device of `av_hwdevice_ctx_create`.
+unsafe fn device_name(device: *mut ffi::AVBufferRef) -> Option<String> {
+    // SAFETY: as in `on_processor`, which reads the same properties of the same device.
+    unsafe {
+        let context = (*device).data as *const ffi::AVHWDeviceContext;
+        let vulkan = &*((*context).hwctx as *const VulkanContext);
+        let found = (vulkan.get_proc_addr)(vulkan.instance, c"vkGetPhysicalDeviceProperties".as_ptr())?;
+        let get: unsafe extern "system" fn(*mut c_void, *mut Properties) = std::mem::transmute(found);
+        let mut properties = Properties([0; 256]);
+        get(vulkan.physical_device, &mut properties);
+        // `deviceName` is 256 bytes from the sixth word on: four version and id words, then the device type.
+        let bytes: &[u8; 256] = &*properties.0.as_ptr().add(5).cast();
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    }
+}
+
 /// The pool of Vulkan pictures of one size that an encoder reads from, and where system memory is copied to.
 pub(crate) struct Frames(*mut ffi::AVBufferRef);
 

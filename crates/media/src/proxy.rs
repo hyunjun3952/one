@@ -1,7 +1,7 @@
 //! Smaller copies with a keyframe twice a second, for footage that is slow to seek or decode.
 use crate::compose::Scaler;
 use crate::encoders::{self, EncoderFailed, EncoderUse};
-use crate::export::{GpuLost, GpuShort, hardware_failure};
+use crate::export::hardware_failure;
 use crate::{Canvas, Cursor};
 use anyhow::{Context as _, Result, ensure};
 use ff::{Rational, codec, format, software, util::format::Pixel};
@@ -18,31 +18,21 @@ pub fn make_proxy(source: &Path, target: &Path, mut progress: impl FnMut(Time) -
     // Its own file: the work of an earlier project may still be running on the same target.
     let mut note = None;
     write_aside(target, |part| {
-        note = retry_on_processor(encoders::encoders(crate::Codec::H264), |names| {
-            write(source, part, &mut progress, names)
+        note = encoders::retry_next(encoders::encoders(crate::Codec::H264), |names, used| {
+            write(source, part, &mut progress, names, used)
         })?;
         Ok::<_, anyhow::Error>(())
     })?;
     Ok(note)
 }
 
-/// Runs `write` with `names`, and once more with those on the processor if a card's encoder failed midway.
-fn retry_on_processor(
+fn write(
+    source: &Path,
+    part: &Path,
+    progress: &mut impl FnMut(Time) -> bool,
     names: &[&'static str],
-    mut write: impl FnMut(&[&'static str]) -> Result<()>,
-) -> Result<Option<String>> {
-    match write(names) {
-        Err(e) if e.is::<GpuShort>() || e.is::<GpuLost>() => {
-            let why = format!("{e:#}");
-            let processor: Vec<_> = names.iter().copied().filter(|n| encoders::on_processor(n)).collect();
-            write(&processor).with_context(|| why.clone())?;
-            Ok(Some(why))
-        }
-        written => written.map(|()| None),
-    }
-}
-
-fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, names: &[&'static str]) -> Result<()> {
+    used: &mut Option<&'static str>,
+) -> Result<()> {
     let mut cursor = Cursor::open(source)?;
     let mut frame = Some(cursor.frame_at(0)?);
     let first = frame.as_ref().unwrap();
@@ -78,6 +68,7 @@ fn write(source: &Path, part: &Path, progress: &mut impl FnMut(Time) -> bool, na
         let opened = v.open_with(options).with_context(|| format!("{name} did not start"))?;
         Ok((opened, found))
     })?;
+    *used = Some(opened.name);
     let (mut venc, found) = opened.encoder;
     let mut ost = octx.add_stream(found)?;
     ost.set_parameters(&venc);

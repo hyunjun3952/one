@@ -17,9 +17,11 @@ pub(super) struct Video {
     pub(super) step: i64,
     /// Made ready for the encoder on a thread of its own while the file is written; None once it was handed there.
     pub(super) prep: Option<Prep>,
-    /// Why the GPU's encoder was passed over, when it was asked for and did not start.
+    /// Why the encoders before this one were passed over, when they were asked for and did not start.
     pub(super) note: Option<String>,
-    /// Whether the encoder is the GPU's ProRes one, whose failures are retried on the processor.
+    /// The encoder writing the pictures, for the retry that drops it.
+    pub(super) name: &'static str,
+    /// Whether the encoder is on the card, whose failures another encoder is tried after.
     pub(super) on_gpu: bool,
 }
 
@@ -187,12 +189,8 @@ pub(super) fn video_stream(
     octx: &mut format::context::Output,
     size: (u32, u32),
     colour: Colour,
-    on_cpu: bool,
+    list: &[&'static str],
 ) -> Result<Video> {
-    let mut list = encoders::encoders(settings.codec);
-    if on_cpu && settings.codec == Codec::ProRes {
-        list = &[PRORES_ON_CPU];
-    }
     ensure!(!list.is_empty(), "no picture in this format");
     let opened = encoders::first_that_opens(list, |name| open_video(project, settings, octx, size, colour, name))?;
     let mut video = opened.encoder;
@@ -210,7 +208,7 @@ pub(super) fn open_video(
 ) -> Result<Video> {
     let rate = project.rate;
     let codec = settings.codec;
-    let (on_gpu, pixel) = (name == PRORES_ON_GPU, encoders::pixel(name));
+    let (on_gpu, pixel) = (!encoders::on_processor(name), encoders::pixel(name));
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
         (fps / 15.0).ceil().max(1.0) as i64
@@ -274,6 +272,7 @@ pub(super) fn open_video(
         step,
         prep: Some(Prep { change, upload }),
         note: None,
+        name,
         on_gpu,
     })
 }

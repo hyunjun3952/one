@@ -189,6 +189,8 @@ impl App {
     pub(crate) fn find_encoders(&mut self) {
         let ctx = self.ctx.clone();
         self.workers.keep(std::thread::spawn(move || {
+            // Makes a Vulkan device, so it belongs on this thread rather than the window's.
+            one_media::note_hardware();
             for codec in [Codec::H264, Codec::Hevc, Codec::ProRes] {
                 one_media::encoder_for(codec);
             }
