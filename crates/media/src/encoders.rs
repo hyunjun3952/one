@@ -179,7 +179,10 @@ fn look_for(slot: &Search, search: impl FnOnce() -> Option<&'static str>) -> Opt
         return Some(name);
     }
     let name = search();
-    *kept() = Some(name);
+    let mut kept = kept();
+    // A search that overlapped this one may have found an encoder meanwhile.
+    let name = name.or((*kept).flatten());
+    *kept = Some(name);
     name
 }
 

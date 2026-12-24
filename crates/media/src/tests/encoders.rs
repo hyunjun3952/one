@@ -104,3 +104,14 @@ fn an_encoder_that_was_not_found_is_looked_for_again_and_a_found_one_is_not() {
     assert_eq!(look_for(&slot, || Some("hevc_nvenc")), Some("hevc_nvenc"));
     assert_eq!(look_for(&slot, || panic!("looked again")), Some("hevc_nvenc"));
 }
+
+#[test]
+fn a_search_that_found_nothing_does_not_undo_one_that_overlapped_it() {
+    let slot = Search::default();
+    let late = look_for(&slot, || {
+        look_for(&slot, || Some("hevc_nvenc"));
+        None
+    });
+    assert_eq!(late, Some("hevc_nvenc"));
+    assert_eq!(*slot.lock().unwrap(), Some(Some("hevc_nvenc")));
+}
