@@ -1,10 +1,10 @@
 #!/bin/sh
 # The repository's chores in one place, run with the sh that comes with Git: scripts/dev.sh <command>
-#   setup         once per clone: git hooks, FFmpeg and, on Windows, the PATH. Needs Git, Rust (MSVC
+#   setup         once per clone: git hooks (needs pre-commit), FFmpeg and, on Windows, the PATH. Needs Git, Rust (MSVC
 #                 toolchain on Windows), the Visual Studio C++ build tools on Windows, and LLVM (on Linux
 #                 clang, pkg-config and the ALSA headers).
 #   check         format, lint and all tests. Everything must pass before a version is cut.
-#                 Arguments replace `--workspace`: the pre-push hook passes what `scope` prints.
+#                 Arguments replace `--workspace`: `push-check` passes what `scope` prints.
 #   quick         format and lint only, for each commit; the tests run once, before a push
 #   ci            format, lint and the tests that run without dedicated hardware (GitHub Actions)
 #   gpu           workspace and timing checks on an NVIDIA machine; writes a commit-bound summary
@@ -19,9 +19,9 @@
 #   stamp <version> [date]
 #                 writes that version into Cargo.toml, Cargo.lock and CHANGELOG.md, as the release does
 #   notes <x.y.z> prints that version's section of CHANGELOG.md, the text of its GitHub release
-#   changed       reads changed file names on stdin; exit 0 when one is more than documentation (the hooks use it)
+#   push-check    the pre-push hook: `check` on the tests the pushed files need
 #   scope         reads changed file names on stdin; prints which tests they need
-#   test-changed  tests `changed` and `scope`; `check` runs it
+#   test-scope    tests `scope`; `check` runs it
 set -eu
 cd "$(dirname "$0")/.."
 gpu_tests=one/gpu-tests,one-media/gpu-tests
@@ -81,18 +81,6 @@ get_ffmpeg() {
     echo "$version" > ffmpeg/VERSION
 }
 
-# Anything that is not listed here counts as code: the tests read the assets and the scripts too.
-changed() {
-    while IFS= read -r f; do
-        case "$f" in
-        DESIGN.md) return 0 ;;
-        '' | *.md | assets/preview.png) ;;
-        *) return 0 ;;
-        esac
-    done
-    return 1
-}
-
 # Which tests the changed files need, as arguments of `cargo test`. No crate depends on app, and only app depends
 # on media. Anything else means every crate. The background removal tests take `tract`, a third of a clean build,
 # and run only when its files or the dependencies changed.
@@ -118,27 +106,8 @@ scope() {
     echo
 }
 
-test_changed() {
+test_scope() {
     fail=0
-    # expect <code|docs> <file names, one per line>
-    expect() {
-        if printf '%s\n' "$2" | changed; then got=code; else got=docs; fi
-        [ "$got" = "$1" ] || { echo "changed: expected $1, got $got, for: $2" >&2; fail=1; }
-    }
-    expect docs "README.md"
-    expect docs "README.md
-CHANGELOG.md
-assets/preview.png"
-    expect docs ""
-    expect code "crates/core/src/lib.rs"
-    expect code "README.md
-crates/app/src/tests/startup.rs"
-    expect code "Cargo.lock"
-    expect code "assets/icon/one.ico"
-    expect code "DESIGN.md"
-    expect code "scripts/dev.sh"
-    expect code ".husky/pre-push"
-    expect code "packaging/one.manifest"
     # scoped <arguments> <file names, one per line>
     scoped() {
         got=$(printf '%s\n' "$2" | scope)
@@ -228,7 +197,10 @@ test_release() {
 }
 
 setup() {
-    git config core.hooksPath .husky
+    command -v pre-commit >/dev/null || { echo "setup: install pre-commit first (pip install pre-commit)" >&2; return 1; }
+    # A clone set up before these hooks still points at the folder that held them.
+    git config --unset core.hooksPath || :
+    pre-commit install
     get_ffmpeg
     # So that `cargo run` and `cargo test` find the FFmpeg DLLs, and the tests the ffmpeg command.
     if [ $os = windows ]; then
@@ -247,7 +219,7 @@ setup() {
 prepare() {
     test_notes
     test_release
-    test_changed
+    test_scope
     get_ffmpeg
     tools_on_path
     cargo fmt --all --check
@@ -262,6 +234,23 @@ check() {
     quick
     [ $# -gt 0 ] || set -- --workspace
     suite tests cargo test --locked "$@" --features $gpu_tests
+}
+
+# pre-commit names what is pushed in PRE_COMMIT_FROM_REF and _TO_REF; without them everything is checked.
+push_check() {
+    [ -z "$(git status --porcelain)" ] || { echo "pre-push: uncommitted changes, so the checks would not test what is being pushed" >&2; return 1; }
+    [ "$(git rev-parse "${PRE_COMMIT_TO_REF:-HEAD}^{commit}")" = "$(git rev-parse HEAD)" ] || { echo "pre-push: check out the commit being pushed" >&2; return 1; }
+    # All cores: the push waits for this. .cargo/config.toml leaves half of them free for everyday builds.
+    # The tests too: on 6 cores, 60 s with 6 threads against 75 s with 3. The build gains little (0-15%).
+    CARGO_BUILD_JOBS=$(nproc)
+    RUST_TEST_THREADS=$(nproc)
+    export CARGO_BUILD_JOBS RUST_TEST_THREADS
+    args=
+    if [ -n "${PRE_COMMIT_FROM_REF:-}" ]; then
+        args=$(git diff --name-only --no-renames "$PRE_COMMIT_FROM_REF" "${PRE_COMMIT_TO_REF:-HEAD}" | scope)
+    fi
+    # An ffmpeg started by a test would read the rest of stdin as key commands.
+    check $args </dev/null
 }
 
 # Integration targets are discovered by Cargo. Hardware cases opt in via gpu-tests.
@@ -411,8 +400,8 @@ bench-run) bench_run ;;
 long-session) tools_on_path; cargo test --locked --release -p one a_long_session_levels_off -- --ignored --nocapture ;;
 package) package ;;
 ffmpeg) get_ffmpeg ;;
-changed) changed ;;
+push-check) push_check ;;
 scope) scope ;;
-test-changed) test_changed ;;
+test-scope) test_scope ;;
 *) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
 esac

@@ -7,7 +7,7 @@ If this file or `DESIGN.md` contradicts the code, the code wins: say so and fix 
 
 ## Commands
 
-Run `sh scripts/dev.sh <command>` in Git Bash. Run `setup` once per clone.
+Run `sh scripts/dev.sh <command>` in Git Bash. Run `setup` once per clone; the git hooks are in `.pre-commit-config.yaml`.
 
 | Command | Use |
 | --- | --- |
@@ -52,6 +52,5 @@ For work that does not touch background removal (`matting`), add `--no-default-f
 - Release with Actions > Release > Run workflow on `main`. It checks, builds, writes the version into `Cargo.toml` and `CHANGELOG.md`, commits, tags and publishes. It needs something under `[Unreleased]`.
 - CI needs no dedicated hardware, so run `check` and `gpu` yourself before a release.
 - pre-push runs `check` on the tests the pushed files need (`sh scripts/dev.sh scope`).
-- pre-push records a commit in `.git/one-verified` only when every test passed, and does not check it again.
 - Release builds use a dependency cache saved only on main. If it looks wrong, change `shared-key` in `release.yml`.
 - Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, `cargo-deny` in `.github/workflows/ci.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.

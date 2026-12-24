@@ -1,8 +1,0 @@
-#!/bin/sh
-# Enable once per clone: git config core.hooksPath .husky
-# A commit that only changes documentation has nothing to format or lint.
-if ! git diff --cached --name-only --no-renames | scripts/dev.sh changed; then
-    echo "pre-commit: only documentation changed, no checks" >&2
-    exit 0
-fi
-exec scripts/dev.sh quick

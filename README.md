@@ -44,7 +44,7 @@ Windows 11·Linux(x86_64)용 긴 녹화 영상 편집기. 멀티트랙 컷 편�
 
 ## 개발
 
-Windows는 Git Bash, Rust(MSVC), Visual Studio C++ Build Tools, LLVM을 설치한다. Linux는 Git, Rust, clang, pkg-config, ALSA 개발 패키지(Ubuntu는 `libasound2-dev`)를 설치한다.
+Windows는 Git Bash, Rust(MSVC), Visual Studio C++ Build Tools, LLVM, [pre-commit](https://pre-commit.com)을 설치한다. Linux는 Git, Rust, clang, pkg-config, ALSA 개발 패키지(Ubuntu는 `libasound2-dev`), pre-commit을 설치한다.
 
 LLVM의 `libclang.dll`을 못 찾으면 `LIBCLANG_PATH`에 그 파일이 있는 폴더를 지정한다. 빌드하면 FFmpeg DLL이 `one.exe` 옆에 복사되어 PATH 설정 없이 실행된다.
 
