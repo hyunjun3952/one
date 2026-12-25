@@ -289,8 +289,9 @@ impl App {
             AddSubtitle => !self.editor.nested(),
             AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
             AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
-            Undo => self.editor.can_undo(),
-            Redo => self.editor.can_redo(),
+            // Ending the take is an edit, which would be the one undone.
+            Undo => !self.recording() && self.editor.can_undo(),
+            Redo => !self.recording() && self.editor.can_redo(),
             Split => {
                 let t = self.playhead;
                 let tracks = &self.editor.project.tracks;
@@ -428,6 +429,8 @@ impl App {
             Some("원본 보기를 닫으세요 (Esc)")
         } else if self.locked_out(action) {
             Some("트랙 잠금을 푸세요")
+        } else if self.recording() && matches!(action, Undo | Redo | OpenSource) {
+            Some("녹음을 끝내세요")
         } else {
             why_not(action)
         }

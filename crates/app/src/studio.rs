@@ -58,7 +58,6 @@ impl App {
         let Some((media, Generated::Sequence(_))) = self.selected_media() else {
             return;
         };
-        self.end_take();
         self.pause();
         let marks = std::mem::take(&mut self.timeline.marks);
         self.returns
@@ -72,7 +71,6 @@ impl App {
         if !self.editor.nested() {
             return;
         }
-        self.end_take();
         self.pause();
         self.editor.close_sequence();
         let (playhead, selected, marks) = self.returns.pop().unwrap_or_default();
@@ -86,8 +84,8 @@ impl App {
         self.timeline.cue = None;
     }
 
-    /// A take is timed on the timeline it was started on: it ends before another one is shown.
-    fn end_take(&mut self) {
+    /// Puts a take that is running where it was spoken.
+    pub(crate) fn end_take(&mut self) {
         if self.recording() {
             self.toggle_recording();
         }

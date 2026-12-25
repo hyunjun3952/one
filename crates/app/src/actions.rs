@@ -160,9 +160,7 @@ impl App {
     /// J and L.
     fn shuttle(&mut self, direction: i32) {
         let speed = faster(self.speed(), direction);
-        if self.player.is_some() {
-            self.pause();
-        }
+        self.pause();
         self.play(speed);
     }
 
