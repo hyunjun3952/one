@@ -1,5 +1,7 @@
 //! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
-use crate::{Project, Time, within};
+mod web;
+
+use crate::{Project, SECOND, Time, within};
 use serde::{Deserialize, Serialize};
 
 /// No cue starts or lasts beyond this; edits and the file check agree on it.
@@ -126,7 +128,88 @@ impl SubtitleStyle {
     }
 }
 
+/// How long after it begins a word is certainly being said: what is heard before is within the error of a word time.
+const INTO_WORD: Time = SECOND / 10;
+
 impl Cue {
+    /// How many words of `text` have a time of their own: none, or all but those of a translation.
+    fn timed(&self) -> usize {
+        let count = self.text.split_whitespace().count();
+        if self.words.len() <= count { self.words.len() } else { 0 }
+    }
+
+    /// When the timed word `i` is being said, on the timeline. What follows a word up to the next one is mostly
+    /// a pause, so this is near its beginning.
+    fn said_at(&self, i: usize) -> Time {
+        let begins = self.words[i];
+        let ends = self.words.get(i + 1).copied().unwrap_or(self.duration);
+        self.start + begins + ((ends - begins) / 2).clamp(0, INTO_WORD)
+    }
+
+    /// The text with only the words, counted from 0, that `keep` wants. Lines left without a word are gone.
+    fn text_of(&self, keep: impl Fn(usize) -> bool) -> String {
+        let mut word = 0..;
+        let lines = self.text.lines().map(|line| {
+            let kept = line.split_whitespace().filter(|_| word.next().is_some_and(&keep));
+            kept.collect::<Vec<_>>().join(" ")
+        });
+        lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Takes the words said in `from .. to` for which `gone` holds out of the text. False when it took all that is
+    /// said, and only a translation is left at most.
+    pub(crate) fn cut_words(&mut self, from: Time, to: Time, gone: impl Fn(&str) -> bool) -> bool {
+        let said = |i| (from..to).contains(&self.said_at(i));
+        // Asked first: a cut far from this cue does not read its text.
+        if !(0..self.words.len()).any(said) || self.timed() == 0 {
+            return true;
+        }
+        let words = self.text.split_whitespace().take(self.words.len()).enumerate();
+        let gone: Vec<bool> = words.map(|(i, w)| said(i) && gone(w)).collect();
+        if gone.contains(&true) {
+            self.text = self.text_of(|i| gone.get(i) != Some(&true));
+            let mut gone = gone.iter();
+            self.words.retain(|_| gone.next() != Some(&true));
+        }
+        !self.words.is_empty()
+    }
+
+    /// The parts of the cue before and after `t`, each with the words said in it: as heard, or else by each word's
+    /// share of the letters. A single word is said in both, and a translation, which has no times, is under both.
+    fn split(&self, t: Time) -> (Self, Self) {
+        let at = t - self.start;
+        let (mut left, mut right) = (self.clone(), self.clone());
+        left.duration = at;
+        (right.start, right.duration) = (t, self.duration - at);
+        right.words.iter_mut().for_each(|w| *w -= at);
+        let timed = self.timed();
+        let letters: Vec<usize> = self.text.split_whitespace().map(|w| w.chars().count()).collect();
+        let count = if timed > 0 { timed } else { letters.len() };
+        if count < 2 {
+            return (left, right);
+        }
+        let before = if timed > 0 {
+            (0..timed).filter(|&i| self.said_at(i) < t).count()
+        } else {
+            let twice = 2 * at as i128 * letters.iter().sum::<usize>() as i128;
+            let mut used = 0;
+            let middles = letters.iter().map(|n| {
+                used += n;
+                (2 * used - n) as i128 * self.duration as i128
+            });
+            middles.filter(|&middle| middle < twice).count()
+        };
+        // Neither part goes without a word.
+        let before = before.clamp(1, count - 1);
+        left.text = self.text_of(|i| i < before || i >= count);
+        right.text = self.text_of(|i| i >= before);
+        if timed > 0 {
+            left.words.truncate(before);
+            right.words.drain(..before);
+        }
+        (left, right)
+    }
+
     /// Puts its times, those of its words included, where `map` says.
     pub(crate) fn remap(&mut self, map: impl Fn(Time) -> Time) {
         let (start, end) = (map(self.start), map(self.end()));
@@ -205,6 +288,39 @@ impl Project {
         }
     }
 
+    /// Cuts the cue under `t` in two there.
+    pub fn split_cue(&mut self, t: Time) -> bool {
+        let t = self.rate.snap(t);
+        let Some(i) = self.subtitles.iter().position(|c| c.start < t && t < c.end()) else {
+            return false;
+        };
+        let (left, right) = self.subtitles[i].split(t);
+        self.subtitles[i] = left;
+        self.subtitles.insert(i + 1, right);
+        true
+    }
+
+    /// Makes one cue of this one and the next, shown from the start of the one to the end of the other.
+    pub fn merge_cue(&mut self, index: usize) -> bool {
+        if index + 1 >= self.subtitles.len() {
+            return false;
+        }
+        let next = self.subtitles.remove(index + 1);
+        let cue = &mut self.subtitles[index];
+        // Word times count from the first word on, so all words of this one need theirs.
+        if cue.timed() == cue.text.split_whitespace().count() && next.timed() > 0 {
+            let later = next.start - cue.start;
+            cue.words.extend(next.words.iter().map(|w| w + later));
+        } else {
+            cue.words.clear();
+        }
+        let lines = cue.text.contains('\n') || next.text.contains('\n');
+        let between = if lines { "\n" } else { " " };
+        cue.text = format!("{}{between}{}", cue.text, next.text).trim().to_owned();
+        cue.duration = next.end() - cue.start;
+        true
+    }
+
     /// Puts each line of a translation under the cue of the same number, so the subtitles show two languages.
     /// Only the text is used; the times stay the ones of this project.
     pub fn add_translation(&mut self, lines: &[Cue]) -> anyhow::Result<()> {
@@ -243,6 +359,55 @@ impl Project {
     }
 }
 
+/// The cues of a SubRip, WebVTT or SAMI file, told apart by what is in it, and how many entries had to be left out
+/// because their times cannot be read.
+pub fn read_cues(text: &str) -> anyhow::Result<(Vec<Cue>, usize)> {
+    if text.trim_start_matches('\u{feff}').starts_with("WEBVTT") {
+        web::vtt::read(text)
+    } else if text.to_ascii_lowercase().contains("<sync ") {
+        web::smi::read(text)
+    } else {
+        srt::read(text)
+    }
+}
+
+/// The kinds of subtitle file that can be written.
+#[derive(Clone, Copy, Debug)]
+pub enum SubtitleFormat {
+    Srt,
+    Vtt,
+    Smi,
+}
+
+impl SubtitleFormat {
+    pub const ALL: [Self; 3] = [Self::Srt, Self::Vtt, Self::Smi];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Srt => "SRT",
+            Self::Vtt => "WebVTT",
+            Self::Smi => "SMI",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Smi => "smi",
+        }
+    }
+
+    /// The text of a file of this kind.
+    pub fn write(self, cues: &[Cue]) -> String {
+        match self {
+            Self::Srt => srt::format(cues),
+            Self::Vtt => web::vtt::format(cues),
+            Self::Smi => web::smi::format(cues),
+        }
+    }
+}
+
 /// SubRip text.
 pub mod srt {
     use super::Cue;
@@ -256,7 +421,11 @@ pub mod srt {
         let mut parts = clock
             .split(':')
             .map(|p| p.parse::<i64>().ok().filter(|v| (0..100_000).contains(v)));
-        let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+        // WebVTT leaves out the hours when there are none.
+        let (h, m, s) = match (parts.next()??, parts.next()??, parts.next()) {
+            (h, m, Some(s)) => (h, m, s?),
+            (m, s, None) => (0, m, s),
+        };
         // The digits after the point, as many as there are: ",5" is half a second.
         let rest = rest.strip_prefix([',', '.']).unwrap_or_default().trim_start();
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -279,8 +448,9 @@ pub mod srt {
         known.then_some(inside.len() + 2)
     }
 
-    /// The words of an entry without styling, which is not drawn, and without the lines that held nothing else.
-    fn plain(text: &str) -> String {
+    /// The words of an entry without the styling that `markup` finds, which is not drawn, and without the lines that
+    /// held nothing else.
+    fn plain(text: &str, markup: fn(&str) -> Option<usize>) -> String {
         let line = |mut rest: &str| {
             let mut plain = String::new();
             while let Some(at) = rest.find(['<', '{']) {
@@ -300,6 +470,12 @@ pub mod srt {
 
     /// The cues, and how many entries had to be left out because their times cannot be read.
     pub fn read(text: &str) -> Result<(Vec<Cue>, usize)> {
+        entries(text, markup, true)
+    }
+
+    /// `read` with the styling that `markup` finds left out. With `loose`, text after a blank line belongs to the cue
+    /// before it.
+    pub(super) fn entries(text: &str, markup: fn(&str) -> Option<usize>, loose: bool) -> Result<(Vec<Cue>, usize)> {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
         // A line of only spaces separates entries too.
         let lines: Vec<&str> = text.lines().map(|l| if l.trim().is_empty() { "" } else { l }).collect();
@@ -314,12 +490,12 @@ pub mod srt {
                 let more = block.trim();
                 let number = more.chars().all(|c| c.is_ascii_digit());
                 if let Some(cue) = cues.last_mut().filter(|_| open && !number) {
-                    cue.text = format!("{}\n{}", cue.text, plain(more)).trim().to_owned();
+                    cue.text = format!("{}\n{}", cue.text, plain(more, markup)).trim().to_owned();
                 }
                 continue;
             };
             let times = time(from).zip(time(to));
-            open = times.is_some();
+            open = loose && times.is_some();
             let Some((start, end)) = times else {
                 skipped += 1;
                 continue;
@@ -327,7 +503,7 @@ pub mod srt {
             cues.push(Cue {
                 start,
                 duration: (end - start).max(0),
-                text: plain(&lines.collect::<Vec<_>>().join("\n")),
+                text: plain(&lines.collect::<Vec<_>>().join("\n"), markup),
                 words: Vec::new(),
             });
         }
@@ -336,30 +512,25 @@ pub mod srt {
     }
 
     pub fn format(cues: &[Cue]) -> String {
+        let numbered = |(i, c): (usize, &Cue)| format!("{}\n{}", i + 1, entry(c, ',', &c.text));
+        cues.iter().enumerate().map(numbered).collect()
+    }
+
+    /// When `cue` is shown, with this decimal `point`, `text` and a blank line.
+    pub(super) fn entry(cue: &Cue, point: char, text: &str) -> String {
         let clock = |t: Time| {
             let ms = (t as i128 * 1000 + SECOND as i128 / 2) / SECOND as i128;
             format!(
-                "{:02}:{:02}:{:02},{:03}",
+                "{:02}:{:02}:{:02}{point}{:03}",
                 ms / 3_600_000,
                 ms / 60_000 % 60,
                 ms / 1000 % 60,
                 ms % 1000
             )
         };
-        cues.iter()
-            .enumerate()
-            .map(|(i, c)| {
-                // A blank line would end the entry early.
-                let text: Vec<&str> = c.text.lines().filter(|l| !l.trim().is_empty()).collect();
-                format!(
-                    "{}\n{} --> {}\n{}\n\n",
-                    i + 1,
-                    clock(c.start),
-                    clock(c.end()),
-                    text.join("\n")
-                )
-            })
-            .collect()
+        // A blank line would end the entry early.
+        let text: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        format!("{} --> {}\n{}\n\n", clock(cue.start), clock(cue.end()), text.join("\n"))
     }
 }
 

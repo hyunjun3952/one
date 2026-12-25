@@ -111,6 +111,16 @@ impl App {
             Action::Export => self.open_export(),
             Action::SaveFrame => self.save_frame(),
             Action::AddSubtitle => self.timeline.add_cue(&mut self.editor, t),
+            Action::SplitSubtitle => self.editor.edit(|p| {
+                p.split_cue(t);
+            }),
+            Action::MergeSubtitle => {
+                if let Some(cue) = self.cue_to_merge() {
+                    self.editor.edit(|p| {
+                        p.merge_cue(cue);
+                    });
+                }
+            }
             Action::MarkIn => self.mark_in(rate.snap(t)),
             Action::MarkOut => self.mark_out(rate.snap(t)),
             Action::ClearMarks => {

@@ -1,7 +1,7 @@
 //! What a project may hold is what its file can hold: every state an edit makes saves and loads back.
 mod common;
 use common::*;
-use one_core::{Cue, Project, load, srt};
+use one_core::{Cue, Project, SubtitleFormat, load, read_cues, srt};
 use std::path::PathBuf;
 
 /// A path that is no valid Unicode, as file systems allow.
@@ -159,4 +159,85 @@ fn srt_entries_that_cannot_be_read_are_counted() {
     let (cues, skipped) = srt::read(text).unwrap();
     assert_eq!((cues.len(), skipped), (2, 1));
     assert_eq!(cues[0].text, "a");
+}
+
+/// The cues as start and end in milliseconds and text.
+fn shown(cues: &[Cue]) -> Vec<(i64, i64, &str)> {
+    let ms = S / 1000;
+    let cue = |c: &Cue| (c.start / ms, c.end() / ms);
+    cues.iter().map(|c| (cue(c).0, cue(c).1, c.text.as_str())).collect()
+}
+
+#[test]
+fn webvtt_is_read_without_its_notes_styles_and_tags() {
+    let text = "\u{feff}WEBVTT - title\nKind: captions\n\nSTYLE\n::cue { color: lime }\n\n\
+        intro\n00:01.000 --> 00:02.500 align:start position:10%\n<v 철수>안녕 <c.loud>&lt;b&gt;</c> <3\n\n\
+        NOTE not said\n\nNOTE\nnor this\n\n\
+        01:00:03.000 --> 01:00:04.000\n- <00:00:03.500>하나 &amp;lt;&nbsp;둘\n- 셋 & 넷\n\n\
+        soon --> later\nlost\n";
+    let (cues, skipped) = read_cues(text).unwrap();
+    let expected = [
+        (1000, 2500, "안녕 <b> <3"),
+        (3_603_000, 3_604_000, "- 하나 &lt; 둘\n- 셋 & 넷"),
+    ];
+    assert_eq!((shown(&cues), skipped), (expected.to_vec(), 1));
+    assert!(read_cues("WEBVTT\n\nNOTE nothing\n").is_err());
+}
+
+#[test]
+fn smi_is_read_as_players_show_it() {
+    let text = "<SAMI>\r\n<HEAD><TITLE>x</TITLE><STYLE TYPE=\"text/css\"><!--\r\n\
+        P { color: white; }\r\n.KRCC { Name:한국어; lang:ko-KR; }\r\n--></STYLE></HEAD>\r\n<BODY>\r\n\
+        <SYNC Start=1000><P Class=KRCC>\r\n<font color=\"#ff0000\">안녕</font><br>여러\r\n분 &quot;A&#38;B&quot; <3\r\n\
+        <SYNC Start=3000><P Class=KRCC>&nbsp;\r\n\
+        <!-- <SYNC Start=3500><P Class=KRCC>not shown -->\r\n\
+        <sync start=\"4000\"><p class='KRCC'>둘</p>\r\n<SYNC Start=soon><P Class=KRCC>lost\r\n\
+        <SYNC Start=5000><P Class=KRCC>셋<BR/>\r\n</BODY>\r\n</SAMI>\r\n";
+    let (cues, skipped) = read_cues(text).unwrap();
+    let expected = [
+        (1000, 3000, "안녕\n여러 분 \"A&B\" <3"),
+        (4000, 5000, "둘"),
+        // Nothing says when the last one goes.
+        (5000, 8000, "셋"),
+    ];
+    assert_eq!((shown(&cues), skipped), (expected.to_vec(), 1));
+    assert!(read_cues("<SAMI><BODY><SYNC Start=0><P Class=KRCC>&nbsp</BODY></SAMI>").is_err());
+}
+
+/// One language after the other or both in each moment: a text goes with the next of its own language.
+#[test]
+fn an_smi_file_of_two_languages_shows_them_as_two_lines() {
+    let sync = |ms: i64, class: &str, text: &str| format!("<SYNC Start={ms}><P Class={class}>{text}\n");
+    let one_by_one = [
+        sync(1000, "KRCC", "안녕"),
+        sync(2000, "KRCC", "&nbsp;"),
+        sync(1000, "ENCC", "hello"),
+        sync(2000, "ENCC", "&nbsp;"),
+    ]
+    .concat();
+    let together = "<SYNC Start=1000><P Class=KRCC>안녕<P Class=ENCC>hello\n<SYNC Start=2000>&nbsp;".to_owned();
+    for text in [one_by_one, together] {
+        let mut p = Project::default();
+        p.set_cues(read_cues(&text).unwrap().0);
+        assert_eq!(shown(&p.subtitles), [(1000, 2000, "안녕\nhello")], "{text}");
+    }
+}
+
+#[test]
+fn every_subtitle_format_comes_back_as_it_was_written() {
+    let cue = |start, end, text: &str| Cue {
+        start: start * S / 1000,
+        duration: (end - start) * S / 1000,
+        text: text.to_owned(),
+        words: Vec::new(),
+    };
+    let cues = [
+        cue(0, 1500, "첫 줄\n둘째 줄"),
+        cue(1500, 2000, "바로 뒤"),
+        cue(3_723_004, 3_724_000, "R&D <3 --> &lt;"),
+    ];
+    for format in SubtitleFormat::ALL {
+        let text = format.write(&cues);
+        assert_eq!(read_cues(&text).unwrap(), (cues.to_vec(), 0), "{text}");
+    }
 }

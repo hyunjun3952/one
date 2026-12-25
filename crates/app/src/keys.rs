@@ -95,6 +95,8 @@ actions! {
     Export, "내보내기", [(CTRL, Key::M)];
     SaveFrame, "지금 장면을 그림으로 저장", [(CTRL, Key::E)];
     AddSubtitle, "재생 위치에 자막 넣기", [(NONE, Key::T)];
+    SplitSubtitle, "재생 위치에서 자막 나누기", [(SHIFT, Key::S)];
+    MergeSubtitle, "다음 자막과 합치기", [(SHIFT, Key::M)];
     MarkIn, "구간 시작 표시", [(NONE, Key::I)];
     MarkOut, "구간 끝 표시", [(NONE, Key::O)];
     ClearMarks, "구간 표시 삭제", [(NONE, Key::X)];

@@ -105,7 +105,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
-        let op = rng.below(27);
+        let op = rng.below(28);
         let before = p.clone();
         let mut split_error = None;
         let what = match op {
@@ -214,7 +214,9 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             },
             17 => {
                 let length = rng.time(4);
-                p.add_cue(t, length, "하나 둘");
+                if let Some(i) = p.add_cue(t, length, "하나 둘") {
+                    p.subtitles[i].words = vec![0, length / 2];
+                }
                 p.toggle_marker(t);
                 format!("cue and marker {t} {length}")
             }
@@ -272,6 +274,11 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 let (m, from) = (media[rng.below(3) as usize], rng.time(6));
                 p.insert_range(m, from, from + 2 * SECOND, t);
                 format!("insert {m} {from} {t}")
+            }
+            26 => {
+                let merged = rng.below(2) == 0 && p.merge_cue(0);
+                let split = !merged && p.split_cue(t);
+                format!("subtitle at {t} merged {merged} split {split}")
             }
             _ => {
                 p.remove_empty_tracks();

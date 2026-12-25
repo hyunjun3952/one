@@ -189,7 +189,12 @@ impl App {
             return;
         }
         let total: Time = ranges.iter().map(|r| r.1 - r.0).sum();
-        self.cut_ranges(&ranges);
+        let gone = if script.fillers {
+            one_core::is_filler
+        } else {
+            |_: &str| true
+        };
+        self.cut_ranges(&ranges, gone);
         let words = one_core::after_cut(&script.words, &ranges);
         self.message = format!("{:.1}초 삭제", one_core::to_seconds(total));
         if !words.is_empty() {

@@ -26,7 +26,10 @@ impl Timeline {
         const TRACKS: [Action; 3] = [AddVideoTrack, AddAudioTrack, RemoveEmptyTracks];
         match self.menu {
             Menu::Clip => self.clip_menu(ui),
-            Menu::Cue => self.item(ui, "자막 삭제", Pick::Do(Delete)),
+            Menu::Cue => {
+                self.actions_items(ui, &[SplitSubtitle, MergeSubtitle]);
+                self.item(ui, "자막 삭제", Pick::Do(Delete));
+            }
             Menu::Ruler => self.actions_items(ui, &[Marker, MarkIn, MarkOut, ClearMarks, RippleMarks, ZoomFit]),
             Menu::Header(track) => {
                 let Some(t) = editor.project.tracks.get(track) else {

@@ -104,7 +104,7 @@ fn invalid_srt_times_leave_existing_subtitles_alone() {
     let file = app.data.join("bad.srt");
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, "1\n00:00:02,000 --> 00:00:01,000\nnew").unwrap();
-    app.import_srt(&file);
+    app.import_subtitles_from(&file);
     assert_eq!(app.editor.project.subtitles[0].text, "기존");
 }
 
@@ -114,7 +114,7 @@ fn srt_entries_left_out_are_mentioned() {
     let file = app.data.join("a.srt");
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, "1\n00:00:01 --> 00:00:02\na\n\n2\nsoon --> later\nb\n").unwrap();
-    app.import_srt(&file);
+    app.import_subtitles_from(&file);
     assert_eq!(app.editor.project.subtitles.len(), 1);
     assert!(app.message.contains("1개 제외"), "{}", app.message);
 }
@@ -125,8 +125,28 @@ fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
     let file = app.data.join("a.srt");
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, b"1\r\n00:00:00,000 --> 00:00:01,000\r\n\xbe\xc8\xb3\xe7\r\n").unwrap();
-    app.import_srt(&file);
+    app.import_subtitles_from(&file);
     assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+}
+
+#[test]
+fn subtitles_go_out_in_every_format_and_come_back() {
+    let mut app = with_cues("formats", &[(1, "안녕 <3"), (4, "R&D\n둘째 줄")]);
+    let before = app.editor.project.subtitles.clone();
+    std::fs::create_dir_all(&app.data).unwrap();
+    for format in one_core::SubtitleFormat::ALL {
+        let file = app.data.join("out").with_extension(format.extension());
+        app.write_subtitles(&file, format);
+        app.import_subtitles_from(&file);
+        assert_eq!(app.editor.project.subtitles, before, "{}", app.message);
+    }
+    // What most `.smi` files are written in.
+    let old =
+        b"<SAMI><BODY>\r\n<SYNC Start=1000><P Class=KRCC>\xbe\xc8\xb3\xe7\r\n<SYNC Start=2000><P Class=KRCC>&nbsp;";
+    let file = app.data.join("old.smi");
+    std::fs::write(&file, old).unwrap();
+    app.import_subtitles_from(&file);
+    assert_eq!(app.editor.project.subtitles[..], [cue(1, "안녕")]);
 }
 
 #[test]
@@ -304,6 +324,37 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
     assert_eq!(script.words[0].start, 5 * one_core::SECOND);
 }
 
+/// The subtitles count the pause and the hesitation before a word as that word: it is still said.
+#[test]
+fn only_what_was_cut_out_leaves_the_subtitles() {
+    let words = |app: &crate::App| app.editor.project.subtitles[0].text.clone();
+    let mut app = talking("words-cut");
+    let s = one_core::SECOND;
+    app.editor.edit(|p| {
+        p.set_cues(vec![one_core::Cue {
+            start: 0,
+            duration: 8 * s,
+            text: "하나 음, 두울 세엣".to_owned(),
+            words: vec![0, 2 * s, 4 * s, 6 * s],
+        }]);
+    });
+    app.cut_silences(&[(4 * s, 5 * s)]);
+    assert_eq!(words(&app), "하나 음, 두울 세엣");
+    app.review_fillers(&app.editor.snapshot.clone(), vec![cue(2, "음"), cue(4, "어")]);
+    app.cut_script();
+    assert_eq!(words(&app), "하나 두울 세엣");
+    app.speech.script = Some(super::Script {
+        fillers: false,
+        heard: app.editor.snapshot.clone(),
+        words: vec![cue(0, "하나")],
+        marked: vec![true],
+    });
+    app.cut_script();
+    assert_eq!(words(&app), "두울 세엣");
+    app.editor.undo();
+    assert_eq!(words(&app), "하나 두울 세엣");
+}
+
 #[test]
 fn a_download_shows_how_far_it_is_and_ends_in_a_message() {
     let mut app = app("download-window");
@@ -450,6 +501,35 @@ fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() 
     app.editor.finish_gesture();
     app.editor.undo();
     assert_eq!(app.editor.project.subtitles[1].text, "넷째");
+}
+
+#[test]
+fn a_subtitle_is_split_at_the_playhead_and_merged_with_the_next() {
+    use crate::keys::Action::{MergeSubtitle, SplitSubtitle, Undo};
+    let mut app = with_cues("cue-split", &[(1, "하나 둘"), (4, "넷째")]);
+    let texts = |app: &crate::App| {
+        let cues = app.editor.project.subtitles.iter();
+        cues.map(|c| c.text.clone()).collect::<Vec<_>>()
+    };
+    app.playhead = one_core::SECOND;
+    assert!(!app.can(SplitSubtitle), "it begins here");
+    app.playhead += one_core::SECOND / 2;
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("자막", |ui| app.menu_bar(ui));
+    probe.click(SplitSubtitle.label(), |ui| app.menu_bar(ui));
+    assert_eq!(texts(&app), ["하나", "둘", "넷째"]);
+    // The one at the playhead, unless another is selected.
+    app.run(MergeSubtitle);
+    assert_eq!(texts(&app), ["하나", "둘 넷째"]);
+    app.run(Undo);
+    app.timeline.cue = Some(one_core::SECOND);
+    app.run(MergeSubtitle);
+    assert_eq!(texts(&app), ["하나 둘", "넷째"]);
+    app.timeline.cue = Some(4 * one_core::SECOND);
+    assert!(!app.can(MergeSubtitle), "nothing follows the last");
+    app.run(Undo);
+    app.run(Undo);
+    assert_eq!(texts(&app), ["하나 둘", "넷째"]);
 }
 
 /// With no subtitles there is no list: the subtitle menu's greyed "자막 목록" says how to make them, once.

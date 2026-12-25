@@ -117,7 +117,7 @@ impl App {
         }
         let (from, to) = export_panel::ranged(&self.editor.project, self.timeline.marks);
         if to > from {
-            self.cut_ranges(&[(from, to)]);
+            self.cut_ranges(&[(from, to)], |_| true);
             self.seek(from);
         }
     }

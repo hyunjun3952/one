@@ -429,15 +429,16 @@ fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
     // Edited text has no heard times: back to the share of the letters.
     p.set_cue(0, 13 * S, 18 * S, "가 나나나 다다라");
     assert!(p.subtitles[0].words.is_empty());
-    // A cut out of the middle of a cue pulls the later words up with it.
+    // A cut out of the middle of a cue takes the word that begins in it and pulls the later ones up.
     p.set_cues(vec![Cue {
         start: 0,
         duration: 6 * S,
         text: "가 나 다".to_owned(),
         words: vec![0, 2 * S, 4 * S],
     }]);
-    p.cut_time(S, 3 * S);
-    assert_eq!(p.subtitles[0].words, [0, S, 2 * S]);
+    p.cut_time(S, 3 * S, |_| true);
+    assert_eq!(p.subtitles[0].text, "가 다");
+    assert_eq!(p.subtitles[0].words, [0, 2 * S]);
 }
 
 #[test]
