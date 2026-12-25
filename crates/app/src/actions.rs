@@ -369,6 +369,16 @@ impl App {
     }
 
     pub(crate) fn keys_ui(&mut self, ctx: &egui::Context) {
+        if self.shortcuts.resetting {
+            let lines = ["직접 지정한 키가 모두 처음 상태로 바뀌고 되돌릴 수 없습니다."];
+            if let Some(yes) = crate::chrome::ask(ctx, "단축키 초기화", &lines, egui::Button::new("초기화")) {
+                self.shortcuts.resetting = false;
+                if yes {
+                    self.shortcuts.map = Keymap::default();
+                    self.save_keys();
+                }
+            }
+        }
         if !self.shortcuts.window {
             self.shortcuts.rebinding = None;
             return;
@@ -407,10 +417,8 @@ impl App {
                     }
                 });
             });
-            if crate::chrome::footer(ui, |ui| ui.button("초기화").clicked()) {
-                self.shortcuts.map = Keymap::default();
-                self.save_keys();
-            }
+            let reset = egui::RichText::new("초기화").color(crate::chrome::DANGER);
+            self.shortcuts.resetting |= crate::chrome::footer(ui, |ui| ui.button(reset).clicked());
         });
         self.shortcuts.window = open;
     }

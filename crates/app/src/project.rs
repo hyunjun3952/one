@@ -383,7 +383,7 @@ impl App {
         let layers: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         // Each window by its title, which is its id, and how to close it.
         type Close = fn(&mut App);
-        let windows: [(&str, bool, Close); 13] = [
+        let windows: [(&str, bool, Close); 14] = [
             ("끝낼까요?", self.quit_question.is_some(), |a| {
                 a.quit_question = None;
             }),
@@ -416,6 +416,9 @@ impl App {
                     a.speech.script = None;
                 },
             ),
+            ("단축키 초기화", self.shortcuts.resetting, |a| {
+                a.shortcuts.resetting = false;
+            }),
             ("단축키", self.shortcuts.window, |a| a.shortcuts.window = false),
             ("믹서", self.view.mixer, |a| a.view.mixer = false),
             ("스코프", self.view.scopes, |a| a.view.scopes = false),

@@ -9,6 +9,8 @@ pub(crate) struct Shortcuts {
     pub window: bool,
     /// What the window is narrowed to.
     pub search: String,
+    /// Putting every key back waits for a yes.
+    pub resetting: bool,
 }
 
 impl Shortcuts {
@@ -18,6 +20,7 @@ impl Shortcuts {
             rebinding: None,
             window: false,
             search: String::new(),
+            resetting: false,
         }
     }
 }
