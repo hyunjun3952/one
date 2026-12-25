@@ -293,12 +293,13 @@ impl Project {
             shift = shift.min(next - until);
         }
         let shift = if later_any { shift.max(0) } else { 0 };
+        let said = |_: &str| true;
         if until <= to - shift {
-            self.cut_time(to - shift, to);
+            self.cut_time(to - shift, to, said);
         } else if next.is_some() {
-            self.cut_time(until, until + shift);
+            self.cut_time(until, until + shift, said);
         } else if until < to {
-            self.cut_time(until, to);
+            self.cut_time(until, to, said);
         }
         for clip in self.open_clips_where(move |c| c.start >= to) {
             clip.start -= shift;

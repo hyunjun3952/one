@@ -304,6 +304,37 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
     assert_eq!(script.words[0].start, 5 * one_core::SECOND);
 }
 
+/// The subtitles count the pause and the hesitation before a word as that word: it is still said.
+#[test]
+fn only_what_was_cut_out_leaves_the_subtitles() {
+    let words = |app: &crate::App| app.editor.project.subtitles[0].text.clone();
+    let mut app = talking("words-cut");
+    let s = one_core::SECOND;
+    app.editor.edit(|p| {
+        p.set_cues(vec![one_core::Cue {
+            start: 0,
+            duration: 8 * s,
+            text: "하나 음, 두울 세엣".to_owned(),
+            words: vec![0, 2 * s, 4 * s, 6 * s],
+        }]);
+    });
+    app.cut_silences(&[(4 * s, 5 * s)]);
+    assert_eq!(words(&app), "하나 음, 두울 세엣");
+    app.review_fillers(&app.editor.snapshot.clone(), vec![cue(2, "음"), cue(4, "어")]);
+    app.cut_script();
+    assert_eq!(words(&app), "하나 두울 세엣");
+    app.speech.script = Some(super::Script {
+        fillers: false,
+        heard: app.editor.snapshot.clone(),
+        words: vec![cue(0, "하나")],
+        marked: vec![true],
+    });
+    app.cut_script();
+    assert_eq!(words(&app), "두울 세엣");
+    app.editor.undo();
+    assert_eq!(words(&app), "하나 두울 세엣");
+}
+
 #[test]
 fn a_download_shows_how_far_it_is_and_ends_in_a_message() {
     let mut app = app("download-window");

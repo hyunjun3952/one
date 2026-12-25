@@ -1,5 +1,5 @@
 //! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
-use crate::{Project, Time, within};
+use crate::{Project, SECOND, Time, within};
 use serde::{Deserialize, Serialize};
 
 /// No cue starts or lasts beyond this; edits and the file check agree on it.
@@ -126,7 +126,52 @@ impl SubtitleStyle {
     }
 }
 
+/// How long after it begins a word is certainly being said: what is heard before is within the error of a word time.
+const INTO_WORD: Time = SECOND / 10;
+
 impl Cue {
+    /// How many words of `text` have a time of their own: none, or all but those of a translation.
+    fn timed(&self) -> usize {
+        let count = self.text.split_whitespace().count();
+        if self.words.len() <= count { self.words.len() } else { 0 }
+    }
+
+    /// When the timed word `i` is being said, on the timeline. What follows a word up to the next one is mostly
+    /// a pause, so this is near its beginning.
+    fn said_at(&self, i: usize) -> Time {
+        let begins = self.words[i];
+        let ends = self.words.get(i + 1).copied().unwrap_or(self.duration);
+        self.start + begins + ((ends - begins) / 2).clamp(0, INTO_WORD)
+    }
+
+    /// The text with only the words, counted from 0, that `keep` wants. Lines left without a word are gone.
+    fn text_of(&self, keep: impl Fn(usize) -> bool) -> String {
+        let mut word = 0..;
+        let lines = self.text.lines().map(|line| {
+            let kept = line.split_whitespace().filter(|_| word.next().is_some_and(&keep));
+            kept.collect::<Vec<_>>().join(" ")
+        });
+        lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Takes the words said in `from .. to` for which `gone` holds out of the text. False when it took all that is
+    /// said, and only a translation is left at most.
+    pub(crate) fn cut_words(&mut self, from: Time, to: Time, gone: impl Fn(&str) -> bool) -> bool {
+        let said = |i| (from..to).contains(&self.said_at(i));
+        // Asked first: a cut far from this cue does not read its text.
+        if !(0..self.words.len()).any(said) || self.timed() == 0 {
+            return true;
+        }
+        let words = self.text.split_whitespace().take(self.words.len()).enumerate();
+        let gone: Vec<bool> = words.map(|(i, w)| said(i) && gone(w)).collect();
+        if gone.contains(&true) {
+            self.text = self.text_of(|i| gone.get(i) != Some(&true));
+            let mut gone = gone.iter();
+            self.words.retain(|_| gone.next() != Some(&true));
+        }
+        !self.words.is_empty()
+    }
+
     /// Puts its times, those of its words included, where `map` says.
     pub(crate) fn remap(&mut self, map: impl Fn(Time) -> Time) {
         let (start, end) = (map(self.start), map(self.end()));

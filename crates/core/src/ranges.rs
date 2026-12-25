@@ -3,8 +3,9 @@ use crate::compound::offset_of;
 use crate::{Clip, Generated, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind, to_seconds};
 
 impl Project {
-    /// Takes `from .. to` out of the subtitles and markers; later ones move earlier.
-    pub(crate) fn cut_time(&mut self, from: Time, to: Time) {
+    /// Takes `from .. to` out of the subtitles and markers; later ones move earlier. The words said in it for which
+    /// `gone` holds leave the subtitles.
+    pub(crate) fn cut_time(&mut self, from: Time, to: Time, gone: impl Fn(&str) -> bool) {
         let map = |t: Time| {
             if t < from {
                 t
@@ -22,10 +23,11 @@ impl Project {
             }
         }
         if self.subtitles.last().is_some_and(|c| c.end() > from) {
-            for c in &mut self.subtitles {
+            self.subtitles.retain_mut(|c| {
+                let said = c.cut_words(from, to, &gone);
                 c.remap(map);
-            }
-            self.subtitles.retain(|c| c.duration > 0);
+                said && c.duration > 0
+            });
         }
     }
 
@@ -83,6 +85,12 @@ impl Project {
 
     /// Removes the stretches from every track and closes the gaps. They must not overlap.
     pub fn remove_ranges(&mut self, ranges: &[(Time, Time)]) -> bool {
+        self.remove_ranges_saying(ranges, |_| true)
+    }
+
+    /// `remove_ranges` where only the words for which `gone` holds were said: a pause next to a word may count as
+    /// that word in the subtitles, which must not lose it with the pause.
+    pub fn remove_ranges_saying(&mut self, ranges: &[(Time, Time)], gone: impl Fn(&str) -> bool) -> bool {
         let mut ranges: Vec<(Time, Time)> = ranges.iter().copied().filter(|r| r.0 >= 0 && r.1 > r.0).collect();
         // Latest first, so that closing one gap does not move the ones still to go.
         ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
@@ -94,7 +102,7 @@ impl Project {
             for c in self.open_clips_where(move |c| c.start >= to) {
                 c.start -= to - from;
             }
-            self.cut_time(from, to);
+            self.cut_time(from, to, &gone);
         }
         self.drop_unused();
         *self != before
@@ -407,7 +415,7 @@ fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Tim
 }
 
 /// Only the sounds of hesitating, once punctuation and brackets are gone.
-fn is_filler(text: &str) -> bool {
+pub fn is_filler(text: &str) -> bool {
     let sound = |c: char| "음어으아에흠".contains(c);
     let mut letters = text.chars().filter(|c| c.is_alphanumeric()).peekable();
     // A caption such as "[음악]" is music, not a hesitation: it has letters outside the set.

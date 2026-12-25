@@ -1,7 +1,7 @@
 //! Subtitles and markers stay with the pictures they are about when something over those is taken out or retimed.
 mod common;
 use common::*;
-use one_core::{Project, TrackKind};
+use one_core::{Cue, Project, TrackKind};
 
 /// S1-4: the recording runs on under both titles, so the words on it do not move.
 #[test]
@@ -140,6 +140,80 @@ fn inserting_over_a_locked_film_leaves_its_words_and_markers() {
     let source = p.media[0].id;
     p.insert_range(source, 0, 2 * S, 5 * S).unwrap();
     assert_eq!(said(&p), [3000, 10000, 21000]);
+}
+
+/// A cue of 3 s at 2 s that says "음 하나" and "둘 셋" on two lines, a word at 0, 0.4, 1 and 2 s.
+fn heard() -> Cue {
+    Cue {
+        start: 2 * S,
+        duration: 3 * S,
+        text: "음 하나\n둘 셋".to_owned(),
+        words: vec![0, 2 * S / 5, S, 2 * S],
+    }
+}
+
+#[test]
+fn a_word_that_is_cut_out_leaves_the_text_of_its_subtitle() {
+    let frame = S / 60;
+    // A cut runs from whole frame to whole frame, so it may miss a little of the word on either side.
+    for (from, to, text, words) in [
+        (2 * S + frame, 2 * S + 2 * S / 5 - frame, "하나\n둘 셋", 3),
+        (3 * S + frame, 4 * S - frame, "음 하나\n셋", 3),
+        (2 * S, 4 * S, "셋", 1),
+        // A pause after a word is no word.
+        (3 * S + S / 2, 4 * S - frame, "음 하나\n둘 셋", 4),
+        // Around the end of a word, a hair into the next one.
+        (3 * S, 4 * S + frame, "음 하나\n셋", 3),
+        (6 * S, 7 * S, "음 하나\n둘 셋", 4),
+    ] {
+        let (mut p, _) = film(20);
+        p.set_cues(vec![heard()]);
+        assert!(p.remove_ranges(&[(from, to)]));
+        assert_eq!(
+            (p.subtitles[0].text.as_str(), p.subtitles[0].words.len()),
+            (text, words)
+        );
+    }
+}
+
+#[test]
+fn cutting_words_leaves_a_translation_and_text_without_word_times() {
+    let (mut p, _) = film(20);
+    let typed = Cue {
+        start: 10 * S,
+        words: Vec::new(),
+        ..heard()
+    };
+    p.set_cues(vec![heard(), typed.clone()]);
+    p.add_translation(&[
+        Cue {
+            text: "one two three".to_owned(),
+            ..heard()
+        },
+        Cue {
+            text: "typed".to_owned(),
+            ..typed
+        },
+    ])
+    .unwrap();
+    p.remove_ranges(&[(2 * S, 3 * S), (10 * S, 11 * S)]);
+    let texts = |p: &Project| p.subtitles.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&p), ["둘 셋\none two three", "음 하나\n둘 셋\ntyped"]);
+    // Every word is cut, though not every frame: no translation of nothing is left for a moment.
+    p.remove_ranges(&[(2 * S + S / 60, 4 * S - S / 60)]);
+    assert_eq!(texts(&p), ["음 하나\n둘 셋\ntyped"]);
+}
+
+/// Any edit that closes up cuts the words with the sound, not only the one that cuts words.
+#[test]
+fn a_ripple_delete_takes_the_words_of_its_clip() {
+    let (mut p, _) = film(20);
+    p.split(3 * S, None);
+    p.split(4 * S, None);
+    p.set_cues(vec![heard()]);
+    let middle = p.tracks[0].clips[1].group;
+    assert!(p.delete(middle, true));
+    assert_eq!(p.subtitles[0].text, "음 하나\n셋");
 }
 
 /// What is said across the insert point goes on after it, with the picture.
