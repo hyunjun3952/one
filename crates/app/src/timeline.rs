@@ -379,6 +379,8 @@ impl Timeline {
         );
         let bar = (editor.project.duration() > self.span(width)).then_some(bar);
         if response.secondary_clicked()
+            // Not in the middle of a drag: the release that ends it would be swallowed.
+            && self.drag.is_none()
             && let Some(p) = response.interact_pointer_pos()
         {
             self.right_click(area, &rows, editor, playhead, p);

@@ -2,7 +2,8 @@
 use super::*;
 
 pub(crate) fn data_dir() -> PathBuf {
-    let var = |k| std::env::var_os(k).map(PathBuf::from);
+    // Set but empty would put the data in whatever folder the app was started from.
+    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     var("ONE_DATA_DIR")
         .or_else(|| var("APPDATA").map(|d| d.join("one")))
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("one")))

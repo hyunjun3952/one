@@ -138,3 +138,29 @@ fn a_cue_longer_than_the_screen_is_cut_to_what_fits() {
     // The end of the text is what is on the screen: the start is what ran off the top.
     assert!(long.y >= -(long.height as i32));
 }
+
+#[test]
+fn a_space_where_the_line_is_full_does_not_start_the_next() {
+    assert_eq!(wrap(&|_| 1.0, "ab cd", 2.0), ["ab", "cd"]);
+}
+
+#[test]
+fn a_word_cut_in_two_is_still_one_word() {
+    let red = [255, 0, 0];
+    let style = SubtitleStyle {
+        highlight: Some(red),
+        outline: 0.0,
+        ..SubtitleStyle::default()
+    };
+    let mut s = Subtitles::default();
+    // One word far wider than the screen, then another: the second word is the last letter alone.
+    let text = format!("{} 나", "가".repeat(40));
+    let mut lit = |word| {
+        pixels(
+            &s.bitmap_at(&text, &style, (640, 360), Some(word)).unwrap().unwrap(),
+            red,
+        )
+    };
+    let (long, last) = (lit(0), lit(1));
+    assert!(last > 0 && long > last * 20, "{long} {last}");
+}

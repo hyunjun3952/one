@@ -299,6 +299,9 @@ impl App {
 
     /// Ends an undo step whose control was let go without saying so, as a colour picker does.
     pub(crate) fn release_gesture(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.editor.given_up = false;
+        }
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
             self.editor.finish_gesture();
         }
@@ -307,7 +310,10 @@ impl App {
     pub(crate) fn save(&mut self) {
         match self.editor.save_now(&self.data) {
             Ok(()) => self.message = format!("저장: {}", self.editor.path.display()),
-            Err(e) => self.fail(format!("저장 실패: {e:#}")),
+            Err(e) => {
+                self.editor.unsaved();
+                self.fail(format!("저장 실패: {e:#}"));
+            }
         }
     }
 
@@ -394,9 +400,16 @@ impl App {
             ("자막 바꾸기", self.speech.ask_replace.is_some(), |a| {
                 a.speech.ask_replace = None
             }),
-            ("대본으로 편집", self.speech.script.is_some(), |a| {
-                a.speech.script = None
-            }),
+            // One window, headed by what it was opened for.
+            (
+                if self.speech.script.as_ref().is_some_and(|s| s.fillers) {
+                    "군말 후보 확인"
+                } else {
+                    "대본으로 편집"
+                },
+                self.speech.script.is_some(),
+                |a| a.speech.script = None,
+            ),
             ("단축키", self.shortcuts.window, |a| a.shortcuts.window = false),
             ("믹서", self.view.mixer, |a| a.view.mixer = false),
             ("스코프", self.view.scopes, |a| a.view.scopes = false),

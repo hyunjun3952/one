@@ -85,6 +85,8 @@ pub struct Editor {
     dirty_first: Option<Instant>,
     /// The last save did not work: what is on disk is older than what is on the screen.
     save_failed: bool,
+    /// A drag was given up with Escape and the button is still down: what it goes on saying is not taken.
+    pub given_up: bool,
     /// The last change dropped keyframes that held the picture still, until the app has said so.
     pub steadied_away: bool,
 }
@@ -117,6 +119,7 @@ impl Editor {
             dirty_since: None,
             dirty_first: None,
             save_failed: false,
+            given_up: false,
             steadied_away: false,
         }
     }
@@ -251,11 +254,15 @@ impl Editor {
     /// still had open is its own undo step, so the two do not share one starting point.
     pub fn start_gesture(&mut self, owner: egui::Id) {
         self.finish_gesture();
+        self.given_up = false;
         self.gesture = Some((owner, self.project.clone()));
     }
 
     /// A drag in progress: `change` is applied to the state from before the drag, every frame.
     pub fn gesture(&mut self, owner: egui::Id, change: impl FnOnce(&mut Project)) {
+        if self.given_up {
+            return;
+        }
         if self.gesture.as_ref().is_none_or(|(held, _)| *held != owner) {
             self.start_gesture(owner);
         }
@@ -326,6 +333,7 @@ impl Editor {
 
     /// Escape: the drag is given up and nothing of it is kept.
     pub fn cancel_gesture(&mut self) {
+        self.given_up = true;
         if let Some((_, before)) = self.gesture.take()
             && before != self.project
         {
@@ -403,6 +411,13 @@ impl Editor {
             return result;
         }
         Ok(())
+    }
+
+    /// What is on the screen did not get to the disk: shown as failed, and tried again.
+    pub fn unsaved(&mut self) {
+        let now = Instant::now();
+        (self.dirty_since, self.dirty_first) = (Some(now), Some(now));
+        self.save_failed = true;
     }
 
     pub fn save_state(&self) -> SaveState {

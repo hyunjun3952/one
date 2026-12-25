@@ -166,7 +166,8 @@ pub fn shrunk(frame: &Frame, max: (u32, u32), draft: bool) -> Result<(u32, u32, 
 pub struct Canvas {
     size: (u32, u32),
     colour: Colour,
-    scaler: Option<Scaler>,
+    /// With whether it was made for a draft, which scales more roughly.
+    scaler: Option<(bool, Scaler)>,
     /// Playback: a faster filter when scaling down, which bicubic spends 4 ms of a 1080p60 frame on.
     pub draft: bool,
 }
@@ -543,15 +544,19 @@ impl Canvas {
         let source = if from == (w, h) {
             picture
         } else {
-            if self.scaler.as_ref().is_none_or(|s| (s.from, s.to) != (from, (w, h))) {
+            if self
+                .scaler
+                .as_ref()
+                .is_none_or(|(draft, s)| (*draft, s.from, s.to) != (self.draft, from, (w, h)))
+            {
                 let filter = if self.draft {
                     software::scaling::Flags::BILINEAR
                 } else {
                     software::scaling::Flags::BICUBIC
                 };
-                self.scaler = Some(Scaler::new(from, (w, h), filter)?);
+                self.scaler = Some((self.draft, Scaler::new(from, (w, h), filter)?));
             }
-            scaled = self.scaler.as_mut().unwrap().run(picture)?;
+            scaled = self.scaler.as_mut().unwrap().1.run(picture)?;
             &scaled
         };
         for (plane, rows, top) in [(0, h, y), (1, h / 2, y / 2)] {

@@ -99,12 +99,6 @@ impl App {
             self.editor.start_gesture(held);
             ui.data_mut(|d| d.insert_temp(held, (id, grab, shown, from)));
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape))
-            && ui.data(|d| d.get_temp::<(u32, Grab, Boxed, Pos2)>(held).is_some())
-        {
-            grabbed(ui);
-            self.editor.cancel_gesture();
-        }
         let start: Option<(u32, Grab, Boxed, Pos2)> = ui.data(|d| d.get_temp(held));
         if let Some((clip, grab, before, from)) = start
             && clip == id

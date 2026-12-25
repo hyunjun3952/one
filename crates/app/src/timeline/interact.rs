@@ -252,6 +252,7 @@ impl Timeline {
         playhead: &mut Time,
     ) {
         if let Some(p) = response.hover_pos()
+            && self.tool == Tool::Select
             && (matches!(self.drag, Some(Drag::Trim { .. } | Drag::Roll { .. }))
                 || (self.drag.is_none() && self.hit(area, rows, editor, p).is_some_and(|h| h.1.is_some())))
         {
@@ -276,7 +277,7 @@ impl Timeline {
         let pointer = response.interact_pointer_pos();
         if response.drag_started_by(PointerButton::Primary) || response.clicked() {
             let Some(p) = pressed.or(pointer) else { return };
-            if !self.begin_drag(&at, editor, p) {
+            if !self.begin_drag(&at, editor, p, *playhead) {
                 return;
             }
             editor.start_gesture(response.id);
@@ -383,7 +384,7 @@ impl Timeline {
     }
 
     /// Selects what was pressed at `p` and takes hold of it. False when there is nothing more to do.
-    fn begin_drag(&mut self, at: &Pointed, editor: &mut Editor, p: Pos2) -> bool {
+    fn begin_drag(&mut self, at: &Pointed, editor: &mut Editor, p: Pos2, playhead: Time) -> bool {
         let Pointed {
             ui,
             response,
@@ -401,7 +402,9 @@ impl Timeline {
             match self.tool {
                 Tool::Select => {}
                 Tool::Razor => {
-                    let t = editor.project.snap(self.time(area, p.x), self.near(), None, &[]);
+                    let t = editor
+                        .project
+                        .snap(self.time(area, p.x), self.near(), None, &[playhead]);
                     if let Some(group) = hit.and_then(|h| editor.project.clip(h.0)).map(|c| c.group) {
                         editor.edit(|project| {
                             project.split(t, Some(group));
@@ -493,12 +496,11 @@ impl Timeline {
             Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[]))),
             Drag::Move { group, start, offset } if response.dragged() || response.drag_stopped() => {
                 let head = *playhead;
+                // The clip that was taken hold of: what is linked to it may be shorter.
+                let held = self.grabbed.map(|g| g.0);
                 editor.drag_clips(response.id, |project| {
                     // Snap whichever edge of the grabbed clip is closer to something.
-                    let length = project
-                        .group(group)
-                        .find(|c| c.start == start)
-                        .map_or(0, |c| c.duration);
+                    let length = held.and_then(|id| project.clip(id)).map_or(0, |c| c.duration);
                     let wanted = (t - offset).max(0);
                     let by_start = project.snap(wanted, near, Some(group), &[head]) - wanted;
                     // Dragged to the very start it stays there: the end must not pull it back off 0.

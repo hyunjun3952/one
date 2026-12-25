@@ -180,12 +180,11 @@ fn icon_button(ui: &mut egui::Ui, text: &str, action: Action, enabled: bool, on:
     // Drawn, not written: the arrow character comes out wrong with some system fonts.
     let menu = if action == AddTitle { 14.0 } else { 0.0 };
     let size = vec2(pad * 2.0 + icon + gap + galley.size().x + menu, 28.0);
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
+    // Disabled as a widget, so that the pointer on it is told why and not what it would do.
+    let response = ui.add_enabled(enabled, |ui: &mut egui::Ui| {
+        ui.allocate_exact_size(size, egui::Sense::click()).1
+    });
+    let rect = response.rect;
     let style = *ui.style().interact(&response);
     let ink = if enabled {
         style.fg_stroke.color

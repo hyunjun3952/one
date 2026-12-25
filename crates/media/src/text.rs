@@ -308,6 +308,10 @@ fn wrap(advance_of: &impl Fn(char) -> f32, text: &str, width: f32) -> Vec<String
                 lines.push(line.trim_end().to_owned());
                 used = rest.chars().map(advance_of).sum();
                 line = rest;
+                // The space that did not fit is the break itself.
+                if c == ' ' && line.is_empty() {
+                    continue;
+                }
             }
             line.push(c);
             used += advance;
@@ -379,24 +383,24 @@ struct Layout {
 }
 
 /// How much of each pixel the letters cover: all of them, and those of the word being said.
-fn cover(fonts: &[Face; 2], lines: &[(&str, f32)], at: &Layout, word: Option<usize>) -> (Vec<f32>, Vec<f32>) {
+fn cover(
+    fonts: &[Face; 2],
+    lines: &[(&str, f32)],
+    at: &Layout,
+    word: Option<usize>,
+    numbers: &[usize],
+) -> (Vec<f32>, Vec<f32>) {
     let (width, height) = (at.width, at.height);
     let mut fill = vec![0.0f32; width * height];
     // The letters of the word being said, drawn again in the highlight colour.
     let mut lit = vec![0.0f32; if word.is_some() { width * height } else { 0 }];
-    // Words are counted as the cue's own words are, though a word too long for a line is cut in two.
-    let mut counted = 0;
+    let mut numbers = numbers.iter();
     for (i, &(line, w)) in lines.iter().enumerate() {
         let mut x = at.pad as f32 + (at.widest - w) / 2.0;
         let baseline = at.pad as f32 + i as f32 * at.line_height + fonts[0].ascent;
-        let mut inside = false;
         for c in line.chars() {
-            if c.is_whitespace() {
-                inside = false;
-            } else if !inside {
-                (inside, counted) = (true, counted + 1);
-            }
-            let spoken = word.is_some_and(|w| w + 1 == counted) && !c.is_whitespace();
+            let number = if c.is_whitespace() { None } else { numbers.next() };
+            let spoken = word.is_some() && number.copied() == word;
             let (face, glyph) = face(fonts, c);
             face.draw(glyph, point(x, baseline), |px, py, coverage| {
                 if (0..width as isize).contains(&px) && (0..height as isize).contains(&py) {
@@ -475,7 +479,14 @@ fn draw(
     let line_height = fonts[0].line_height.max(1.0);
     let fits = (style.bottom * canvas.1 as f32 / line_height).ceil() as usize + 1;
     let dropped = lines.len().saturating_sub(fits);
-    let word = word.and_then(|w| w.checked_sub(lines[..dropped].iter().map(|l| l.split_whitespace().count()).sum()));
+    // The word each letter belongs to: a word too long for a line is cut in two and still one word.
+    let numbers: Vec<usize> = text
+        .split_whitespace()
+        .enumerate()
+        .flat_map(|(n, w)| std::iter::repeat_n(n, w.chars().count()))
+        .collect();
+    let letters = |l: &String| l.chars().filter(|c| !c.is_whitespace()).count();
+    let skipped: usize = lines[..dropped].iter().map(letters).sum();
     let lines = &lines[dropped..];
     let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
     let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
@@ -496,7 +507,7 @@ fn draw(
         width,
         height,
     };
-    let (fill, lit) = cover(&fonts, &lines, &at, word);
+    let (fill, lit) = cover(&fonts, &lines, &at, word, &numbers[skipped.min(numbers.len())..]);
     let edge = grow(&fill, width, outline);
     let rgba = paint(style, width, height, &fill, &lit, &edge, (outline, shadow));
     Some(Bitmap {
