@@ -256,6 +256,16 @@ impl App {
         self.ask_file(|dialog| only_projects(dialog).pick_file(), Self::open_project_at);
     }
 
+    /// Files dropped on the window or given to the program: a project is opened, anything else goes into the media list.
+    /// shortcut: with a project the other files are left out, until someone drops both and wants them in it.
+    pub(crate) fn open_files(&mut self, files: Vec<PathBuf>) {
+        let named = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        match files.iter().find(|p| named(p) && one_core::is_project(p)) {
+            Some(project) => self.open_project_at(crate::stored_path(project.clone())),
+            None => self.import(files),
+        }
+    }
+
     pub(crate) fn open_project_at(&mut self, path: PathBuf) {
         let again = path.clone();
         if self.ask_before_leaving(move |app| app.open_project_at(again)) {

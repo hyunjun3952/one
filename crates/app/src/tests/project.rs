@@ -461,3 +461,25 @@ fn a_subtitle_export_refuses_a_project_file_that_cannot_be_opened() {
     assert_eq!(std::fs::read_to_string(&plain).unwrap(), "hello");
     std::fs::remove_dir_all(&app.data).unwrap();
 }
+
+#[test]
+fn a_dropped_project_is_opened_and_a_dropped_file_is_imported() {
+    let mut app = app("drop-project");
+    std::fs::create_dir_all(&app.data).unwrap();
+    let other = app.data.join("other.one.json");
+    one_core::save(&Project::default(), &other).unwrap();
+    // Work that would be lost is asked about, as when it is opened from the menu.
+    app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
+    app.open_files(vec![other.clone()]);
+    assert!(app.leave_question.take().is_some() && app.editor.path != other);
+    app.speech.listening = None;
+    app.open_files(vec![other.clone()]);
+    assert_eq!(app.editor.path, other);
+    // Some other JSON is no project, nor a file to edit.
+    let plain = app.data.join("notes.json");
+    std::fs::write(&plain, "{}").unwrap();
+    app.open_files(vec![plain]);
+    assert_eq!(app.editor.path, other);
+    assert!(app.errors.lock().unwrap().as_ref().unwrap().contains("가져오기 실패"));
+    std::fs::remove_dir_all(&app.data).unwrap();
+}

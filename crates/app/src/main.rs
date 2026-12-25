@@ -280,7 +280,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         if !dropped.is_empty() {
-            self.import(dropped);
+            self.open_files(dropped);
         }
         // Asked again now and then: one may be plugged in while the editor is open.
         if self.microphone_asked.is_none_or(|t| t.elapsed().as_secs() >= 2) {
@@ -417,7 +417,7 @@ fn run() -> anyhow::Result<()> {
             app.file_dialog = app.file_dialog.set_parent(cc);
             app.find_encoders();
             let shot_with_media = shot.is_some() && !files.is_empty();
-            app.import(files);
+            app.open_files(files);
             // Screenshot presets such as select and export need a clip to work with.
             if shot_with_media && let Some(view::NextStep::Add(id)) = app.next_step() {
                 app.editor.edit(|p| {
