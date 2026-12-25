@@ -104,12 +104,18 @@ impl Source {
             raw.set_channel_layout(ChannelLayout::default(raw.channels() as i32));
         }
         let format = ff::format::Sample::F32(sample::Type::Packed);
+        let input = software::resampling::context::Definition {
+            format: raw.format(),
+            channel_layout: raw.channel_layout(),
+            rate: raw.rate() * self.exact.1,
+        };
+        // A broadcast may change its channels or rate on the way.
         let resampler = match &mut self.resampler {
-            Some(r) => r,
-            None => self.resampler.insert(software::resampling::Context::get(
-                raw.format(),
-                raw.channel_layout(),
-                raw.rate() * self.exact.1,
+            Some(r) if *r.input() == input => r,
+            resampler => resampler.insert(software::resampling::Context::get(
+                input.format,
+                input.channel_layout,
+                input.rate,
                 format,
                 ChannelLayout::STEREO,
                 self.exact.0 * 100,
@@ -118,7 +124,7 @@ impl Source {
         let capacity = raw.samples() * self.rate as usize / raw.rate().max(1) as usize + 256;
         let mut out = frame::Audio::new(format, capacity, ChannelLayout::STEREO);
         // The resampler is told the clip's speed through these two rates.
-        raw.set_rate(raw.rate() * self.exact.1);
+        raw.set_rate(input.rate);
         out.set_rate(self.exact.0 * 100);
         resampler.run(&raw, &mut out)?;
         let (mut out, pts) = self.realign(out, raw.timestamp().map(|t| self.demux.time(t)));

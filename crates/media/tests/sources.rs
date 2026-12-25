@@ -297,6 +297,43 @@ fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A broadcast that goes from a mono programme to a stereo one at another rate.
+#[test]
+fn sound_that_changes_its_rate_and_channels_goes_on() {
+    one_media::init().unwrap();
+    let d = dir("sound-changes");
+    let mut whole = Vec::new();
+    for (name, rate, channels, from) in [("a.ts", "44100", "1", "0"), ("b.ts", "48000", "2", "1")] {
+        let part = d.join(name);
+        let tone = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=1,volume=4", "-c:a", "aac"];
+        let kind = ["-ar", rate, "-ac", channels, "-output_ts_offset", from];
+        ffmpeg(&[&tone[..], &kind, &[part.to_str().unwrap()]].concat());
+        whole.extend(std::fs::read(part).unwrap());
+    }
+    let src = d.join("whole.ts");
+    std::fs::write(&src, whole).unwrap();
+    let mut p = Project::default();
+    let media = p.add_media(src, 2 * SECOND, None, 1);
+    p.append(media).unwrap();
+    let mut mixer = Mixer::new(48_000);
+    let mix = mixer.mix(&p, 0, 2 * 48_000).unwrap();
+    assert_eq!(mixer.take_failure(), None);
+    for (part, from) in [("first", 0.3), ("second", 1.3)] {
+        let half: Vec<f32> = mix[(from * 48_000.0) as usize * 2..][..48_000]
+            .iter()
+            .step_by(2)
+            .copied()
+            .collect();
+        let rises = half.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        assert!(
+            (215..=225).contains(&rises),
+            "{part}: {rises} waves in half a second, not 220"
+        );
+    }
+    drop(mixer);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// A stream no decoder here reads (Apple's spatial sound of an iPhone recording) is left out, and the others keep
 /// their places: also in a project saved when it was still counted.
 #[test]
