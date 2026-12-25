@@ -150,9 +150,19 @@ fn the_export_window_offers_what_the_format_can_do() {
         assert_eq!(quality, codec == Codec::ProRes, "{codec:?}");
     }
     app.exporting.window = None;
-    app.timeline.marks = (Some(0), None);
+    app.timeline.marks = (Some(one_core::SECOND), None);
     app.open_export();
+    // What the chapters are of: the marked part, or everything once that is unticked.
+    let of = |app: &App| {
+        app.exporting
+            .window
+            .unwrap()
+            .range(&app.editor.project, app.timeline.marks)
+    };
+    let end = app.editor.project.duration();
+    assert_eq!(of(&app), (one_core::SECOND, end));
     let mut probe = crate::tests::probe::Probe::default();
     probe.click("표시한 구간만", |ui| show(ui, &mut app));
     assert!(!app.exporting.window.unwrap().marked_only, "it starts ticked");
+    assert_eq!(of(&app), (0, end));
 }

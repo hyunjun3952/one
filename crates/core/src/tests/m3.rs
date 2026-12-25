@@ -150,25 +150,34 @@ fn chapters_list_the_markers_for_youtube() {
     let mut p = project();
     p.toggle_marker(5 * S);
     p.toggle_marker(15 * S);
-    assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 챕터 2\n00:15 챕터 3\n");
+    let whole = (0, 20 * S);
+    assert_eq!(p.chapters(whole), "00:00 챕터 1\n00:05 챕터 2\n00:15 챕터 3\n");
     p.set_marker(5 * S, MarkerColor::Red, "게임 시작");
-    assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 게임 시작\n00:15 챕터 3\n");
+    assert_eq!(p.chapters(whole), "00:00 챕터 1\n00:05 게임 시작\n00:15 챕터 3\n");
+    // Of a part, as that video plays: a marker at its start names the first chapter.
+    assert_eq!(p.chapters((3 * S, 15 * S)), "00:00 챕터 1\n00:02 게임 시작\n");
+    assert_eq!(p.chapters((5 * S, 20 * S)), "00:00 게임 시작\n00:10 챕터 2\n");
+    p.toggle_marker(0);
+    p.set_marker(0, MarkerColor::Red, "인사");
+    assert!(p.chapters(whole).starts_with("00:00 인사\n00:05 게임 시작\n"));
 }
 
 #[test]
 fn youtube_ignores_chapters_unless_there_are_three_ten_seconds_apart() {
     let mut p = project();
-    assert!(p.chapter_problem().is_some(), "one chapter");
+    let problem = |p: &Project| p.chapter_problem((0, p.duration()));
+    assert!(problem(&p).is_some(), "one chapter");
     p.toggle_marker(5 * S);
     p.toggle_marker(8 * S);
-    let problem = p.chapter_problem().unwrap();
-    assert!(problem.contains("10초"), "{problem}");
+    let short = problem(&p).unwrap();
+    assert!(short.contains("10초"), "{short}");
     p.toggle_marker(8 * S);
     p.append(p.media[0].id);
     p.toggle_marker(15 * S);
     p.toggle_marker(5 * S);
     p.toggle_marker(30 * S);
-    assert_eq!(p.chapter_problem(), None);
+    assert_eq!(problem(&p), None);
+    assert!(p.chapter_problem((0, 35 * S)).is_some(), "the last is cut to 5 s");
 }
 
 #[test]

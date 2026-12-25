@@ -29,6 +29,13 @@ pub struct Form {
     pub(crate) marked_only: bool,
 }
 
+impl Form {
+    /// The stretch of the timeline that the file will hold.
+    fn range(self, project: &Project, marks: crate::timeline::Marks) -> (Time, Time) {
+        ranged(project, if self.marked_only { marks } else { (None, None) })
+    }
+}
+
 /// One export waiting its turn, with the timeline as it was when it was added.
 pub struct Queued {
     pub(crate) project: Arc<Project>,
@@ -168,7 +175,7 @@ impl App {
     pub(crate) fn queue_export(&mut self, form: Form, path: PathBuf) {
         // The whole timeline goes along, so that transitions and fades at the marks look as they do here.
         let (project, marks) = self.exported();
-        let range = form.marked_only.then(|| ranged(&project, marks));
+        let range = form.marked_only.then(|| form.range(&project, marks));
         let settings = Export {
             path,
             range,
@@ -260,7 +267,7 @@ impl App {
         }
     }
 
-    fn save_chapters(&mut self) {
+    fn save_chapters(&mut self, text: String) {
         self.ask_file(
             |dialog| {
                 dialog
@@ -268,7 +275,7 @@ impl App {
                     .set_file_name("chapters.txt")
                     .save_file()
             },
-            |app, path| app.save_text(&path, &app.exported().0.chapters()),
+            move |app, path| app.save_text(&path, &text),
         );
     }
 
@@ -369,7 +376,7 @@ impl App {
                     "저장 위치 선택"
                 };
                 if !project.markers.is_empty()
-                    && let Some(problem) = project.chapter_problem()
+                    && let Some(problem) = project.chapter_problem(form.range(&project, marks))
                 {
                     ui.weak(problem);
                 }
@@ -401,10 +408,10 @@ impl App {
             self.exporting.queue.remove(index);
         }
         if chapters {
-            self.save_chapters();
+            self.save_chapters(project.chapters(form.range(&project, marks)));
         }
         if copy {
-            ctx.copy_text(project.chapters());
+            ctx.copy_text(project.chapters(form.range(&project, marks)));
             self.message = "챕터 복사됨".to_owned();
         }
         if start {
