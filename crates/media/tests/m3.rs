@@ -135,7 +135,8 @@ fn an_export_reaches_the_youtube_level_and_carries_the_subtitle() {
 fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     let d = dir("whisper");
     let p = source(&d, "talk.wav", "sine=f=440:r=48000:d=2", false);
-    let tools = d.join("tools/whisper");
+    // Under a Korean user name: whisper-cli crashes on Windows when the model path holds one.
+    let tools = d.join("홍길동/tools/whisper");
     std::fs::create_dir_all(&tools).unwrap();
     std::fs::write(tools.join("ggml-test.bin"), b"model").unwrap();
     // Compiled rather than a script: Windows only runs a real executable as whisper-cli.exe.
@@ -145,6 +146,8 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
             let args: Vec<String> = std::env::args().collect();
             let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
             assert_eq!(std::fs::metadata(value("-f")).unwrap().len(), 64044);
+            assert_eq!(value("-m"), "ggml-test.bin");
+            assert_eq!(std::fs::read(value("-m")).unwrap(), b"model");
             if value("-l") == "fail" {
                 eprintln!("could not load the speech model");
                 std::process::exit(1);
@@ -167,7 +170,7 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
         .status()
         .unwrap();
     assert!(built.success(), "rustc built the stand-in");
-    let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
+    let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("홍길동/tools")]).unwrap();
     let mut progress = Vec::new();
     let cues = whisper
         .recognise(&p, &d.join("work"), false, || false, |value| progress.push(value))
