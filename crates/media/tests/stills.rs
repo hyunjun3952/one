@@ -4,7 +4,7 @@ mod common;
 
 use common::{dir, exported, ffmpeg};
 use one_core::{Project, SECOND};
-use one_media::{Canvas, Colour, Cursor, Frame, probe, rgb, still};
+use one_media::{Canvas, Codec, Colour, Cursor, Export, Frame, export, probe, rgb, still};
 use std::path::{Path, PathBuf};
 
 const COLOUR: Colour = Colour {
@@ -315,4 +315,71 @@ fn video_in_an_unusual_pixel_format_keeps_its_colours() {
         assert!(near(got, want), "{name}: {got:?}, not {want:?}");
     }
     std::fs::remove_dir_all(d).unwrap();
+}
+
+/// An overlay from another editor (ProRes 4444) and an animated GIF show the clips under them where they are clear.
+#[test]
+fn a_clear_part_of_a_film_shows_the_track_below() {
+    one_media::init().unwrap();
+    let d = dir("clear-film");
+    let below = picture(&d, "blue.png", "color=blue:s=64x48");
+    let palette = "split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse";
+    let mov = ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"];
+    for (name, codec) in [("half.gif", &["-vf", palette][..]), ("half.mov", &mov)] {
+        let above = d.join(name);
+        let film = HALF.replace("s=64x48", "s=64x48:r=10:d=1");
+        ffmpeg(&[&["-f", "lavfi", "-i", &film][..], codec, &[above.to_str().unwrap()]].concat());
+        let (mut p, _) = common::project_of(&below);
+        p.size = (64, 48);
+        let info = probe(&above).unwrap();
+        let media = p.add_media(above.clone(), info.duration, info.video, 0);
+        p.overlay(media, 0).unwrap();
+        let shown = Cursor::open(&exported(&p, &d)).unwrap().frame_at(SECOND / 2).unwrap();
+        let (left, right) = (drawn(&shown, 8, 8), drawn(&shown, 56, 8));
+        assert!(left[0] > 200 && left[2] < 60, "{name}: {left:?}");
+        assert!(right[2] > 200 && right[0] < 60, "{name}: {right:?}");
+        // A proxy would be opaque.
+        let proxy = d.join("proxy.mp4");
+        one_media::make_proxy(&above, &proxy, |_| true).unwrap();
+        assert!(!proxy.exists(), "{name}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Red on the left half and nothing on the right but a subtitle across both: another editor can lay it over a film.
+#[test]
+fn a_transparent_export_is_clear_where_nothing_is() {
+    one_media::init().unwrap();
+    let dir = dir("transparent");
+    let half = dir.join("half.png");
+    let red = "color=red:s=320x180,format=rgba,geq=r=255:g=0:b=0:a='255*lt(X,160)'";
+    ffmpeg(&["-f", "lavfi", "-i", red, "-frames:v", "1", half.to_str().unwrap()]);
+    let mut p = common::project_of(&half).0;
+    p.size = (320, 180);
+    p.add_cue(0, SECOND, "자막 자막 자막 자막").unwrap();
+    for (codec, name) in [(Codec::ProRes, "out.mov"), (Codec::Gif, "out.gif")] {
+        let mut settings = Export::youtube(&p, dir.join(name));
+        settings.codec = codec;
+        settings.range = Some((0, 2 * SECOND));
+        for transparent in [true, false] {
+            settings.transparent = transparent;
+            export(&p, &settings, |_, _| true).unwrap();
+            let mut cursor = Cursor::open(&settings.path).unwrap();
+            for t in [SECOND / 2, 3 * SECOND / 2] {
+                let frame = cursor.frame_at(t).unwrap();
+                let Some(alpha) = &frame.alpha else {
+                    assert!(!transparent, "{name}");
+                    continue;
+                };
+                assert!(transparent, "{name}");
+                let at = |x: usize, y: usize| alpha[y * 320 + x];
+                assert_eq!((at(40, 20), at(280, 20)), (255, 0), "{name} {t}");
+                let red = rgb(&frame.nv12, frame.colour)[(20 * 320 + 40) * 3..][..3].to_vec();
+                assert!(red[0] > 230 && red[1] < 30 && red[2] < 30, "{name} {t}: {red:?}");
+                let written = (90..180).any(|y| (170..320).any(|x| at(x, y) == 255));
+                assert_eq!(written, t < SECOND, "{name} {t}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

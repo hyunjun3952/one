@@ -284,7 +284,7 @@ impl Editor {
                 && self.project.tracks[*track]
                     .clips
                     .get(*i)
-                    .is_some_and(|old| old.stabilized)
+                    .is_some_and(|old| old.id == c.id && old.stabilized)
         });
         // Release our snapshot's tracks before writing. Active readers still get copy-on-write.
         if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {

@@ -14,7 +14,11 @@ const CLOCK: i64 = 90_000;
 
 /// Picture only, upright, with the source's frame times. `progress(time)` returns false to cancel.
 /// What comes back is why the GPU's encoder was given up midway for the processor's, if it was.
+/// None is made of footage with clear parts, which a proxy cannot keep: that is shown from its own file.
 pub fn make_proxy(source: &Path, target: &Path, mut progress: impl FnMut(Time) -> bool) -> Result<Option<String>> {
+    if Cursor::open(source)?.see_through() {
+        return Ok(None);
+    }
     // Its own file: the work of an earlier project may still be running on the same target.
     let mut note = None;
     write_aside(target, |part| {

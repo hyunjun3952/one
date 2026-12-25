@@ -591,3 +591,59 @@ fn unlinking_and_moving_a_layer_work_on_every_selected_clip() {
         assert_eq!(app.editor.project.group(group).count(), 1);
     }
 }
+
+#[test]
+fn picture_and_colour_settings_go_to_every_selected_clip_as_one_step() {
+    use one_core::{Blend, Look, Project, Transform};
+    let mut app = with_a_clip("apply-to-selected");
+    app.editor.edit(|p| {
+        p.split(SECOND, None);
+        p.split(2 * SECOND, None);
+        p.split(3 * SECOND, None);
+    });
+    let ids: Vec<u32> = app.editor.project.tracks[0].clips.iter().map(|c| c.id).collect();
+    let [first, second, shown, left] = ids[..] else {
+        panic!("{ids:?}")
+    };
+    let layer = app.editor.project.add_adjustment(0, SECOND);
+    let small = Transform {
+        scale: 0.5,
+        ..Default::default()
+    };
+    app.editor.edit(|p| {
+        p.set_transform(shown, small);
+        p.set_blend(shown, Blend::Screen);
+        p.set_key(second, SECOND, Transform::default());
+        let contrast = 0.5;
+        p.set_look(
+            shown,
+            Look {
+                contrast,
+                ..Default::default()
+            },
+        );
+    });
+    app.timeline.selected = vec![first, second, layer, shown];
+    let before = app.editor.project.clone();
+    app.apply_to_selected(shown, Project::copy_picture);
+    let p = &app.editor.project;
+    for id in [first, second] {
+        let c = p.clip(id).unwrap();
+        assert_eq!(
+            (c.transform_at(0), c.blend, c.look.contrast),
+            (small, Blend::Screen, 0.0)
+        );
+    }
+    // The position of an adjustment layer is that of its blur.
+    for id in [left, layer] {
+        assert_eq!(p.clip(id), before.clip(id));
+    }
+    app.editor.undo();
+    assert_eq!(app.editor.project, before, "one step");
+    let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    let offered = |drawn: &[(String, egui::Pos2)]| drawn.iter().any(|t| t.0 == "선택한 클립에 적용");
+    assert!(offered(&drawn), "{drawn:?}");
+    app.timeline.selected = vec![shown];
+    let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    assert!(!offered(&drawn), "{drawn:?}");
+}

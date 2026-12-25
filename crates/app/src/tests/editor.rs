@@ -240,11 +240,11 @@ fn a_job_that_lands_during_a_drag_does_not_move_the_clips_twice() {
     let held = egui::Id::unique("timeline");
     // A drag measures from where it started, so every frame asks for the same place.
     e.start_gesture(held);
-    e.drag_clips(held, |p| p.moved(&[group], one_core::SECOND).1);
+    e.drag_clips(held, |p| p.moved(&[group], one_core::SECOND, None).1);
     assert_eq!(at(&e), one_core::SECOND);
     // A background job finishes between two frames of the drag.
     e.edit(|p| p.markers.push(one_core::Marker::new(0)));
-    e.drag_clips(held, |p| p.moved(&[group], one_core::SECOND).1);
+    e.drag_clips(held, |p| p.moved(&[group], one_core::SECOND, None).1);
     assert_eq!(at(&e), one_core::SECOND, "the drag's distance was applied twice");
 }
 

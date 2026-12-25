@@ -1041,3 +1041,27 @@ fn double_clicking_a_nested_clip_asks_to_open_it_and_another_clip_does_not() {
         assert_eq!(b.timeline.picked.take(), want, "{seconds}");
     }
 }
+
+#[test]
+fn a_clip_dragged_up_goes_on_the_track_there_and_its_sound_stays_on_its_own() {
+    let mut b = Bench::new();
+    b.editor.edit(|p| _ = p.add_track(TrackKind::Video));
+    // The new track is the top row now, and the clip is on the one under it.
+    let own = at(5.0) + vec2(0.0, ROW);
+    let clips = |b: &Bench| {
+        [0, 1, 2].map(|t| {
+            b.editor.project.tracks[t]
+                .clips
+                .iter()
+                .map(|c| c.start)
+                .collect::<Vec<_>>()
+        })
+    };
+    b.drag(own, at(7.0));
+    assert_eq!(clips(&b), [vec![], vec![2 * SECOND], vec![2 * SECOND]]);
+    b.editor.undo();
+    assert_eq!(clips(&b), [vec![0], vec![0], vec![]], "one step");
+    // A picture let go over the sound is on the picture track next to it.
+    b.drag(own, own + vec2(80.0, ROW));
+    assert_eq!(clips(&b), [vec![2 * SECOND], vec![2 * SECOND], vec![]]);
+}

@@ -66,6 +66,8 @@ pub struct Cursor {
     /// The stored picture is mirrored left to right before it is turned.
     mirrored: bool,
     scaler: Option<Scaler>,
+    /// Reads the opacity out of footage that has one.
+    alpha_scaler: Option<Scaler>,
     downloads: Option<Pool>,
     picture: bool,
     /// The width the file says it stores, and that width with square pixels.
@@ -214,6 +216,7 @@ impl Cursor {
             turn,
             mirrored,
             scaler: None,
+            alpha_scaler: None,
             downloads: None,
             picture,
             wide,
@@ -281,6 +284,9 @@ impl Cursor {
             raw.color_transfer_characteristic(),
             color::TransferCharacteristic::SMPTE2084 | color::TransferCharacteristic::ARIB_STD_B67
         );
+        let mut alpha = see_through(raw.format())
+            .then(|| opacity(&mut self.alpha_scaler, &raw, width))
+            .transpose()?;
         let mut nv12 = if hdr {
             (bt709, full_range) = (true, false);
             hdr::to_sdr(&raw, width)?
@@ -294,26 +300,24 @@ impl Cursor {
                 bt709 &= !rgb;
                 full_range &= !(rgb || name.starts_with("yuvj") || format.nb_components() < 3);
             }
-            let from = (raw.format(), (raw.width(), raw.height()));
-            let to = (Pixel::NV12, (width, raw.height()));
-            let scaler = match &mut self.scaler {
-                Some(scaler) if scaler.is_for(from, to) => scaler,
-                other => other.insert(Scaler::between(from, to, software::scaling::Flags::BILINEAR)?),
-            };
-            scaler.run(&raw)?
+            scaled(&mut self.scaler, &raw, (Pixel::NV12, (width, raw.height())))?
         };
         if let Some(top) = fields {
             keep_one_field(&mut nv12, top)?;
         }
         if self.mirrored {
             mirror(&mut nv12)?;
+            if let Some(alpha) = &mut alpha {
+                alpha.chunks_mut(width as usize).for_each(<[u8]>::reverse);
+            }
         }
         Ok(Arc::new(Frame {
             pts,
             nv12,
             colour: Colour { bt709, full_range },
             turn: self.turn,
-            alpha: None,
+            // An opaque picture can go straight to the screen.
+            alpha: alpha.filter(|alpha| alpha.iter().any(|&a| a < 255)),
         }))
     }
 
@@ -354,6 +358,11 @@ impl Cursor {
         self.from = first.pts().min(t);
         self.next = self.decode()?;
         Ok(())
+    }
+
+    /// Whether the file can have clear parts, though the pictures read so far may have none.
+    pub(crate) fn see_through(&self) -> bool {
+        see_through(self.decoder.format())
     }
 
     /// Pictures left undecoded because a jump passed them.
@@ -520,6 +529,29 @@ impl Cursor {
         }
         Ok(true)
     }
+}
+
+/// Whether pictures of this format have an opacity: two components are grey and alpha, four are colours and alpha, and
+/// a palette may have clear entries.
+fn see_through(format: Pixel) -> bool {
+    format == Pixel::PAL8 || format.descriptor().is_some_and(|d| matches!(d.nb_components(), 2 | 4))
+}
+
+/// `raw` in the format and size `to`, by the scaler in `kept` if it was made for the same.
+fn scaled(kept: &mut Option<Scaler>, raw: &frame::Video, to: (Pixel, (u32, u32))) -> Result<frame::Video> {
+    let from = (raw.format(), (raw.width(), raw.height()));
+    let scaler = match kept {
+        Some(scaler) if scaler.is_for(from, to) => scaler,
+        other => other.insert(Scaler::between(from, to, software::scaling::Flags::BILINEAR)?),
+    };
+    scaler.run(raw)
+}
+
+/// The opacity of every pixel of `raw` made `width` wide, as in [`Frame::alpha`].
+fn opacity(kept: &mut Option<Scaler>, raw: &frame::Video, width: u32) -> Result<Vec<u8>> {
+    let planes = scaled(kept, raw, (Pixel::YUVA420P, (width, raw.height())))?;
+    let rows = planes.data(3).chunks(planes.stride(3)).take(raw.height() as usize);
+    Ok(rows.flat_map(|row| &row[..width as usize]).copied().collect())
 }
 
 /// Turns an NV12 picture around left to right.

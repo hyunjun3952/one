@@ -1,11 +1,13 @@
 //! The timeline's pictures, decoded and put together one output frame at a time.
 use crate::ahead::Ahead;
+use crate::render::lettering;
 use crate::video::pooled;
 use crate::{Canvas, Colour, Cursor, Item, Renderer, Subtitles};
 use anyhow::{Result, bail};
 use ffmpeg_next::frame;
-use one_core::Project;
+use one_core::{Blend, Project, Transform};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The decoders of the timeline's pictures.
 #[derive(Default)]
@@ -13,6 +15,8 @@ pub(crate) struct Picture {
     cursors: Vec<(PathBuf, Ahead)>,
     subtitles: Subtitles,
     renderer: Renderer,
+    /// Pictures come out with their opacity, in YUVA420P, and not over black.
+    pub(super) transparent: bool,
     /// Files opened so far.
     pub(super) opened: u32,
 }
@@ -49,15 +53,28 @@ impl Picture {
     }
 
     pub(crate) fn at(&mut self, project: &Project, n: i64, canvas: &mut Canvas) -> Result<frame::Video> {
-        let items = self.items(project, n)?;
-        let mut out = self.renderer.compose(canvas, &items)?;
-        let now = project.rate.frame_time(n);
-        if let Some(cue) = project.subtitle_at(now) {
-            let size = (out.width(), out.height());
-            let word = cue.word_at(now - cue.start);
-            if let Some(bitmap) = self.subtitles.bitmap_at(&cue.text, &project.style, size, Some(word))? {
-                canvas.overlay(&mut out, &bitmap);
+        let mut items = self.items(project, n)?;
+        let (now, size) = (project.rate.frame_time(n), canvas.size());
+        let words = match project.subtitle_at(now) {
+            Some(cue) => {
+                let word = cue.word_at(now - cue.start);
+                self.subtitles.bitmap_at(&cue.text, &project.style, size, Some(word))?
             }
+            None => None,
+        };
+        if self.transparent {
+            // One more picture on top: its opacity counts too.
+            items.extend(words.map(|bitmap| Item::Picture {
+                frame: Arc::new(lettering(Some(&bitmap), size)),
+                transform: Transform::default(),
+                opacity: 1.0,
+                blend: Blend::Normal,
+            }));
+            return self.renderer.compose_clear(canvas, &items);
+        }
+        let mut out = self.renderer.compose(canvas, &items)?;
+        if let Some(bitmap) = words {
+            canvas.overlay(&mut out, &bitmap);
         }
         Ok(out)
     }

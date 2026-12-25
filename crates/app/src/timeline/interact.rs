@@ -508,6 +508,7 @@ impl Timeline {
                 let head = *playhead;
                 // The clip that was taken hold of: what is linked to it may be shorter.
                 let held = self.grabbed.map(|g| g.0);
+                let row = self.row_at(area, p.y);
                 editor.drag_clips(response.id, |project| {
                     let groups = self.selected_groups(project);
                     // Snap whichever edge of the grabbed clip is closer to something.
@@ -525,7 +526,16 @@ impl Timeline {
                         by_end
                     };
                     let to = project.rate.snap(wanted + nudge);
-                    project.moved(&groups, to - start).1
+                    // The nearest track that can take it: sound does not go on a picture track.
+                    let onto = held.and_then(|id| {
+                        let own = project.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == id))?;
+                        let alike = rows
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, r)| project.tracks[r.0].kind == own.kind);
+                        Some((id, alike.min_by_key(|(i, _)| i.abs_diff(row))?.1.0))
+                    });
+                    project.moved(&groups, to - start, onto).1
                 });
             }
             Drag::Marquee { from } => {
