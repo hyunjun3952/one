@@ -114,6 +114,99 @@ fn a_picture_file_is_media_without_a_length() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A phone's photo format, which FFmpeg reads as a video.
+#[test]
+fn a_photo_in_a_video_container_is_a_picture_and_one_in_tiles_is_refused() {
+    one_media::init().unwrap();
+    let d = dir("heif");
+    let whole = d.join("whole.avif");
+    let encode = ["-frames:v", "1", "-c:v", "libaom-av1", "-still-picture", "1"];
+    let input = ["-f", "lavfi", "-i", "color=red:s=128x128"];
+    ffmpeg(&[&input[..], &encode, &[whole.to_str().unwrap()]].concat());
+    let info = probe(&whole).unwrap();
+    let v = info.video.unwrap();
+    assert_eq!((v.width, v.height, info.duration, info.audio_streams), (128, 128, 0, 0));
+    let mut cursor = Cursor::open(&whole).unwrap();
+    for t in [0, 60 * SECOND, SECOND] {
+        let shown = drawn(&cursor.frame_at(t).unwrap(), 60, 60);
+        assert!(near(shown, [254, 0, 0]), "{t}: {shown:?}");
+    }
+    drop(cursor);
+
+    // The same picture twice, side by side.
+    let bytes = std::fs::read(&whole).unwrap();
+    let tiled = d.join("tiled.heic");
+    std::fs::write(&tiled, two_tiles(&bytes)).unwrap();
+    let error = probe(&tiled).err().expect("one tile is not the picture").to_string();
+    assert!(error.contains("JPEG"), "{error}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A HEIF file whose picture is that of the 128 x 128 AVIF file `whole` twice, as the two tiles of a grid.
+fn two_tiles(whole: &[u8]) -> Vec<u8> {
+    fn part(name: &[u8; 4], inside: &[&[u8]]) -> Vec<u8> {
+        let inside = inside.concat();
+        [&(inside.len() as u32 + 8).to_be_bytes(), &name[..], &inside].concat()
+    }
+    let at = |name: &[u8; 4]| whole.windows(4).position(|w| w == name).unwrap() + 4;
+    let words = |v: &[u16]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    let (config, picture) = (&whole[at(b"av1C")..][..4], &whole[at(b"mdat")..]);
+    let brand = part(b"ftyp", &[b"heic\0\0\0\0mif1heic"]);
+    // One row of two, 256 x 128.
+    let grid = [0, 0, 0, 1, 1, 0, 0, 128];
+    let data = part(b"mdat", &[picture, &grid]);
+    let from = brand.len() as u32 + 8;
+    let long = picture.len() as u32;
+    let place = |item: u16, at: u32, len: u32| {
+        [words(&[item, 0, 1]), at.to_be_bytes().into(), len.to_be_bytes().into()].concat()
+    };
+    let item = |id: u16, kind: &[u8; 4]| part(b"infe", &[&[2, 0, 0, 0], &words(&[id, 0]), kind, b"\0"]);
+    let size = |w: u16| part(b"ispe", &[&words(&[0, 0, 0, w, 0, 128])]);
+    let meta = part(
+        b"meta",
+        &[
+            &[0; 4],
+            &part(b"hdlr", &[&[0; 8], b"pict", &[0; 13]]),
+            &part(b"pitm", &[&words(&[0, 0, 3])]),
+            &part(
+                b"iloc",
+                &[
+                    &[0, 0, 0, 0, 0x44, 0, 0, 3],
+                    &place(1, from, long),
+                    &place(2, from, long),
+                    &place(3, from + long, 8),
+                ],
+            ),
+            &part(
+                b"iinf",
+                &[
+                    &words(&[0, 0, 3]),
+                    &item(1, b"av01"),
+                    &item(2, b"av01"),
+                    &item(3, b"grid"),
+                ],
+            ),
+            &part(b"iref", &[&[0; 4], &part(b"dimg", &[&words(&[3, 2, 1, 2])])]),
+            &part(
+                b"iprp",
+                &[
+                    &part(b"ipco", &[&size(128), &part(b"av1C", &[config]), &size(256)]),
+                    &part(
+                        b"ipma",
+                        &[
+                            &[0, 0, 0, 0, 0, 0, 0, 3],
+                            &[0, 1, 2, 1, 2],
+                            &[0, 2, 2, 1, 2],
+                            &[0, 3, 1, 3],
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    );
+    [brand, data, meta].concat()
+}
+
 #[test]
 fn a_picture_is_read_at_any_time_in_its_colours() {
     let d = dir("read");
