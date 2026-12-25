@@ -1,4 +1,5 @@
 //! Picture files as clips. Needs the ffmpeg command and an NVIDIA GPU.
+#![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 mod common;
 
 use common::{dir, exported, ffmpeg};
@@ -48,6 +49,40 @@ fn thumbnail_preview_pixels_match_the_saved_png_with_multiline_korean() {
         .unwrap();
     assert!(decoded.status.success());
     assert!(decoded.stdout == preview);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Pretendard has neither Chinese characters nor emoji: an installed font draws them.
+#[test]
+fn a_letter_the_programs_fonts_lack_comes_from_an_installed_one() {
+    use skrifa::MetadataProvider;
+    let d = dir("fallback");
+    // Pretendard with a table that maps one Chinese character to the glyph of a Korean letter, and nothing else.
+    let mut bytes = one_media::default_font().to_vec();
+    let glyph = skrifa::FontRef::new(&bytes)
+        .unwrap()
+        .charmap()
+        .map('가')
+        .unwrap()
+        .to_u32();
+    let table = bytes[12..].chunks(16).find(|r| r.starts_with(b"cmap")).unwrap();
+    let at = u32::from_be_bytes(table[8..12].try_into().unwrap()) as usize;
+    let han = u32::from('漢');
+    let header = [0u16, 1, 3, 10, 0, 12, 12, 0].map(u16::to_be_bytes).concat();
+    let group = [28, 0, 1, han, han, glyph].map(u32::to_be_bytes).concat();
+    bytes[at..at + 40].copy_from_slice(&[header, group].concat());
+    std::fs::write(d.join("installed.otf"), bytes).unwrap();
+    one_media::set_font_dirs(vec![d.clone()]);
+
+    let style = one_core::SubtitleStyle::default();
+    let draw = |text| {
+        let bitmap = one_media::Subtitles::default().bitmap(text, &style, (640, 360));
+        bitmap.unwrap().unwrap().rgba.clone()
+    };
+    assert!(draw("漢") == draw("가"), "drawn by the installed font");
+    assert!(draw("韓") != draw("가"), "no font has it: a box");
+    // What only says how the letter before it looks is not a letter, and a tab is a space.
+    assert!(draw("가\u{fe0f}\u{1f3fb}\t나") == draw("가 나"));
     std::fs::remove_dir_all(d).unwrap();
 }
 

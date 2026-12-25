@@ -224,6 +224,22 @@ fn facts_of_bytes(data: &[u8]) -> Option<Facts> {
     })
 }
 
+/// What `ask` makes of the tables of a font file.
+fn of_file<T>(path: &Path, ask: impl FnOnce(Reader) -> Option<T>) -> Option<T> {
+    let mut file = File::open(path).ok()?;
+    ask(&mut |at, len| {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut bytes = vec![0; len];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    })
+}
+
+/// Whether a font file says it has this letter.
+pub(crate) fn file_draws(path: &Path, c: char) -> bool {
+    of_file(path, tables).is_some_and(|(_, cmap)| draws(&cmap, c))
+}
+
 type Key = (PathBuf, u64, Option<SystemTime>);
 
 /// A file is read once for as long as its size and time stay the same.
@@ -234,14 +250,7 @@ fn facts_of_file(path: &Path, size: u64, modified: Option<SystemTime>) -> Option
     if let Some(known) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return known.clone();
     }
-    let found = File::open(path).ok().and_then(|mut file| {
-        facts(&mut |at, len| {
-            file.seek(SeekFrom::Start(at)).ok()?;
-            let mut bytes = vec![0; len];
-            file.read_exact(&mut bytes).ok()?;
-            Some(bytes)
-        })
-    });
+    let found = of_file(path, facts);
     cache
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

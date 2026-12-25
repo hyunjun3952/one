@@ -1,12 +1,14 @@
 //! Subtitles as pictures. The export and the preview draw the same bitmap.
+use crate::fontinfo::file_draws;
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use anyhow::Result;
 use one_core::SubtitleStyle;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlineGlyphCollection, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The fonts inside the program, so that it has Korean letters on any PC and no download is needed:
@@ -141,6 +143,66 @@ fn read_font(path: &Path) -> Option<Vec<u8>> {
     (meta.is_file() && meta.len() < 64 << 20)
         .then(|| std::fs::read(path).ok())
         .flatten()
+}
+
+/// The installed fonts asked first for a letter the program's do not have: Korean ones with Chinese characters, then
+/// the symbols and emoji.
+const PREFERRED: [&str; 6] = [
+    "malgunbd.ttf",
+    "malgun.ttf",
+    "NotoSansCJK-Bold.ttc",
+    "NotoSansCJK-Regular.ttc",
+    "seguiemj.ttf",
+    "seguisym.ttf",
+];
+
+/// Which installed font draws a letter, if any does, and the bytes of those in use.
+/// shortcut: a letter no font had stays missing until a restart, look again when `files` changes if it matters.
+#[derive(Default)]
+struct Others {
+    chosen: HashMap<char, Option<PathBuf>>,
+    read: HashMap<PathBuf, Arc<[u8]>>,
+}
+
+/// The installed fonts for these letters. The first font of the order that has a letter draws it, whatever was asked
+/// for before, so that the preview and the export agree.
+fn others(letters: impl Iterator<Item = char>) -> Vec<Arc<[u8]>> {
+    static OTHERS: LazyLock<Mutex<Others>> = LazyLock::new(Mutex::default);
+    let rank = |path: &PathBuf| {
+        let known = |name: &&str| path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
+        (
+            PREFERRED.iter().position(known).unwrap_or(PREFERRED.len()),
+            path.clone(),
+        )
+    };
+    let mut others = OTHERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Others { chosen, read } = &mut *others;
+    let mut used: Vec<PathBuf> = letters
+        .filter_map(|c| {
+            let find = || {
+                let mut files = files().to_vec();
+                files.sort_by_cached_key(rank);
+                files.into_iter().find(|path| {
+                    if !file_draws(path, c) {
+                        return false;
+                    }
+                    let Some(bytes) = read.get(path).cloned().or_else(|| read_font(path).map(Arc::from)) else {
+                        return false;
+                    };
+                    // A font of coloured pictures has the letter and no outline to draw.
+                    let drawn = Face::new(&bytes, 1.0).is_some_and(|f| f.outlines.get(f.glyph(c)).is_some());
+                    if drawn {
+                        read.insert(path.clone(), bytes);
+                    }
+                    drawn
+                })
+            };
+            chosen.entry(c).or_insert_with(find).clone()
+        })
+        .collect();
+    used.sort_by_cached_key(rank);
+    used.dedup();
+    used.iter().filter_map(|path| read.get(path).cloned()).collect()
 }
 
 /// Straight-alpha RGBA, to be put at (`x`, `y`) of the canvas.
@@ -363,14 +425,18 @@ fn grow(fill: &[f32], width: usize, radius: isize) -> Vec<f32> {
     edge
 }
 
-/// The face that draws `c`: the chosen font, or the other one for a letter it does not have.
-fn face<'f, 'a>(fonts: &'f [Face<'a>; 2], c: char) -> (&'f Face<'a>, GlyphId) {
-    let glyph = fonts[0].glyph(c);
-    if glyph.to_u32() != 0 {
-        (&fonts[0], glyph)
-    } else {
-        (&fonts[1], fonts[1].glyph(c))
-    }
+/// The face that draws `c`: the first that has the letter, else the box of the program's font for a missing one.
+fn face<'f, 'a>(fonts: &'f [Face<'a>], c: char) -> (&'f Face<'a>, GlyphId) {
+    let mut glyphs = fonts.iter().map(|f| (f, f.glyph(c)));
+    glyphs
+        .find(|(_, glyph)| *glyph != GlyphId::NOTDEF)
+        .unwrap_or((&fonts[1], GlyphId::NOTDEF))
+}
+
+/// Letters that only say how others are drawn: joiners, variation selectors, skin tones, controls.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{1f3fb}'..='\u{1f3ff}')
 }
 
 /// Where the letters of a cue go in its bitmap.
@@ -384,7 +450,7 @@ struct Layout {
 
 /// How much of each pixel the letters cover: all of them, and those of the word being said.
 fn cover(
-    fonts: &[Face; 2],
+    fonts: &[Face],
     lines: &[(&str, f32)],
     at: &Layout,
     word: Option<usize>,
@@ -460,7 +526,8 @@ fn paint(
     rgba
 }
 
-/// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font).
+/// `fonts`: the chosen one, and the one for the letters it does not have (Korean in a Latin font). What neither has
+/// (Chinese characters, emoji) comes from an installed one.
 fn draw(
     fonts: [&[u8]; 2],
     text: &str,
@@ -469,7 +536,13 @@ fn draw(
     word: Option<usize>,
 ) -> Option<Bitmap> {
     let size = style.size * canvas.1 as f32;
-    let fonts = [Face::new(fonts[0], size)?, Face::new(fonts[1], size)?];
+    let seen = text.chars().map(|c| if c == '\t' { ' ' } else { c });
+    let text = &seen.filter(|&c| c == '\n' || !unseen(c)).collect::<String>();
+    let own = [Face::new(fonts[0], size)?, Face::new(fonts[1], size)?];
+    let lacking = |c: &char| !c.is_whitespace() && own.iter().all(|f| f.glyph(*c) == GlyphId::NOTDEF);
+    let others = others(text.chars().filter(lacking));
+    let others = others.iter().filter_map(|bytes| Face::new(bytes, size));
+    let fonts: Vec<Face> = own.into_iter().chain(others).collect();
     let advance = |c: char| {
         let (face, glyph) = face(&fonts, c);
         face.advance(glyph)
