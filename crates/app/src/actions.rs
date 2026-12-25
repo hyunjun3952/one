@@ -85,8 +85,8 @@ impl App {
                 });
             }
             Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
-            Action::ZoomIn => self.timeline.zoom_by(1.25),
-            Action::ZoomOut => self.timeline.zoom_by(0.8),
+            Action::ZoomIn => self.timeline.zoom_to(self.timeline.zoom * 1.25, self.playhead),
+            Action::ZoomOut => self.timeline.zoom_to(self.timeline.zoom * 0.8, self.playhead),
             Action::UiLarger => self.view.zoom = (self.view.zoom + 10).min(*layout::UI_ZOOM.end()),
             Action::UiSmaller => self.view.zoom = (self.view.zoom - 10).max(*layout::UI_ZOOM.start()),
             Action::UiReset => self.view.zoom = 100,

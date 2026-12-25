@@ -1005,3 +1005,22 @@ fn dragging_one_of_several_selected_clips_moves_them_all_and_a_click_selects_it_
     button(&mut b, PointerButton::Primary, from, false);
     assert_eq!(b.timeline.selected, [id(&b, 1)]);
 }
+
+#[test]
+fn zooming_keeps_the_playhead_in_sight_where_it_is() {
+    let mut t = Timeline {
+        width: 400.0,
+        zoom: 40.0,
+        scroll: 10 * SECOND,
+        ..Default::default()
+    };
+    let x = |t: &Timeline, at: Time| (to_seconds(at - t.scroll) as f32 * t.zoom).round();
+    let head = 15 * SECOND;
+    for zoom in [80.0, 160.0, 20.0] {
+        t.zoom_to(zoom, head);
+        assert_eq!((t.zoom, x(&t, head)), (zoom, 200.0));
+    }
+    let scroll = t.scroll;
+    t.zoom_to(40.0, 100 * SECOND);
+    assert_eq!(t.scroll, scroll, "out of sight");
+}

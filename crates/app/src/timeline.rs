@@ -290,7 +290,18 @@ impl Timeline {
         self.zoom = (self.width / seconds).clamp(*ZOOM.start(), *ZOOM.end());
     }
 
-    pub fn zoom_by(&mut self, factor: f32) {
+    /// Zooms with the playhead kept where it is on the screen. Out of sight, the left edge stays.
+    pub fn zoom_to(&mut self, zoom: f32, playhead: Time) {
+        let ahead = playhead - self.scroll;
+        let x = to_seconds(ahead) as f32 * self.zoom;
+        let seen = (0..=self.span(self.width)).contains(&ahead);
+        self.zoom = zoom.clamp(*ZOOM.start(), *ZOOM.end());
+        if seen {
+            self.scroll = (playhead - self.span(x)).max(0);
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
     }
 
