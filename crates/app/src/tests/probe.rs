@@ -90,6 +90,11 @@ impl Probe {
         self.click_with(Modifiers::NONE, text, draw);
     }
 
+    /// Types into the field that has the focus.
+    pub fn type_text(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) {
+        self.frame(Modifiers::NONE, Some(Event::Text(text.to_owned())), &mut draw);
+    }
+
     pub fn double_click(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) {
         let at = self.words(&mut draw).into_iter().find(|w| w.0 == text).unwrap().1;
         self.frame(Modifiers::NONE, Some(Event::PointerMoved(at)), &mut draw);

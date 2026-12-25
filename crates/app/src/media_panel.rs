@@ -123,13 +123,35 @@ fn fit(picture: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
     picture * (room.x / picture.x).min(room.y / picture.y)
 }
 
+/// What can be typed about a file.
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Bin,
+    Tags,
+}
+
+impl Field {
+    fn saved(self, m: &Media) -> String {
+        match self {
+            Field::Bin => m.bin.clone(),
+            Field::Tags => m.tags.join(", "),
+        }
+    }
+}
+
+/// The text in a field that is being typed in.
+pub(crate) struct Typed {
+    media: u32,
+    field: Field,
+    text: String,
+    widget: egui::Id,
+}
+
 enum Click {
     Append(u32),
     Overlay(u32),
     Proxy(u32),
     Relink(u32),
-    Bin(u32, String),
-    Tags(u32, String),
     Remove(u32),
     Source(u32),
     /// Picks one file, or with true adds it to the picked ones or takes it out.
@@ -601,31 +623,8 @@ impl App {
         {
             *click = Some(Click::Proxy(m.id));
         }
-        // The typed folder name is kept aside until Enter, so the entry does not jump while typing.
-        let id = ui.scope_id().with(("bin", m.id));
-        let mut bin = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| m.bin.clone());
-        let field = ui.add(egui::TextEdit::singleline(&mut bin).hint_text("폴더"));
-        if field.lost_focus() && bin != m.bin {
-            *click = Some(Click::Bin(m.id, bin.clone()));
-        }
-        if field.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, bin));
-        } else {
-            ui.data_mut(|d| d.remove_temp::<String>(id));
-        }
-        let id = ui.scope_id().with(("tags", m.id));
-        let saved = m.tags.join(", ");
-        let mut tags = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
-        let field = ui.add(egui::TextEdit::singleline(&mut tags).hint_text("태그"));
-        let field = field.on_hover_text("쉼표로 구분하세요");
-        if field.lost_focus() && tags != saved {
-            *click = Some(Click::Tags(m.id, tags.clone()));
-        }
-        if field.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, tags));
-        } else {
-            ui.data_mut(|d| d.remove_temp::<String>(id));
-        }
+        self.typed_field(ui, m, Field::Bin);
+        self.typed_field(ui, m, Field::Tags).on_hover_text("쉼표로 구분하세요");
         let used = self.editor.project.media_in_use(m.id);
         if ui
             .add_enabled(!used, egui::Button::new("목록에서 제거"))
@@ -633,6 +632,52 @@ impl App {
             .clicked()
         {
             *click = Some(Click::Remove(m.id));
+        }
+    }
+
+    /// What is typed is kept aside until the field is left, so that the entry does not jump while typing. It is not
+    /// taken from the field here: the field may be gone in the frame it is left (see `keep_typed`).
+    fn typed_field(&self, ui: &mut egui::Ui, m: &Media, field: Field) -> egui::Response {
+        let mut typed = self.library.typed.borrow_mut();
+        let kept = typed.iter().position(|t| (t.media, t.field) == (m.id, field));
+        let mut text = kept.map_or_else(|| field.saved(m), |i| typed[i].text.clone());
+        let hint = match field {
+            Field::Bin => "폴더",
+            Field::Tags => "태그",
+        };
+        // Its own id, or the field loses the focus when tags appear above it.
+        let id = ui.scope_id().with((hint, m.id));
+        let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(hint));
+        if response.has_focus() {
+            typed.retain(|t| (t.media, t.field) != (m.id, field));
+            typed.push(Typed {
+                media: m.id,
+                field,
+                text,
+                widget: response.id,
+            });
+        }
+        response
+    }
+
+    /// Puts a typed folder or tags into the project once the field is left, whatever was clicked to leave it.
+    fn keep_typed(&mut self, ctx: &egui::Context) {
+        // The entry moves when it gets a folder or tags: not between a press and its release.
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let focused = ctx.memory(|memory| memory.focused());
+        let typed = self.library.typed.get_mut();
+        let left: Vec<Typed> = typed.extract_if(.., |t| Some(t.widget) != focused).collect();
+        for t in left {
+            let media = self.editor.project.media(t.media);
+            if media.is_none_or(|m| t.field.saved(m) == t.text) {
+                continue;
+            }
+            self.editor.edit(|p| match t.field {
+                Field::Bin => p.set_bin(t.media, &t.text),
+                Field::Tags => p.set_media_tags(t.media, &t.text),
+            });
         }
     }
 
@@ -751,6 +796,7 @@ impl App {
         for bin in closed {
             self.library.open_bins.remove(&bin);
         }
+        self.keep_typed(ui.ctx());
         match click {
             Some(Click::Append(id)) => self.editor.edit(|p| {
                 p.append(id);
@@ -765,8 +811,6 @@ impl App {
             Some(Click::Relink(id)) => {
                 self.ask_file(|dialog| dialog.pick_file(), move |app, path| app.relink(id, path));
             }
-            Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
-            Some(Click::Tags(id, tags)) => self.editor.edit(|p| p.set_media_tags(id, &tags)),
             Some(Click::Remove(id)) => self.editor.edit(|p| {
                 p.remove_media(id);
             }),

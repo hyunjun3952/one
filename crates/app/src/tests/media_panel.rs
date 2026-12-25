@@ -405,3 +405,36 @@ fn picked_files_leave_together_by_the_delete_key_and_the_used_one_stays() {
     probe.click("안 쓰는 파일 제거", |ui| app.media_list(ui));
     assert_eq!(app.editor.project.media.len(), 1);
 }
+
+#[test]
+fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
+    let data = crate::tests::support::data_dir("typed-bin");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    for name in ["a.wav", "b.wav"] {
+        std::fs::write(data.join(name), b"x").unwrap();
+        app.editor.edit(|p| _ = p.add_media(data.join(name), SECOND, None, 1));
+    }
+    let [a, b] = [0, 1].map(|i| app.editor.project.media[i].id);
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("a.wav", |ui| app.media_list(ui));
+    probe.click("더 보기", |ui| app.media_list(ui));
+    probe.click("태그", |ui| app.media_list(ui));
+    probe.type_text("좋음", |ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media(a).unwrap().tags.len(), 0, "still typing");
+    probe.click("폴더", |ui| app.media_list(ui));
+    probe.type_text("인터뷰", |ui| app.media_list(ui));
+    probe.click("b.wav", |ui| app.media_list(ui));
+    let media = app.editor.project.media(a).unwrap();
+    assert_eq!((media.bin.as_str(), media.tags.join(",").as_str()), ("인터뷰", "좋음"));
+    assert!(app.library.selected.contains(&b));
+
+    // A click on the timeline takes the field away.
+    probe.click("더 보기", |ui| app.media_list(ui));
+    probe.click("폴더", |ui| app.media_list(ui));
+    probe.type_text("음악", |ui| app.media_list(ui));
+    app.timeline.selected = vec![1];
+    probe.words(|ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media(b).unwrap().bin, "음악");
+    let _ = std::fs::remove_dir_all(data);
+}

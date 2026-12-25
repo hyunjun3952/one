@@ -124,6 +124,7 @@ impl App {
             order: _,
             tag_filter,
             selected,
+            typed,
             open_bins,
             analyzed,
             analyses: _,
@@ -158,6 +159,7 @@ impl App {
         search.clear();
         tag_filter.clear();
         selected.clear();
+        typed.get_mut().clear();
         open_bins.clear();
         analyzed.clear();
         thumbnails.clear();

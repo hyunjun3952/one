@@ -30,6 +30,8 @@ pub(crate) struct Library {
     pub tag_filter: String,
     /// Files picked in the list, to add or take off together.
     pub selected: std::collections::BTreeSet<u32>,
+    /// Folders and tags being typed. The entries are drawn from a shared borrow.
+    pub typed: std::cell::RefCell<Vec<media_panel::Typed>>,
     pub open_bins: std::collections::BTreeSet<String>,
     /// Media whose thumbnail and waveform were already asked for.
     pub analyzed: HashMap<u32, media_panel::Analyzed>,
