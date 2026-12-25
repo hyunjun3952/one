@@ -305,19 +305,39 @@ impl Project {
         shift
     }
 
-    /// Moves everything from `at` on later by `by`.
+    /// Moves everything from `at` on later by `by`. Subtitles and markers stay with the pictures that do, and so do
+    /// later ones when no other picture follows, see [`Self::staying`].
     pub(crate) fn open_gap(&mut self, at: Time, by: Time) {
+        let lowest = self.lowest_picture(|c| c.start >= at);
+        let (until, next) = self.staying(lowest, at, at);
+        let mut open = self.tracks.iter().filter(|t| !t.locked);
+        let goes_on = open.any(|t| t.clips.iter().any(|c| c.start == at));
         for clip in self.open_clips_where(move |c| c.start >= at) {
             clip.start += by;
         }
+        if until > at && next.is_none() {
+            return;
+        }
         // Asked first: writing copies them, and most edits near the end move none.
-        if self.markers.last().is_some_and(|m| m.at >= at) {
-            for m in self.markers.iter_mut().filter(|m| m.at >= at) {
+        if self.markers.last().is_some_and(|m| m.at >= until) {
+            for m in self.markers.iter_mut().filter(|m| m.at >= until) {
                 m.at += by;
             }
         }
-        if self.subtitles.last().is_some_and(|c| c.start >= at) {
-            for c in self.subtitles.iter_mut().filter(|c| c.start >= at) {
+        // What is said across the gap ends at it, and goes on after it if what is heard there does.
+        let across = self.subtitles.iter().position(|c| c.start < at && c.end() > at);
+        if let Some(i) = across.filter(|_| until == at) {
+            let mut rest = self.subtitles[i].clone();
+            let said = at - rest.start;
+            self.subtitles[i].duration = said;
+            if goes_on {
+                (rest.start, rest.duration) = (at, rest.duration - said);
+                rest.words.iter_mut().for_each(|w| *w -= said);
+                self.subtitles.insert(i + 1, rest);
+            }
+        }
+        if self.subtitles.last().is_some_and(|c| c.start >= until) {
+            for c in self.subtitles.iter_mut().filter(|c| c.start >= until) {
                 c.start += by;
             }
         }

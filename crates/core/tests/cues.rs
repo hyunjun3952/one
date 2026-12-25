@@ -118,3 +118,46 @@ fn a_new_speed_of_the_lowest_picture_takes_its_words_along_under_an_overlay() {
     assert_eq!(said(&p), [2000, 3000]);
     assert_eq!(p.tracks_of(TrackKind::Video).len(), 2);
 }
+
+/// The film stays under a source put in over it, so the words on it do too.
+#[test]
+fn inserting_over_a_locked_film_leaves_its_words_and_markers() {
+    let (mut p, _) = film(20);
+    cover(&mut p, 20, 10);
+    p.tracks[0].locked = true;
+    p.tracks[1].locked = true;
+    say(&mut p, &[3, 10, 21]);
+    let extra = p.add_media("extra.mkv".into(), 2 * S, Some(video(1920, 1080)), 0);
+    p.insert_range(extra, 0, 2 * S, 5 * S).unwrap();
+    // The recording after the film moves on, with its own words.
+    assert_eq!(said(&p), [3000, 10000, 23000]);
+    assert_eq!(marked(&p), said(&p));
+    // Nothing but the film: no word moves, not even one after it.
+    let (mut p, _) = film(20);
+    p.tracks[0].locked = true;
+    p.tracks[1].locked = true;
+    say(&mut p, &[3, 10, 21]);
+    let source = p.media[0].id;
+    p.insert_range(source, 0, 2 * S, 5 * S).unwrap();
+    assert_eq!(said(&p), [3000, 10000, 21000]);
+}
+
+/// What is said across the insert point goes on after it, with the picture.
+#[test]
+fn a_subtitle_across_an_insert_is_cut_with_the_film() {
+    let (mut p, _) = film(20);
+    let source = p.media[0].id;
+    p.add_cue(4 * S, 3 * S, "가 나 다");
+    p.subtitles[0].words = vec![0, 2 * S, 5 * S / 2];
+    p.insert_range(source, 0, 2 * S, 5 * S).unwrap();
+    let spans: Vec<_> = p.subtitles.iter().map(|c| (c.start / S, c.end() / S)).collect();
+    assert_eq!(spans, [(4, 5), (7, 9)]);
+    assert!(p.subtitles.iter().all(|c| c.text == "가 나 다"));
+    assert_eq!([0, S].map(|t| p.subtitles[1].word_at(t)), [0, 1]);
+    // Past the film nothing goes on: the subtitle only ends there.
+    let (mut p, _) = film(20);
+    p.add_cue(19 * S, 3 * S, "끝");
+    p.insert_range(source, 0, 2 * S, 20 * S).unwrap();
+    let spans: Vec<_> = p.subtitles.iter().map(|c| (c.start / S, c.end() / S)).collect();
+    assert_eq!(spans, [(19, 20)]);
+}
