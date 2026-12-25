@@ -324,6 +324,26 @@ fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
     assert_eq!(b.timeline.cue, None);
 }
 
+/// The properties panel shows the selected subtitle: one that is not there would leave it empty.
+#[test]
+fn a_subtitle_moved_and_put_back_is_not_left_selected_where_it_no_longer_is() {
+    let mut b = with_a_cue();
+    let on = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
+    b.drag(on(2.0), on(5.0));
+    b.editor.undo();
+    b.frame(vec![]);
+    assert_eq!(b.timeline.cue, None);
+    // Escape in the middle of the drag.
+    b.frame(vec![Event::PointerMoved(on(2.0))]);
+    button(&mut b, PointerButton::Primary, on(2.0), true);
+    b.frame(vec![Event::PointerMoved(on(5.0))]);
+    assert_eq!(b.timeline.cue, Some(4 * SECOND));
+    assert!(b.timeline.give_up_drag());
+    b.editor.cancel_gesture();
+    b.frame(vec![]);
+    assert_eq!(b.timeline.cue, Some(SECOND));
+}
+
 #[test]
 fn a_trim_released_on_the_subtitle_row_ends_there() {
     let mut b = Bench::new();

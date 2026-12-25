@@ -323,7 +323,11 @@ impl Timeline {
     /// Lets go of a drag without finishing it. Whether there was one.
     pub(crate) fn give_up_drag(&mut self) -> bool {
         self.marquee = None;
-        self.drag.take().is_some()
+        let drag = self.drag.take();
+        if let Some(Drag::Cue { start, .. }) = drag {
+            self.cue = Some(start);
+        }
+        drag.is_some()
     }
 
     pub fn show(
@@ -393,6 +397,10 @@ impl Timeline {
         {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
+        // An undo or a cut may have moved the selected subtitle or taken it away.
+        self.cue = self
+            .cue
+            .filter(|&at| editor.project.subtitles.iter().any(|c| c.start == at));
         self.followed = *playhead;
         self.scrubbing = matches!(self.drag, Some(Drag::Scrub)) && response.dragged();
         if self.open_menu {
