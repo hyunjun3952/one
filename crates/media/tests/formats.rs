@@ -100,7 +100,7 @@ fn export_of_a_trimmed_sequence_only_needs_the_sound_it_uses() {
     assert!(project.trim(clip, Edge::End, kept));
     export(&project, &settings, |_, _| true).unwrap();
     assert_eq!(one_media::probe(&output).unwrap().duration, kept);
-    assert!(one_media::peaks(&output, 0).unwrap().iter().any(|&peak| peak > 0));
+    assert!(one_media::peaks(&output, (0, 1)).unwrap().iter().any(|&peak| peak > 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

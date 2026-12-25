@@ -194,7 +194,7 @@ fn a_reversed_nest_is_mixed_once_for_each_block_not_once_for_each_sample() {
 #[test]
 fn a_clock_that_jumps_back_does_not_silence_what_follows() {
     let (_, _, path) = project("jump-back", &vec![0.5; 4800]);
-    let mut source = Source::open(&path, 0, (48_000, 100), 0, false).unwrap();
+    let mut source = Source::open(&path, (0, 1), (48_000, 100), 0, false).unwrap();
     let block = || {
         let mut b = frame::Audio::new(sample::Sample::F32(sample::Type::Packed), 1024, ChannelLayout::STEREO);
         b.set_rate(48_000);

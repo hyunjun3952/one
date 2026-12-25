@@ -28,10 +28,7 @@ pub fn probe(path: &Path) -> Result<Info> {
         let sideways = upright(&s).0 % 2 == 1;
         ((square_width(&input, &s, width), height), rate, sideways)
     });
-    let audio_streams = input
-        .streams()
-        .filter(|s| s.parameters().medium() == Type::Audio)
-        .count() as u32;
+    let audio_streams = audio_streams(&input, false).len() as u32;
     let video = match shown {
         Some(((width, height), rate, sideways)) => {
             // A camera says it in a photo's EXIF.
@@ -160,6 +157,16 @@ fn standard_rate(fps: f64) -> Rate {
 pub(crate) fn is_picture(input: &format::context::Input) -> bool {
     let format = input.format();
     format.name() == "image2" || format.name().ends_with("_pipe")
+}
+
+/// The indices of the audio streams with a decoder here, which `Info::audio_streams` counts and `Clip::stream`
+/// numbers: an iPhone writes one that only Apple reads beside its AAC. With `all` the others too.
+pub(crate) fn audio_streams(input: &format::context::Input, all: bool) -> Vec<usize> {
+    let sound = input.streams().filter(|s| {
+        let stream = s.parameters();
+        stream.medium() == Type::Audio && (all || ff::decoder::find(stream.id()).is_some())
+    });
+    sound.map(|s| s.index()).collect()
 }
 
 /// The real video stream, not the cover picture of a music file.

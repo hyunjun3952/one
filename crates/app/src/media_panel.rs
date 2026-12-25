@@ -382,7 +382,7 @@ impl App {
                         return;
                     }
                     // Without one for a stream that cannot be read, what asks for it would wait for ever.
-                    let peaks = one_media::peaks(&m.path, stream).unwrap_or_default();
+                    let peaks = one_media::peaks(&m.path, (stream, m.audio_streams)).unwrap_or_default();
                     let _ = jobs.send(Finished::Peaks(m.id, run, stream, peaks));
                     ctx.request_repaint();
                 }

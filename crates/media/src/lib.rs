@@ -70,7 +70,7 @@ pub const MATTING: bool = cfg!(feature = "matting");
 use anyhow::{Context as _, Result};
 use demux::{Demux, open};
 use ffmpeg_next as ff;
-use probe::{is_picture, orientation, picture_stream, square_width, squared, stored_size, upright};
+use probe::{audio_streams, is_picture, orientation, picture_stream, square_width, squared, stored_size, upright};
 
 pub fn init() -> Result<()> {
     ff::init()?;

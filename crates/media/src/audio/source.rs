@@ -1,8 +1,9 @@
 //! One audio stream of a file, resampled, and cleaned of noise when asked.
 use super::CHANNELS;
+use crate::audio_streams;
 use crate::demux::{DAMAGED, Demux, open};
 use anyhow::{Context as _, Result};
-use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
+use ff::{decoder, filter, frame, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, tick_time, ticks_in};
 use std::collections::VecDeque;
@@ -29,22 +30,25 @@ pub(super) struct Source {
 }
 
 impl Source {
-    /// At a `speed` other than 100 the sound is resampled and played at `base`: the pitch follows.
+    /// Stream number `stream` of the `count` its media has. At a `speed` other than 100 the sound is resampled and
+    /// played at `base`: the pitch follows.
     pub(super) fn open(
         path: &Path,
-        stream: u32,
+        (stream, count): (u32, u32),
         (base, speed): (u32, u32),
         start: Time,
         denoise: bool,
     ) -> Result<Self> {
         let rate = (base as u64 * 100 / speed.max(1) as u64) as u32;
         let input = open(path)?;
-        let index = input
-            .streams()
-            .filter(|s| s.parameters().medium() == Type::Audio)
-            .nth(stream as usize)
-            .context("audio stream is gone")?
-            .index();
+        // Projects of earlier versions also count the streams without a decoder.
+        let every = audio_streams(&input, true);
+        let streams = if every.len() == count as usize {
+            every
+        } else {
+            audio_streams(&input, false)
+        };
+        let index = *streams.get(stream as usize).context("audio stream is gone")?;
         let mut demux = Demux::new(input, index);
         let decoder = demux.decoder()?.audio()?;
         if start > 0 {

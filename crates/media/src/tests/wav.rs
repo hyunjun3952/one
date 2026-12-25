@@ -13,7 +13,7 @@ fn a_recording_is_read_back_with_its_length_and_level() {
     assert!(Wav::create(&path, 48_000, 1).is_err(), "an old take is kept");
     let info = crate::probe(&path).unwrap();
     assert_eq!((info.duration, info.audio_streams), (SECOND, 1));
-    let peaks = crate::peaks(&path, 0).unwrap();
+    let peaks = crate::peaks(&path, (0, 1)).unwrap();
     assert!(peaks[50] > 80, "{}", peaks[50]);
     std::fs::remove_file(path).unwrap();
 }
