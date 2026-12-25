@@ -966,3 +966,22 @@ fn a_drag_given_up_leaves_the_clip_where_it_was() {
     b.frame(vec![button(300.0, false)]);
     assert!(b.editor.project == before);
 }
+
+#[test]
+fn dragging_one_of_several_selected_clips_moves_them_all_and_a_click_selects_it_alone() {
+    let mut b = three();
+    let id = |b: &Bench, i: usize| b.editor.project.tracks[0].clips[i].id;
+    let both = vec![id(&b, 1), id(&b, 2)];
+    let before = [0, 1, 2].map(|i| picture(&b, i).0);
+    b.timeline.selected = both.clone();
+    let from = at(5.0);
+    b.drag(from, from + vec2(200.0, 0.0));
+    assert_eq!(b.timeline.selected, both);
+    let after = [0, 1, 2].map(|i| picture(&b, i).0);
+    assert_eq!(after, [before[0], before[1] + 5, before[2] + 5]);
+    b.editor.undo();
+    assert_eq!([0, 1, 2].map(|i| picture(&b, i).0), before, "one step");
+    button(&mut b, PointerButton::Primary, from, true);
+    button(&mut b, PointerButton::Primary, from, false);
+    assert_eq!(b.timeline.selected, [id(&b, 1)]);
+}

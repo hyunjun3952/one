@@ -299,8 +299,8 @@ impl Editor {
 
     pub fn drag_trim(&mut self, owner: egui::Id, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
         self.drag_clips(owner, |before| {
-            let group = before.clip(clip).map(|c| c.group);
-            before.trimmed(clip, edge, before.snap(t, near, group, &[head]))
+            let group: Vec<u32> = before.clip(clip).map(|c| c.group).into_iter().collect();
+            before.trimmed(clip, edge, before.snap(t, near, &group, &[head]))
         });
     }
 

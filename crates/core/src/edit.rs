@@ -5,6 +5,7 @@ use crate::{
     VideoInfo, same_path,
 };
 use anyhow::{Result, ensure};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -357,7 +358,7 @@ impl Project {
 
     /// The first free place for `clips` (each with its track) at `delta` or further `later` or earlier. Each step
     /// goes past what is in the way, so a track without a gap is walked once.
-    fn free_place(clips: &[(&Track, &Clip)], delta: Time, later: bool) -> Option<Time> {
+    fn free_place(clips: &[(&Track, &Clip)], groups: &HashSet<u32>, delta: Time, later: bool) -> Option<Time> {
         let (start, end) = extent(clips)?;
         let (low, high) = (-start, crate::TIMELINE_LIMIT - 1 - end);
         let mut delta = delta;
@@ -366,9 +367,9 @@ impl Project {
                 let mut there = track.between(c.start + delta, c.end() + delta).iter();
                 // What is between two clips in the way is too short, so the furthest of them counts.
                 if later {
-                    there.rfind(|o| o.group != c.group).map(|o| o.end() - c.start)
+                    there.rfind(|o| !groups.contains(&o.group)).map(|o| o.end() - c.start)
                 } else {
-                    there.find(|o| o.group != c.group).map(|o| o.start - c.end())
+                    there.find(|o| !groups.contains(&o.group)).map(|o| o.start - c.end())
                 }
             });
             match if later { past.max() } else { past.min() } {
@@ -413,17 +414,18 @@ impl Project {
 
     /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
     pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
-        let (best, edits) = self.moved(group, delta);
+        let (best, edits) = self.moved(&[group], delta);
         self.place(edits);
         best
     }
 
-    /// `move_group` as a result: the delta used and every member, moved by it.
-    pub fn moved(&self, group: u32, delta: Time) -> (Time, ClipEdits) {
+    /// `move_group` for several groups at once, as a result: the delta used and every member, moved by it.
+    pub fn moved(&self, groups: &[u32], delta: Time) -> (Time, ClipEdits) {
+        let groups: HashSet<u32> = groups.iter().copied().collect();
         let open = self.tracks.iter().filter(|t| !t.locked);
         let clips: Vec<(&Track, &Clip)> = open
             .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
-            .filter(|(_, c)| c.group == group)
+            .filter(|(_, c)| groups.contains(&c.group))
             .collect();
         let Some((start, end)) = extent(&clips) else {
             return (0, Vec::new());
@@ -434,7 +436,7 @@ impl Project {
         } else {
             self.duration() - start
         };
-        let places = [false, true].map(|later| Self::free_place(&clips, delta, later));
+        let places = [false, true].map(|later| Self::free_place(&clips, &groups, delta, later));
         let best = places
             .into_iter()
             .flatten()
@@ -442,7 +444,7 @@ impl Project {
             .unwrap_or(0);
         let mut edits = Vec::new();
         for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
-            for (i, c) in t.clips.iter().enumerate().filter(|(_, c)| c.group == group) {
+            for (i, c) in t.clips.iter().enumerate().filter(|(_, c)| groups.contains(&c.group)) {
                 let start = c.start + best;
                 edits.push((track, i, Clip { start, ..c.clone() }));
             }
@@ -526,13 +528,13 @@ impl Project {
 
     /// The nearest clip edge or `extra` point within `within` of `t`, else `t`.
     /// Looks only at the clips and markers near `t`: a clip with an edge in reach overlaps the reach.
-    pub fn snap(&self, t: Time, within: Time, skip_group: Option<u32>, extra: &[Time]) -> Time {
+    pub fn snap(&self, t: Time, within: Time, skip_groups: &[u32], extra: &[Time]) -> Time {
         let (from, to) = (t.saturating_sub(within), t.saturating_add(within));
         let markers = &self.markers[self.markers.partition_point(|m| m.at < from)..];
         self.tracks
             .iter()
             .flat_map(|track| track.between(from, to.saturating_add(1)))
-            .filter(|c| Some(c.group) != skip_group)
+            .filter(|c| !skip_groups.contains(&c.group))
             .flat_map(|c| [c.start, c.end()])
             .chain(extra.iter().copied())
             .chain(markers.iter().take_while(|m| m.at <= to).map(|m| m.at))
@@ -558,7 +560,7 @@ impl Project {
 
     pub fn set_media_tags(&mut self, media: u32, tags: &str) {
         if let Some(m) = self.media_mut(media) {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             m.tags = tags
                 .split(',')
                 .map(str::trim)

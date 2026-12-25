@@ -45,7 +45,7 @@ impl Timeline {
         self.clicked = -1;
         self.menu = if p.y < area.top() + RULER {
             if p.x >= area.left() + HEADER {
-                let t = editor.project.snap(self.time(area, p.x), self.near(), None, &[]);
+                let t = editor.project.snap(self.time(area, p.x), self.near(), &[], &[]);
                 *playhead = editor.clamp(editor.project.rate.snap(t));
             }
             Menu::Ruler
@@ -210,11 +210,11 @@ impl Timeline {
                 match edge {
                     None => {
                         now = project
-                            .move_cue(i, project.snap(t - offset, near, None, &[]))
+                            .move_cue(i, project.snap(t - offset, near, &[], &[]))
                             .unwrap_or(start);
                     }
                     Some(edge) => {
-                        let to = project.snap(t, near, None, &[]);
+                        let to = project.snap(t, near, &[], &[]);
                         let (from, until) = match edge {
                             Edge::Start => (to, cue.end()),
                             Edge::End => (cue.start, to),
@@ -398,9 +398,7 @@ impl Timeline {
             match self.tool {
                 Tool::Select => {}
                 Tool::Razor => {
-                    let t = editor
-                        .project
-                        .snap(self.time(area, p.x), self.near(), None, &[playhead]);
+                    let t = editor.project.snap(self.time(area, p.x), self.near(), &[], &[playhead]);
                     if let Some(group) = hit.and_then(|h| editor.project.clip(h.0)).map(|c| c.group) {
                         editor.edit(|project| {
                             project.split(t, Some(group));
@@ -439,6 +437,15 @@ impl Timeline {
                 }
                 return false;
             }
+            // One of several selected clips takes the others along when dragged. Clicked, it is selected alone.
+            Some((clip, None))
+                if !response.clicked()
+                    && !modifiers.alt
+                    && !modifiers.command
+                    && editor
+                        .project
+                        .clip(clip)
+                        .is_some_and(|c| self.selected_groups(&editor.project).contains(&c.group)) => {}
             Some((clip, _)) => self.selected = vec![clip],
             None if p.y >= area.top() + RULER => self.selected.clear(),
             None => {}
@@ -455,7 +462,6 @@ impl Timeline {
             Some((clip, None)) => {
                 let c = editor.project.clip(clip).unwrap();
                 Some(Drag::Move {
-                    group: c.group,
                     start: c.start,
                     offset: from - c.start,
                 })
@@ -489,20 +495,21 @@ impl Timeline {
         let Some(drag) = self.drag else { return };
         let (t, near) = (self.time(area, p.x), self.near());
         match drag {
-            Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, None, &[]))),
-            Drag::Move { group, start, offset } if response.dragged() || response.drag_stopped() => {
+            Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, &[], &[]))),
+            Drag::Move { start, offset } if response.dragged() || response.drag_stopped() => {
                 let head = *playhead;
                 // The clip that was taken hold of: what is linked to it may be shorter.
                 let held = self.grabbed.map(|g| g.0);
                 editor.drag_clips(response.id, |project| {
+                    let groups = self.selected_groups(project);
                     // Snap whichever edge of the grabbed clip is closer to something.
                     let length = held.and_then(|id| project.clip(id)).map_or(0, |c| c.duration);
                     let wanted = (t - offset).max(0);
-                    let by_start = project.snap(wanted, near, Some(group), &[head]) - wanted;
+                    let by_start = project.snap(wanted, near, &groups, &[head]) - wanted;
                     // Dragged to the very start it stays there: the end must not pull it back off 0.
                     let by_end = match wanted {
                         0 => 0,
-                        _ => project.snap(wanted + length, near, Some(group), &[head]) - wanted - length,
+                        _ => project.snap(wanted + length, near, &groups, &[head]) - wanted - length,
                     };
                     let nudge = if by_start != 0 && (by_end == 0 || by_start.abs() <= by_end.abs()) {
                         by_start
@@ -510,7 +517,7 @@ impl Timeline {
                         by_end
                     };
                     let to = project.rate.snap(wanted + nudge);
-                    project.moved(group, to - start).1
+                    project.moved(&groups, to - start).1
                 });
             }
             Drag::Marquee { from } => {
@@ -566,7 +573,7 @@ impl Timeline {
             let x = ui
                 .input(|i| i.pointer.interact_pos())
                 .map_or(area.left() + HEADER, |p| p.x);
-            editor.project.snap(s.time(area, x).max(0), s.near(), None, &[head])
+            editor.project.snap(s.time(area, x).max(0), s.near(), &[], &[head])
         };
         self.drop_at = response.dnd_hover_payload::<u32>().map(|_| at(self, editor));
         if let Some(media) = response.dnd_release_payload::<u32>() {
@@ -579,6 +586,13 @@ impl Timeline {
                 }
             });
         }
+    }
+
+    /// The groups of the selected clips.
+    fn selected_groups(&self, project: &one_core::Project) -> Vec<u32> {
+        let selected: HashSet<u32> = self.selected.iter().copied().collect();
+        let clips = project.clips().filter(|c| selected.contains(&c.id));
+        clips.map(|c| c.group).collect()
     }
 
     /// The clips that the box touches.

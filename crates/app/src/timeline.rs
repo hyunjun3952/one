@@ -50,9 +50,8 @@ enum Drag {
         scroll: Time,
         x: f32,
     },
-    /// The grabbed clip's start and its distance from the pointer when grabbed.
+    /// The selected clips. The grabbed one's start and its distance from the pointer when grabbed.
     Move {
-        group: u32,
         start: Time,
         offset: Time,
     },
