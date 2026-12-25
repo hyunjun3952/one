@@ -56,6 +56,14 @@ fn word_by_word_srt_with_an_empty_first_line_is_read() {
 }
 
 #[test]
+fn srt_markup_is_not_shown_and_other_brackets_are() {
+    let text = "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>안녕 <3</i>\n<font color=\"#ff0000\">a < b > c</FONT>\n<b>\n\n<u>이어서</u> <s>1</s>\n\n2\n00:00:03,000 --> 00:00:04,000\n<bravo> {웃음} <i 1\n\n";
+    let parsed = srt::parse(text).unwrap();
+    let shown: Vec<&str> = parsed.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(shown, ["안녕 <3\na < b > c\n이어서 1", "<bravo> {웃음} <i 1"]);
+}
+
+#[test]
 fn imported_subtitles_are_put_in_order_without_overlap() {
     let mut p = project();
     let cue = |start, duration, text: &str| Cue {
@@ -397,6 +405,14 @@ fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
         (word(&p, 2.9), word(&p, 3.0), word(&p, 4.9), word(&p, 5.0)),
         (0, 1, 1, 2)
     );
+    // A translation under it is not said: the words above keep their times.
+    let mut both = p.clone();
+    let line = Cue {
+        text: "one two three four".to_owned(),
+        ..p.subtitles[0].clone()
+    };
+    both.add_translation(&[line]).unwrap();
+    assert_eq!((word(&both, 2.9), word(&both, 3.0), word(&both, 5.9)), (0, 1, 2));
     // Moving a cue or its start keeps the words where they were said.
     p.move_cue(0, 12 * S);
     p.set_cue(0, 13 * S, 18 * S, "가 나나나 다다");
