@@ -40,7 +40,7 @@ pub struct Script {
     pub(super) heard: Arc<Project>,
     pub(super) words: Vec<Cue>,
     pub(super) marked: Vec<bool>,
-    pub(super) fillers: bool,
+    pub(crate) fillers: bool,
 }
 
 impl App {

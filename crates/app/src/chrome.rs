@@ -19,12 +19,15 @@ pub const EXPORTED: &str = "내보내기 완료: ";
 
 /// What the status line shows: `message` until it has been there for `NOTE_FOR`, then "준비됨".
 /// `seen` remembers when the message appeared.
-fn note<'a>(message: &'a str, seen: &mut Option<Instant>, now: Instant) -> &'a str {
+fn note<'a>(message: &'a str, seen: &mut Option<(String, Instant)>, now: Instant) -> &'a str {
     if message.is_empty() {
         *seen = None;
         return "준비됨";
     }
-    let since = *seen.get_or_insert(now);
+    if seen.as_ref().is_none_or(|(before, _)| before != message) {
+        *seen = Some((message.to_owned(), now));
+    }
+    let since = seen.as_ref().map_or(now, |s| s.1);
     // The end of an export is what one comes back for: it stays until another note comes.
     if now.duration_since(since) >= NOTE_FOR && !message.starts_with(EXPORTED) {
         "준비됨"

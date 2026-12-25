@@ -276,3 +276,16 @@ fn changes_that_keep_coming_are_saved_even_so() {
     assert!(e.path.exists(), "nothing was written in thirty seconds of editing");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_drag_given_up_takes_nothing_more_until_the_button_is_let_go() {
+    let mut e = Editor::new(Project::default(), data("given-up").join("a.one.json"));
+    let owner = eframe::egui::Id::unique("slider");
+    let add = |p: &mut Project| {
+        p.add_media("a.mp4".into(), one_core::SECOND, None, 1);
+    };
+    e.gesture(owner, add);
+    e.cancel_gesture();
+    e.gesture(owner, add);
+    assert!(e.project.media.is_empty());
+}

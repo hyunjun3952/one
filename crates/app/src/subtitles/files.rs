@@ -90,7 +90,13 @@ impl App {
 
     pub(crate) fn add_translation_from(&mut self, path: &std::path::Path) {
         let lines = match Self::read_srt(path) {
-            Ok((lines, _)) => lines,
+            // Cleaned up as an import is, or the counts differ for the same file.
+            Ok((mut lines, _)) => {
+                lines.retain(|c| c.duration > 0);
+                let mut cleaned = one_core::Project::default();
+                cleaned.set_cues(lines);
+                cleaned.subtitles.to_vec()
+            }
             Err(e) => return self.fail(format!("번역 가져오기 실패: {e:#}")),
         };
         // Checked on a copy first, so a wrong count leaves no undo step.

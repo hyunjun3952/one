@@ -638,3 +638,14 @@ fn a_box_pass_is_the_mean_of_the_samples_around_with_the_edges_repeated() {
         }
     }
 }
+
+#[test]
+fn a_cube_file_with_a_mark_and_a_title_in_another_encoding_is_read() {
+    let path = std::env::temp_dir().join(format!("one-lut-bom-{}.cube", std::process::id()));
+    let mut bytes = b"\xef\xbb\xbf# \xc7\xd1\n".to_vec();
+    bytes.extend(cube(2, |v| v).into_bytes());
+    one_core::write_whole(&path, &bytes).unwrap();
+    let read = Lut::load(&path);
+    std::fs::remove_file(&path).unwrap();
+    read.unwrap();
+}

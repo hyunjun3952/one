@@ -331,7 +331,7 @@ impl App {
             return;
         }
         let mut open = true;
-        let (w, h) = self.editor.project.size;
+        let (w, h) = self.watched().size;
         let layers = self.preview.layers();
         if self.measure(&layers, (w, h)) {
             self.draw_scopes(ctx, &layers, (w, h));
@@ -392,7 +392,9 @@ fn wheel(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, rgb: &mut [f32;
     let mut moved = false;
     if response.double_clicked() {
         (puck, moved) = ([0.0; 2], true);
-    } else if let Some(p) = response.interact_pointer_pos() {
+    } else if let Some(p) = response.interact_pointer_pos()
+        && (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
+    {
         let d = (p - centre) / (radius / REACH);
         let length = d.length().max(REACH) / REACH;
         (puck, moved) = ([d.x / length, -d.y / length], true);
@@ -424,7 +426,9 @@ fn curve(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, points: &mut [f
     if response.double_clicked() {
         *points = [0.0; 5];
         response.mark_changed();
-    } else if let Some(p) = response.interact_pointer_pos() {
+    } else if let Some(p) = response.interact_pointer_pos()
+        && (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
+    {
         let x = (p.x - rect.left()) / rect.width();
         let i = (x * 4.0).round().clamp(0.0, 4.0) as usize;
         let y = ((rect.bottom() - p.y) / rect.height()).clamp(0.0, 1.0);

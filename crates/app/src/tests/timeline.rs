@@ -922,3 +922,21 @@ fn a_three_hour_recording_fits_on_screen() {
     t.fit(3 * 3600 * SECOND);
     assert!(t.span(t.width) >= 3 * 3600 * SECOND);
 }
+
+#[test]
+fn a_drag_given_up_leaves_the_clip_where_it_was() {
+    let mut b = Bench::new();
+    let before = b.editor.project.clone();
+    let at = |x: f32| pos2(HEADER + x, RULER + 24.0);
+    let button = |x, pressed| crate::tests::support::pointer(at(x), PointerButton::Primary, pressed, Modifiers::NONE);
+    b.frame(vec![Event::PointerMoved(at(100.0))]);
+    b.frame(vec![button(100.0, true)]);
+    b.frame(vec![Event::PointerMoved(at(300.0))]);
+    assert!(b.editor.project != before);
+    // What Escape does.
+    assert!(b.timeline.give_up_drag());
+    b.editor.cancel_gesture();
+    b.frame(vec![crate::tests::support::key_event(egui::Key::Escape, true)]);
+    b.frame(vec![button(300.0, false)]);
+    assert!(b.editor.project == before);
+}

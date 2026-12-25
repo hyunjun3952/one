@@ -317,6 +317,12 @@ impl Timeline {
         rows
     }
 
+    /// Lets go of a drag without finishing it. Whether there was one.
+    pub(crate) fn give_up_drag(&mut self) -> bool {
+        self.marquee = None;
+        self.drag.take().is_some()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -373,6 +379,8 @@ impl Timeline {
         );
         let bar = (editor.project.duration() > self.span(width)).then_some(bar);
         if response.secondary_clicked()
+            // Not in the middle of a drag: the release that ends it would be swallowed.
+            && self.drag.is_none()
             && let Some(p) = response.interact_pointer_pos()
         {
             self.right_click(area, &rows, editor, playhead, p);

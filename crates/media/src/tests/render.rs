@@ -145,3 +145,20 @@ fn a_nested_sequence_of_another_colour_gets_a_canvas_of_its_own() {
     chroma(&mut used, &small, 1);
     assert!(chroma(&mut used, &big, 2) == fresh);
 }
+
+#[test]
+fn an_adjustment_without_its_lut_keeps_the_rest_of_its_look() {
+    let mut p = Project::default();
+    p.size = (640, 360);
+    p.add_title(0, SECOND, Title::default());
+    let adjust = p.add_adjustment(0, SECOND);
+    p.set_look(
+        adjust,
+        Look {
+            exposure: -3.0,
+            lut: Some("no-such.cube".into()),
+            ..Look::default()
+        },
+    );
+    assert!(brightness(&p, &mut Renderer::default()).0 < 120);
+}

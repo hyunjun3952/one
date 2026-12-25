@@ -336,6 +336,7 @@ impl App {
             })
             .cloned()
             .collect();
+        let mut missed = Vec::new();
         for m in changed {
             // The id had another file before: after a relink, or an undo and a new import.
             self.drop_analysis(m.id);
@@ -353,7 +354,12 @@ impl App {
             new = true;
             let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
             if missing {
-                *errors.locked() = Some(format!("파일이 없습니다: {}", m.path.display()));
+                missed.push(m.path.display().to_string());
+                *errors.locked() = Some(match &missed[..] {
+                    [one] => format!("파일이 없습니다: {one}"),
+                    [first, ..] => format!("파일 {}개가 없습니다: {first} 등", missed.len()),
+                    [] => unreachable!(),
+                });
                 continue;
             }
             if m.video.is_some() {

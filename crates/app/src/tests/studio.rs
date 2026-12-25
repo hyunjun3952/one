@@ -105,3 +105,26 @@ fn keying_and_masking_are_switched_on_with_their_usual_values() {
     }
     assert_eq!((look.key, look.mask), (None, None));
 }
+
+#[test]
+fn the_right_button_leaves_a_wheel_and_a_curve_alone() {
+    let rect = place(vec2(64.0, 64.0));
+    let at = pos2(rect.center().x, rect.top() + 4.0);
+    let mut rgb = [0.0; 3];
+    let mut points = [0.0; 5];
+    for curved in [false, true] {
+        let ctx = egui::Context::default();
+        let button = |pressed| crate::tests::support::pointer(at, PointerButton::Secondary, pressed, Modifiers::NONE);
+        for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::tests::support::frame(&ctx, input, |ui| match curved {
+                true => curve(ui, &mut Vec::new(), &mut points),
+                false => wheel(ui, &mut Vec::new(), &mut rgb),
+            });
+        }
+    }
+    assert_eq!((rgb, points), ([0.0; 3], [0.0; 5]));
+}

@@ -96,6 +96,7 @@ impl App {
             .position(|c| Some(c.1) == self.selected_group())
             .map_or(0, |i| i + 1);
         self.timeline.selected = under.get(next % under.len().max(1)).map(|c| c.0).into_iter().collect();
+        self.timeline.cue = None;
     }
 
     /// Selects every clip that reaches past `t`, but those on locked tracks.

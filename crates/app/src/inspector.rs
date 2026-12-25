@@ -183,6 +183,11 @@ impl App {
             if !subtitle_selected {
                 self.auto_edits(ui);
             }
+            // Nothing changes a clip on a locked track: the controls say so instead of springing back.
+            if self.selected_clip().is_some_and(|id| self.editor.project.locked(id)) {
+                ui.weak("트랙 잠금을 풀면 바꿀 수 있습니다");
+                ui.disable();
+            }
             // An adjustment layer has no picture of its own to move, only a look.
             if self.selected_adjustment() {
                 self.area_controls(ui);
@@ -414,7 +419,8 @@ impl App {
         let Some((id, number)) = self.linked(TrackKind::Video) else {
             return;
         };
-        let now = self.playhead;
+        // On a frame: while playing the playhead lies between two.
+        let now = self.editor.project.rate.snap(self.playhead);
         let clip = self.editor.project.clip(id).unwrap();
         // An animated picture can only be changed at a time inside its clip.
         let (keys, inside) = (clip.keys.len(), clip.contains(now));
@@ -512,6 +518,7 @@ impl App {
                     "길이",
                     egui::DragValue::new(&mut length)
                         .range(0.1..=longest.max(0.1))
+                        .clamp_existing_to_range(false)
                         .speed(0.05)
                         .suffix("초"),
                 );

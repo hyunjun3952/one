@@ -199,7 +199,9 @@ impl Timeline {
                 let at = pos2(rect.left().max(area.left() + HEADER) + 6.0, named.center().y);
                 label(&inner, at, clip_name(m), Color32::WHITE);
             }
-            let edge = scene.hovered.filter(|h| h.0 == c.id).map(|h| h.1);
+            // Only the selection tool trims.
+            let edge = scene.hovered.filter(|h| h.0 == c.id);
+            let edge = edge.map(|h| h.1.filter(|_| self.tool == Tool::Select));
             paint_outline(body, rect, scene.selected.contains(&c.group), edge);
         }
     }
