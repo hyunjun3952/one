@@ -6,6 +6,7 @@ use one_core::{
     TransitionKind, from_seconds,
 };
 use one_media::Lut;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 const SIZES: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1080, 1920)];
@@ -135,6 +136,29 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Does `copy` from clip `from` to every other picture of the selection, as one undo step.
+    pub(crate) fn apply_to_selected(&mut self, from: u32, copy: fn(&mut Project, u32, u32)) {
+        let to = self.others_selected(from);
+        self.editor.edit(|p| to.iter().for_each(|&id| copy(p, from, id)));
+        self.message = format!("클립 {}개에 적용", to.len());
+    }
+
+    fn others_selected(&self, picture: u32) -> Vec<u32> {
+        let p = &self.editor.project;
+        let groups: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
+        let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.locked);
+        let clips = video.flat_map(|t| &t.clips);
+        let others = clips.filter(|c| groups.contains(&c.group) && c.id != picture);
+        others.map(|c| c.id).collect()
+    }
+
+    /// Only with several clips selected: for one there is nothing to apply it to.
+    fn apply_button(&mut self, ui: &mut egui::Ui, from: u32, copy: fn(&mut Project, u32, u32)) {
+        if !self.others_selected(from).is_empty() && ui.button("선택한 클립에 적용").clicked() {
+            self.apply_to_selected(from, copy);
+        }
     }
 
     fn defaults_button(&mut self, ui: &mut egui::Ui, section: Section) {
@@ -507,6 +531,7 @@ impl App {
                 }
             }
             app.layer_controls(ui);
+            app.apply_button(ui, id, Project::copy_picture);
             app.defaults_button(ui, Section::Picture);
         });
     }
@@ -626,6 +651,11 @@ impl App {
                 app.adjust(responses[0].id, |p| p.set_look(id, Look { lut: now, ..look }));
             }
             app.settle(&responses);
+            app.apply_button(ui, id, |p, from, to| {
+                if let Some(look) = p.clip(from).map(|c| c.look.clone()) {
+                    p.set_look(to, look);
+                }
+            });
             app.defaults_button(ui, Section::Colour);
         });
     }

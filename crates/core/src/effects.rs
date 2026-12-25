@@ -607,6 +607,24 @@ impl Project {
         }
     }
 
+    /// Gives the picture of `clip` the place, movement, entrance and blend mode that `from` has.
+    pub fn copy_picture(&mut self, from: u32, clip: u32) {
+        let Some((from, to)) = self.clip(from).cloned().zip(self.clip(clip)) else {
+            return;
+        };
+        // An adjustment layer has no picture: its position is that of its blur.
+        let adjusts = |m: &crate::Media| matches!(m.generated, Some(Generated::Adjustment));
+        if from.id == clip || self.media(to.media).is_some_and(adjusts) {
+            return;
+        }
+        if let Some(c) = self.clip_mut(clip) {
+            (c.transform, c.enter, c.blend) = (from.transform, from.enter, from.blend);
+            // Keys that undo the shake of one film would shake another.
+            c.keys = if from.stabilized { Vec::new() } else { from.keys };
+            c.stabilized = false;
+        }
+    }
+
     /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
     pub fn set_keys(&mut self, clip: u32, mut keys: Vec<Keyframe>) {
         let Some(c) = self.clip_mut(clip) else { return };
