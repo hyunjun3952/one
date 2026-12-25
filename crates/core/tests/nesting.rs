@@ -1,7 +1,7 @@
 //! Nested sequences: how deep they go, and what becomes of one that no clip uses.
 mod common;
 use common::*;
-use one_core::{Generated, Project, load, save};
+use one_core::{Generated, Project, TrackKind, Transition, TransitionKind, load, save};
 
 fn nest_all(p: &mut Project) -> Option<u32> {
     let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
@@ -160,4 +160,73 @@ fn unnesting_linked_copies_gives_each_title_its_own_text() {
         .collect();
     assert_eq!(titles.len(), 2, "both copies have a title");
     assert_ne!(titles[0], titles[1], "the two titles are one text");
+}
+
+/// The sequence of the clips of `group`.
+fn sequence_of(p: &Project, group: u32) -> u32 {
+    p.group(group).next().unwrap().media
+}
+
+#[test]
+fn a_picture_nested_with_a_hidden_one_below_is_still_seen() {
+    let (mut p, _) = film(10);
+    cover(&mut p, 0, 10);
+    p.tracks[0].muted = true;
+    nest_all(&mut p).unwrap();
+    assert!(p.visible(S).is_some());
+}
+
+/// The files heard on the sound tracks, those inside sequences by what is heard in there.
+fn heard(p: &Project) -> Vec<u32> {
+    let clips = p.heard_tracks().flat_map(|(_, t)| &t.clips);
+    clips
+        .flat_map(|c| p.sequence(c.media).map_or_else(|| vec![c.media], heard))
+        .collect()
+}
+
+#[test]
+fn a_sound_silenced_by_a_solo_stays_silent_when_nested_and_unnested() {
+    let (mut p, _) = film(10);
+    let music = p.add_media("music.mp3".into(), 10 * S, None, 1);
+    p.overlay(music, 0).unwrap();
+    let voice = p.media[0].id;
+    let sounds = p.tracks_of(TrackKind::Audio);
+    p.tracks[sounds[0]].solo = true;
+    assert_eq!(heard(&p), [voice]);
+    let group = nest_all(&mut p).unwrap();
+    assert_eq!(heard(&p), [voice]);
+    let mut quiet = p.clone();
+    assert!(p.unnest(group));
+    assert_eq!(heard(&p), [voice]);
+    // The music is only silenced: without the solo it is back.
+    p.tracks.iter_mut().for_each(|t| t.solo = false);
+    assert_eq!(heard(&p), [voice, music]);
+    // With the solo off outside and on inside, the music is no louder than it was.
+    quiet.tracks.iter_mut().for_each(|t| t.solo = false);
+    assert_eq!(heard(&quiet), [voice]);
+    assert!(quiet.unnest(group));
+    assert_eq!(heard(&quiet), [voice]);
+}
+
+#[test]
+fn a_dissolve_from_the_clip_before_survives_nesting_and_unnesting() {
+    let (mut p, _) = film(10);
+    p.split(4 * S, None);
+    let right = p.tracks[0].clips[1].id;
+    p.set_transition(
+        right,
+        Some(Transition {
+            kind: TransitionKind::Dissolve,
+            duration: S,
+        }),
+    );
+    let mixed = |p: &Project| p.layers(4 * S + S / 2).iter().map(|l| l.opacity).collect::<Vec<_>>();
+    let before = mixed(&p);
+    assert_eq!(before.len(), 2);
+    let group = p.nest(&[right]).unwrap();
+    assert_eq!(mixed(&p), before);
+    let inner = p.sequence(sequence_of(&p, group)).unwrap();
+    assert!(inner.clips().all(|c| c.transition.is_none()), "not dissolved twice");
+    assert!(p.unnest(group));
+    assert_eq!(mixed(&p), before);
 }
