@@ -316,3 +316,32 @@ fn video_in_an_unusual_pixel_format_keeps_its_colours() {
     }
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// An overlay from another editor (ProRes 4444) and an animated GIF show the clips under them where they are clear.
+#[test]
+fn a_clear_part_of_a_film_shows_the_track_below() {
+    one_media::init().unwrap();
+    let d = dir("clear-film");
+    let below = picture(&d, "blue.png", "color=blue:s=64x48");
+    let palette = "split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse";
+    let mov = ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"];
+    for (name, codec) in [("half.gif", &["-vf", palette][..]), ("half.mov", &mov)] {
+        let above = d.join(name);
+        let film = HALF.replace("s=64x48", "s=64x48:r=10:d=1");
+        ffmpeg(&[&["-f", "lavfi", "-i", &film][..], codec, &[above.to_str().unwrap()]].concat());
+        let (mut p, _) = common::project_of(&below);
+        p.size = (64, 48);
+        let info = probe(&above).unwrap();
+        let media = p.add_media(above.clone(), info.duration, info.video, 0);
+        p.overlay(media, 0).unwrap();
+        let shown = Cursor::open(&exported(&p, &d)).unwrap().frame_at(SECOND / 2).unwrap();
+        let (left, right) = (drawn(&shown, 8, 8), drawn(&shown, 56, 8));
+        assert!(left[0] > 200 && left[2] < 60, "{name}: {left:?}");
+        assert!(right[2] > 200 && right[0] < 60, "{name}: {right:?}");
+        // A proxy would be opaque.
+        let proxy = d.join("proxy.mp4");
+        one_media::make_proxy(&above, &proxy, |_| true).unwrap();
+        assert!(!proxy.exists(), "{name}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}

@@ -1,5 +1,5 @@
 //! A picture file read as one frame.
-use super::{Colour, Frame};
+use super::{Colour, Frame, see_through};
 use crate::{converted, orientation};
 use anyhow::Result;
 use ff::{frame, util::format::Pixel};
@@ -25,9 +25,7 @@ pub(super) fn still_frame(raw: &frame::Video, pts: Time, turn: u8) -> Result<Fra
     let shrink = (w.max(h) as f64 / PICTURE_MAX.load(Relaxed) as f64).max(1.0);
     let side = |v: u32| ((v as f64 / shrink) as u32 & !1).max(2);
     let size = (side(w), side(h));
-    // Two components are grey and alpha, four are colours and alpha; a palette may have clear entries.
-    let see_through =
-        raw.format() == Pixel::PAL8 || raw.format().descriptor().is_none_or(|d| d.nb_components() % 2 == 0);
+    let see_through = see_through(raw.format());
     let turned = orientation(raw);
     // Of a camera photo this copy would be 200 MB, made only to find it opaque.
     let rgba = match turned {
