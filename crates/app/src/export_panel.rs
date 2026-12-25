@@ -268,7 +268,10 @@ impl App {
         if let Some((result, cancelled)) = finished {
             let failed = result.is_err() && !cancelled;
             match result {
-                Ok((path, note)) => self.message = exported_message(&path, note.as_deref()),
+                Ok((path, note)) => {
+                    self.message = exported_message(&path, note.as_deref());
+                    self.exporting.finished = Some(path);
+                }
                 Err(_) if cancelled => self.message = "내보내기 취소".to_owned(),
                 Err(e) => self.fail(format!("내보내기 실패: {e}")),
             }
@@ -278,6 +281,17 @@ impl App {
             if self.exporting.queue.is_empty() && !failed && done_with {
                 self.exporting.window = None;
             }
+        }
+    }
+
+    /// Shows the folder of the last export in the file manager.
+    pub(crate) fn open_exported_folder(&self) {
+        let Some(folder) = self.exporting.finished.as_deref().and_then(Path::parent) else {
+            return;
+        };
+        let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+        if let Err(e) = std::process::Command::new(program).arg(folder).spawn() {
+            self.fail(format!("폴더 열기 실패: {e}"));
         }
     }
 

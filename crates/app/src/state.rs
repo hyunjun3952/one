@@ -96,6 +96,8 @@ pub(crate) struct Exporting {
     pub window: Option<Form>,
     /// What the window held when the last export was put in the queue from it.
     pub queued: Option<Form>,
+    /// The file of the export that ended last.
+    pub finished: Option<std::path::PathBuf>,
     /// The format of the last export, and its Mbps where it was not what the size of the picture asks for.
     pub codec: one_media::Codec,
     pub mbps: Option<f32>,

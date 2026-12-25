@@ -213,6 +213,11 @@ fn a_finished_export_closes_its_window_but_not_one_where_the_next_is_being_set_u
     finished(&mut app);
     app.collect_finished();
     assert!(app.exporting.window.is_none());
+    // The way to the file stands beside the note, and goes with it.
+    let mut probe = crate::tests::probe::Probe::default();
+    assert!(probe.shows("폴더 열기", |ui| app.status_bar(ui)));
+    app.message = "클립 복사됨".to_owned();
+    assert!(!probe.shows("폴더 열기", |ui| app.status_bar(ui)));
 }
 
 #[test]

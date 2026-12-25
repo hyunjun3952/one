@@ -474,6 +474,9 @@ impl App {
                             let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
                             note = export_note(done, total, self.exporting.queue.len());
                         }
+                        if note.starts_with(EXPORTED) && ui.button("폴더 열기").clicked() {
+                            self.open_exported_folder();
+                        }
                         // The same words again are a new note: forget the old one once it has faded.
                         if note == "준비됨" && !self.message.is_empty() {
                             self.message.clear();
