@@ -429,6 +429,13 @@ fn opening_another_project_asks_before_running_work_is_thrown_away() {
     assert_eq!(app.editor.path, app.data.join("project.one.json"), "it opened anyway");
     let why = app.leave_question.as_ref().map_or_default(|(why, _)| why.clone());
     assert!(why.contains("음성 인식 중"), "said nothing: {why}");
+    // Another one is chosen while the question waits: nothing is opened over it.
+    let last = app.data.join("last.one.json");
+    one_core::save(&Project::default(), &last).unwrap();
+    app.open_project_at(other);
+    app.open_project_at(last.clone());
+    assert!(app.speech.listening.is_some(), "the work was thrown away");
+    let other = last;
     // Agreed to: the same open runs again and goes through, without asking a second time.
     let (_, then) = app.leave_question.take().unwrap();
     app.leave_confirmed = true;
