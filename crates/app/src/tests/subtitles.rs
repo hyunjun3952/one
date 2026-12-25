@@ -173,6 +173,7 @@ fn heard(app: &crate::App, purpose: super::Purpose, result: Option<Recognised>) 
     }
     super::Listening {
         progress: Default::default(),
+        inside: app.editor.open_chain(),
         heard: app.editor.snapshot.clone(),
         work,
         purpose,
@@ -206,6 +207,32 @@ fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
     app.speech.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Err("고장".to_owned()))));
     probe.words(|ui| app.listening_ui(ui.ctx()));
     assert!(crate::tests::probe::failure(&app).contains("고장"));
+}
+
+/// Background removal waits the same way.
+#[test]
+fn what_was_heard_waits_until_its_timeline_is_open_again() {
+    use crate::keys::Action;
+    let mut app = talking("heard-outside");
+    app.timeline.selected = app.editor.project.clips().map(|c| c.id).collect();
+    app.run(Action::Nest);
+    app.speech.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Ok(vec![cue(1, "안녕")]))));
+    app.run(Action::OpenSequence);
+    assert!(app.editor.nested());
+    let mut probe = crate::tests::probe::Probe::default();
+    assert!(probe.shows("시작한 시퀀스로 돌아가면", |ui| app.listening_ui(ui.ctx())));
+    app.run(Action::CloseSequence);
+    app.listening_done();
+    assert!(app.speech.listening.is_none());
+    assert_eq!(app.editor.project.subtitles.len(), 1);
+    // The sequence that was listened to is taken back: nothing is left to wait for.
+    app.run(Action::OpenSequence);
+    app.speech.listening = Some(heard(&app, super::Purpose::Fillers, Some(Ok(vec![cue(1, "음")]))));
+    app.run(Action::CloseSequence);
+    app.run(Action::Delete);
+    app.listening_done();
+    assert!(app.speech.listening.is_none());
+    assert!(crate::tests::probe::failure(&app).contains("없어져"));
 }
 
 #[test]
