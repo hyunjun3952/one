@@ -26,6 +26,10 @@ pub(super) struct Source {
     start: Option<Time>,
     /// File time of the first block and the samples handed on since, which say when the next block is due.
     pub(super) clock: Option<(Time, i64)>,
+    /// The stamp the next block has if the last one was right.
+    expected: Option<Time>,
+    /// A block and its stamp, kept back until the long silence before it has been handed on.
+    waiting: Option<(frame::Audio, Option<Time>)>,
     pub(super) fifo: VecDeque<f32>,
 }
 
@@ -64,12 +68,18 @@ impl Source {
             exact: (base, speed.max(1)),
             start: Some(start),
             clock: None,
+            expected: None,
+            waiting: None,
             fifo: VecDeque::new(),
         })
     }
 
     /// Fills the queue with one more decoded block. False at the end of the stream.
     pub(super) fn decode(&mut self) -> Result<bool> {
+        if let Some((block, stamp)) = self.waiting.take() {
+            self.hand_on(block, stamp)?;
+            return Ok(true);
+        }
         let mut raw = frame::Audio::empty();
         let mut errors = 0;
         loop {
@@ -127,10 +137,16 @@ impl Source {
         raw.set_rate(input.rate);
         out.set_rate(self.exact.0 * 100);
         resampler.run(&raw, &mut out)?;
-        let (mut out, pts) = self.realign(out, raw.timestamp().map(|t| self.demux.time(t)));
+        self.hand_on(out, raw.timestamp().map(|t| self.demux.time(t)))?;
+        Ok(true)
+    }
+
+    /// Puts a resampled block stamped `stamp` in the queue, through the noise filter if there is one.
+    fn hand_on(&mut self, block: frame::Audio, stamp: Option<Time>) -> Result<()> {
+        let (mut out, pts) = self.realign(block, stamp);
         let Some(graph) = &mut self.denoise else {
             self.queue(&out, pts);
-            return Ok(true);
+            return Ok(());
         };
         if out.samples() > 0 {
             self.filtered.1.get_or_insert(pts);
@@ -140,13 +156,15 @@ impl Source {
             graph.get("in").context("filter")?.source().add(&out)?;
             self.drain_filter()?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Keeps blocks back to back with the file's time stamps: a jump forward (sound the recorder lost) becomes
     /// silence and sound stamped before the end of the last block is dropped, so what follows plays when the
-    /// file says. Returns the block and its time.
+    /// file says. Returns the block and its time, or a second of a long silence while the block waits.
     pub(super) fn realign(&mut self, block: frame::Audio, stamp: Option<Time>) -> (frame::Audio, Time) {
+        let expected = self.expected;
+        self.expected = stamp.map(|t| t + tick_time(block.samples() as i64, self.rate));
         let Some((first, count)) = self.clock else {
             let pts = stamp.or(self.start).unwrap_or(0);
             self.clock = Some((pts, block.samples() as i64));
@@ -155,8 +173,18 @@ impl Source {
         let rate = self.rate as i64;
         let due = first + tick_time(count, rate);
         let off = stamp.map_or(0, |pts| ticks_in(pts - due, rate));
-        // Stamps a little off are rounding or jitter; a jump of over a minute is a broken stamp, not lost sound.
-        let block = if off.abs() <= rate / 50 || off.abs() > rate * 60 {
+        // Two blocks in a row that agree on a long jump: the recorder paused. More than a day is no pause.
+        let paused = (rate * 60..rate * 86_400).contains(&off)
+            && stamp.zip(expected).is_some_and(|(a, b)| (a - b).abs() <= SECOND / 50);
+        // Stamps a little off are rounding or jitter; one alone that jumps over a minute is broken.
+        let block = if paused {
+            let mut silence = frame::Audio::new(block.format(), rate as usize, ChannelLayout::STEREO);
+            silence.set_rate(block.rate());
+            silence.data_mut(0).fill(0);
+            self.expected = stamp;
+            self.waiting = Some((block, stamp));
+            silence
+        } else if off.abs() <= rate / 50 || off.abs() > rate * 60 {
             block
         } else {
             let width = CHANNELS * 4;

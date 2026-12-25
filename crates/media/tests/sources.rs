@@ -255,44 +255,51 @@ fn a_photo_is_shown_the_way_its_exif_says() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// A recording that lost half a second of sound after one second: what follows plays when the file says.
+/// A recording that lost half a second or a minute and a half of sound after one second: what follows plays when the
+/// file says.
 #[test]
 fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
     one_media::init().unwrap();
     let d = dir("gap");
-    let src = d.join("gap.mkv");
-    // A click at 1.5 s of sound, which the shifted time stamps put at 2.0 s.
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "color=black:s=320x240:r=30:d=4",
-        "-f",
-        "lavfi",
-        "-i",
-        "aevalsrc='if(between(t,1.5,1.52),0.9,0)':s=48000:d=3.5",
-        "-af",
-        "asetpts='if(gte(T,1),PTS+0.5/TB,PTS)'",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "pcm_s16le",
-        src.to_str().unwrap(),
-    ]);
-    let mut p = project_of(&src).0;
-    for denoise in [false, true] {
-        let audio = p
-            .tracks
-            .iter()
-            .position(|t| t.kind == one_core::TrackKind::Audio)
-            .unwrap();
-        p.tracks[audio].mix.denoise = denoise;
-        let mix = Mixer::new(48_000).mix(&p, 0, 48_000 * 4).unwrap();
-        let loudest = (0..48_000 * 4)
-            .max_by(|&a, &b| mix[a * 2].abs().total_cmp(&mix[b * 2].abs()))
-            .unwrap();
-        let at = loudest as f64 / 48_000.0;
-        assert!((2.0..2.03).contains(&at), "denoise {denoise}: click at {at:.3} s");
+    // A click at 1.5 s of sound, which the shifted time stamps put later.
+    for (gap, want) in [(0.5, 2.0), (90.0, 91.5)] {
+        let src = d.join(format!("gap-{gap}.mkv"));
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=320x240:r=30:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='if(between(t,1.5,1.52),0.9,0)':s=48000:d=3.5",
+            "-af",
+            &format!("asetpts='if(gte(T,1),PTS+{gap}/TB,PTS)'"),
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "pcm_s16le",
+            src.to_str().unwrap(),
+        ]);
+        let mut p = project_of(&src).0;
+        let frames = (want as usize + 1) * 48_000;
+        for denoise in [false, true] {
+            let audio = p
+                .tracks
+                .iter()
+                .position(|t| t.kind == one_core::TrackKind::Audio)
+                .unwrap();
+            p.tracks[audio].mix.denoise = denoise;
+            let mix = Mixer::new(48_000).mix(&p, 0, frames).unwrap();
+            let loudest = (0..frames)
+                .max_by(|&a, &b| mix[a * 2].abs().total_cmp(&mix[b * 2].abs()))
+                .unwrap();
+            let at = loudest as f64 / 48_000.0;
+            assert!(
+                (want..want + 0.03).contains(&at),
+                "denoise {denoise}: click at {at:.3} s, not {want}"
+            );
+        }
     }
     std::fs::remove_dir_all(d).unwrap();
 }
