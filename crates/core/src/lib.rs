@@ -29,7 +29,7 @@ pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
-pub use file::{History, is_project, load, save};
+pub use file::{History, beside, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
