@@ -221,6 +221,15 @@ impl App {
         });
     }
 
+    /// The selected cue, or else the one at the playhead, when another follows it.
+    pub(crate) fn cue_to_merge(&self) -> Option<usize> {
+        let p = &self.editor.project;
+        let here = || p.subtitle_at(self.playhead).map(|c| c.start);
+        let start = self.timeline.cue.or_else(here)?;
+        let last = p.subtitles.len().checked_sub(1)?;
+        p.subtitles[..last].iter().position(|c| c.start == start)
+    }
+
     /// Draws the cue at the playhead over the preview, from the same bitmap as the export.
     pub fn paint_subtitle(&mut self, ui: &egui::Ui, canvas: egui::Rect) -> Option<egui::Rect> {
         let p = &self.editor.project;

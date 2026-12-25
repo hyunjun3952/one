@@ -174,6 +174,42 @@ impl Cue {
         !self.words.is_empty()
     }
 
+    /// The parts of the cue before and after `t`, each with the words said in it: as heard, or else by each word's
+    /// share of the letters. A single word is said in both, and a translation, which has no times, is under both.
+    fn split(&self, t: Time) -> (Self, Self) {
+        let at = t - self.start;
+        let (mut left, mut right) = (self.clone(), self.clone());
+        left.duration = at;
+        (right.start, right.duration) = (t, self.duration - at);
+        right.words.iter_mut().for_each(|w| *w -= at);
+        let timed = self.timed();
+        let letters: Vec<usize> = self.text.split_whitespace().map(|w| w.chars().count()).collect();
+        let count = if timed > 0 { timed } else { letters.len() };
+        if count < 2 {
+            return (left, right);
+        }
+        let before = if timed > 0 {
+            (0..timed).filter(|&i| self.said_at(i) < t).count()
+        } else {
+            let twice = 2 * at as i128 * letters.iter().sum::<usize>() as i128;
+            let mut used = 0;
+            let middles = letters.iter().map(|n| {
+                used += n;
+                (2 * used - n) as i128 * self.duration as i128
+            });
+            middles.filter(|&middle| middle < twice).count()
+        };
+        // Neither part goes without a word.
+        let before = before.clamp(1, count - 1);
+        left.text = self.text_of(|i| i < before || i >= count);
+        right.text = self.text_of(|i| i >= before);
+        if timed > 0 {
+            left.words.truncate(before);
+            right.words.drain(..before);
+        }
+        (left, right)
+    }
+
     /// Puts its times, those of its words included, where `map` says.
     pub(crate) fn remap(&mut self, map: impl Fn(Time) -> Time) {
         let (start, end) = (map(self.start), map(self.end()));
@@ -250,6 +286,39 @@ impl Project {
         if index < self.subtitles.len() {
             self.subtitles.remove(index);
         }
+    }
+
+    /// Cuts the cue under `t` in two there.
+    pub fn split_cue(&mut self, t: Time) -> bool {
+        let t = self.rate.snap(t);
+        let Some(i) = self.subtitles.iter().position(|c| c.start < t && t < c.end()) else {
+            return false;
+        };
+        let (left, right) = self.subtitles[i].split(t);
+        self.subtitles[i] = left;
+        self.subtitles.insert(i + 1, right);
+        true
+    }
+
+    /// Makes one cue of this one and the next, shown from the start of the one to the end of the other.
+    pub fn merge_cue(&mut self, index: usize) -> bool {
+        if index + 1 >= self.subtitles.len() {
+            return false;
+        }
+        let next = self.subtitles.remove(index + 1);
+        let cue = &mut self.subtitles[index];
+        // Word times count from the first word on, so all words of this one need theirs.
+        if cue.timed() == cue.text.split_whitespace().count() && next.timed() > 0 {
+            let later = next.start - cue.start;
+            cue.words.extend(next.words.iter().map(|w| w + later));
+        } else {
+            cue.words.clear();
+        }
+        let lines = cue.text.contains('\n') || next.text.contains('\n');
+        let between = if lines { "\n" } else { " " };
+        cue.text = format!("{}{between}{}", cue.text, next.text).trim().to_owned();
+        cue.duration = next.end() - cue.start;
+        true
     }
 
     /// Puts each line of a translation under the cue of the same number, so the subtitles show two languages.

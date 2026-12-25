@@ -24,6 +24,7 @@ pub(super) const CLIP: Groups = &[
     &[AddTitle, AddAdjustment, AddSubtitle],
     &[OpenSource, InsertSource, AppendSource, CloseSource],
 ];
+const SUBTITLE: Groups = &[&[SplitSubtitle, MergeSubtitle]];
 pub(super) const PLAY: Groups = &[
     &[PlayPause, Backward, Stop, Forward],
     &[StepBack, StepForward, SecondBack, SecondForward],
@@ -95,7 +96,7 @@ pub fn in_source(action: Action) -> bool {
 }
 
 #[cfg(test)]
-pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, PLAY, VIEW];
+pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, SUBTITLE, PLAY, VIEW];
 
 /// The bar's menu that `--open menu-<name>` shows open, for a picture of it.
 pub(super) fn shot_menu(name: &str) -> Option<&'static str> {
@@ -285,6 +286,7 @@ impl App {
             self.view.inspector = true;
             self.view.closed.retain(|c| c != "자막 목록");
         }
+        self.actions(ui, SUBTITLE);
         if item(ui, "자막 가져오기", blocked(&[nested])) {
             self.import_subtitles();
         }

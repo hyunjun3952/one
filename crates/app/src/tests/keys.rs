@@ -12,7 +12,7 @@ fn every_name_a_settings_file_may_hold_still_finds_its_action() {
          AddAdjustment Nest Unnest OpenSequence CloseSequence Record Fullscreen Shortcuts Palette Cut Import Export ToolSelect ToolRazor ToolHand ToolZoom \
          OpenSource InsertSource AppendSource CloseSource MakeMulticam Angle1 Angle2 Angle3 Angle4 \
          Angle5 Angle6 Angle7 Angle8 Angle9 WholeAngle1 WholeAngle2 WholeAngle3 WholeAngle4 \
-         WholeAngle5 WholeAngle6 WholeAngle7 WholeAngle8 WholeAngle9";
+         WholeAngle5 WholeAngle6 WholeAngle7 WholeAngle8 WholeAngle9 SplitSubtitle MergeSubtitle";
     for name in RELEASED.split_whitespace() {
         assert!(Action::from_name(name).is_some(), "{name}");
     }

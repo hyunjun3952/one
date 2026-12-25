@@ -216,6 +216,74 @@ fn a_ripple_delete_takes_the_words_of_its_clip() {
     assert_eq!(p.subtitles[0].text, "음 하나\n셋");
 }
 
+fn texts(p: &Project) -> Vec<(i64, i64, &str)> {
+    let ms = S / 1000;
+    let cue = |c: &Cue| (c.start / ms, c.end() / ms);
+    p.subtitles
+        .iter()
+        .map(|c| (cue(c).0, cue(c).1, c.text.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_subtitle_is_split_between_the_words_heard_before_and_after() {
+    let (mut p, _) = film(20);
+    p.set_cues(vec![heard()]);
+    // A frame after 둘 began at 3 s, as a playhead set by ear is.
+    assert!(p.split_cue(3 * S + S / 60));
+    assert_eq!(texts(&p), [(2000, 3016, "음 하나"), (3016, 5000, "둘 셋")]);
+    assert_eq!([0, S].map(|t| p.subtitles[1].word_at(t)), [0, 1]);
+    assert!(!p.split_cue(2 * S) && !p.split_cue(10 * S), "nothing to split there");
+    assert!(p.merge_cue(0));
+    assert_eq!(texts(&p), [(2000, 5000, "음 하나 둘 셋")]);
+    assert_eq!(p.subtitles[0].words, heard().words);
+    assert!(!p.merge_cue(0), "none follows");
+}
+
+#[test]
+fn a_subtitle_without_word_times_is_split_by_its_letters_and_never_into_an_empty_one() {
+    let typed = |text: &str| Cue {
+        text: text.to_owned(),
+        words: Vec::new(),
+        ..heard()
+    };
+    for (text, at, left, right) in [
+        (
+            "첫 줄입니다\n둘째 줄입니다",
+            7 * S / 2 - S / 10,
+            "첫 줄입니다",
+            "둘째 줄입니다",
+        ),
+        ("하나 둘 셋", 2 * S + S / 60, "하나", "둘 셋"),
+        ("하나 둘 셋", 5 * S - S / 60, "하나 둘", "셋"),
+        ("하나", 3 * S, "하나", "하나"),
+        ("", 3 * S, "", ""),
+    ] {
+        let mut p = Project::default();
+        p.set_cues(vec![typed(text)]);
+        assert!(p.split_cue(at));
+        let parts: Vec<&str> = p.subtitles.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(parts, [left, right]);
+    }
+}
+
+#[test]
+fn a_translation_stays_under_both_parts_and_ends_the_word_times_of_a_merged_subtitle() {
+    let mut p = Project::default();
+    p.set_cues(vec![heard()]);
+    let line = Cue {
+        text: "one two three".to_owned(),
+        ..heard()
+    };
+    p.add_translation(&[line]).unwrap();
+    p.split_cue(3 * S);
+    let parts: Vec<&str> = p.subtitles.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(parts, ["음 하나\none two three", "둘 셋\none two three"]);
+    p.merge_cue(0);
+    assert_eq!(p.subtitles[0].text, "음 하나\none two three\n둘 셋\none two three");
+    assert!(p.subtitles[0].words.is_empty());
+}
+
 /// What is said across the insert point goes on after it, with the picture.
 #[test]
 fn a_subtitle_across_an_insert_is_cut_with_the_film() {

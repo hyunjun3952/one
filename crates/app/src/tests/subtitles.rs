@@ -503,6 +503,35 @@ fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() 
     assert_eq!(app.editor.project.subtitles[1].text, "넷째");
 }
 
+#[test]
+fn a_subtitle_is_split_at_the_playhead_and_merged_with_the_next() {
+    use crate::keys::Action::{MergeSubtitle, SplitSubtitle, Undo};
+    let mut app = with_cues("cue-split", &[(1, "하나 둘"), (4, "넷째")]);
+    let texts = |app: &crate::App| {
+        let cues = app.editor.project.subtitles.iter();
+        cues.map(|c| c.text.clone()).collect::<Vec<_>>()
+    };
+    app.playhead = one_core::SECOND;
+    assert!(!app.can(SplitSubtitle), "it begins here");
+    app.playhead += one_core::SECOND / 2;
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("자막", |ui| app.menu_bar(ui));
+    probe.click(SplitSubtitle.label(), |ui| app.menu_bar(ui));
+    assert_eq!(texts(&app), ["하나", "둘", "넷째"]);
+    // The one at the playhead, unless another is selected.
+    app.run(MergeSubtitle);
+    assert_eq!(texts(&app), ["하나", "둘 넷째"]);
+    app.run(Undo);
+    app.timeline.cue = Some(one_core::SECOND);
+    app.run(MergeSubtitle);
+    assert_eq!(texts(&app), ["하나 둘", "넷째"]);
+    app.timeline.cue = Some(4 * one_core::SECOND);
+    assert!(!app.can(MergeSubtitle), "nothing follows the last");
+    app.run(Undo);
+    app.run(Undo);
+    assert_eq!(texts(&app), ["하나 둘", "넷째"]);
+}
+
 /// With no subtitles there is no list: the subtitle menu's greyed "자막 목록" says how to make them, once.
 #[test]
 fn a_timeline_without_subtitles_shows_no_list() {
