@@ -259,6 +259,19 @@ fn roll_moves_the_cut_and_keeps_the_length() {
 }
 
 #[test]
+fn roll_leaves_a_linked_sound_without_a_neighbour_as_it_is() {
+    let (mut p, ..) = project();
+    p.split(4 * S, None);
+    p.tracks[2].clips.remove(0);
+    let right = p.tracks[0].clips[1].id;
+    assert!(p.roll(right, Edge::Start, 6 * S));
+    for t in 0..2 {
+        assert_eq!(spans(&p, t), [(0, 6), (6, 10), (10, 20)]);
+    }
+    assert_eq!(spans(&p, 2), [(4, 10), (10, 20)]);
+}
+
+#[test]
 fn slip_changes_what_is_shown_but_not_where() {
     let (mut p, middle) = in_three();
     assert!(p.slip(middle, 100 * S));
