@@ -427,6 +427,9 @@ impl App {
         let clip = self.editor.project.clip(id).unwrap();
         // An animated picture can only be changed at a time inside its clip.
         let (keys, inside) = (clip.keys.len(), clip.contains(now));
+        // A trim keeps the keys it cut off.
+        let shown = clip.keys.iter().map(|k| clip.start + k.at);
+        let shown: Vec<Time> = shown.filter(|&at| clip.contains(at)).collect();
         let mut t = clip.transform_at(now - clip.start);
         let at_key = self.editor.project.key_at(id, now).is_some();
         let ease = self.editor.project.ease_at(id, now);
@@ -452,7 +455,7 @@ impl App {
             }
             app.settle(&responses);
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(format!("키프레임 {keys}개"));
                 let add = egui::Button::new("추가");
                 let why = if inside {
@@ -470,6 +473,24 @@ impl App {
                 let remove = ui.add_enabled(at_key, egui::Button::new("삭제"));
                 if remove.on_disabled_hover_text("키프레임 위치로 이동하세요").clicked() {
                     app.editor.edit(|p| p.remove_key(id, now));
+                }
+                if keys == 0 {
+                    return;
+                }
+                for (name, forward, there, why) in [
+                    (
+                        "이전",
+                        false,
+                        shown.iter().any(|&k| k < now),
+                        "앞에 키프레임이 없습니다",
+                    ),
+                    ("다음", true, shown.iter().any(|&k| k > now), "뒤에 키프레임이 없습니다"),
+                ] {
+                    let button = ui.add_enabled(there, egui::Button::new(name));
+                    if button.on_disabled_hover_text(why).clicked() {
+                        app.close_source();
+                        app.jump(shown.iter().copied(), forward);
+                    }
                 }
             });
             if let Some(mut ease) = ease {

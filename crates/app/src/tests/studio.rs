@@ -153,3 +153,28 @@ fn a_title_on_a_locked_track_takes_no_typing() {
     probe.type_text("가", |ui| app.inspector(ui));
     assert!(!app.editor.dragging());
 }
+
+#[test]
+fn the_playhead_goes_from_key_to_key_of_the_selected_picture() {
+    let data = crate::tests::support::data_dir("key-steps");
+    let mut app = App::new(&egui::Context::default(), data);
+    app.editor.edit(|p| {
+        p.add_title(2 * SECOND, 4 * SECOND, Title::templates()[0].1.clone());
+    });
+    let id = app.editor.project.clips().next().unwrap().id;
+    let mut probe = crate::tests::probe::Probe::tall();
+    app.timeline.selected = vec![id];
+    assert!(!probe.shows("이전", |ui| app.inspector(ui)), "no key, nowhere to go");
+    app.editor.edit(|p| {
+        for at in [3, 5] {
+            p.set_key(id, at * SECOND, one_core::Transform::default());
+        }
+    });
+    app.playhead = 4 * SECOND;
+    probe.click("다음", |ui| app.inspector(ui));
+    assert_eq!(app.playhead, 5 * SECOND);
+    probe.click("다음", |ui| app.inspector(ui));
+    assert_eq!(app.playhead, 5 * SECOND, "the last one");
+    probe.click("이전", |ui| app.inspector(ui));
+    assert_eq!(app.playhead, 3 * SECOND);
+}
