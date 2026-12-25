@@ -92,10 +92,13 @@ impl App {
                 if zooms {
                     magnifier(ui);
                     self.tool(ui, "−", ZoomOut);
-                    let zoom = egui::Slider::new(&mut self.timeline.zoom, crate::timeline::ZOOM)
+                    let mut zoom = self.timeline.zoom;
+                    let slider = egui::Slider::new(&mut zoom, crate::timeline::ZOOM)
                         .logarithmic(true)
                         .show_value(false);
-                    ui.add(zoom);
+                    if ui.add(slider).changed() {
+                        self.timeline.zoom_to(zoom, self.playhead);
+                    }
                     self.tool(ui, "+", ZoomIn);
                 }
                 self.tool(ui, "전체 보기", ZoomFit);

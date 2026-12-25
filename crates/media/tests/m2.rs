@@ -27,19 +27,27 @@ fn a_missing_file_silences_only_its_own_clips() {
     let gone = p.add_media(dir.join("gone.wav"), 2 * SECOND, None, 1);
     p.overlay(gone, 0);
 
-    let mut mixer = Mixer::new(48_000);
-    let sound = mixer.mix(&p, 0, 4800).unwrap();
-    assert!(sound.iter().any(|s| s.abs() > 0.1), "the tone still plays");
-    let failure = mixer.take_failure().expect("the missing file is reported");
-    assert!(failure.contains("gone.wav"), "{failure}");
-    mixer.mix(&p, 4800, 4800).unwrap();
-    assert_eq!(mixer.take_failure(), None, "reported once");
-    drop(mixer);
+    let mut nested = p.clone();
+    let clips: Vec<u32> = nested.clips().map(|c| c.id).collect();
+    nested.nest(&clips).unwrap();
+    for (p, name) in [(&p, "timeline"), (&nested, "nested")] {
+        let mut mixer = Mixer::new(48_000);
+        let sound = mixer.mix(p, 0, 4800).unwrap();
+        assert!(sound.iter().any(|s| s.abs() > 0.1), "{name}: the tone still plays");
+        let failure = mixer.take_failure().expect("the missing file is reported");
+        assert!(failure.contains("gone.wav"), "{name}: {failure}");
+        mixer.mix(p, 4800, 4800).unwrap();
+        // A jump reads a sequence anew.
+        mixer.mix(p, 0, 4800).unwrap();
+        assert_eq!(mixer.take_failure(), None, "{name}: reported once");
+        drop(mixer);
 
-    // An export must not silently leave it out.
-    let out = dir.join("out.mp4");
-    assert!(export(&p, &Export::youtube(&p, out.clone()), |_, _| true).is_err());
-    assert!(!out.exists());
+        // An export must not silently leave it out.
+        let out = dir.join("out.mp4");
+        let error = export(p, &Export::youtube(p, out.clone()), |_, _| true).unwrap_err();
+        assert!(format!("{error:#}").contains("gone.wav"), "{name}: {error:#}");
+        assert!(!out.exists());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

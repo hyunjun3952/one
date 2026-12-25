@@ -86,8 +86,9 @@ impl Project {
             if !left.iter().chain(&right).any(|(_, c)| c.group == group) {
                 continue;
             }
+            // A linked track without a clip on both sides has no cut to move.
             let (Some((i, l)), Some((j, r))) = (left, right) else {
-                return Vec::new();
+                continue;
             };
             low = low
                 .max(l.start + frame)

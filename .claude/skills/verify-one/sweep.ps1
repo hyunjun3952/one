@@ -124,7 +124,7 @@ Drive click @{ Name = 'ProRes*' }
 Drive key @{ Keys = 'Escape' }
 Drive click @{ Name = '저장 위치 선택' }
 Drive dialog @{ File = "$run/out.mov" }
-Drive wait @{ Name = '내보내기 완료*out.mov'; Seconds = 90 }
+Drive wait @{ Name = '내보내기 완료*out.mov*'; Seconds = 90 }
 foreach ($file in 'out.mp4', 'out.mov') {
     # What every decoded picture and all the sound are, whatever the container says of the time it was made.
     if (Test-Path "$run/$file") { & $ffmpeg -v error -i "$run/$file" -f framemd5 - | Set-Content "$Out\export-$file.md5" }

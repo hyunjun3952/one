@@ -11,7 +11,7 @@ pub struct Cue {
     pub duration: Time,
     pub text: String,
     /// When each word of `text` begins, from the start of the cue, as speech recognition heard it. Empty for
-    /// typed and edited cues, and used only while there is one for every word.
+    /// typed and edited cues. A translation added under what was said has none, so there may be fewer than words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<Time>,
 }
@@ -25,7 +25,7 @@ impl Cue {
     /// each word's share of the letters.
     pub fn word_at(&self, t: Time) -> usize {
         let weights: Vec<usize> = self.text.split_whitespace().map(|w| w.chars().count()).collect();
-        if !weights.is_empty() && self.words.len() == weights.len() {
+        if !self.words.is_empty() && self.words.len() <= weights.len() {
             return self.words.partition_point(|&w| w <= t).saturating_sub(1);
         }
         let total: usize = weights.iter().sum();
@@ -264,6 +264,36 @@ pub mod srt {
         Some((h * 3600 + m * 60 + s) * SECOND + millis * SECOND / 1000)
     }
 
+    /// How long the styling at the start of `text` is, if there is any: `<i>`, `</font>`, `{\an8}` and the like.
+    fn markup(text: &str) -> Option<usize> {
+        if text.starts_with("{\\") {
+            return Some(text.find('}')? + 1);
+        }
+        let (inside, _) = text.strip_prefix('<')?.split_once('>')?;
+        let name = inside
+            .strip_prefix('/')
+            .unwrap_or(inside)
+            .trim_end()
+            .to_ascii_lowercase();
+        let known = matches!(name.as_str(), "i" | "b" | "u" | "s" | "font") || name.starts_with("font ");
+        known.then_some(inside.len() + 2)
+    }
+
+    /// The words of an entry without styling, which is not drawn, and without the lines that held nothing else.
+    fn plain(text: &str) -> String {
+        let line = |mut rest: &str| {
+            let mut plain = String::new();
+            while let Some(at) = rest.find(['<', '{']) {
+                let skipped = markup(&rest[at..]);
+                plain += &rest[..at + usize::from(skipped.is_none())];
+                rest = &rest[at + skipped.unwrap_or(1)..];
+            }
+            plain + rest
+        };
+        let lines = text.lines().map(line).filter(|l| !l.trim().is_empty());
+        lines.collect::<Vec<_>>().join("\n").trim().to_owned()
+    }
+
     pub fn parse(text: &str) -> Result<Vec<Cue>> {
         read(text).map(|(cues, _)| cues)
     }
@@ -284,7 +314,7 @@ pub mod srt {
                 let more = block.trim();
                 let number = more.chars().all(|c| c.is_ascii_digit());
                 if let Some(cue) = cues.last_mut().filter(|_| open && !number) {
-                    cue.text = format!("{}\n{more}", cue.text).trim().to_owned();
+                    cue.text = format!("{}\n{}", cue.text, plain(more)).trim().to_owned();
                 }
                 continue;
             };
@@ -297,7 +327,7 @@ pub mod srt {
             cues.push(Cue {
                 start,
                 duration: (end - start).max(0),
-                text: lines.collect::<Vec<_>>().join("\n").trim().to_owned(),
+                text: plain(&lines.collect::<Vec<_>>().join("\n")),
                 words: Vec::new(),
             });
         }

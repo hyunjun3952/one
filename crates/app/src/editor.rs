@@ -299,8 +299,8 @@ impl Editor {
 
     pub fn drag_trim(&mut self, owner: egui::Id, clip: u32, edge: Edge, t: Time, near: Time, head: Time) {
         self.drag_clips(owner, |before| {
-            let group = before.clip(clip).map(|c| c.group);
-            before.trimmed(clip, edge, before.snap(t, near, group, &[head]))
+            let group: Vec<u32> = before.clip(clip).map(|c| c.group).into_iter().collect();
+            before.trimmed(clip, edge, before.snap(t, near, &group, &[head]))
         });
     }
 
@@ -491,6 +491,10 @@ impl Editor {
     /// Makes a saved version the project. It is one undo step, so the work before it is not lost.
     pub fn restore_version(&mut self, path: &Path) -> Result<()> {
         let mut version = load(path)?;
+        // The versions have a folder of their own, and the media lie beside the project.
+        if let Some(dir) = self.path.parent() {
+            one_core::beside(&mut version, dir);
+        }
         while self.close_sequence() {}
         version.keep_ids(&self.project);
         self.edit(|p| *p = version);

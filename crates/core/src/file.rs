@@ -68,7 +68,7 @@ pub fn is_project(path: &Path) -> bool {
 
 /// A file the project reads that is gone, but whose name sits beside the project file, is that one: a bundle
 /// holds the paths of the folder it was made in, and the folder is often copied somewhere else.
-fn beside(p: &mut Project, dir: &Path) {
+pub fn beside(p: &mut Project, dir: &Path) {
     p.map_files(&mut |from| {
         let moved = from.file_name().map(|name| dir.join(name));
         match moved {

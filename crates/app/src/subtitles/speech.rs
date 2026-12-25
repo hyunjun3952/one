@@ -23,6 +23,8 @@ pub struct Listening {
     pub(super) work: Job<Recognised>,
     pub(super) purpose: Purpose,
     pub(super) progress: Arc<AtomicU8>,
+    /// The sequences that were open when it started: what was heard belongs to that timeline.
+    pub(super) inside: Vec<u32>,
 }
 
 /// The speech recognition program and model being downloaded.
@@ -144,6 +146,7 @@ impl App {
                 if fillers {
                     self.pause();
                 }
+                self.close_source();
                 self.seek(t);
                 if fillers {
                     self.play(1);
@@ -206,6 +209,7 @@ impl App {
             work: Default::default(),
             purpose,
             progress: Default::default(),
+            inside: self.editor.open_chain(),
         };
         let worker = job.work.worker();
         let progress = job.progress.clone();
@@ -385,6 +389,14 @@ impl App {
 
     pub(crate) fn listening_done(&mut self) {
         let Some(job) = &self.speech.listening else { return };
+        // Another sequence is open: the result waits rather than being thrown away.
+        if job.inside != self.editor.open_chain() {
+            if !self.editor.has_chain(&job.inside) {
+                self.speech.listening = None;
+                self.fail("음성을 인식한 중첩 시퀀스가 없어져 결과를 적용하지 않았습니다".to_owned());
+            }
+            return;
+        }
         let (Some(result), heard, purpose) = (job.work.take(), job.heard.clone(), job.purpose) else {
             return;
         };
@@ -417,7 +429,12 @@ impl App {
             Purpose::Fillers => ("군말 삭제", "군말 찾는 중"),
             Purpose::Subtitles => ("자동 자막", "음성 인식 중. 끝나면 현재 자막을 바꿉니다"),
         };
+        let waiting = job.inside != self.editor.open_chain();
         let cancel = crate::chrome::progress(ctx, title, |ui| {
+            if waiting {
+                ui.label("시작한 시퀀스로 돌아가면 적용됩니다");
+                return;
+            }
             let percent = job.progress.load(Relaxed);
             ui.label(text);
             if percent == 0 {
@@ -446,6 +463,7 @@ impl Listening {
             work: Default::default(),
             purpose: Purpose::Subtitles,
             progress: Default::default(),
+            inside: Vec::new(),
         }
     }
 }

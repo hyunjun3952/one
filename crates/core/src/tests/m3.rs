@@ -56,6 +56,14 @@ fn word_by_word_srt_with_an_empty_first_line_is_read() {
 }
 
 #[test]
+fn srt_markup_is_not_shown_and_other_brackets_are() {
+    let text = "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>안녕 <3</i>\n<font color=\"#ff0000\">a < b > c</FONT>\n<b>\n\n<u>이어서</u> <s>1</s>\n\n2\n00:00:03,000 --> 00:00:04,000\n<bravo> {웃음} <i 1\n\n";
+    let parsed = srt::parse(text).unwrap();
+    let shown: Vec<&str> = parsed.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(shown, ["안녕 <3\na < b > c\n이어서 1", "<bravo> {웃음} <i 1"]);
+}
+
+#[test]
 fn imported_subtitles_are_put_in_order_without_overlap() {
     let mut p = project();
     let cue = |start, duration, text: &str| Cue {
@@ -142,25 +150,34 @@ fn chapters_list_the_markers_for_youtube() {
     let mut p = project();
     p.toggle_marker(5 * S);
     p.toggle_marker(15 * S);
-    assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 챕터 2\n00:15 챕터 3\n");
+    let whole = (0, 20 * S);
+    assert_eq!(p.chapters(whole), "00:00 챕터 1\n00:05 챕터 2\n00:15 챕터 3\n");
     p.set_marker(5 * S, MarkerColor::Red, "게임 시작");
-    assert_eq!(p.chapters(), "00:00 챕터 1\n00:05 게임 시작\n00:15 챕터 3\n");
+    assert_eq!(p.chapters(whole), "00:00 챕터 1\n00:05 게임 시작\n00:15 챕터 3\n");
+    // Of a part, as that video plays: a marker at its start names the first chapter.
+    assert_eq!(p.chapters((3 * S, 15 * S)), "00:00 챕터 1\n00:02 게임 시작\n");
+    assert_eq!(p.chapters((5 * S, 20 * S)), "00:00 게임 시작\n00:10 챕터 2\n");
+    p.toggle_marker(0);
+    p.set_marker(0, MarkerColor::Red, "인사");
+    assert!(p.chapters(whole).starts_with("00:00 인사\n00:05 게임 시작\n"));
 }
 
 #[test]
 fn youtube_ignores_chapters_unless_there_are_three_ten_seconds_apart() {
     let mut p = project();
-    assert!(p.chapter_problem().is_some(), "one chapter");
+    let problem = |p: &Project| p.chapter_problem((0, p.duration()));
+    assert!(problem(&p).is_some(), "one chapter");
     p.toggle_marker(5 * S);
     p.toggle_marker(8 * S);
-    let problem = p.chapter_problem().unwrap();
-    assert!(problem.contains("10초"), "{problem}");
+    let short = problem(&p).unwrap();
+    assert!(short.contains("10초"), "{short}");
     p.toggle_marker(8 * S);
     p.append(p.media[0].id);
     p.toggle_marker(15 * S);
     p.toggle_marker(5 * S);
     p.toggle_marker(30 * S);
-    assert_eq!(p.chapter_problem(), None);
+    assert_eq!(problem(&p), None);
+    assert!(p.chapter_problem((0, 35 * S)).is_some(), "the last is cut to 5 s");
 }
 
 #[test]
@@ -397,6 +414,14 @@ fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
         (word(&p, 2.9), word(&p, 3.0), word(&p, 4.9), word(&p, 5.0)),
         (0, 1, 1, 2)
     );
+    // A translation under it is not said: the words above keep their times.
+    let mut both = p.clone();
+    let line = Cue {
+        text: "one two three four".to_owned(),
+        ..p.subtitles[0].clone()
+    };
+    both.add_translation(&[line]).unwrap();
+    assert_eq!((word(&both, 2.9), word(&both, 3.0), word(&both, 5.9)), (0, 1, 2));
     // Moving a cue or its start keeps the words where they were said.
     p.move_cue(0, 12 * S);
     p.set_cue(0, 13 * S, 18 * S, "가 나나나 다다");

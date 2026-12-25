@@ -1,5 +1,6 @@
 //! What the actions do to the selection and to the cuts.
 use super::*;
+use std::collections::HashSet;
 
 impl App {
     pub(crate) fn copy(&mut self) {
@@ -22,17 +23,19 @@ impl App {
         self.timeline.selected = new;
     }
 
-    /// The group of each selected clip, one for each clip.
-    fn selected_groups(&self) -> Vec<u32> {
+    /// The groups of the selected clips that have a picture to move to another track, the lowest first.
+    pub(crate) fn picture_groups(&self) -> Vec<u32> {
         let p = &self.editor.project;
-        let selected = self.timeline.selected.iter();
-        selected.filter_map(|&id| Some(p.clip(id)?.group)).collect()
+        let mut left: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
+        let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.locked);
+        let clips = video.flat_map(|t| &t.clips);
+        clips.map(|c| c.group).filter(|g| left.remove(g)).collect()
     }
 
     /// The selection again, right after it.
     pub(crate) fn duplicate(&mut self) {
         let p = &self.editor.project;
-        let groups = self.selected_groups();
+        let groups = self.timeline.selected_groups(p);
         let Some(end) = p.clips().filter(|c| groups.contains(&c.group)).map(|c| c.end()).max() else {
             return;
         };
@@ -135,7 +138,7 @@ impl App {
             return self.delete_cue();
         }
         let p = &self.editor.project;
-        let mut groups = self.selected_groups();
+        let mut groups = self.timeline.selected_groups(p);
         groups.sort_unstable();
         groups.dedup();
         // A group wholly on locked tracks is not deleted, and does not keep the others from being.

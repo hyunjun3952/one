@@ -9,6 +9,8 @@ pub(crate) struct Shortcuts {
     pub window: bool,
     /// What the window is narrowed to.
     pub search: String,
+    /// Putting every key back waits for a yes.
+    pub resetting: bool,
 }
 
 impl Shortcuts {
@@ -18,6 +20,7 @@ impl Shortcuts {
             rebinding: None,
             window: false,
             search: String::new(),
+            resetting: false,
         }
     }
 }
@@ -30,9 +33,12 @@ pub(crate) struct Library {
     pub tag_filter: String,
     /// Files picked in the list, to add or take off together.
     pub selected: std::collections::BTreeSet<u32>,
+    /// Folders and tags being typed. The entries are drawn from a shared borrow.
+    pub typed: std::cell::RefCell<Vec<media_panel::Typed>>,
     pub open_bins: std::collections::BTreeSet<String>,
     /// Media whose thumbnail and waveform were already asked for.
     pub analyzed: HashMap<u32, media_panel::Analyzed>,
+    pub gone: media_panel::Gone,
     /// Analyses started so far, to tell the results of an old one from a new one.
     pub analyses: u64,
     pub thumbnails: timeline::Thumbnails,
@@ -88,6 +94,13 @@ impl Default for ProxyUse {
 #[derive(Default)]
 pub(crate) struct Exporting {
     pub window: Option<Form>,
+    /// What the window held when the last export was put in the queue from it.
+    pub queued: Option<Form>,
+    /// The file of the export that ended last.
+    pub finished: Option<std::path::PathBuf>,
+    /// The format of the last export, and its Mbps where it was not what the size of the picture asks for.
+    pub codec: one_media::Codec,
+    pub mbps: Option<f32>,
     pub running: Option<Running>,
     pub queue: Queue,
 }

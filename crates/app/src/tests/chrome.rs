@@ -147,6 +147,7 @@ fn entries_of_the_menu_bar_do_what_they_name() {
     let media = app.view.media;
     choose(&mut app, "보기", "미디어 패널");
     assert_ne!(app.view.media, media);
+    app.analyze(&egui::Context::default());
     choose(&mut app, "클립", "챕터 자동 제안");
     assert!(app.message.contains("챕터"), "{}", app.message);
 }

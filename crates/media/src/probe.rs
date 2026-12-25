@@ -1,6 +1,6 @@
 //! What a file is: its length, the size and rate of its picture, its sound streams.
 use crate::demux::{Demux, container_start, open, read_packet};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ff::{codec, format, media::Type, util::mathematics::rescale::Rescale as _};
 use ffmpeg_next as ff;
 use one_core::{Rate, Time, VideoInfo, tick_time};
@@ -14,10 +14,16 @@ pub struct Info {
 
 pub fn probe(path: &Path) -> Result<Info> {
     let mut input = open(path)?;
+    ensure!(
+        !in_tiles(&input),
+        "여러 조각으로 저장된 HEIC 사진은 읽을 수 없으니 JPEG로 변환하세요: {}",
+        path.display()
+    );
     let picture = is_picture(&input);
+    let still = picture || is_photo(&input);
     // A picture file has no length: zero says so.
-    let duration = if picture { 0 } else { length(path, &mut input)? };
-    if !picture && duration <= 0 {
+    let duration = if still { 0 } else { length(path, &mut input)? };
+    if !still && duration <= 0 {
         bail!("{}: unknown length", path.display());
     }
     let shown = picture_stream(&input).map(|s| {
@@ -28,10 +34,7 @@ pub fn probe(path: &Path) -> Result<Info> {
         let sideways = upright(&s).0 % 2 == 1;
         ((square_width(&input, &s, width), height), rate, sideways)
     });
-    let audio_streams = input
-        .streams()
-        .filter(|s| s.parameters().medium() == Type::Audio)
-        .count() as u32;
+    let audio_streams = audio_streams(&input, false).len() as u32;
     let video = match shown {
         Some(((width, height), rate, sideways)) => {
             // A camera says it in a photo's EXIF.
@@ -160,6 +163,35 @@ fn standard_rate(fps: f64) -> Rate {
 pub(crate) fn is_picture(input: &format::context::Input) -> bool {
     let format = input.format();
     format.name() == "image2" || format.name().ends_with("_pipe")
+}
+
+/// A HEIF or AVIF photo: FFmpeg reads it with the demuxer of MP4, as a video that has no length.
+fn is_photo(input: &format::context::Input) -> bool {
+    let metadata = input.metadata();
+    let photo = ["mif1", "mif2", "heic", "heix", "heim", "heis", "avif"];
+    input.duration() <= 0 && metadata.get("major_brand").is_some_and(|brand| photo.contains(&brand))
+}
+
+/// Whether the picture is cut in tiles, as an iPhone writes its photos: each is a stream, and one alone would be shown.
+fn in_tiles(input: &format::context::Input) -> bool {
+    // SAFETY: the context is open and alive; its list of groups holds `nb_stream_groups` pointers to live groups, of
+    // which one field is read. Without groups the list is not read.
+    unsafe {
+        let context = &*input.as_ptr();
+        (0..context.nb_stream_groups as usize).any(|i| {
+            (**context.stream_groups.add(i)).type_ == ff::ffi::AVStreamGroupParamsType::AV_STREAM_GROUP_PARAMS_TILE_GRID
+        })
+    }
+}
+
+/// The indices of the audio streams with a decoder here, which `Info::audio_streams` counts and `Clip::stream`
+/// numbers: an iPhone writes one that only Apple reads beside its AAC. With `all` the others too.
+pub(crate) fn audio_streams(input: &format::context::Input, all: bool) -> Vec<usize> {
+    let sound = input.streams().filter(|s| {
+        let stream = s.parameters();
+        stream.medium() == Type::Audio && (all || ff::decoder::find(stream.id()).is_some())
+    });
+    sound.map(|s| s.index()).collect()
 }
 
 /// The real video stream, not the cover picture of a music file.

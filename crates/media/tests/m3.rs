@@ -135,7 +135,8 @@ fn an_export_reaches_the_youtube_level_and_carries_the_subtitle() {
 fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     let d = dir("whisper");
     let p = source(&d, "talk.wav", "sine=f=440:r=48000:d=2", false);
-    let tools = d.join("tools/whisper");
+    // Under a Korean user name: whisper-cli crashes on Windows when the model path holds one.
+    let tools = d.join("홍길동/tools/whisper");
     std::fs::create_dir_all(&tools).unwrap();
     std::fs::write(tools.join("ggml-test.bin"), b"model").unwrap();
     // Compiled rather than a script: Windows only runs a real executable as whisper-cli.exe.
@@ -145,6 +146,8 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
             let args: Vec<String> = std::env::args().collect();
             let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
             assert_eq!(std::fs::metadata(value("-f")).unwrap().len(), 64044);
+            assert_eq!(value("-m"), "ggml-test.bin");
+            assert_eq!(std::fs::read(value("-m")).unwrap(), b"model");
             if value("-l") == "fail" {
                 eprintln!("could not load the speech model");
                 std::process::exit(1);
@@ -155,7 +158,10 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
             let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{said}\n");
             assert!(args.iter().any(|arg| arg == "-pp"));
             eprintln!("whisper_print_progress_callback: progress =  50%");
-            std::fs::write(format!("{}.srt", value("-of")), srt).unwrap();
+            // Two of the three bytes of a letter, as whisper writes one that it cut in two between cues.
+            let cut = b"\n2\n00:00:01,500 --> 00:00:01,800\n\xec\x9d\n";
+            let more: &[u8] = if value("-l") == "cut" { cut } else { b"" };
+            std::fs::write(format!("{}.srt", value("-of")), [srt.as_bytes(), more].concat()).unwrap();
         }
     "#;
     let source = d.join("whisper-stand-in.rs");
@@ -167,7 +173,7 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
         .status()
         .unwrap();
     assert!(built.success(), "rustc built the stand-in");
-    let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("tools")]).unwrap();
+    let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("홍길동/tools")]).unwrap();
     let mut progress = Vec::new();
     let cues = whisper
         .recognise(&p, &d.join("work"), false, || false, |value| progress.push(value))
@@ -181,6 +187,9 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     whisper.language = "en".to_owned();
     let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
     assert_eq!(cues[0].text, "en");
+    whisper.language = "cut".to_owned();
+    let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
+    assert_eq!((cues.len(), cues[0].text.as_str()), (2, "cut"));
     whisper.language = "fail".to_owned();
     let error = whisper
         .recognise(&p, &d.join("work"), false, || false, |_| {})

@@ -120,7 +120,7 @@ fn cut_and_export_keeps_the_right_frames_and_sound() {
         );
     }
 
-    let loud = peaks(&out, 0).unwrap();
+    let loud = peaks(&out, (0, 1)).unwrap();
     assert!(loud[50..400].iter().all(|&v| v > 60), "tone present");
 
     // Never write over a source.

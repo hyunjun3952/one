@@ -4,7 +4,7 @@
 mod common;
 
 use common::{dir, ffmpeg, level, project_of};
-use one_core::{SECOND, Time};
+use one_core::{Project, SECOND, Time};
 use one_media::{Cursor, Mixer, probe};
 use std::path::Path;
 use std::process::Command;
@@ -255,44 +255,121 @@ fn a_photo_is_shown_the_way_its_exif_says() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// A recording that lost half a second of sound after one second: what follows plays when the file says.
+/// A recording that lost half a second or a minute and a half of sound after one second: what follows plays when the
+/// file says.
 #[test]
 fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
     one_media::init().unwrap();
     let d = dir("gap");
-    let src = d.join("gap.mkv");
-    // A click at 1.5 s of sound, which the shifted time stamps put at 2.0 s.
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "color=black:s=320x240:r=30:d=4",
-        "-f",
-        "lavfi",
-        "-i",
-        "aevalsrc='if(between(t,1.5,1.52),0.9,0)':s=48000:d=3.5",
-        "-af",
-        "asetpts='if(gte(T,1),PTS+0.5/TB,PTS)'",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "pcm_s16le",
-        src.to_str().unwrap(),
-    ]);
-    let mut p = project_of(&src).0;
-    for denoise in [false, true] {
-        let audio = p
-            .tracks
+    // A click at 1.5 s of sound, which the shifted time stamps put later.
+    for (gap, want) in [(0.5, 2.0), (90.0, 91.5)] {
+        let src = d.join(format!("gap-{gap}.mkv"));
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=320x240:r=30:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='if(between(t,1.5,1.52),0.9,0)':s=48000:d=3.5",
+            "-af",
+            &format!("asetpts='if(gte(T,1),PTS+{gap}/TB,PTS)'"),
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "pcm_s16le",
+            src.to_str().unwrap(),
+        ]);
+        let mut p = project_of(&src).0;
+        let frames = (want as usize + 1) * 48_000;
+        for denoise in [false, true] {
+            let audio = p
+                .tracks
+                .iter()
+                .position(|t| t.kind == one_core::TrackKind::Audio)
+                .unwrap();
+            p.tracks[audio].mix.denoise = denoise;
+            let mix = Mixer::new(48_000).mix(&p, 0, frames).unwrap();
+            let loudest = (0..frames)
+                .max_by(|&a, &b| mix[a * 2].abs().total_cmp(&mix[b * 2].abs()))
+                .unwrap();
+            let at = loudest as f64 / 48_000.0;
+            assert!(
+                (want..want + 0.03).contains(&at),
+                "denoise {denoise}: click at {at:.3} s, not {want}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A broadcast that goes from a mono programme to a stereo one at another rate.
+#[test]
+fn sound_that_changes_its_rate_and_channels_goes_on() {
+    one_media::init().unwrap();
+    let d = dir("sound-changes");
+    let mut whole = Vec::new();
+    for (name, rate, channels, from) in [("a.ts", "44100", "1", "0"), ("b.ts", "48000", "2", "1")] {
+        let part = d.join(name);
+        let tone = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=1,volume=4", "-c:a", "aac"];
+        let kind = ["-ar", rate, "-ac", channels, "-output_ts_offset", from];
+        ffmpeg(&[&tone[..], &kind, &[part.to_str().unwrap()]].concat());
+        whole.extend(std::fs::read(part).unwrap());
+    }
+    let src = d.join("whole.ts");
+    std::fs::write(&src, whole).unwrap();
+    let mut p = Project::default();
+    let media = p.add_media(src, 2 * SECOND, None, 1);
+    p.append(media).unwrap();
+    let mut mixer = Mixer::new(48_000);
+    let mix = mixer.mix(&p, 0, 2 * 48_000).unwrap();
+    assert_eq!(mixer.take_failure(), None);
+    for (part, from) in [("first", 0.3), ("second", 1.3)] {
+        let half: Vec<f32> = mix[(from * 48_000.0) as usize * 2..][..48_000]
             .iter()
-            .position(|t| t.kind == one_core::TrackKind::Audio)
-            .unwrap();
-        p.tracks[audio].mix.denoise = denoise;
-        let mix = Mixer::new(48_000).mix(&p, 0, 48_000 * 4).unwrap();
-        let loudest = (0..48_000 * 4)
-            .max_by(|&a, &b| mix[a * 2].abs().total_cmp(&mix[b * 2].abs()))
-            .unwrap();
-        let at = loudest as f64 / 48_000.0;
-        assert!((2.0..2.03).contains(&at), "denoise {denoise}: click at {at:.3} s");
+            .step_by(2)
+            .copied()
+            .collect();
+        let rises = half.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        assert!(
+            (215..=225).contains(&rises),
+            "{part}: {rises} waves in half a second, not 220"
+        );
+    }
+    drop(mixer);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A stream no decoder here reads (Apple's spatial sound of an iPhone recording) is left out, and the others keep
+/// their places: also in a project saved when it was still counted.
+#[test]
+fn a_sound_stream_without_a_decoder_is_left_out() {
+    one_media::init().unwrap();
+    let d = dir("no-decoder");
+    let src = d.join("two.mkv");
+    let tone = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=1"];
+    let two = ["-map", "0", "-map", "0", "-c:a", "pcm_s16le", src.to_str().unwrap()];
+    ffmpeg(&[&tone[..], &two].concat());
+    let mut bytes = std::fs::read(&src).unwrap();
+    let name = b"A_PCM/INT/LIT";
+    let first = bytes.windows(name.len()).position(|w| w == name).unwrap();
+    bytes[first..first + name.len()].copy_from_slice(b"A_XYZ/INT/LIT");
+    std::fs::write(&src, bytes).unwrap();
+
+    let (new, _) = project_of(&src);
+    assert_eq!(new.media[0].audio_streams, 1);
+    let mut old = Project::default();
+    let id = old.add_media(src.clone(), SECOND, None, 2);
+    old.append(id).unwrap();
+    for track in &mut old.tracks {
+        track.clips.retain(|c| c.stream == 1);
+    }
+    for (p, name) in [(&new, "new"), (&old, "old")] {
+        let mut mixer = Mixer::new(48_000);
+        let mix = mixer.mix(p, 0, 4800).unwrap();
+        assert_eq!(mixer.take_failure(), None, "{name}");
+        assert!(mix.iter().any(|s| s.abs() > 0.05), "{name}");
     }
     std::fs::remove_dir_all(d).unwrap();
 }

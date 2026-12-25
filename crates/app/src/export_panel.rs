@@ -20,13 +20,23 @@ pub struct Running {
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[derive(Clone, Copy)]
+/// The bit rates that can be asked for.
+pub const MBPS: std::ops::RangeInclusive<f32> = 4.0..=80.0;
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Form {
     codec: Codec,
     prores: ProresProfile,
     mbps: f32,
     level: bool,
     pub(crate) marked_only: bool,
+}
+
+impl Form {
+    /// The stretch of the timeline that the file will hold.
+    fn range(self, project: &Project, marks: crate::timeline::Marks) -> (Time, Time) {
+        ranged(project, if self.marked_only { marks } else { (None, None) })
+    }
 }
 
 /// One export waiting its turn, with the timeline as it was when it was added.
@@ -104,9 +114,9 @@ fn exported_message(path: &Path, note: Option<&str>) -> String {
 }
 
 /// One filter for each extension the format can go in. A name typed without one gets the usual.
-fn save_dialog(dialog: rfd::FileDialog, codec: Codec) -> Option<PathBuf> {
+fn save_dialog(dialog: rfd::FileDialog, project: &str, codec: Codec) -> Option<PathBuf> {
     let extensions = codec.extensions();
-    let mut dialog = dialog.set_file_name(format!("video.{}", extensions[0]));
+    let mut dialog = dialog.set_file_name(format!("{project}.{}", extensions[0]));
     for extension in extensions {
         dialog = dialog.add_filter(extension.to_uppercase(), &[extension]);
     }
@@ -136,12 +146,13 @@ impl App {
         if self.exporting.window.is_some() {
             return;
         }
+        self.exporting.queued = None;
         self.leave_sequences();
         let usual = Export::youtube(&self.editor.project, PathBuf::new());
         self.exporting.window = Some(Form {
-            codec: usual.codec,
+            codec: self.exporting.codec,
             prores: usual.prores,
-            mbps: usual.bit_rate as f32 / 1e6,
+            mbps: self.exporting.mbps.unwrap_or(usual.bit_rate as f32 / 1e6),
             level: usual.loudness.is_some(),
             marked_only: self.timeline.marks != (None, None),
         });
@@ -166,9 +177,11 @@ impl App {
     }
 
     pub(crate) fn queue_export(&mut self, form: Form, path: PathBuf) {
+        // Now, and not when its turn comes: by then something else may be playing or a take running.
+        self.pause();
         // The whole timeline goes along, so that transitions and fades at the marks look as they do here.
         let (project, marks) = self.exported();
-        let range = form.marked_only.then(|| ranged(&project, marks));
+        let range = form.marked_only.then(|| form.range(&project, marks));
         let settings = Export {
             path,
             range,
@@ -182,6 +195,13 @@ impl App {
         if taken.any(|p| one_core::same_path(p, &settings.path)) {
             return self.fail("같은 파일로 내보내는 작업이 이미 있습니다".to_owned());
         }
+        // What fits the size of the picture is worked out for each project: only another choice is remembered.
+        let usual = Export::youtube(&project, PathBuf::new()).bit_rate;
+        if form.codec.has_bit_rate() {
+            self.exporting.mbps = (settings.bit_rate != usual).then_some(form.mbps);
+        }
+        self.exporting.codec = form.codec;
+        self.exporting.queued = Some(form);
         self.exporting.queue.push_back(Queued { project, settings });
     }
 
@@ -206,7 +226,6 @@ impl App {
         let Some(Queued { project, settings }) = self.exporting.queue.pop_front() else {
             return;
         };
-        self.pause();
         let (done, total, cancel) = (
             Arc::new(AtomicI64::new(0)),
             Arc::new(AtomicI64::new(1)),
@@ -249,26 +268,46 @@ impl App {
         if let Some((result, cancelled)) = finished {
             let failed = result.is_err() && !cancelled;
             match result {
-                Ok((path, note)) => self.message = exported_message(&path, note.as_deref()),
+                Ok((path, note)) => {
+                    self.message = exported_message(&path, note.as_deref());
+                    self.exporting.finished = Some(path);
+                }
                 Err(_) if cancelled => self.message = "내보내기 취소".to_owned(),
                 Err(e) => self.fail(format!("내보내기 실패: {e}")),
             }
             self.exporting.running = None;
-            if self.exporting.queue.is_empty() && !failed {
+            // Not while the next export is being set up in it.
+            let done_with = self.exporting.window == self.exporting.queued && self.asking.is_none();
+            if self.exporting.queue.is_empty() && !failed && done_with {
                 self.exporting.window = None;
             }
         }
     }
 
-    fn save_chapters(&mut self) {
+    /// Shows the folder of the last export in the file manager.
+    pub(crate) fn open_exported_folder(&self) {
+        let Some(folder) = self.exporting.finished.as_deref().and_then(Path::parent) else {
+            return;
+        };
+        #[cfg(windows)]
+        let spawned = {
+            use std::os::windows::process::CommandExt;
+            // Quoted by hand: `explorer` also splits at a comma, and `arg` only quotes around spaces.
+            let quoted = format!("\"{}\"", folder.display());
+            std::process::Command::new("explorer").raw_arg(quoted).spawn()
+        };
+        #[cfg(not(windows))]
+        let spawned = std::process::Command::new("xdg-open").arg(folder).spawn();
+        if let Err(e) = spawned {
+            self.fail(format!("폴더 열기 실패: {e}"));
+        }
+    }
+
+    fn save_chapters(&mut self, text: String) {
+        let name = format!("{}-챕터.txt", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| {
-                dialog
-                    .add_filter("텍스트", &["txt"])
-                    .set_file_name("chapters.txt")
-                    .save_file()
-            },
-            |app, path| app.save_text(&path, &app.exported().0.chapters()),
+            move |dialog| dialog.add_filter("텍스트", &["txt"]).set_file_name(name).save_file(),
+            move |app, path| app.save_text(&path, &text),
         );
     }
 
@@ -351,7 +390,7 @@ impl App {
                     ui.weak(note);
                 }
                 if form.codec.has_bit_rate() {
-                    let slider = egui::Slider::new(&mut form.mbps, 4.0..=80.0).suffix(" Mbps");
+                    let slider = egui::Slider::new(&mut form.mbps, MBPS).suffix(" Mbps");
                     crate::inspector::labelled(ui, "비트레이트", slider);
                 }
                 if form.codec.has_sound() {
@@ -369,11 +408,17 @@ impl App {
                     "저장 위치 선택"
                 };
                 if !project.markers.is_empty()
-                    && let Some(problem) = project.chapter_problem()
+                    && let Some(problem) = project.chapter_problem(form.range(&project, marks))
                 {
                     ui.weak(problem);
                 }
-                (label, startable, note)
+                let (from, to) = form.range(&project, marks);
+                let empty = (from >= to).then_some(if form.marked_only {
+                    "타임라인 안에 구간을 표시하세요"
+                } else {
+                    "타임라인에 영상을 추가하세요"
+                });
+                (label, startable && empty.is_none(), empty.or(note))
             });
             crate::chrome::footer(ui, |ui| {
                 start = ui
@@ -401,15 +446,16 @@ impl App {
             self.exporting.queue.remove(index);
         }
         if chapters {
-            self.save_chapters();
+            self.save_chapters(project.chapters(form.range(&project, marks)));
         }
         if copy {
-            ctx.copy_text(project.chapters());
+            ctx.copy_text(project.chapters(form.range(&project, marks)));
             self.message = "챕터 복사됨".to_owned();
         }
         if start {
+            let name = crate::bundle::stem(&self.editor.path);
             self.ask_file(
-                move |dialog| save_dialog(dialog, form.codec),
+                move |dialog| save_dialog(dialog, &name, form.codec),
                 move |app, path| app.queue_export(form, path),
             );
         }

@@ -50,9 +50,8 @@ enum Drag {
         scroll: Time,
         x: f32,
     },
-    /// The grabbed clip's start and its distance from the pointer when grabbed.
+    /// The selected clips. The grabbed one's start and its distance from the pointer when grabbed.
     Move {
-        group: u32,
         start: Time,
         offset: Time,
     },
@@ -153,6 +152,8 @@ pub struct Timeline {
     /// In and out points for export.
     pub marks: Marks,
     drag: Option<Drag>,
+    /// Where the playhead stood at the last frame: a jump since then brings it back into view.
+    followed: Time,
     /// The playhead is being dragged: the preview may show a nearby picture until it stops.
     scrubbing: bool,
     /// The clip a drag took and where what it changes stood then, to say how far it has gone.
@@ -189,6 +190,7 @@ impl Default for Timeline {
             type_cue: false,
             marks: (None, None),
             drag: None,
+            followed: 0,
             scrubbing: false,
             grabbed: None,
             menu: Menu::default(),
@@ -223,13 +225,17 @@ pub fn marker_color(color: one_core::MarkerColor) -> Color32 {
 /// The strip of a clip that holds its name.
 const TITLE: f32 = 16.0;
 
-/// Where to scroll so that the playhead stays on screen: the next screenful in the way it is going.
-fn follow(scroll: Time, span: Time, playhead: Time) -> Time {
+/// Where to scroll so that the playhead stays on screen: the next screenful in the way it is going, with the end
+/// of the film no further left than the middle.
+fn follow(scroll: Time, span: Time, playhead: Time, duration: Time) -> Time {
     if (scroll..scroll + span).contains(&playhead) {
         scroll
     } else if playhead < scroll {
         (playhead - span).max(0)
+    } else if playhead <= duration {
+        playhead.min((duration - span / 2).max(0))
     } else {
+        // A narration take can run past the end of the film.
         playhead
     }
 }
@@ -287,7 +293,18 @@ impl Timeline {
         self.zoom = (self.width / seconds).clamp(*ZOOM.start(), *ZOOM.end());
     }
 
-    pub fn zoom_by(&mut self, factor: f32) {
+    /// Zooms with the playhead kept where it is on the screen. Out of sight, the left edge stays.
+    pub fn zoom_to(&mut self, zoom: f32, playhead: Time) {
+        let ahead = playhead - self.scroll;
+        let x = to_seconds(ahead) as f32 * self.zoom;
+        let seen = (0..=self.span(self.width)).contains(&ahead);
+        self.zoom = zoom.clamp(*ZOOM.start(), *ZOOM.end());
+        if seen {
+            self.scroll = (playhead - self.span(x)).max(0);
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
     }
 
@@ -320,7 +337,11 @@ impl Timeline {
     /// Lets go of a drag without finishing it. Whether there was one.
     pub(crate) fn give_up_drag(&mut self) -> bool {
         self.marquee = None;
-        self.drag.take().is_some()
+        let drag = self.drag.take();
+        if let Some(Drag::Cue { start, .. }) = drag {
+            self.cue = Some(start);
+        }
+        drag.is_some()
     }
 
     pub fn show(
@@ -366,8 +387,9 @@ impl Timeline {
             }
             self.scroll -= self.span(wheel.x + wheel.y);
         }
-        if playing {
-            self.scroll = follow(self.scroll, self.span(width), *playhead);
+        // Not while something is dragged: the tracks would move away from under the pointer.
+        if playing || *playhead != self.followed && self.drag.is_none() {
+            self.scroll = follow(self.scroll, self.span(width), *playhead, editor.project.duration());
         }
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
@@ -389,6 +411,11 @@ impl Timeline {
         {
             self.interact(ui, &response, area, &rows, editor, playhead);
         }
+        // An undo or a cut may have moved the selected subtitle or taken it away.
+        self.cue = self
+            .cue
+            .filter(|&at| editor.project.subtitles.iter().any(|c| c.start == at));
+        self.followed = *playhead;
         self.scrubbing = matches!(self.drag, Some(Drag::Scrub)) && response.dragged();
         if self.open_menu {
             // Pinned for a picture: a click-opened menu is placed at the pointer, which a picture has not got.

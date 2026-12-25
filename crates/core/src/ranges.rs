@@ -269,12 +269,14 @@ impl Project {
         found
     }
 
-    /// Every chapter: its start and its name. The first starts at the beginning; the others are the markers inside
-    /// the timeline, named by their notes.
-    fn chapter_list(&self) -> Vec<(Time, String)> {
-        let inside = self.markers.iter().filter(|m| m.at > 0 && m.at < self.duration());
-        std::iter::once((0, ""))
-            .chain(inside.map(|m| (m.at, m.note.as_str())))
+    /// Every chapter of a video of `from .. to`: its start in that video and its name. The first starts at the
+    /// beginning; the others are the markers inside. A note names the chapter that starts at its marker.
+    fn chapter_list(&self, (from, to): (Time, Time)) -> Vec<(Time, String)> {
+        let first = self.marker_at(from);
+        let inside = self.markers.iter().enumerate();
+        let inside = inside.filter(|(i, m)| Some(*i) != first && m.at > from && m.at < to);
+        std::iter::once((0, first.map_or("", |i| self.markers[i].note.as_str())))
+            .chain(inside.map(|(_, m)| (m.at - from, m.note.as_str())))
             .enumerate()
             .map(|(i, (at, note))| {
                 let name = if note.is_empty() {
@@ -288,12 +290,12 @@ impl Project {
     }
 
     /// Why YouTube would not show these chapters, if it would not: it wants three, each 10 seconds or longer.
-    pub fn chapter_problem(&self) -> Option<String> {
-        let starts: Vec<Time> = self.chapter_list().into_iter().map(|c| c.0).collect();
+    pub fn chapter_problem(&self, range: (Time, Time)) -> Option<String> {
+        let starts: Vec<Time> = self.chapter_list(range).into_iter().map(|c| c.0).collect();
         if starts.len() < 3 {
             return Some("유튜브 목차에는 챕터가 3개 이상 필요합니다".to_owned());
         }
-        let ends = starts.iter().skip(1).copied().chain([self.duration()]);
+        let ends = starts.iter().skip(1).copied().chain([range.1 - range.0]);
         let short = starts.iter().zip(ends).position(|(&a, b)| b - a < 10 * SECOND)?;
         Some(format!("챕터 {}이(가) 유튜브 최소 길이 10초보다 짧습니다", short + 1))
     }
@@ -352,9 +354,9 @@ impl Project {
         1.0 - shared / both
     }
 
-    /// YouTube chapter lines: the start, then every marker.
-    pub fn chapters(&self) -> String {
-        self.chapter_list()
+    /// YouTube chapter lines for a video of the stretch `range`: the start, then every marker in it.
+    pub fn chapters(&self, range: (Time, Time)) -> String {
+        self.chapter_list(range)
             .into_iter()
             .map(|(t, name)| {
                 let s = t / SECOND;

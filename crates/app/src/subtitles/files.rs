@@ -110,8 +110,9 @@ impl App {
     }
 
     pub fn export_subtitles(&mut self) {
+        let name = format!("{}.srt", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| only_subtitles(dialog).set_file_name("subtitles.srt").save_file(),
+            move |dialog| only_subtitles(dialog).set_file_name(name).save_file(),
             |app, path| app.save_text(&path, &srt::format(&app.editor.project.subtitles)),
         );
     }

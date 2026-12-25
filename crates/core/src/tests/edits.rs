@@ -259,6 +259,19 @@ fn roll_moves_the_cut_and_keeps_the_length() {
 }
 
 #[test]
+fn roll_leaves_a_linked_sound_without_a_neighbour_as_it_is() {
+    let (mut p, ..) = project();
+    p.split(4 * S, None);
+    p.tracks[2].clips.remove(0);
+    let right = p.tracks[0].clips[1].id;
+    assert!(p.roll(right, Edge::Start, 6 * S));
+    for t in 0..2 {
+        assert_eq!(spans(&p, t), [(0, 6), (6, 10), (10, 20)]);
+    }
+    assert_eq!(spans(&p, 2), [(4, 10), (10, 20)]);
+}
+
+#[test]
 fn slip_changes_what_is_shown_but_not_where() {
     let (mut p, middle) = in_three();
     assert!(p.slip(middle, 100 * S));
@@ -647,7 +660,7 @@ fn a_drag_written_in_place_matches_one_made_from_a_fresh_copy() {
     let start = in_three().0.clip(middle).unwrap().start;
     type Plan<'a> = Box<dyn Fn(&Project, Time) -> ClipEdits + 'a>;
     let plans: [(&str, Plan); 4] = [
-        ("move", Box::new(|p, d| p.moved(group, d).1)),
+        ("move", Box::new(|p, d| p.moved(&[group], d).1)),
         ("roll", Box::new(|p, d| p.rolled(middle, Edge::Start, start + d))),
         ("slip", Box::new(|p, d| p.slipped(middle, d))),
         ("slide", Box::new(|p, d| p.slid(middle, d))),
@@ -677,4 +690,20 @@ fn a_clip_between_two_members_is_cut_at_both_ends_by_a_slide() {
     assert!(p.slide(a, S));
     assert_eq!(spans(&p, 0), [(1, 3), (3, 7), (7, 11), (11, 20)]);
     assert_eq!(p.tracks[0].clips[1].source_in, 3 * S);
+}
+
+#[test]
+fn several_groups_move_as_one_past_what_is_in_the_way() {
+    // Three clips end to end: the first two are moved over the last.
+    let mut p = Project::default();
+    let m = p.add_media("a.wav".into(), 2 * S, None, 1);
+    let groups: Vec<u32> = (0..3).map(|_| p.append(m).unwrap()).collect();
+    let starts = |p: &Project| -> Vec<i64> { groups.iter().map(|&g| p.group(g).next().unwrap().start).collect() };
+    let (used, edits) = p.moved(&groups[..2], 5 * S);
+    p.place(edits);
+    assert_eq!((used, starts(&p)), (6 * S, vec![6 * S, 8 * S, 4 * S]));
+    // Onto each other's old places, which are free once both are gone, and no further than the start.
+    let (used, edits) = p.moved(&groups[..2], -7 * S);
+    p.place(edits);
+    assert_eq!((used, starts(&p)), (-6 * S, vec![0, 2 * S, 4 * S]));
 }

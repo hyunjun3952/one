@@ -1,8 +1,9 @@
 //! One audio stream of a file, resampled, and cleaned of noise when asked.
 use super::CHANNELS;
+use crate::audio_streams;
 use crate::demux::{DAMAGED, Demux, open};
 use anyhow::{Context as _, Result};
-use ff::{decoder, filter, frame, media::Type, software, util::channel_layout::ChannelLayout, util::format::sample};
+use ff::{decoder, filter, frame, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, tick_time, ticks_in};
 use std::collections::VecDeque;
@@ -25,26 +26,33 @@ pub(super) struct Source {
     start: Option<Time>,
     /// File time of the first block and the samples handed on since, which say when the next block is due.
     pub(super) clock: Option<(Time, i64)>,
+    /// The stamp the next block has if the last one was right.
+    expected: Option<Time>,
+    /// A block and its stamp, kept back until the long silence before it has been handed on.
+    waiting: Option<(frame::Audio, Option<Time>)>,
     pub(super) fifo: VecDeque<f32>,
 }
 
 impl Source {
-    /// At a `speed` other than 100 the sound is resampled and played at `base`: the pitch follows.
+    /// Stream number `stream` of the `count` its media has. At a `speed` other than 100 the sound is resampled and
+    /// played at `base`: the pitch follows.
     pub(super) fn open(
         path: &Path,
-        stream: u32,
+        (stream, count): (u32, u32),
         (base, speed): (u32, u32),
         start: Time,
         denoise: bool,
     ) -> Result<Self> {
         let rate = (base as u64 * 100 / speed.max(1) as u64) as u32;
         let input = open(path)?;
-        let index = input
-            .streams()
-            .filter(|s| s.parameters().medium() == Type::Audio)
-            .nth(stream as usize)
-            .context("audio stream is gone")?
-            .index();
+        // Projects of earlier versions also count the streams without a decoder.
+        let every = audio_streams(&input, true);
+        let streams = if every.len() == count as usize {
+            every
+        } else {
+            audio_streams(&input, false)
+        };
+        let index = *streams.get(stream as usize).context("audio stream is gone")?;
         let mut demux = Demux::new(input, index);
         let decoder = demux.decoder()?.audio()?;
         if start > 0 {
@@ -60,12 +68,18 @@ impl Source {
             exact: (base, speed.max(1)),
             start: Some(start),
             clock: None,
+            expected: None,
+            waiting: None,
             fifo: VecDeque::new(),
         })
     }
 
     /// Fills the queue with one more decoded block. False at the end of the stream.
     pub(super) fn decode(&mut self) -> Result<bool> {
+        if let Some((block, stamp)) = self.waiting.take() {
+            self.hand_on(block, stamp)?;
+            return Ok(true);
+        }
         let mut raw = frame::Audio::empty();
         let mut errors = 0;
         loop {
@@ -100,12 +114,18 @@ impl Source {
             raw.set_channel_layout(ChannelLayout::default(raw.channels() as i32));
         }
         let format = ff::format::Sample::F32(sample::Type::Packed);
+        let input = software::resampling::context::Definition {
+            format: raw.format(),
+            channel_layout: raw.channel_layout(),
+            rate: raw.rate() * self.exact.1,
+        };
+        // A broadcast may change its channels or rate on the way.
         let resampler = match &mut self.resampler {
-            Some(r) => r,
-            None => self.resampler.insert(software::resampling::Context::get(
-                raw.format(),
-                raw.channel_layout(),
-                raw.rate() * self.exact.1,
+            Some(r) if *r.input() == input => r,
+            resampler => resampler.insert(software::resampling::Context::get(
+                input.format,
+                input.channel_layout,
+                input.rate,
                 format,
                 ChannelLayout::STEREO,
                 self.exact.0 * 100,
@@ -114,13 +134,19 @@ impl Source {
         let capacity = raw.samples() * self.rate as usize / raw.rate().max(1) as usize + 256;
         let mut out = frame::Audio::new(format, capacity, ChannelLayout::STEREO);
         // The resampler is told the clip's speed through these two rates.
-        raw.set_rate(raw.rate() * self.exact.1);
+        raw.set_rate(input.rate);
         out.set_rate(self.exact.0 * 100);
         resampler.run(&raw, &mut out)?;
-        let (mut out, pts) = self.realign(out, raw.timestamp().map(|t| self.demux.time(t)));
+        self.hand_on(out, raw.timestamp().map(|t| self.demux.time(t)))?;
+        Ok(true)
+    }
+
+    /// Puts a resampled block stamped `stamp` in the queue, through the noise filter if there is one.
+    fn hand_on(&mut self, block: frame::Audio, stamp: Option<Time>) -> Result<()> {
+        let (mut out, pts) = self.realign(block, stamp);
         let Some(graph) = &mut self.denoise else {
             self.queue(&out, pts);
-            return Ok(true);
+            return Ok(());
         };
         if out.samples() > 0 {
             self.filtered.1.get_or_insert(pts);
@@ -130,13 +156,15 @@ impl Source {
             graph.get("in").context("filter")?.source().add(&out)?;
             self.drain_filter()?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Keeps blocks back to back with the file's time stamps: a jump forward (sound the recorder lost) becomes
     /// silence and sound stamped before the end of the last block is dropped, so what follows plays when the
-    /// file says. Returns the block and its time.
+    /// file says. Returns the block and its time, or a second of a long silence while the block waits.
     pub(super) fn realign(&mut self, block: frame::Audio, stamp: Option<Time>) -> (frame::Audio, Time) {
+        let expected = self.expected;
+        self.expected = stamp.map(|t| t + tick_time(block.samples() as i64, self.rate));
         let Some((first, count)) = self.clock else {
             let pts = stamp.or(self.start).unwrap_or(0);
             self.clock = Some((pts, block.samples() as i64));
@@ -145,8 +173,18 @@ impl Source {
         let rate = self.rate as i64;
         let due = first + tick_time(count, rate);
         let off = stamp.map_or(0, |pts| ticks_in(pts - due, rate));
-        // Stamps a little off are rounding or jitter; a jump of over a minute is a broken stamp, not lost sound.
-        let block = if off.abs() <= rate / 50 || off.abs() > rate * 60 {
+        // Two blocks in a row that agree on a long jump: the recorder paused. More than a day is no pause.
+        let paused = (rate * 60..rate * 86_400).contains(&off)
+            && stamp.zip(expected).is_some_and(|(a, b)| (a - b).abs() <= SECOND / 50);
+        // Stamps a little off are rounding or jitter; one alone that jumps over a minute is broken.
+        let block = if paused {
+            let mut silence = frame::Audio::new(block.format(), rate as usize, ChannelLayout::STEREO);
+            silence.set_rate(block.rate());
+            silence.data_mut(0).fill(0);
+            self.expected = stamp;
+            self.waiting = Some((block, stamp));
+            silence
+        } else if off.abs() <= rate / 50 || off.abs() > rate * 60 {
             block
         } else {
             let width = CHANNELS * 4;

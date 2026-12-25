@@ -316,6 +316,28 @@ fn a_recording_without_sound_or_off_speed_is_refused_with_the_reason() {
 }
 
 #[test]
+fn a_recording_in_pieces_is_refused_and_every_piece_stays() {
+    let (p, picked, heard) = two_cameras();
+    let peaks = |media, _| Some(if media == 1 { &heard[..] } else { &heard[70..] });
+    let mut apart = p;
+    apart.split(20 * SECOND, None);
+    let piece = apart.tracks[2].clips[1].id;
+    let mut linked = apart.clone();
+    linked.link(&[picked[1], piece]);
+    for (mut p, clips) in [
+        (apart.clone(), vec![picked[0], picked[1], piece]),
+        (linked, picked.to_vec()),
+    ] {
+        let before = p.clone();
+        assert!(p.make_multicam(&clips, peaks).unwrap_err().contains("조각"));
+        assert_eq!(p, before);
+    }
+    // One piece of it is a recording like any other, and the piece not picked stays.
+    apart.make_multicam(&picked, peaks).unwrap();
+    assert!(apart.clip(piece).is_some());
+}
+
+#[test]
 fn only_a_multicam_is_switched_graded_or_listed() {
     let (mut p, picked, _) = two_cameras();
     let before = p.clone();

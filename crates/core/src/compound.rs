@@ -230,7 +230,7 @@ impl Project {
         if inner.depth() >= NEST_DEPTH {
             return None;
         }
-        let (mut video, mut sounds, mut solo) = (None, 0, false);
+        let (mut video, mut sounds, mut solo) = (Vec::new(), 0, false);
         for i in 0..self.tracks.len() {
             if self.tracks[i].locked {
                 continue;
@@ -240,31 +240,36 @@ impl Project {
             }
             let mut track = self.tracks[i].clone();
             track.clips.retain(picked);
-            track.muted = self.tracks[i].muted;
-            // Solo belongs to the track it was set on: the track that takes the nested sound gets it.
-            solo |= track.kind == TrackKind::Audio && track.solo && !track.muted;
-            track.solo = false;
+            // It silences the tracks beside it in there, and those outside through the track of the nested sound.
+            solo |= track.kind == TrackKind::Audio && track.solo;
             for c in &mut track.clips {
                 c.start -= from;
             }
             match track.kind {
-                TrackKind::Video => video = video.or(Some(i)),
+                TrackKind::Video => video.push((i, inner.tracks.len())),
                 TrackKind::Audio => sounds += 1,
             }
             inner.tracks.push(track);
             self.tracks[i].clips.retain(|c| !groups.contains(&c.group));
         }
+        // The lowest that is seen: on a hidden track the whole sequence would be.
+        let shown = video.iter().find(|v| !self.tracks[v.0].muted);
+        let home = shown.or(video.first()).copied();
+        // It comes in over the clip before it, which stays outside.
+        let first = home.and_then(|(_, inside)| inner.tracks[inside].clips.first_mut());
+        let transition = first.filter(|c| c.start == 0).and_then(|c| c.transition.take());
         let duration = to - from;
         let media = self.add_generated(Generated::Sequence(Box::new(inner)), (sounds > 0) as u32);
         let group = self.id();
-        if let Some(lowest) = video {
-            let track = if !self.tracks[lowest].locked && self.free(lowest, from, to, group) {
+        if let Some((lowest, _)) = home {
+            let track = if self.free(lowest, from, to, group) {
                 lowest
             } else {
                 self.track_above(from, to, 0)
             };
-            let id = self.id();
-            self.insert(track, Clip::new(id, media, 0, group, from, duration));
+            let mut clip = Clip::new(self.id(), media, 0, group, from, duration);
+            clip.transition = transition;
+            self.insert(track, clip);
         }
         if sounds > 0 {
             let id = self.id();
@@ -356,8 +361,19 @@ impl Project {
         true
     }
 
+    /// What `media` of a sequence is outside it. Files keep their ids from before; anything made up gets a new one,
+    /// the same for each use.
+    fn bring_media(&mut self, inner: &Project, media: u32, brought: &mut HashMap<u32, u32>) -> u32 {
+        let m = inner.media(media).unwrap();
+        if m.generated.is_none() && self.media(media).is_some() {
+            return media;
+        }
+        // A file imported inside may be listed here already.
+        *brought.entry(media).or_insert_with(|| self.adopt(m))
+    }
+
     /// Puts the clips of a nested sequence back where its clip is, as far as that clip was trimmed.
-    /// The clip's own transform, look and sound settings are lost. Not for a changed speed.
+    /// The clip's own transform, look and sound settings are lost, not its transition. Not for a changed speed.
     pub fn unnest(&mut self, group: u32) -> bool {
         let outer: Vec<(Clip, TrackKind, usize, Track)> = self
             .tracks
@@ -383,6 +399,7 @@ impl Project {
             let locks: Vec<bool> = inner.tracks.iter_mut().map(|t| std::mem::take(&mut t.locked)).collect();
             inner.split_at(from, None);
             inner.split_at(to, None);
+            let solo = kind == TrackKind::Audio && inner.tracks.iter().any(|t| t.kind == kind && t.solo);
             let mut next = Some(home);
             for (track, &lock) in inner.tracks.iter().zip(&locks).filter(|(t, _)| t.kind == kind) {
                 let kept: Vec<&Clip> = track
@@ -394,10 +411,12 @@ impl Project {
                     continue;
                 }
                 let shift = clip.start - from;
-                // Solo was moved to the track of the nested clip; the mix stayed inside.
                 // What was heard went through both: the inside first, then the nested clip's track.
                 let mix = track.mix.through(around.mix);
-                let want = (track.muted || around.muted, around.solo, mix);
+                // A solo inside that ends with the sequence leaves the tracks it silenced muted.
+                let silenced = solo && !track.solo;
+                let muted = track.muted || around.muted || silenced && !around.solo;
+                let want = (muted, around.solo && !silenced, mix);
                 let fits = |i: &usize, p: &Project| {
                     let t = &p.tracks[*i];
                     !t.locked
@@ -416,17 +435,25 @@ impl Project {
                 for c in kept {
                     let mut c = c.clone();
                     c.start += shift;
+                    // Back to the clip that comes in over its neighbour.
+                    if index == home && c.start == clip.start {
+                        c.transition = clip.transition.or(c.transition);
+                        c.fit_ramps();
+                    }
                     c.id = self.id();
                     c.group = *groups.entry(c.group).or_insert_with(|| self.id());
-                    // Files keep their ids from before; anything made up gets a new one.
-                    let m = inner.media(c.media).unwrap().clone();
-                    if m.generated.is_some() || self.media(m.id).is_none() {
-                        // A file imported inside may be listed here already.
-                        c.media = *medias.entry(m.id).or_insert_with(|| self.adopt(&m));
-                    }
+                    c.media = self.bring_media(&inner, c.media, &mut medias);
                     self.insert(index, c);
                 }
                 self.tracks[index].locked = lock;
+            }
+            for mut set in std::mem::take(&mut inner.multicams) {
+                // A file from outside may name a camera that it does not list.
+                set.retain(|a| inner.media(a.media).is_some());
+                for a in &mut set {
+                    a.media = self.bring_media(&inner, a.media, &mut medias);
+                }
+                self.bring_multicam(set);
             }
         }
         // Linked copies of the sequence took the same text out of it; each needs its own.

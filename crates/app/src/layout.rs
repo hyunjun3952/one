@@ -1,8 +1,10 @@
 //! Which panels and windows are open and how sharp the preview is: kept between runs, with a few ready-made sets.
 use crate::App;
+use crate::export_panel::MBPS;
 use crate::keys::Action;
 use crate::playback::Quality;
 use eframe::egui;
+use one_media::Codec;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +148,13 @@ pub struct Prefs {
     pub closed: Vec<String>,
     /// What the command palette ran lately, latest first.
     pub recent: Vec<Action>,
+    /// Whether proxies are shown.
+    pub proxies: bool,
+    /// The microphone chosen for narration. None for the one of the system.
+    pub microphone: Option<cpal::DeviceId>,
+    /// The format of the last export, and its Mbps if the user chose it.
+    pub codec: Codec,
+    pub mbps: Option<f32>,
 }
 
 impl Default for Prefs {
@@ -167,6 +176,10 @@ impl Default for Prefs {
                 Action::Guides,
                 Action::Loop,
             ],
+            proxies: true,
+            microphone: None,
+            codec: Codec::default(),
+            mbps: None,
         }
     }
 }
@@ -177,7 +190,7 @@ impl SettingsFile for Prefs {
     fn text(&self) -> String {
         let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
         format!(
-            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\nlanguage={}\n",
+            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\nlanguage={}\nproxies={}\nmicrophone={}\ncodec={:?}\nmbps={}\n",
             self.snap,
             self.guides,
             self.looping,
@@ -185,7 +198,11 @@ impl SettingsFile for Prefs {
             self.zoom,
             self.closed.join(","),
             recent.join(","),
-            self.language
+            self.language,
+            self.proxies,
+            self.microphone.as_ref().map_or_else(String::new, ToString::to_string),
+            self.codec,
+            self.mbps.map_or_else(String::new, |m| m.to_string())
         )
     }
 
@@ -204,6 +221,13 @@ impl SettingsFile for Prefs {
                 "closed" => prefs.closed = value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 // An action that no longer exists is left out.
                 "recent" => prefs.recent = value.split(',').filter_map(Action::from_name).collect(),
+                "proxies" => prefs.proxies = on,
+                "codec" => {
+                    let known = Codec::ALL.into_iter().find(|c| format!("{c:?}") == value);
+                    prefs.codec = known.unwrap_or_default();
+                }
+                "mbps" => prefs.mbps = value.parse().ok().filter(|m| MBPS.contains(m)),
+                "microphone" => prefs.microphone = value.parse().ok(),
                 _ => {}
             }
         }
@@ -222,6 +246,10 @@ impl App {
             language: self.speech.language.clone(),
             closed: self.view.closed.clone(),
             recent: self.palette_recent.clone(),
+            proxies: self.proxy.on,
+            microphone: self.recording_input.clone(),
+            codec: self.exporting.codec,
+            mbps: self.exporting.mbps,
         }
     }
 
@@ -234,6 +262,9 @@ impl App {
         self.timeline.row = f32::from(prefs.row).clamp(crate::timeline::ROW, crate::timeline::ROW_MAX);
         self.palette_recent = prefs.recent.clone();
         self.view.closed = prefs.closed.clone();
+        self.proxy.on = prefs.proxies;
+        self.recording_input = prefs.microphone.clone();
+        (self.exporting.codec, self.exporting.mbps) = (prefs.codec, prefs.mbps);
         self.view.saved_prefs = prefs;
     }
 

@@ -103,9 +103,9 @@ fn snapping_finds_the_nearest_edge_or_marker_as_a_walk_over_all_of_them_does() {
     let mut p: Project = cut_up("a.mp4".as_ref(), 30, 2);
     p.tracks[1].clips.retain(|c| c.start != 4 * SECOND);
     p.toggle_marker(9 * SECOND + SECOND / 3);
-    let walked = |t: Time, within: Time, skip: Option<u32>, extra: &[Time]| {
+    let walked = |t: Time, within: Time, skip: &[u32], extra: &[Time]| {
         p.clips()
-            .filter(|c| Some(c.group) != skip)
+            .filter(|c| !skip.contains(&c.group))
             .flat_map(|c| [c.start, c.end()])
             .chain(extra.iter().copied())
             .chain(p.markers.iter().map(|m| m.at))
@@ -114,10 +114,10 @@ fn snapping_finds_the_nearest_edge_or_marker_as_a_walk_over_all_of_them_does() {
             .min_by_key(|x| (x - t).abs())
             .unwrap_or(t)
     };
-    let group = p.tracks[0].clips[3].group;
+    let group = [p.tracks[0].clips[3].group];
     for t in (-4..80).map(|n| n * SECOND / 4 + 7) {
         for within in [0, SECOND / 10, SECOND / 3, 2 * SECOND] {
-            for (skip, extra) in [(None, &[][..]), (Some(group), &[t + 5][..])] {
+            for (skip, extra) in [(&[][..], &[][..]), (&group[..], &[t + 5][..])] {
                 assert_eq!(
                     p.snap(t, within, skip, extra),
                     walked(t, within, skip, extra),

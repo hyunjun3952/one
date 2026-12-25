@@ -1,4 +1,5 @@
 use super::*;
+use crate::keys::Action;
 
 #[test]
 fn a_glitch_does_not_report_the_recording_as_cut_off() {
@@ -220,4 +221,33 @@ fn opening_the_open_project_during_a_take_keeps_the_take() {
     app.open_project_at(app.editor.path.clone());
     assert!(!app.recording());
     assert_eq!(takes(&app.editor.project), [4800]);
+}
+
+/// A take that went on would no longer be lined up with the film.
+#[test]
+fn a_pause_or_a_jump_ends_the_take_and_playback_that_stops_by_itself_does_not() {
+    for action in [Action::PlayPause, Action::Home, Action::StepForward, Action::Forward] {
+        let (mut app, tx, _) = recording("take-pause");
+        app.play(1);
+        tx.send(vec![0.1; 4800]).unwrap();
+        drop(tx);
+        app.run(action);
+        assert!(!app.recording(), "{action:?}");
+        assert_eq!(takes(&app.editor.project), [4800], "{action:?}");
+        let plays_on = matches!(action, Action::Home | Action::Forward);
+        assert_eq!(app.speed() > 0, plays_on, "{action:?}");
+    }
+    let (mut app, tx, _) = recording("take-past-end");
+    app.play(1);
+    app.player
+        .as_ref()
+        .unwrap()
+        .lose_device(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+    app.follow_player();
+    assert!(app.recording() && app.speed() == 0, "playback stopped by itself");
+    app.editor.edit(|p| p.toggle_marker(one_core::SECOND));
+    assert!(!app.can(Action::Undo), "it would take back the take");
+    drop(tx);
+    app.run(Action::PlayPause);
+    assert!(!app.recording() && app.speed() == 0);
 }

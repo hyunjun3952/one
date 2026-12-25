@@ -289,6 +289,7 @@ fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() 
         p.set_media_tags(id, "Interview");
         p.add_media("other.mp4".into(), SECOND, None, 1);
     });
+    app.analyze(&egui::Context::default());
     let mut probe = crate::tests::probe::Probe::default();
     assert!(probe.shows("다시 연결", |ui| app.media_list(ui)));
     assert!(probe.shows("인터뷰", |ui| app.media_list(ui)));
@@ -404,4 +405,123 @@ fn picked_files_leave_together_by_the_delete_key_and_the_used_one_stays() {
     let mut probe = crate::tests::probe::Probe::tall();
     probe.click("안 쓰는 파일 제거", |ui| app.media_list(ui));
     assert_eq!(app.editor.project.media.len(), 1);
+}
+
+#[test]
+fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
+    let data = crate::tests::support::data_dir("typed-bin");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    for name in ["a.wav", "b.wav"] {
+        std::fs::write(data.join(name), b"x").unwrap();
+        app.editor.edit(|p| _ = p.add_media(data.join(name), SECOND, None, 1));
+    }
+    let [a, b] = [0, 1].map(|i| app.editor.project.media[i].id);
+    let mut probe = crate::tests::probe::Probe::tall();
+    probe.click("a.wav", |ui| app.media_list(ui));
+    probe.click("더 보기", |ui| app.media_list(ui));
+    probe.click("태그", |ui| app.media_list(ui));
+    probe.type_text("좋음", |ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media(a).unwrap().tags.len(), 0, "still typing");
+    probe.click("폴더", |ui| app.media_list(ui));
+    probe.type_text("인터뷰", |ui| app.media_list(ui));
+    probe.click("b.wav", |ui| app.media_list(ui));
+    let media = app.editor.project.media(a).unwrap();
+    assert_eq!((media.bin.as_str(), media.tags.join(",").as_str()), ("인터뷰", "좋음"));
+    assert!(app.library.selected.contains(&b));
+
+    // A click on the timeline takes the field away.
+    probe.click("더 보기", |ui| app.media_list(ui));
+    probe.click("폴더", |ui| app.media_list(ui));
+    probe.type_text("음악", |ui| app.media_list(ui));
+    app.timeline.selected = vec![1];
+    probe.words(|ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media(b).unwrap().bin, "음악");
+
+    // A field that only has the focus does not put its text back over an undo.
+    app.timeline.selected.clear();
+    probe.click("b.wav", |ui| app.media_list(ui));
+    probe.click("더 보기", |ui| app.media_list(ui));
+    probe.click("태그", |ui| app.media_list(ui));
+    probe.type_text("x", |ui| app.media_list(ui));
+    probe.click("a.wav", |ui| app.media_list(ui));
+    probe.click("b.wav", |ui| app.media_list(ui));
+    probe.click_last("x", |ui| app.media_list(ui));
+    app.editor.undo();
+    probe.words(|ui| app.media_list(ui));
+    app.timeline.selected = vec![1];
+    probe.words(|ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media(b).unwrap().tags.len(), 0);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// A drive that is plugged in again.
+#[test]
+fn a_missing_file_that_comes_back_is_read() {
+    let data = crate::tests::support::data_dir("comes-back");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("a.wav");
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    app.editor.edit(|p| _ = p.add_media(file.clone(), SECOND, None, 1));
+    app.analyze(&ctx);
+    let id = app.editor.project.media[0].id;
+    assert!(app.library.analyzed[&id].missing);
+    std::fs::write(&file, b"x").unwrap();
+    let start = Instant::now();
+    while app.library.analyzed[&id].missing {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        app.library.gone.asked = None;
+        std::thread::sleep(Duration::from_millis(5));
+        app.analyze(&ctx);
+    }
+    assert!(!app.library.gone.has(&app.editor.project.media[0]));
+    drop(app);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn relinking_one_missing_file_finds_the_others_of_their_names_beside_it() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("relink-many");
+    std::fs::create_dir_all(&data).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    let old = data.join("old");
+    // "c" is not there, and the second "b" lay in another folder: it may be some other file.
+    let files = [
+        old.join("a.wav"),
+        old.join("b.wav"),
+        old.join("c.wav"),
+        old.join("x/b.wav"),
+    ];
+    app.editor.edit(|p| {
+        for file in &files {
+            p.add_media(file.clone(), SECOND / 2, None, 1);
+        }
+    });
+    for name in ["a.wav", "b.wav"] {
+        let mut wav = one_media::Wav::create(&data.join(name), 48_000, 1).unwrap();
+        wav.push(&[0.0; 48_000]).unwrap();
+        wav.finish().unwrap();
+    }
+    app.analyze(&ctx);
+    let revision = app.editor.revision;
+    app.relink(app.editor.project.media[0].id, data.join("a.wav"));
+    let paths: Vec<_> = app.editor.project.media.iter().map(|m| m.path.clone()).collect();
+    assert_eq!(
+        paths,
+        [
+            data.join("a.wav"),
+            data.join("b.wav"),
+            files[2].clone(),
+            files[3].clone()
+        ]
+    );
+    assert!(app.message.ends_with("외 1개"), "{}", app.message);
+    assert!(app.editor.revision > revision);
+    app.editor.undo();
+    assert_eq!(app.editor.project.media[1].path, files[1], "one step takes both back");
+    drop(app);
+    let _ = std::fs::remove_dir_all(data);
 }

@@ -105,7 +105,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
-        let op = rng.below(26);
+        let op = rng.below(27);
         let before = p.clone();
         let mut split_error = None;
         let what = match op {
@@ -267,6 +267,11 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 let to = t + rng.time(3);
                 p.remove_ranges(&[(t, to)]);
                 format!("remove {t}..{to}")
+            }
+            25 => {
+                let (m, from) = (media[rng.below(3) as usize], rng.time(6));
+                p.insert_range(m, from, from + 2 * SECOND, t);
+                format!("insert {m} {from} {t}")
             }
             _ => {
                 p.remove_empty_tracks();

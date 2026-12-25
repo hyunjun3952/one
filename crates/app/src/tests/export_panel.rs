@@ -150,9 +150,116 @@ fn the_export_window_offers_what_the_format_can_do() {
         assert_eq!(quality, codec == Codec::ProRes, "{codec:?}");
     }
     app.exporting.window = None;
-    app.timeline.marks = (Some(0), None);
+    app.timeline.marks = (Some(one_core::SECOND), None);
     app.open_export();
+    // What the chapters are of: the marked part, or everything once that is unticked.
+    let of = |app: &App| {
+        app.exporting
+            .window
+            .unwrap()
+            .range(&app.editor.project, app.timeline.marks)
+    };
+    let end = app.editor.project.duration();
+    assert_eq!(of(&app), (one_core::SECOND, end));
     let mut probe = crate::tests::probe::Probe::default();
     probe.click("표시한 구간만", |ui| show(ui, &mut app));
     assert!(!app.exporting.window.unwrap().marked_only, "it starts ticked");
+    assert_eq!(of(&app), (0, end));
+}
+
+/// An export that is over, as its thread leaves it.
+fn finished(app: &mut App) {
+    app.exporting.running = Some(Running {
+        path: "a.mp3".into(),
+        done: Default::default(),
+        total: Default::default(),
+        cancel: Default::default(),
+        result: Arc::new(Mutex::new(Some(Ok(("a.mp3".into(), None))))),
+        thread: None,
+    });
+}
+
+#[test]
+fn playback_stops_when_an_export_is_asked_for_and_not_when_its_turn_comes() {
+    let data = crate::tests::support::data_dir("export-turn");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    app.open_export_as(Codec::Mp3);
+    app.play(1);
+    app.queue_export(app.exporting.window.unwrap(), data.join("a.mp3"));
+    assert_eq!(app.speed(), 0);
+    app.play(1);
+    app.export_tick(&egui::Context::default());
+    assert!(app.exporting.running.is_some() && app.speed() == 1);
+    let thread = app.exporting.running.take().and_then(|r| r.thread);
+    thread.unwrap().join().unwrap();
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn a_finished_export_closes_its_window_but_not_one_where_the_next_is_being_set_up() {
+    let data = crate::tests::support::data_dir("export-next");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    app.open_export_as(Codec::Mp3);
+    app.queue_export(app.exporting.window.unwrap(), data.join("a.mp3"));
+    app.exporting.queue.clear();
+    if let Some(form) = &mut app.exporting.window {
+        form.codec = Codec::Wav;
+    }
+    finished(&mut app);
+    app.collect_finished();
+    assert!(app.exporting.window.is_some_and(|f| f.codec == Codec::Wav));
+    app.queue_export(app.exporting.window.unwrap(), data.join("b.wav"));
+    app.exporting.queue.clear();
+    finished(&mut app);
+    app.collect_finished();
+    assert!(app.exporting.window.is_none());
+    // The way to the file stands beside the note, and goes with it.
+    let mut probe = crate::tests::probe::Probe::default();
+    assert!(probe.shows("폴더 열기", |ui| app.status_bar(ui)));
+    app.message = "클립 복사됨".to_owned();
+    assert!(!probe.shows("폴더 열기", |ui| app.status_bar(ui)));
+}
+
+#[test]
+fn a_marked_part_past_the_end_says_so_instead_of_failing() {
+    let data = crate::tests::support::data_dir("export-outside");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    let end = app.editor.project.duration();
+    app.timeline.marks = (Some(end + one_core::SECOND), Some(end + 2 * one_core::SECOND));
+    app.open_export_as(Codec::Mp3);
+    let show = |ui: &mut egui::Ui, app: &mut App| app.export_ui(&ui.ctx().clone());
+    let mut probe = crate::tests::probe::Probe::default();
+    let words = probe.hover("저장 위치 선택", |ui| show(ui, &mut app));
+    assert!(
+        words.iter().any(|w| w.0 == "타임라인 안에 구간을 표시하세요"),
+        "{words:?}"
+    );
+    probe.click("표시한 구간만", |ui| show(ui, &mut app));
+    let words = probe.hover("저장 위치 선택", |ui| show(ui, &mut app));
+    assert!(!words.iter().any(|w| w.0.contains("구간을 표시하세요")), "{words:?}");
+}
+
+#[test]
+fn the_window_opens_with_the_last_format_and_the_bit_rate_that_was_chosen() {
+    let data = crate::tests::support::data_dir("export-again");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    let again = |app: &mut App, form: Form, name: &str| {
+        app.queue_export(form, data.join(name));
+        app.exporting.window = None;
+        app.open_export();
+        app.exporting.window.unwrap()
+    };
+    app.open_export_as(Codec::Vp9);
+    let form = app.exporting.window.unwrap();
+    let next = again(&mut app, form, "a.webm");
+    assert!(next == form && app.exporting.mbps.is_none(), "as the size asks for");
+    let form = Form { mbps: 30.0, ..form };
+    assert_eq!(again(&mut app, form, "b.webm").mbps, 30.0);
+    // A format without a bit rate says nothing of the one to use.
+    let form = Form {
+        codec: Codec::Wav,
+        ..next
+    };
+    let next = again(&mut app, form, "c.wav");
+    assert!(next.codec == Codec::Wav && next.mbps == 30.0);
 }

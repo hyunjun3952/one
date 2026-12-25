@@ -64,3 +64,33 @@ fn a_pasted_title_has_the_text_it_was_copied_with() {
     let pasted = p.clip(new[0]).unwrap().media;
     assert_eq!(p.media(pasted).unwrap().generated, copied_text);
 }
+
+#[test]
+fn a_dissolve_between_two_copied_clips_is_pasted_and_one_from_a_clip_left_out_is_not() {
+    let mut p = project();
+    p.split(SECOND, None);
+    let [first, second] = [0, 1].map(|i| p.tracks[0].clips[i].id);
+    let dissolve = crate::Transition {
+        kind: crate::TransitionKind::Dissolve,
+        duration: SECOND / 2,
+    };
+    for id in [first, second] {
+        p.set_transition(id, Some(dissolve));
+    }
+    let pasted = |p: &Project, copied: &Copied, at: Time| -> Vec<Option<crate::Transition>> {
+        let mut p = p.clone();
+        let new = p.paste(copied, at);
+        p.clips()
+            .filter(|c| new.contains(&c.id) && p.tracks[0].clips.iter().any(|o| o.id == c.id))
+            .map(|c| c.transition)
+            .collect()
+    };
+    let both = p.copy_clips(&[first, second]);
+    // Right after the original, which the first copy never dissolved from.
+    assert_eq!(pasted(&p, &both, 2 * SECOND), [None, Some(dissolve)]);
+    let alone = p.copy_clips(&[second]);
+    assert_eq!(pasted(&p, &alone, 2 * SECOND), [None]);
+    // Only the second finds room on the track: its neighbour is on another.
+    p.delete(p.clip(second).unwrap().group, false);
+    assert_eq!(pasted(&p, &both, 0), [None]);
+}

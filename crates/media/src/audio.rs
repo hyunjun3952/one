@@ -23,6 +23,8 @@ pub struct Mixer {
     warps: HashMap<u32, (Warp, i64)>,
     /// Clips whose file could not be read. They stay silent instead of stopping everything.
     broken: HashSet<u32>,
+    /// Nested sequences that had such a clip: told once, although a jump reads them anew.
+    told: HashSet<u32>,
     failure: Option<String>,
     /// Equalizer and compressor memory, by track.
     strips: HashMap<usize, Strip>,
@@ -47,6 +49,7 @@ impl Mixer {
             sources: HashMap::new(),
             warps: HashMap::new(),
             broken: HashSet::new(),
+            told: HashSet::new(),
             failure: None,
             strips: HashMap::new(),
             ducker: Ducker::new(rate),
@@ -103,7 +106,7 @@ impl Mixer {
                 (
                     Source::open(
                         &media.path,
-                        clip.stream,
+                        (clip.stream, media.audio_streams),
                         (self.rate, clip.speed as u32),
                         clip.source_at(offset),
                         denoise,
@@ -156,11 +159,12 @@ impl Mixer {
                 }
                 None => {
                     let media = project.media(clip.media).context("clip without media")?;
+                    let stream = (clip.stream, media.audio_streams);
                     if clip.speed < 0 {
-                        Feed::Reread(media.path.clone(), clip.stream, rate, denoise)
+                        Feed::Reread(media.path.clone(), stream, rate, denoise)
                     } else {
                         let from = tick_time(first, rate);
-                        let source = Source::open(&media.path, clip.stream, (rate, 100), from, denoise)?;
+                        let source = Source::open(&media.path, stream, (rate, 100), from, denoise)?;
                         Feed::File(Box::new(source))
                     }
                 }
@@ -182,6 +186,13 @@ impl Mixer {
             }
         }
         *next = end;
+        // The rest of the sequence is heard: who must not leave anything out fails on this one.
+        if let Feed::Nest(mixer) = &mut warp.feed
+            && let Some(failure) = mixer.take_failure()
+            && self.told.insert(clip.id)
+        {
+            self.failure.get_or_insert(failure);
+        }
         Ok(())
     }
 
@@ -294,8 +305,8 @@ impl Mixer {
     }
 }
 
-/// Loudest sample of every 10 ms, 0..=255, for drawing waveforms.
-pub fn peaks(path: &Path, stream: u32) -> Result<Vec<u8>> {
+/// Loudest sample of every 10 ms, 0..=255, for drawing waveforms. `stream` is its number and how many the media has.
+pub fn peaks(path: &Path, stream: (u32, u32)) -> Result<Vec<u8>> {
     const RATE: u32 = 8000;
     let mut source = Source::open(path, stream, (RATE, 100), 0, false)?;
     let step = ticks_in(one_core::PEAK, RATE) as usize * CHANNELS;

@@ -42,9 +42,36 @@ use super::*;
 #[test]
 fn the_view_follows_playback_a_screen_at_a_time_either_way() {
     let span = 10 * SECOND;
-    assert_eq!(follow(0, span, 5 * SECOND), 0);
-    assert_eq!(follow(0, span, 11 * SECOND), 11 * SECOND);
-    assert_eq!(follow(20 * SECOND, span, 19 * SECOND), 9 * SECOND);
+    let film = 60 * SECOND;
+    assert_eq!(follow(0, span, 5 * SECOND, film), 0);
+    assert_eq!(follow(0, span, 11 * SECOND, film), 11 * SECOND);
+    assert_eq!(follow(0, span, 70 * SECOND, film), 70 * SECOND, "a take past the end");
+    assert_eq!(follow(20 * SECOND, span, 19 * SECOND, film), 9 * SECOND);
+    assert_eq!(
+        follow(0, span, film, film),
+        55 * SECOND,
+        "not an empty view after the end"
+    );
+}
+
+#[test]
+fn a_jump_while_paused_brings_the_playhead_into_view_and_a_scroll_away_from_it_stays() {
+    let mut b = Bench::new();
+    b.timeline.zoom = 400.0;
+    b.frame(vec![]);
+    let shown = |b: &Bench| {
+        let span = b.timeline.span(b.timeline.width);
+        (b.timeline.scroll..=b.timeline.scroll + span).contains(&b.playhead)
+    };
+    b.playhead = 10 * SECOND;
+    b.frame(vec![]);
+    assert!(shown(&b), "the end key");
+    b.timeline.scroll = 0;
+    b.frame(vec![]);
+    assert_eq!(b.timeline.scroll, 0, "scrolled away by hand");
+    b.playhead -= SECOND;
+    b.frame(vec![]);
+    assert!(shown(&b), "an arrow key");
 }
 use egui::{Event, Modifiers, PointerButton, RawInput};
 use one_core::Project;
@@ -298,6 +325,26 @@ fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
     assert_eq!(b.timeline.cue, None);
 }
 
+/// The properties panel shows the selected subtitle: one that is not there would leave it empty.
+#[test]
+fn a_subtitle_moved_and_put_back_is_not_left_selected_where_it_no_longer_is() {
+    let mut b = with_a_cue();
+    let on = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
+    b.drag(on(2.0), on(5.0));
+    b.editor.undo();
+    b.frame(vec![]);
+    assert_eq!(b.timeline.cue, None);
+    // Escape in the middle of the drag.
+    b.frame(vec![Event::PointerMoved(on(2.0))]);
+    button(&mut b, PointerButton::Primary, on(2.0), true);
+    b.frame(vec![Event::PointerMoved(on(5.0))]);
+    assert_eq!(b.timeline.cue, Some(4 * SECOND));
+    assert!(b.timeline.give_up_drag());
+    b.editor.cancel_gesture();
+    b.frame(vec![]);
+    assert_eq!(b.timeline.cue, Some(SECOND));
+}
+
 #[test]
 fn a_trim_released_on_the_subtitle_row_ends_there() {
     let mut b = Bench::new();
@@ -421,28 +468,29 @@ fn the_playhead_sticks_to_a_clip_end_unless_snapping_is_off() {
 }
 
 #[test]
-fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step() {
+fn files_dropped_on_the_timeline_are_laid_over_from_the_pointer_on_as_one_undo_step() {
     let mut b = Bench::new();
-    let id = {
-        let mut id = 0;
-        b.editor.edit(|p| id = p.add_media("b.mp4".into(), 2 * SECOND, None, 1));
-        id
-    };
+    let mut ids = Vec::new();
+    b.editor.edit(|p| {
+        ids = ["b.wav", "c.wav"]
+            .map(|n| p.add_media(n.into(), 2 * SECOND, None, 1))
+            .to_vec();
+    });
     let steps = b.editor.revision;
     let to = at(5.0);
     let button = |pressed| crate::tests::support::pointer(to, PointerButton::Primary, pressed, Modifiers::NONE);
     b.frame(vec![Event::PointerMoved(to)]);
-    egui::DragAndDrop::set_payload(&b.ctx, id);
+    egui::DragAndDrop::set_payload(&b.ctx, ids.clone());
     b.frame(vec![button(true)]);
     b.frame(vec![button(false)]);
     b.frame(vec![]);
-    let sound = b.editor.project.clips().filter(|c| c.media == id).collect::<Vec<_>>();
-    assert_eq!(sound.len(), 1);
-    assert_eq!(sound[0].start, 5 * SECOND);
+    let sound = b.editor.project.clips().filter(|c| ids.contains(&c.media));
+    let placed: Vec<_> = sound.map(|c| (c.media, c.start / SECOND)).collect();
+    assert_eq!(placed, [(ids[0], 5), (ids[1], 7)]);
     assert!(b.editor.revision > steps);
     b.editor.undo();
     assert!(
-        b.editor.project.clips().all(|c| c.media != id),
+        b.editor.project.clips().all(|c| !ids.contains(&c.media)),
         "one undo takes it all back"
     );
 }
@@ -939,4 +987,57 @@ fn a_drag_given_up_leaves_the_clip_where_it_was() {
     b.frame(vec![crate::tests::support::key_event(egui::Key::Escape, true)]);
     b.frame(vec![button(300.0, false)]);
     assert!(b.editor.project == before);
+}
+
+#[test]
+fn dragging_one_of_several_selected_clips_moves_them_all_and_a_click_selects_it_alone() {
+    let mut b = three();
+    let id = |b: &Bench, i: usize| b.editor.project.tracks[0].clips[i].id;
+    let both = vec![id(&b, 1), id(&b, 2)];
+    let before = [0, 1, 2].map(|i| picture(&b, i).0);
+    b.timeline.selected = both.clone();
+    let from = at(5.0);
+    b.drag(from, from + vec2(200.0, 0.0));
+    assert_eq!(b.timeline.selected, both);
+    let after = [0, 1, 2].map(|i| picture(&b, i).0);
+    assert_eq!(after, [before[0], before[1] + 5, before[2] + 5]);
+    b.editor.undo();
+    assert_eq!([0, 1, 2].map(|i| picture(&b, i).0), before, "one step");
+    button(&mut b, PointerButton::Primary, from, true);
+    button(&mut b, PointerButton::Primary, from, false);
+    assert_eq!(b.timeline.selected, [id(&b, 1)]);
+}
+
+#[test]
+fn zooming_keeps_the_playhead_in_sight_where_it_is() {
+    let mut t = Timeline {
+        width: 400.0,
+        zoom: 40.0,
+        scroll: 10 * SECOND,
+        ..Default::default()
+    };
+    let x = |t: &Timeline, at: Time| (to_seconds(at - t.scroll) as f32 * t.zoom).round();
+    let head = 15 * SECOND;
+    for zoom in [80.0, 160.0, 20.0] {
+        t.zoom_to(zoom, head);
+        assert_eq!((t.zoom, x(&t, head)), (zoom, 200.0));
+    }
+    let scroll = t.scroll;
+    t.zoom_to(40.0, 100 * SECOND);
+    assert_eq!(t.scroll, scroll, "out of sight");
+}
+
+#[test]
+fn double_clicking_a_nested_clip_asks_to_open_it_and_another_clip_does_not() {
+    let mut b = three();
+    let middle = b.editor.project.tracks[0].clips[1].id;
+    b.editor.edit(|p| _ = p.nest(&[middle]));
+    for (seconds, want) in [(1.0, None), (4.0, Some(Pick::Do(Action::OpenSequence)))] {
+        // Well after the last ones.
+        b.time += 5.0;
+        for pressed in [true, false, true, false] {
+            button(&mut b, PointerButton::Primary, at(seconds), pressed);
+        }
+        assert_eq!(b.timeline.picked.take(), want, "{seconds}");
+    }
 }

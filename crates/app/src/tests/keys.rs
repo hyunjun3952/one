@@ -127,6 +127,13 @@ fn a_key_is_rebound_from_the_shortcut_window_kept_and_put_back() {
     assert_eq!(app.shortcuts.map.of(Action::Split), [(Modifiers::NONE, Key::Y)]);
     assert_eq!(all(&Keymap::load(&data)), all(&app.shortcuts.map));
     probe.click("초기화", |ui| app.keys_ui(&ui.ctx().clone()));
+    assert_eq!(
+        app.shortcuts.map.of(Action::Split),
+        [(Modifiers::NONE, Key::Y)],
+        "asked first"
+    );
+    app.shortcuts.window = false;
+    probe.click("초기화", |ui| app.keys_ui(&ui.ctx().clone()));
     assert_eq!(all(&app.shortcuts.map), all(&Keymap::default()));
     assert_eq!(all(&Keymap::load(&data)), all(&Keymap::default()));
     std::fs::remove_dir_all(data).unwrap();

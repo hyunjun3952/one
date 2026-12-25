@@ -180,7 +180,7 @@ fn dragging_a_clip() {
         before.trim(clip.id, one_core::Edge::End, clip.end() - SECOND / 2);
         type Drag = fn(&Project, &one_core::Clip, Time) -> one_core::ClipEdits;
         let drags: [(&str, Drag); 4] = [
-            ("move", |p, c, d| p.moved(c.group, d).1),
+            ("move", |p, c, d| p.moved(&[c.group], d).1),
             ("roll", |p, c, d| p.rolled(c.id, one_core::Edge::Start, c.start + d)),
             ("slip", |p, c, d| p.slipped(c.id, d)),
             ("slide", |p, c, d| p.slid(c.id, d)),

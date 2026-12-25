@@ -18,8 +18,8 @@ pub(super) struct Warp {
 
 pub(super) enum Feed {
     File(Box<Source>),
-    /// A file read backwards, opened anew for every block: path, stream, rate and noise reduction.
-    Reread(PathBuf, u32, u32, bool),
+    /// A file read backwards, opened anew for every block: path, stream and how many there are, rate and noise reduction.
+    Reread(PathBuf, (u32, u32), u32, bool),
     Nest(Box<Mixer>),
 }
 
@@ -48,7 +48,7 @@ impl Warp {
                 }
                 Feed::Nest(mixer) => {
                     let inner = inner.context("nested sequence is gone")?;
-                    let mixed = mixer.whole(inner, from, frames)?;
+                    let mixed = mixer.mix(inner, from, frames)?;
                     self.held.extend(&mixed[lead as usize * CHANNELS..]);
                 }
                 Feed::File(_) => unreachable!("a file read forwards keeps its place"),
@@ -61,7 +61,7 @@ impl Warp {
                 Feed::Reread(..) => unreachable!("fetched above"),
                 Feed::Nest(mixer) => {
                     let inner = inner.context("nested sequence is gone")?;
-                    self.held.extend(mixer.whole(inner, next, FEED)?);
+                    self.held.extend(mixer.mix(inner, next, FEED)?);
                 }
             }
         }

@@ -42,9 +42,9 @@ Never dim text below 4.5:1. A disabled control keeps `DISABLED_ALPHA` 65% of its
 |---|---|---|
 | Playhead | `PLAYHEAD` 226,228,232 | Play line and time display. No eye-catching colour |
 | Recording | `RECORD` 255,92,72 | Dot and square of the record button |
-| Video clip | 52,86,140 | Timeline |
+| Video clip, title | 52,86,140 | Timeline |
 | Audio clip | 40,105,80 | Timeline |
-| Title clip | 120,80,140 | Timeline |
+| Subtitle | 120,80,140 | Timeline |
 | Danger | `DANGER` 235,85,75 as text (5.2:1 on `WELL`) | A delete that undo cannot take back, "저장 실패" in the status bar, a missing file |
 | Off switch | `OFF_SWITCH` 150,60,55 as fill (white icon on it 7.0:1) | Track switch turned off |
 | Off track name | `MEMO` (5.7:1 on `PANEL`); an on track is grey 220 | Track header |

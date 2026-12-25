@@ -140,13 +140,9 @@ impl App {
     }
 
     fn save_thumbnail(&mut self, title: String, at: one_core::Time) {
+        let name = format!("{}-썸네일.png", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| {
-                dialog
-                    .add_filter("PNG", &["png"])
-                    .set_file_name("thumbnail.png")
-                    .save_file()
-            },
+            move |dialog| dialog.add_filter("PNG", &["png"]).set_file_name(name).save_file(),
             move |app, path| {
                 app.thumbnail = None;
                 app.save_picture(path, move |project, path| {

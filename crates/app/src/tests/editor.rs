@@ -240,11 +240,11 @@ fn a_job_that_lands_during_a_drag_does_not_move_the_clips_twice() {
     let held = egui::Id::unique("timeline");
     // A drag measures from where it started, so every frame asks for the same place.
     e.start_gesture(held);
-    e.drag_clips(held, |p| p.moved(group, one_core::SECOND).1);
+    e.drag_clips(held, |p| p.moved(&[group], one_core::SECOND).1);
     assert_eq!(at(&e), one_core::SECOND);
     // A background job finishes between two frames of the drag.
     e.edit(|p| p.markers.push(one_core::Marker::new(0)));
-    e.drag_clips(held, |p| p.moved(group, one_core::SECOND).1);
+    e.drag_clips(held, |p| p.moved(&[group], one_core::SECOND).1);
     assert_eq!(at(&e), one_core::SECOND, "the drag's distance was applied twice");
 }
 
@@ -288,4 +288,22 @@ fn a_drag_given_up_takes_nothing_more_until_the_button_is_let_go() {
     e.cancel_gesture();
     e.gesture(owner, add);
     assert!(e.project.media.is_empty());
+}
+
+/// The versions go with the project when its folder is moved, and still name the files where they were.
+#[test]
+fn a_version_restored_after_the_folder_was_moved_finds_its_media() {
+    let dir = data("version-moved");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("a.wav"), b"x").unwrap();
+    let mut e = Editor::new(Project::default(), old.join("p.one.json"));
+    e.edit(|p| _ = p.add_media(old.join("a.wav"), one_core::SECOND, None, 1));
+    e.save_version("").unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    let mut e = Editor::new(Project::default(), new.join("p.one.json"));
+    let version = e.versions().remove(0);
+    e.restore_version(&version).unwrap();
+    assert_eq!(e.project.media[0].path, new.join("a.wav"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

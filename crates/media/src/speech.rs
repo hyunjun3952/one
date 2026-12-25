@@ -49,6 +49,8 @@ impl Whisper {
         mut report: impl FnMut(u8),
     ) -> Result<Vec<Cue>> {
         std::fs::create_dir_all(work)?;
+        // The program runs in the model's folder.
+        let work = std::path::absolute(work)?;
         // Its own files for every run: a cancelled one may still be cleaning up.
         static RUN: AtomicU64 = AtomicU64::new(0);
         let name = format!("speech-{}-{}", std::process::id(), RUN.fetch_add(1, Relaxed));
@@ -89,10 +91,15 @@ impl Whisper {
         let _ = std::fs::remove_file(out.with_extension("json"));
         #[expect(clippy::disallowed_methods, reason = "a log")]
         let errors = File::create(log).context("create whisper error log")?;
-        let mut command = Command::new(&self.program);
+        let program = std::path::absolute(&self.program)?;
+        let model = std::path::absolute(&self.model)?;
+        let mut command = Command::new(&program);
         command
+            // On Windows whisper crashes at a model path with letters outside ASCII, such as a Korean user name:
+            // it reads the path as UTF-8 and gets it in the code page. The name alone, from its folder, is safe.
+            .current_dir(model.parent().context("no model folder")?)
             .arg("-m")
-            .arg(&self.model)
+            .arg(model.file_name().context("no model name")?)
             .arg("-f")
             .arg(wav)
             // The full JSON also has when each word begins, from the same run.
@@ -113,7 +120,7 @@ impl Whisper {
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
         // The Linux build does not look for its libraries beside itself.
         #[cfg(unix)]
-        if let Some(dir) = self.program.parent() {
+        if let Some(dir) = program.parent() {
             let old = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
             let paths = std::iter::once(dir.to_owned()).chain(std::env::split_paths(&old));
             command.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?);
@@ -136,15 +143,17 @@ impl Whisper {
             }
             bail!("whisper failed: {status}\n{details}");
         }
-        let text = std::fs::read_to_string(&srt_file).context("whisper wrote no subtitles")?;
+        // Whisper can cut a letter in two between cues: only that letter is lost.
+        let read = |path: &Path| std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let text = read(&srt_file).context("whisper wrote no subtitles")?;
         // Silence gives an empty file.
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
         let mut cues = srt::parse(&text)?;
         // Without it the words are timed by their letters, as typed ones are.
-        if let Ok(json) = std::fs::read(out.with_extension("json")) {
-            whisper::add_word_times(&mut cues, &json);
+        if let Ok(json) = read(&out.with_extension("json")) {
+            whisper::add_word_times(&mut cues, json.as_bytes());
         }
         // Split into words, the first is often an empty line at 0.
         cues.retain(|c| !c.text.trim().is_empty());
@@ -153,6 +162,7 @@ impl Whisper {
 }
 
 /// What whisper is told was said before, so that it writes the hesitations it would otherwise leave out.
+/// On Windows it arrives in the PC's code page rather than in UTF-8, and changed nothing in the speech tried.
 const HESITATIONS: &str = "음... 어, 그러니까 음 어... 아 네, 음.";
 
 fn log_tail(path: &Path) -> String {

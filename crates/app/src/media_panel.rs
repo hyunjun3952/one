@@ -3,11 +3,12 @@ use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
 use one_core::{Media, Project, SECOND, Time};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
 pub enum Finished {
@@ -17,6 +18,63 @@ pub enum Finished {
     Proxy(u32, PathBuf, Option<String>),
     /// A picture of the timeline was written, or why not.
     Saved(PathBuf, Result<(), String>),
+}
+
+/// Which files are gone. The disk is asked on a thread every second: a network drive that is off answers only
+/// after many, and the list asks on every frame.
+#[derive(Default)]
+pub(crate) struct Gone {
+    paths: HashSet<PathBuf>,
+    asked: Option<Instant>,
+    answer: Option<Receiver<Vec<(PathBuf, bool)>>>,
+}
+
+impl Gone {
+    pub(crate) fn has(&self, m: &Media) -> bool {
+        self.paths.contains(&m.path)
+    }
+
+    fn set(&mut self, path: PathBuf, gone: bool) {
+        if gone {
+            self.paths.insert(path);
+        } else {
+            self.paths.remove(&path);
+        }
+    }
+
+    fn look(&mut self, media: &[Media], ctx: &egui::Context) {
+        if let Some(answer) = &self.answer {
+            match answer.try_recv() {
+                Ok(found) => {
+                    for (path, gone) in found {
+                        self.set(path, gone);
+                    }
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            (self.answer, self.asked) = (None, Some(Instant::now()));
+        }
+        if self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        let files = media.iter().filter(|m| m.generated.is_none());
+        let asked: Vec<(PathBuf, bool)> = files.map(|m| (m.path.clone(), self.has(m))).collect();
+        if asked.is_empty() {
+            return;
+        }
+        let (send, answer) = channel();
+        self.answer = Some(answer);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found: Vec<(PathBuf, bool)> = asked.iter().map(|(p, _)| (p.clone(), !p.exists())).collect();
+            let changed = found != asked;
+            let _ = send.send(found);
+            if changed {
+                ctx.request_repaint();
+            }
+        });
+    }
 }
 
 /// What was asked for of a file: from which path, by which analysis, and whether the file was missing then.
@@ -123,13 +181,35 @@ fn fit(picture: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
     picture * (room.x / picture.x).min(room.y / picture.y)
 }
 
+/// What can be typed about a file.
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Bin,
+    Tags,
+}
+
+impl Field {
+    fn saved(self, m: &Media) -> String {
+        match self {
+            Field::Bin => m.bin.clone(),
+            Field::Tags => m.tags.join(", "),
+        }
+    }
+}
+
+/// The text in a field that is being typed in.
+pub(crate) struct Typed {
+    media: u32,
+    field: Field,
+    text: String,
+    widget: egui::Id,
+}
+
 enum Click {
     Append(u32),
     Overlay(u32),
     Proxy(u32),
     Relink(u32),
-    Bin(u32, String),
-    Tags(u32, String),
     Remove(u32),
     Source(u32),
     /// Picks one file, or with true adds it to the picked ones or takes it out.
@@ -196,21 +276,61 @@ impl App {
         self.silences = None;
     }
 
+    /// The other missing files that have one of their name in `dir`. None that the project has already: two missing
+    /// files of one name would become the same one.
+    fn missing_found_in(&self, dir: &Path, picked: &Path) -> Vec<(u32, PathBuf, one_media::Info)> {
+        let media = &self.editor.project.media;
+        let mut taken: Vec<PathBuf> = media.iter().map(|m| m.path.clone()).collect();
+        taken.push(picked.to_owned());
+        let mut found = Vec::new();
+        for m in media.iter().filter(|m| self.library.gone.has(m)) {
+            let Some(path) = m.path.file_name().map(|name| dir.join(name)) else {
+                continue;
+            };
+            if !taken.contains(&path)
+                && path.is_file()
+                && let Ok(info) = one_media::probe(&path)
+            {
+                taken.push(path.clone());
+                found.push((m.id, path, info));
+            }
+        }
+        found
+    }
+
+    /// Points a file of the list at `path`, and the other missing ones at those of their name beside it.
     fn relink(&mut self, media: u32, path: PathBuf) {
+        fn point(p: &mut Project, (id, path, info): &(u32, PathBuf, one_media::Info)) -> anyhow::Result<()> {
+            p.relink(*id, path.clone(), info.duration, info.video.clone(), info.audio_streams)
+        }
         let path = stored_path(path);
-        // Clips outside an open sequence must be able to use the new file too.
-        let result = one_media::probe(&path).and_then(|i| {
-            let relink = |p: &mut Project| p.relink(media, path.clone(), i.duration, i.video.clone(), i.audio_streams);
-            relink(&mut self.editor.root())?;
+        let result = one_media::probe(&path).and_then(|info| {
+            let first = (media, path.clone(), info);
+            // Clips outside an open sequence must be able to use the new files too.
+            let mut root = self.editor.root();
+            point(&mut root, &first)?;
+            let mut files = path.parent().map_or_default(|dir| self.missing_found_in(dir, &path));
+            files.retain(|file| file.0 != media && point(&mut root, file).is_ok());
             self.pause();
             let mut result = Ok(());
-            self.editor.edit(|p| result = relink(p));
-            result
+            self.editor.edit(|p| {
+                result = point(p, &first);
+                if result.is_ok() {
+                    files.retain(|file| point(p, file).is_ok());
+                }
+            });
+            result.map(|()| files)
         });
         match result {
-            Ok(()) => {
+            Ok(others) => {
                 self.forget(media);
-                self.message = format!("다시 연결: {}", path.display());
+                for (id, ..) in &others {
+                    self.forget(*id);
+                }
+                self.message = match others.len() {
+                    0 => format!("다시 연결: {}", path.display()),
+                    n => format!("다시 연결: {} 외 {n}개", path.display()),
+                };
             }
             Err(e) => self.fail(format!("다시 연결 실패: {e:#}")),
         }
@@ -319,8 +439,9 @@ impl App {
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
         self.forget_removed();
+        self.library.gone.look(&self.editor.project.media, ctx);
         let mut new = false;
-        // A missing file is looked for again on every frame, and analysed once it is there (a drive plugged in).
+        // A missing file is looked for again and again, and analysed once it is there (a drive plugged in).
         let changed: Vec<Media> = self
             .editor
             .project
@@ -332,7 +453,7 @@ impl App {
                         .library
                         .analyzed
                         .get(&m.id)
-                        .is_none_or(|a| a.path != m.path || a.missing && m.path.exists())
+                        .is_none_or(|a| a.path != m.path || a.missing && !self.library.gone.has(m))
             })
             .cloned()
             .collect();
@@ -343,6 +464,7 @@ impl App {
             self.library.analyses += 1;
             let run = self.library.analyses;
             let missing = !m.path.exists();
+            self.library.gone.set(m.path.clone(), missing);
             self.library.analyzed.insert(
                 m.id,
                 Analyzed {
@@ -382,7 +504,7 @@ impl App {
                         return;
                     }
                     // Without one for a stream that cannot be read, what asks for it would wait for ever.
-                    let peaks = one_media::peaks(&m.path, stream).unwrap_or_default();
+                    let peaks = one_media::peaks(&m.path, (stream, m.audio_streams)).unwrap_or_default();
                     let _ = jobs.send(Finished::Peaks(m.id, run, stream, peaks));
                     ctx.request_repaint();
                 }
@@ -460,9 +582,18 @@ impl App {
             // Drag the picture or the name onto the timeline to lay it there (see `Timeline::take_drop`).
             // Not the whole card: a hand that moves while clicking a button would drag instead.
             // A file that is gone cannot be laid on the timeline.
-            let face = if m.path.exists() {
+            let gone = self.library.gone.has(m);
+            let face = if !gone {
                 let source = ui.scope_id().with(("media", m.id));
-                let face = ui.dnd_drag_source(source, m.id, |ui| self.media_face(ui, m));
+                // One of several picked files takes the others along, whatever is selected on the timeline.
+                let ids: Vec<u32> = if self.library.selected.contains(&m.id) {
+                    let media = self.editor.project.media.iter();
+                    let picked = media.filter(|m| self.library.selected.contains(&m.id) && !self.library.gone.has(m));
+                    picked.map(|m| m.id).collect()
+                } else {
+                    vec![m.id]
+                };
+                let face = ui.dnd_drag_source(source, ids, |ui| self.media_face(ui, m));
                 face.response
                     .interact(egui::Sense::click())
                     .on_hover_text("더블클릭: 원본 보기 · Ctrl+클릭: 여러 개 선택")
@@ -470,7 +601,7 @@ impl App {
                 let face = ui.scope(|ui| self.media_face(ui, m));
                 face.response.interact(egui::Sense::click())
             };
-            if face.double_clicked() && m.path.exists() && !m.is_still() {
+            if face.double_clicked() && !gone && !m.is_still() {
                 *click = Some(Click::Source(m.id));
             } else if face.clicked() {
                 *click = Some(Click::Pick(m.id, ui.input(|i| i.modifiers.command)));
@@ -482,7 +613,7 @@ impl App {
                 ui.add(egui::Label::new(m.tags.join(", ")).wrap());
             }
             // Only the picked file shows its buttons, so that many files fit. A missing one asks to be found.
-            if self.library.selected.contains(&m.id) || !m.path.exists() {
+            if self.library.selected.contains(&m.id) || gone {
                 self.media_buttons(ui, m, click);
             }
         });
@@ -503,7 +634,7 @@ impl App {
             entry(ui, &format!("{count}개 제거"), Click::RemovePicked);
             return;
         }
-        if m.path.exists() {
+        if !self.library.gone.has(m) {
             entry(ui, "타임라인에 추가", Click::Append(m.id));
             entry(ui, "재생 위치에 겹치기", Click::Overlay(m.id));
             if !m.is_still() {
@@ -548,7 +679,7 @@ impl App {
     }
 
     fn media_buttons(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        if !m.path.exists() {
+        if self.library.gone.has(m) {
             ui.colored_label(crate::chrome::DANGER, "파일 없음");
             if ui.button("다시 연결").clicked() {
                 *click = Some(Click::Relink(m.id));
@@ -601,31 +732,8 @@ impl App {
         {
             *click = Some(Click::Proxy(m.id));
         }
-        // The typed folder name is kept aside until Enter, so the entry does not jump while typing.
-        let id = ui.scope_id().with(("bin", m.id));
-        let mut bin = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| m.bin.clone());
-        let field = ui.add(egui::TextEdit::singleline(&mut bin).hint_text("폴더"));
-        if field.lost_focus() && bin != m.bin {
-            *click = Some(Click::Bin(m.id, bin.clone()));
-        }
-        if field.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, bin));
-        } else {
-            ui.data_mut(|d| d.remove_temp::<String>(id));
-        }
-        let id = ui.scope_id().with(("tags", m.id));
-        let saved = m.tags.join(", ");
-        let mut tags = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
-        let field = ui.add(egui::TextEdit::singleline(&mut tags).hint_text("태그"));
-        let field = field.on_hover_text("쉼표로 구분하세요");
-        if field.lost_focus() && tags != saved {
-            *click = Some(Click::Tags(m.id, tags.clone()));
-        }
-        if field.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, tags));
-        } else {
-            ui.data_mut(|d| d.remove_temp::<String>(id));
-        }
+        self.typed_field(ui, m, Field::Bin);
+        self.typed_field(ui, m, Field::Tags).on_hover_text("쉼표로 구분하세요");
         let used = self.editor.project.media_in_use(m.id);
         if ui
             .add_enabled(!used, egui::Button::new("목록에서 제거"))
@@ -633,6 +741,53 @@ impl App {
             .clicked()
         {
             *click = Some(Click::Remove(m.id));
+        }
+    }
+
+    /// What is typed is kept aside until the field is left, so that the entry does not jump while typing. It is not
+    /// taken from the field here: the field may be gone in the frame it is left (see `keep_typed`).
+    fn typed_field(&self, ui: &mut egui::Ui, m: &Media, field: Field) -> egui::Response {
+        let mut typed = self.library.typed.borrow_mut();
+        let kept = typed.iter().position(|t| (t.media, t.field) == (m.id, field));
+        let mut text = kept.map_or_else(|| field.saved(m), |i| typed[i].text.clone());
+        let hint = match field {
+            Field::Bin => "폴더",
+            Field::Tags => "태그",
+        };
+        // Its own id, or the field loses the focus when tags appear above it.
+        let id = ui.scope_id().with((hint, m.id));
+        let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(hint));
+        // Only what the user changed: an untouched field must not put its old text back over an undo.
+        if response.changed() {
+            typed.retain(|t| (t.media, t.field) != (m.id, field));
+            typed.push(Typed {
+                media: m.id,
+                field,
+                text,
+                widget: response.id,
+            });
+        }
+        response
+    }
+
+    /// Puts a typed folder or tags into the project once the field is left, whatever was clicked to leave it.
+    fn keep_typed(&mut self, ctx: &egui::Context) {
+        // The entry moves when it gets a folder or tags: not between a press and its release.
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let focused = ctx.memory(|memory| memory.focused());
+        let typed = self.library.typed.get_mut();
+        let left: Vec<Typed> = typed.extract_if(.., |t| Some(t.widget) != focused).collect();
+        for t in left {
+            let media = self.editor.project.media(t.media);
+            if media.is_none_or(|m| t.field.saved(m) == t.text) {
+                continue;
+            }
+            self.editor.edit(|p| match t.field {
+                Field::Bin => p.set_bin(t.media, &t.text),
+                Field::Tags => p.set_media_tags(t.media, &t.text),
+            });
         }
     }
 
@@ -751,6 +906,7 @@ impl App {
         for bin in closed {
             self.library.open_bins.remove(&bin);
         }
+        self.keep_typed(ui.ctx());
         match click {
             Some(Click::Append(id)) => self.editor.edit(|p| {
                 p.append(id);
@@ -765,8 +921,6 @@ impl App {
             Some(Click::Relink(id)) => {
                 self.ask_file(|dialog| dialog.pick_file(), move |app, path| app.relink(id, path));
             }
-            Some(Click::Bin(id, bin)) => self.editor.edit(|p| p.set_bin(id, &bin)),
-            Some(Click::Tags(id, tags)) => self.editor.edit(|p| p.set_media_tags(id, &tags)),
             Some(Click::Remove(id)) => self.editor.edit(|p| {
                 p.remove_media(id);
             }),

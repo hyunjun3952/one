@@ -109,3 +109,17 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     assert!(Presets::load(&data).styles.is_empty());
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn a_preset_that_could_not_be_written_is_not_said_to_be_saved() {
+    let data = dir("refused");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut app = App::new(&egui::Context::default(), data.clone());
+    crate::tests::support::refuse_writes(&data.join(FILE), true);
+    app.style_name = "크게".to_owned();
+    crate::tests::probe::Probe::default().click("저장", |ui| app.style_presets(ui));
+    assert_eq!(app.message, "");
+    assert!(crate::tests::probe::failure(&app).contains("프리셋 저장 실패"));
+    crate::tests::support::refuse_writes(&data.join(FILE), false);
+    std::fs::remove_dir_all(data).unwrap();
+}

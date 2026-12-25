@@ -6,14 +6,18 @@ impl App {
     /// Everything a shortcut or a button can do.
     pub(crate) fn run(&mut self, action: Action) {
         // The timeline is not what is on screen: nothing may edit it unseen.
-        if self.source.is_some() && !chrome::in_source(action) {
+        // A key says why it does nothing, as the greyed out button does.
+        if !self.can(action) {
+            if let Some(why) = self.why(action) {
+                self.message = why.to_owned();
+            }
             return;
         }
         let t = self.head();
         let rate = self.watched().rate;
         let frame = rate.frame_time(1);
         let second = ((rate.num + rate.den / 2) / rate.den) as i64;
-        let (group, target) = (self.selected_group(), self.target());
+        let target = self.target();
         match action {
             Action::PlayPause => self.toggle_play(),
             Action::Forward => self.shuttle(1),
@@ -46,10 +50,8 @@ impl App {
             Action::SelectAfter => self.select_from(t),
             // As in other editors, a cut leaves the gap. Nothing is deleted that was not copied.
             Action::Cut => {
-                if self.selected_group().is_some() {
-                    self.copy();
-                    self.delete(false);
-                }
+                self.copy();
+                self.delete(false);
             }
             Action::Copy => self.copy(),
             Action::Paste => self.paste_at(t),
@@ -59,11 +61,8 @@ impl App {
             Action::SlipForward => self.slip(target, frame),
             Action::SlideBack => self.slide(target, -frame),
             Action::SlideForward => self.slide(target, frame),
-            Action::LayerUp => self.shift_layer(group, 1),
-            Action::LayerDown => self.shift_layer(group, -1),
-            Action::AddVideoTrack | Action::AddAudioTrack if !self.can(action) => {
-                self.message = "트랙은 종류별 16개까지입니다".into();
-            }
+            Action::LayerUp => self.shift_layers(1),
+            Action::LayerDown => self.shift_layers(-1),
             Action::AddVideoTrack => self.add_track(TrackKind::Video),
             Action::AddAudioTrack => self.add_track(TrackKind::Audio),
             Action::RemoveEmptyTracks => self.editor.edit(|p| {
@@ -76,15 +75,18 @@ impl App {
                 });
             }
             Action::Unlink => {
-                if let Some(group) = group {
-                    self.editor.edit(|p| {
+                let mut groups = self.timeline.selected_groups(&self.editor.project);
+                groups.sort_unstable();
+                groups.dedup();
+                self.editor.edit(|p| {
+                    for group in groups {
                         p.unlink(group);
-                    });
-                }
+                    }
+                });
             }
             Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
-            Action::ZoomIn => self.timeline.zoom_by(1.25),
-            Action::ZoomOut => self.timeline.zoom_by(0.8),
+            Action::ZoomIn => self.timeline.zoom_to(self.timeline.zoom * 1.25, self.playhead),
+            Action::ZoomOut => self.timeline.zoom_to(self.timeline.zoom * 0.8, self.playhead),
             Action::UiLarger => self.view.zoom = (self.view.zoom + 10).min(*layout::UI_ZOOM.end()),
             Action::UiSmaller => self.view.zoom = (self.view.zoom - 10).max(*layout::UI_ZOOM.start()),
             Action::UiReset => self.view.zoom = 100,
@@ -106,11 +108,7 @@ impl App {
             Action::ToolZoom => self.timeline.tool = Tool::Zoom,
             Action::Save => self.save(),
             Action::Import => self.import_dialog(),
-            Action::Export => {
-                if self.editor.project.duration() > 0 {
-                    self.open_export();
-                }
-            }
+            Action::Export => self.open_export(),
             Action::SaveFrame => self.save_frame(),
             Action::AddSubtitle => self.timeline.add_cue(&mut self.editor, t),
             Action::MarkIn => self.mark_in(rate.snap(t)),
@@ -162,9 +160,7 @@ impl App {
     /// J and L.
     fn shuttle(&mut self, direction: i32) {
         let speed = faster(self.speed(), direction);
-        if self.player.is_some() {
-            self.pause();
-        }
+        self.pause();
         self.play(speed);
     }
 
@@ -206,12 +202,17 @@ impl App {
         }
     }
 
-    fn shift_layer(&mut self, group: Option<u32>, by: i32) {
-        if let Some(group) = group {
-            self.editor.edit(|p| {
-                p.shift_track(group, by);
-            });
+    fn shift_layers(&mut self, by: i32) {
+        // Each leaves its place before the next one needs it.
+        let mut groups = self.picture_groups();
+        if by > 0 {
+            groups.reverse();
         }
+        self.editor.edit(|p| {
+            for group in groups {
+                p.shift_track(group, by);
+            }
+        });
     }
 
     fn add_track(&mut self, kind: TrackKind) {
@@ -366,6 +367,16 @@ impl App {
     }
 
     pub(crate) fn keys_ui(&mut self, ctx: &egui::Context) {
+        if self.shortcuts.resetting {
+            let lines = ["직접 지정한 키가 모두 처음 상태로 바뀌고 되돌릴 수 없습니다."];
+            if let Some(yes) = crate::chrome::ask(ctx, "단축키 초기화", &lines, egui::Button::new("초기화")) {
+                self.shortcuts.resetting = false;
+                if yes {
+                    self.shortcuts.map = Keymap::default();
+                    self.save_keys();
+                }
+            }
+        }
         if !self.shortcuts.window {
             self.shortcuts.rebinding = None;
             return;
@@ -404,10 +415,8 @@ impl App {
                     }
                 });
             });
-            if crate::chrome::footer(ui, |ui| ui.button("초기화").clicked()) {
-                self.shortcuts.map = Keymap::default();
-                self.save_keys();
-            }
+            let reset = egui::RichText::new("초기화").color(crate::chrome::DANGER);
+            self.shortcuts.resetting |= crate::chrome::footer(ui, |ui| ui.button(reset).clicked());
         });
         self.shortcuts.window = open;
     }

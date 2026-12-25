@@ -2,7 +2,14 @@
 use super::*;
 
 impl App {
+    /// Stops playing. Every edit and jump of the user's that stops the timeline comes here, and a take that went on
+    /// after it would no longer lie where it was spoken: it ends too.
     pub(crate) fn pause(&mut self) {
+        self.end_take();
+        self.stop_player();
+    }
+
+    fn stop_player(&mut self) {
         // The clock stops between two frames: stay on the one on screen, where a cut or a mark lands.
         if self.player.take().is_some() {
             let at = self.watched().rate.floor(self.head());
@@ -48,11 +55,12 @@ impl App {
         let (t, speed, lost) = (player.now(), player.speed, player.device_lost());
         // During a take the timeline may be made longer: what plays ends where it did.
         let duration = self.watched().duration().min(player.end());
+        // Not the user's doing: a take goes on past the end of the film.
         if lost {
-            self.pause();
+            self.stop_player();
         } else if t >= duration || t <= 0 && speed < 0 {
             *self.head_mut() = t.clamp(0, duration);
-            self.pause();
+            self.stop_player();
         } else {
             *self.head_mut() = t;
             return true;
@@ -91,7 +99,8 @@ impl App {
 
     /// Starts playing again from here, so that a changed loop or in and out point takes hold.
     pub(crate) fn restart(&mut self) {
-        if self.player.is_some() {
+        // A take does not go round, so there is nothing new to take hold of.
+        if self.player.is_some() && !self.recording() {
             self.seek(self.head());
         }
     }
@@ -101,7 +110,7 @@ impl App {
     }
 
     pub(crate) fn toggle_play(&mut self) {
-        if self.player.is_some() {
+        if self.player.is_some() || self.recording() {
             self.pause();
         } else {
             self.play(1);
