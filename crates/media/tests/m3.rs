@@ -158,7 +158,10 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
             let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{said}\n");
             assert!(args.iter().any(|arg| arg == "-pp"));
             eprintln!("whisper_print_progress_callback: progress =  50%");
-            std::fs::write(format!("{}.srt", value("-of")), srt).unwrap();
+            // Two of the three bytes of a letter, as whisper writes one that it cut in two between cues.
+            let cut = b"\n2\n00:00:01,500 --> 00:00:01,800\n\xec\x9d\n";
+            let more: &[u8] = if value("-l") == "cut" { cut } else { b"" };
+            std::fs::write(format!("{}.srt", value("-of")), [srt.as_bytes(), more].concat()).unwrap();
         }
     "#;
     let source = d.join("whisper-stand-in.rs");
@@ -184,6 +187,9 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     whisper.language = "en".to_owned();
     let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
     assert_eq!(cues[0].text, "en");
+    whisper.language = "cut".to_owned();
+    let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
+    assert_eq!((cues.len(), cues[0].text.as_str()), (2, "cut"));
     whisper.language = "fail".to_owned();
     let error = whisper
         .recognise(&p, &d.join("work"), false, || false, |_| {})

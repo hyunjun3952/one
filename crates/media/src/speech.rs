@@ -143,15 +143,17 @@ impl Whisper {
             }
             bail!("whisper failed: {status}\n{details}");
         }
-        let text = std::fs::read_to_string(&srt_file).context("whisper wrote no subtitles")?;
+        // Whisper can cut a letter in two between cues: only that letter is lost.
+        let read = |path: &Path| std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let text = read(&srt_file).context("whisper wrote no subtitles")?;
         // Silence gives an empty file.
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
         let mut cues = srt::parse(&text)?;
         // Without it the words are timed by their letters, as typed ones are.
-        if let Ok(json) = std::fs::read(out.with_extension("json")) {
-            whisper::add_word_times(&mut cues, &json);
+        if let Ok(json) = read(&out.with_extension("json")) {
+            whisper::add_word_times(&mut cues, json.as_bytes());
         }
         // Split into words, the first is often an empty line at 0.
         cues.retain(|c| !c.text.trim().is_empty());
