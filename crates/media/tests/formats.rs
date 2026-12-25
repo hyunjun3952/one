@@ -134,6 +134,8 @@ fn each_format_holds_the_streams_it_promises() {
         (Codec::H264, "a.mp4", "mov", &["h264", "aac"][..]),
         (Codec::H264, "b.mkv", "matroska", &["h264", "aac"]),
         (Codec::Hevc, "c.mov", "mov", &["hevc", "aac"]),
+        (Codec::Hevc, "i.mp4", "mov", &["hevc", "aac"]),
+        (Codec::Hevc, "j.mkv", "matroska", &["hevc", "aac"]),
         (Codec::ProRes, "d.mov", "mov", &["prores", "pcm_s16le"]),
         (Codec::Vp9, "e.webm", "matroska", &["vp9", "opus"]),
         (Codec::Gif, "f.gif", "gif", &["gif"]),
@@ -149,7 +151,7 @@ fn each_format_holds_the_streams_it_promises() {
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_name,profile:format=format_name,duration",
+                "stream=codec_name,codec_tag_string,profile:format=format_name,duration",
             ])
             .args(["-of", "default=nw=1"])
             .arg(&out)
@@ -158,6 +160,9 @@ fn each_format_holds_the_streams_it_promises() {
         let read = String::from_utf8(read.stdout).unwrap();
         let found: Vec<&str> = read.lines().filter_map(|l| l.strip_prefix("codec_name=")).collect();
         assert_eq!(found, streams, "{name}");
+        if codec == Codec::Hevc && container == "mov" {
+            assert!(read.contains("codec_tag_string=hvc1"), "{read}");
+        }
         if codec == Codec::ProRes {
             assert!(read.contains("profile=HQ"), "{read}");
         }

@@ -262,6 +262,11 @@ pub(super) fn open_video(
     };
     let mut stream = octx.add_stream(found)?;
     stream.set_parameters(&encoder);
+    // The muxer's own choice, hev1, is one Apple's players do not open. Matroska has no such name.
+    if codec == Codec::Hevc && matches!(settings.codec.muxer(&settings.path), "mp4" | "mov") {
+        // SAFETY: the parameters belong to the new stream, which `stream` borrows; one integer is written.
+        unsafe { (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1") };
+    }
     Ok(Video {
         stream: stream.index(),
         encoder,
