@@ -179,13 +179,16 @@ impl App {
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             self.subtitle_controls(ui);
-            self.title_controls(ui);
+            // Nothing changes a clip on a locked track: the controls say so instead of springing back.
+            let locked = self.selected_clip().is_some_and(|id| self.editor.project.locked(id));
+            if locked {
+                ui.weak("트랙 잠금을 풀면 바꿀 수 있습니다");
+            }
+            ui.add_enabled_ui(!locked, |ui| self.title_controls(ui));
             if !subtitle_selected {
                 self.auto_edits(ui);
             }
-            // Nothing changes a clip on a locked track: the controls say so instead of springing back.
-            if self.selected_clip().is_some_and(|id| self.editor.project.locked(id)) {
-                ui.weak("트랙 잠금을 풀면 바꿀 수 있습니다");
+            if locked {
                 ui.disable();
             }
             // An adjustment layer has no picture of its own to move, only a look.

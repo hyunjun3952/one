@@ -182,6 +182,7 @@ impl App {
                     }
                 });
             if let Some(start) = go {
+                app.close_source();
                 app.seek(start);
                 app.timeline.cue = Some(start);
                 app.timeline.type_cue = true;

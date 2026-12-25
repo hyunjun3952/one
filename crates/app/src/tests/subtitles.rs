@@ -438,7 +438,10 @@ fn the_cue_list_shows_time_and_words_and_the_find_box_keeps_the_matching_ones() 
 fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() {
     let mut app = with_cues("cue-row", &[(1, "첫 자막"), (4, "넷째")]);
     let mut probe = crate::tests::probe::Probe::tall();
+    // A file being watched makes way: the time is one of the timeline, not of the file.
+    app.open_source(app.editor.project.media[0].id);
     probe.click("0:04  넷째", |ui| app.subtitle_list(ui));
+    assert!(app.source.is_none());
     assert_eq!(app.playhead, 4 * one_core::SECOND);
     assert_eq!(app.timeline.cue, Some(4 * one_core::SECOND));
     assert!(app.timeline.type_cue, "the text box of the inspector takes the typing");

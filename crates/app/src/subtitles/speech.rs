@@ -146,6 +146,7 @@ impl App {
                 if fillers {
                     self.pause();
                 }
+                self.close_source();
                 self.seek(t);
                 if fillers {
                     self.play(1);
