@@ -20,6 +20,9 @@ pub struct Running {
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The bit rates that can be asked for.
+pub const MBPS: std::ops::RangeInclusive<f32> = 4.0..=80.0;
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Form {
     codec: Codec,
@@ -111,9 +114,9 @@ fn exported_message(path: &Path, note: Option<&str>) -> String {
 }
 
 /// One filter for each extension the format can go in. A name typed without one gets the usual.
-fn save_dialog(dialog: rfd::FileDialog, codec: Codec) -> Option<PathBuf> {
+fn save_dialog(dialog: rfd::FileDialog, project: &str, codec: Codec) -> Option<PathBuf> {
     let extensions = codec.extensions();
-    let mut dialog = dialog.set_file_name(format!("video.{}", extensions[0]));
+    let mut dialog = dialog.set_file_name(format!("{project}.{}", extensions[0]));
     for extension in extensions {
         dialog = dialog.add_filter(extension.to_uppercase(), &[extension]);
     }
@@ -147,9 +150,9 @@ impl App {
         self.leave_sequences();
         let usual = Export::youtube(&self.editor.project, PathBuf::new());
         self.exporting.window = Some(Form {
-            codec: usual.codec,
+            codec: self.exporting.codec,
             prores: usual.prores,
-            mbps: usual.bit_rate as f32 / 1e6,
+            mbps: self.exporting.mbps.unwrap_or(usual.bit_rate as f32 / 1e6),
             level: usual.loudness.is_some(),
             marked_only: self.timeline.marks != (None, None),
         });
@@ -192,6 +195,12 @@ impl App {
         if taken.any(|p| one_core::same_path(p, &settings.path)) {
             return self.fail("같은 파일로 내보내는 작업이 이미 있습니다".to_owned());
         }
+        // What fits the size of the picture is worked out for each project: only another choice is remembered.
+        let usual = Export::youtube(&project, PathBuf::new()).bit_rate;
+        if form.codec.has_bit_rate() {
+            self.exporting.mbps = (settings.bit_rate != usual).then_some(form.mbps);
+        }
+        self.exporting.codec = form.codec;
         self.exporting.queued = Some(form);
         self.exporting.queue.push_back(Queued { project, settings });
     }
@@ -273,13 +282,9 @@ impl App {
     }
 
     fn save_chapters(&mut self, text: String) {
+        let name = format!("{}-챕터.txt", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| {
-                dialog
-                    .add_filter("텍스트", &["txt"])
-                    .set_file_name("chapters.txt")
-                    .save_file()
-            },
+            move |dialog| dialog.add_filter("텍스트", &["txt"]).set_file_name(name).save_file(),
             move |app, path| app.save_text(&path, &text),
         );
     }
@@ -363,7 +368,7 @@ impl App {
                     ui.weak(note);
                 }
                 if form.codec.has_bit_rate() {
-                    let slider = egui::Slider::new(&mut form.mbps, 4.0..=80.0).suffix(" Mbps");
+                    let slider = egui::Slider::new(&mut form.mbps, MBPS).suffix(" Mbps");
                     crate::inspector::labelled(ui, "비트레이트", slider);
                 }
                 if form.codec.has_sound() {
@@ -426,8 +431,9 @@ impl App {
             self.message = "챕터 복사됨".to_owned();
         }
         if start {
+            let name = crate::bundle::stem(&self.editor.path);
             self.ask_file(
-                move |dialog| save_dialog(dialog, form.codec),
+                move |dialog| save_dialog(dialog, &name, form.codec),
                 move |app, path| app.queue_export(form, path),
             );
         }

@@ -13,13 +13,9 @@ impl App {
         }
         self.pause();
         let t = self.playhead.min(duration - 1);
+        let name = format!("{}.png", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| {
-                dialog
-                    .add_filter("PNG", &["png"])
-                    .set_file_name("frame.png")
-                    .save_file()
-            },
+            move |dialog| dialog.add_filter("PNG", &["png"]).set_file_name(name).save_file(),
             move |app, path| app.save_picture(path, move |project, path| one_media::still(project, t, path)),
         );
     }

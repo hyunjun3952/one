@@ -233,3 +233,28 @@ fn a_marked_part_past_the_end_says_so_instead_of_failing() {
     let words = probe.hover("저장 위치 선택", |ui| show(ui, &mut app));
     assert!(!words.iter().any(|w| w.0.contains("구간을 표시하세요")), "{words:?}");
 }
+
+#[test]
+fn the_window_opens_with_the_last_format_and_the_bit_rate_that_was_chosen() {
+    let data = crate::tests::support::data_dir("export-again");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
+    let again = |app: &mut App, form: Form, name: &str| {
+        app.queue_export(form, data.join(name));
+        app.exporting.window = None;
+        app.open_export();
+        app.exporting.window.unwrap()
+    };
+    app.open_export_as(Codec::Vp9);
+    let form = app.exporting.window.unwrap();
+    let next = again(&mut app, form, "a.webm");
+    assert!(next == form && app.exporting.mbps.is_none(), "as the size asks for");
+    let form = Form { mbps: 30.0, ..form };
+    assert_eq!(again(&mut app, form, "b.webm").mbps, 30.0);
+    // A format without a bit rate says nothing of the one to use.
+    let form = Form {
+        codec: Codec::Wav,
+        ..next
+    };
+    let next = again(&mut app, form, "c.wav");
+    assert!(next.codec == Codec::Wav && next.mbps == 30.0);
+}

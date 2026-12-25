@@ -26,8 +26,9 @@ const AUDIO_RATE: u32 = 48_000;
 /// One tick a sample.
 const AUDIO_TIME: Rational = Rational(1, AUDIO_RATE as i32);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Codec {
+    #[default]
     H264,
     Hevc,
     /// ProRes (HQ unless `Export::prores` says otherwise) and PCM, for handing on to another editor.
