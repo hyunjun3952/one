@@ -1025,3 +1025,18 @@ fn zooming_keeps_the_playhead_in_sight_where_it_is() {
     t.zoom_to(40.0, 100 * SECOND);
     assert_eq!(t.scroll, scroll, "out of sight");
 }
+
+#[test]
+fn double_clicking_a_nested_clip_asks_to_open_it_and_another_clip_does_not() {
+    let mut b = three();
+    let middle = b.editor.project.tracks[0].clips[1].id;
+    b.editor.edit(|p| _ = p.nest(&[middle]));
+    for (seconds, want) in [(1.0, None), (4.0, Some(Pick::Do(Action::OpenSequence)))] {
+        // Well after the last ones.
+        b.time += 5.0;
+        for pressed in [true, false, true, false] {
+            button(&mut b, PointerButton::Primary, at(seconds), pressed);
+        }
+        assert_eq!(b.timeline.picked.take(), want, "{seconds}");
+    }
+}

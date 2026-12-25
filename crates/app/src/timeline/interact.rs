@@ -483,6 +483,14 @@ impl Timeline {
         });
         if response.clicked() && !matches!(self.drag, Some(Drag::Scrub)) {
             self.drag = None; // a click on a clip only selects it
+            let nested = |id: u32| {
+                let clip = editor.project.clip(id);
+                clip.is_some_and(|c| editor.project.sequence(c.media).is_some())
+            };
+            if response.double_clicked() && hit.is_some_and(|h| nested(h.0)) {
+                self.picked = Some(Pick::Do(Action::OpenSequence));
+                ui.ctx().request_repaint();
+            }
         }
         true
     }
