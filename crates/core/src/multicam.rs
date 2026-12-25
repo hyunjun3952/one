@@ -1,8 +1,9 @@
 //! Several cameras filming one moment: lined up by sound once, then cut between with number keys.
 //! The timeline holds ordinary clips of the files, so preview and export treat a multicam like any cut.
 use crate::sync::offset;
-use crate::{Clip, Look, Project, Time, TrackKind, Transform};
+use crate::{Clip, Look, Media, Project, Time, TrackKind, Transform};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// One camera of a multicam: the file, and its source time at the moment all the angles share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +97,17 @@ impl Project {
         cameras.dedup();
         if cameras.len() < 2 {
             return Err("영상이 있는 녹화를 둘 이상 선택하세요");
+        }
+        // Only one piece of each would be used, and the others deleted.
+        let mut seen = HashSet::new();
+        for track in &self.tracks {
+            let picture = track.kind == TrackKind::Video;
+            for c in track.clips.iter().filter(|c| groups.contains(&c.group)) {
+                let filmed = self.media(c.media).is_some_and(Media::is_footage);
+                if filmed && !seen.insert((picture, c.media, c.stream)) {
+                    return Err("녹화가 여러 조각으로 잘려 있으니 녹화마다 조각을 하나만 선택하세요");
+                }
+            }
         }
         if recordings
             .iter()
