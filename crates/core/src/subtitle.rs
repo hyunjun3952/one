@@ -1,4 +1,6 @@
 //! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
+mod web;
+
 use crate::{Project, SECOND, Time, within};
 use serde::{Deserialize, Serialize};
 
@@ -288,6 +290,55 @@ impl Project {
     }
 }
 
+/// The cues of a SubRip, WebVTT or SAMI file, told apart by what is in it, and how many entries had to be left out
+/// because their times cannot be read.
+pub fn read_cues(text: &str) -> anyhow::Result<(Vec<Cue>, usize)> {
+    if text.trim_start_matches('\u{feff}').starts_with("WEBVTT") {
+        web::vtt::read(text)
+    } else if text.to_ascii_lowercase().contains("<sync ") {
+        web::smi::read(text)
+    } else {
+        srt::read(text)
+    }
+}
+
+/// The kinds of subtitle file that can be written.
+#[derive(Clone, Copy, Debug)]
+pub enum SubtitleFormat {
+    Srt,
+    Vtt,
+    Smi,
+}
+
+impl SubtitleFormat {
+    pub const ALL: [Self; 3] = [Self::Srt, Self::Vtt, Self::Smi];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Srt => "SRT",
+            Self::Vtt => "WebVTT",
+            Self::Smi => "SMI",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Smi => "smi",
+        }
+    }
+
+    /// The text of a file of this kind.
+    pub fn write(self, cues: &[Cue]) -> String {
+        match self {
+            Self::Srt => srt::format(cues),
+            Self::Vtt => web::vtt::format(cues),
+            Self::Smi => web::smi::format(cues),
+        }
+    }
+}
+
 /// SubRip text.
 pub mod srt {
     use super::Cue;
@@ -301,7 +352,11 @@ pub mod srt {
         let mut parts = clock
             .split(':')
             .map(|p| p.parse::<i64>().ok().filter(|v| (0..100_000).contains(v)));
-        let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+        // WebVTT leaves out the hours when there are none.
+        let (h, m, s) = match (parts.next()??, parts.next()??, parts.next()) {
+            (h, m, Some(s)) => (h, m, s?),
+            (m, s, None) => (0, m, s),
+        };
         // The digits after the point, as many as there are: ",5" is half a second.
         let rest = rest.strip_prefix([',', '.']).unwrap_or_default().trim_start();
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -324,8 +379,9 @@ pub mod srt {
         known.then_some(inside.len() + 2)
     }
 
-    /// The words of an entry without styling, which is not drawn, and without the lines that held nothing else.
-    fn plain(text: &str) -> String {
+    /// The words of an entry without the styling that `markup` finds, which is not drawn, and without the lines that
+    /// held nothing else.
+    fn plain(text: &str, markup: fn(&str) -> Option<usize>) -> String {
         let line = |mut rest: &str| {
             let mut plain = String::new();
             while let Some(at) = rest.find(['<', '{']) {
@@ -345,6 +401,12 @@ pub mod srt {
 
     /// The cues, and how many entries had to be left out because their times cannot be read.
     pub fn read(text: &str) -> Result<(Vec<Cue>, usize)> {
+        entries(text, markup, true)
+    }
+
+    /// `read` with the styling that `markup` finds left out. With `loose`, text after a blank line belongs to the cue
+    /// before it.
+    pub(super) fn entries(text: &str, markup: fn(&str) -> Option<usize>, loose: bool) -> Result<(Vec<Cue>, usize)> {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
         // A line of only spaces separates entries too.
         let lines: Vec<&str> = text.lines().map(|l| if l.trim().is_empty() { "" } else { l }).collect();
@@ -359,12 +421,12 @@ pub mod srt {
                 let more = block.trim();
                 let number = more.chars().all(|c| c.is_ascii_digit());
                 if let Some(cue) = cues.last_mut().filter(|_| open && !number) {
-                    cue.text = format!("{}\n{}", cue.text, plain(more)).trim().to_owned();
+                    cue.text = format!("{}\n{}", cue.text, plain(more, markup)).trim().to_owned();
                 }
                 continue;
             };
             let times = time(from).zip(time(to));
-            open = times.is_some();
+            open = loose && times.is_some();
             let Some((start, end)) = times else {
                 skipped += 1;
                 continue;
@@ -372,7 +434,7 @@ pub mod srt {
             cues.push(Cue {
                 start,
                 duration: (end - start).max(0),
-                text: plain(&lines.collect::<Vec<_>>().join("\n")),
+                text: plain(&lines.collect::<Vec<_>>().join("\n"), markup),
                 words: Vec::new(),
             });
         }
@@ -381,30 +443,25 @@ pub mod srt {
     }
 
     pub fn format(cues: &[Cue]) -> String {
+        let numbered = |(i, c): (usize, &Cue)| format!("{}\n{}", i + 1, entry(c, ',', &c.text));
+        cues.iter().enumerate().map(numbered).collect()
+    }
+
+    /// When `cue` is shown, with this decimal `point`, `text` and a blank line.
+    pub(super) fn entry(cue: &Cue, point: char, text: &str) -> String {
         let clock = |t: Time| {
             let ms = (t as i128 * 1000 + SECOND as i128 / 2) / SECOND as i128;
             format!(
-                "{:02}:{:02}:{:02},{:03}",
+                "{:02}:{:02}:{:02}{point}{:03}",
                 ms / 3_600_000,
                 ms / 60_000 % 60,
                 ms / 1000 % 60,
                 ms % 1000
             )
         };
-        cues.iter()
-            .enumerate()
-            .map(|(i, c)| {
-                // A blank line would end the entry early.
-                let text: Vec<&str> = c.text.lines().filter(|l| !l.trim().is_empty()).collect();
-                format!(
-                    "{}\n{} --> {}\n{}\n\n",
-                    i + 1,
-                    clock(c.start),
-                    clock(c.end()),
-                    text.join("\n")
-                )
-            })
-            .collect()
+        // A blank line would end the entry early.
+        let text: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        format!("{} --> {}\n{}\n\n", clock(cue.start), clock(cue.end()), text.join("\n"))
     }
 }
 

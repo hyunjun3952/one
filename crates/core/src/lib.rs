@@ -35,7 +35,7 @@ pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
 pub use ranges::{after_cut, is_filler};
 pub use shared::Shared;
-pub use subtitle::{Cue, SubtitleStyle, srt, whisper};
+pub use subtitle::{Cue, SubtitleFormat, SubtitleStyle, read_cues, srt, whisper};
 pub use zoom::Zoom;
 
 use serde::{Deserialize, Serialize};

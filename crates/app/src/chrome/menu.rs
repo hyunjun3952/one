@@ -291,9 +291,17 @@ impl App {
         if item(ui, "번역 자막 붙이기", blocked(&[nested, no_subtitles])) {
             self.import_translation();
         }
-        if item(ui, "자막 내보내기", blocked(&[nested, no_subtitles])) {
-            self.export_subtitles();
-        }
+        let why = blocked(&[nested, no_subtitles]);
+        let menu = ui.add_enabled_ui(why.is_none(), |ui| {
+            ui.menu_button("자막 내보내기", |ui| {
+                for format in one_core::SubtitleFormat::ALL {
+                    if item(ui, format.name(), None) {
+                        self.export_subtitles(format);
+                    }
+                }
+            });
+        });
+        crate::chrome::explain(menu.response, why);
         if item(ui, "자동 자막", blocked(&[nested, empty, listening])) {
             self.recognise_speech(ui.ctx());
         }

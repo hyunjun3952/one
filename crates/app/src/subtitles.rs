@@ -10,7 +10,7 @@ use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, vec2};
 pub(crate) use files::Replace;
 pub(crate) use fonts::font_picker;
-use one_core::{Cue, Project, SubtitleStyle, Time, srt};
+use one_core::{Cue, Project, SubtitleFormat, SubtitleStyle, Time, srt};
 use one_media::{Bitmap, Whisper};
 pub(crate) use speech::{Fetching, Listening, Purpose, Script};
 use std::sync::atomic::Ordering::Relaxed;

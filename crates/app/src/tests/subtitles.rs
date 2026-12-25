@@ -104,7 +104,7 @@ fn invalid_srt_times_leave_existing_subtitles_alone() {
     let file = app.data.join("bad.srt");
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, "1\n00:00:02,000 --> 00:00:01,000\nnew").unwrap();
-    app.import_srt(&file);
+    app.import_subtitles_from(&file);
     assert_eq!(app.editor.project.subtitles[0].text, "기존");
 }
 
@@ -114,7 +114,7 @@ fn srt_entries_left_out_are_mentioned() {
     let file = app.data.join("a.srt");
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, "1\n00:00:01 --> 00:00:02\na\n\n2\nsoon --> later\nb\n").unwrap();
-    app.import_srt(&file);
+    app.import_subtitles_from(&file);
     assert_eq!(app.editor.project.subtitles.len(), 1);
     assert!(app.message.contains("1개 제외"), "{}", app.message);
 }
@@ -125,8 +125,28 @@ fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
     let file = app.data.join("a.srt");
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, b"1\r\n00:00:00,000 --> 00:00:01,000\r\n\xbe\xc8\xb3\xe7\r\n").unwrap();
-    app.import_srt(&file);
+    app.import_subtitles_from(&file);
     assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+}
+
+#[test]
+fn subtitles_go_out_in_every_format_and_come_back() {
+    let mut app = with_cues("formats", &[(1, "안녕 <3"), (4, "R&D\n둘째 줄")]);
+    let before = app.editor.project.subtitles.clone();
+    std::fs::create_dir_all(&app.data).unwrap();
+    for format in one_core::SubtitleFormat::ALL {
+        let file = app.data.join("out").with_extension(format.extension());
+        app.write_subtitles(&file, format);
+        app.import_subtitles_from(&file);
+        assert_eq!(app.editor.project.subtitles, before, "{}", app.message);
+    }
+    // What most `.smi` files are written in.
+    let old =
+        b"<SAMI><BODY>\r\n<SYNC Start=1000><P Class=KRCC>\xbe\xc8\xb3\xe7\r\n<SYNC Start=2000><P Class=KRCC>&nbsp;";
+    let file = app.data.join("old.smi");
+    std::fs::write(&file, old).unwrap();
+    app.import_subtitles_from(&file);
+    assert_eq!(app.editor.project.subtitles[..], [cue(1, "안녕")]);
 }
 
 #[test]
