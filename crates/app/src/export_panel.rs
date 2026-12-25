@@ -20,7 +20,7 @@ pub struct Running {
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Form {
     codec: Codec,
     prores: ProresProfile,
@@ -143,6 +143,7 @@ impl App {
         if self.exporting.window.is_some() {
             return;
         }
+        self.exporting.queued = None;
         self.leave_sequences();
         let usual = Export::youtube(&self.editor.project, PathBuf::new());
         self.exporting.window = Some(Form {
@@ -173,6 +174,8 @@ impl App {
     }
 
     pub(crate) fn queue_export(&mut self, form: Form, path: PathBuf) {
+        // Now, and not when its turn comes: by then something else may be playing or a take running.
+        self.pause();
         // The whole timeline goes along, so that transitions and fades at the marks look as they do here.
         let (project, marks) = self.exported();
         let range = form.marked_only.then(|| form.range(&project, marks));
@@ -189,6 +192,7 @@ impl App {
         if taken.any(|p| one_core::same_path(p, &settings.path)) {
             return self.fail("같은 파일로 내보내는 작업이 이미 있습니다".to_owned());
         }
+        self.exporting.queued = Some(form);
         self.exporting.queue.push_back(Queued { project, settings });
     }
 
@@ -213,7 +217,6 @@ impl App {
         let Some(Queued { project, settings }) = self.exporting.queue.pop_front() else {
             return;
         };
-        self.pause();
         let (done, total, cancel) = (
             Arc::new(AtomicI64::new(0)),
             Arc::new(AtomicI64::new(1)),
@@ -261,7 +264,9 @@ impl App {
                 Err(e) => self.fail(format!("내보내기 실패: {e}")),
             }
             self.exporting.running = None;
-            if self.exporting.queue.is_empty() && !failed {
+            // Not while the next export is being set up in it.
+            let done_with = self.exporting.window == self.exporting.queued && self.asking.is_none();
+            if self.exporting.queue.is_empty() && !failed && done_with {
                 self.exporting.window = None;
             }
         }
@@ -380,7 +385,13 @@ impl App {
                 {
                     ui.weak(problem);
                 }
-                (label, startable, note)
+                let (from, to) = form.range(&project, marks);
+                let empty = (from >= to).then_some(if form.marked_only {
+                    "타임라인 안에 구간을 표시하세요"
+                } else {
+                    "타임라인에 영상을 추가하세요"
+                });
+                (label, startable && empty.is_none(), empty.or(note))
             });
             crate::chrome::footer(ui, |ui| {
                 start = ui

@@ -94,6 +94,8 @@ impl Default for ProxyUse {
 #[derive(Default)]
 pub(crate) struct Exporting {
     pub window: Option<Form>,
+    /// What the window held when the last export was put in the queue from it.
+    pub queued: Option<Form>,
     pub running: Option<Running>,
     pub queue: Queue,
 }
