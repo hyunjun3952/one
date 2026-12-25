@@ -108,6 +108,16 @@ impl App {
             None => self.paint_subtitle(ui, canvas),
             Some(_) => None,
         };
+        if self.view.guides {
+            let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
+            for [a, b] in Self::guide_lines(canvas) {
+                ui.painter().line_segment([a, b], stroke);
+            }
+        }
+        let picture = match self.area_overlay(ui, canvas) {
+            Some(over) => picture | over,
+            None => picture,
+        };
         if picture.double_clicked() {
             let on_words = picture
                 .interact_pointer_pos()
@@ -120,13 +130,6 @@ impl App {
                 self.run(Action::Fullscreen);
             }
         }
-        if self.view.guides {
-            let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(110));
-            for [a, b] in Self::guide_lines(canvas) {
-                ui.painter().line_segment([a, b], stroke);
-            }
-        }
-        self.area_overlay(ui, canvas);
         if self.source.is_none() {
             self.next_step_ui(ui, canvas);
         }

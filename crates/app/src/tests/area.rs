@@ -97,3 +97,129 @@ fn a_press_beside_the_area_changes_nothing() {
     drag(&mut app, &ctx, pos2(100.0, 60.0), pos2(300.0, 200.0));
     assert_eq!(app.editor.project.clip(id).unwrap(), &before);
 }
+
+/// The clip of `app` without the mosaic: its picture fills the 960x540 preview.
+fn plain(name: &str) -> (App, egui::Context, u32) {
+    let (mut app, ctx, id) = app(name, false);
+    app.editor.edit(|p| p.set_look(id, Default::default()));
+    (app, ctx, id)
+}
+
+#[test]
+fn a_picture_is_moved_and_scaled_on_the_preview_in_its_shape() {
+    let (mut app, ctx, id) = plain("picture");
+    let now = |app: &App| app.editor.project.clip(id).unwrap().transform;
+    // Pulled at its lower right corner to half its size: the upper left one stays where it is.
+    drag(&mut app, &ctx, pos2(960.0, 540.0), pos2(480.0, 270.0));
+    near(now(&app).scale, 0.5);
+    near(now(&app).x, -0.25);
+    near(now(&app).y, -0.25);
+    drag(&mut app, &ctx, pos2(240.0, 135.0), pos2(336.0, 189.0));
+    near(now(&app).x, -0.15);
+    near(now(&app).y, -0.15);
+    near(now(&app).scale, 0.5);
+    app.editor.undo();
+    near(now(&app).x, -0.25);
+    app.editor.undo();
+    assert_eq!(now(&app), Default::default(), "one step a drag");
+}
+
+#[test]
+fn a_cropped_picture_is_held_at_what_is_left_of_it() {
+    let (mut app, ctx, id) = plain("cropped");
+    app.editor.edit(|p| {
+        let crop = [0.5, 0.0, 0.0, 0.0];
+        p.set_transform(
+            id,
+            Transform {
+                crop,
+                ..Default::default()
+            },
+        );
+    });
+    let before = app.editor.project.clone();
+    drag(&mut app, &ctx, pos2(200.0, 270.0), pos2(300.0, 270.0));
+    assert_eq!(app.editor.project, before, "nothing is seen there");
+    // The right half, 480..960, pulled at its lower left corner to half its size.
+    drag(&mut app, &ctx, pos2(480.0, 540.0), pos2(720.0, 270.0));
+    let t = app.editor.project.clip(id).unwrap().transform;
+    near(t.scale, 0.5);
+    // Its right edge and its top are still those of the canvas.
+    near(t.x + t.scale / 2.0, 0.5);
+    near(t.y - t.scale / 2.0, -0.5);
+}
+
+#[test]
+fn a_moving_picture_gets_a_keyframe_where_it_is_dragged() {
+    let (mut app, ctx, id) = plain("keyed");
+    app.editor.edit(|p| p.set_key(id, 0, Transform::default()));
+    app.playhead = 2 * SECOND;
+    drag(&mut app, &ctx, pos2(480.0, 270.0), pos2(576.0, 270.0));
+    let clip = app.editor.project.clip(id).unwrap();
+    assert_eq!(clip.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [0, 2 * SECOND]);
+    near(clip.keys[0].transform.x, 0.0);
+    near(clip.keys[1].transform.x, 0.1);
+}
+
+#[test]
+fn a_title_is_held_at_its_text() {
+    let (mut app, ctx, _) = plain("title");
+    let mut id = 0;
+    app.editor
+        .edit(|p| id = p.add_title(0, 5 * SECOND, one_core::Title::templates()[0].1.clone()));
+    app.timeline.selected = vec![id];
+    let canvas = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0));
+    let (_, _, text) = app.area_on(canvas).unwrap();
+    assert!(text.size.x < 900.0 && text.size.y < 270.0, "{:?}", text.size);
+    drag(&mut app, &ctx, text.centre, text.centre + vec2(96.0, 0.0));
+    near(app.editor.project.clip(id).unwrap().transform.x, 0.1);
+}
+
+#[test]
+fn escape_and_a_double_click_leave_the_picture_where_it_was() {
+    let (mut app, ctx, _) = plain("escape");
+    let before = app.editor.project.clone();
+    let mut time = 0.0;
+    let mut show = |app: &mut App, events: Vec<Event>| {
+        time += 0.05;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        frame(&ctx, input, |ui| {
+            app.keyboard(ui.ctx());
+            app.viewer(ui);
+        });
+    };
+    let (from, to) = (pos2(480.0, 270.0), pos2(576.0, 270.0));
+    let button = |pos, pressed| pointer(pos, PointerButton::Primary, pressed, egui::Modifiers::NONE);
+    show(&mut app, vec![Event::PointerMoved(from)]);
+    show(&mut app, vec![button(from, true)]);
+    show(&mut app, vec![Event::PointerMoved(to)]);
+    assert_ne!(app.editor.project, before);
+    let escape = Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    show(&mut app, vec![escape]);
+    show(&mut app, vec![Event::PointerMoved(to + vec2(20.0, 0.0))]);
+    show(&mut app, vec![button(to, false)]);
+    assert_eq!(app.editor.project, before);
+    for _ in 0..20 {
+        show(&mut app, vec![]);
+    }
+    // The hand shakes by a point between the two clicks.
+    let near_by = from + vec2(1.0, 0.0);
+    show(&mut app, vec![Event::PointerMoved(from)]);
+    show(&mut app, vec![button(from, true)]);
+    show(&mut app, vec![Event::PointerMoved(near_by), button(near_by, false)]);
+    show(&mut app, vec![button(near_by, true)]);
+    show(&mut app, vec![button(near_by, false)]);
+    assert!(app.view.fullscreen);
+    assert_eq!(app.editor.project, before);
+}

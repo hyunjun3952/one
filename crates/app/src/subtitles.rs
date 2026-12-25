@@ -33,6 +33,8 @@ fn same_timing(before: &Project, now: &Project) -> bool {
 #[derive(Default)]
 pub struct Overlay {
     renderer: one_media::Subtitles,
+    /// Says where the text of the selected title lies, see `area.rs`.
+    pub(crate) titles: one_media::Subtitles,
     texture: Option<(Arc<Bitmap>, egui::TextureHandle)>,
 }
 
