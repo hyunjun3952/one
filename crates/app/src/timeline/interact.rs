@@ -588,8 +588,8 @@ impl Timeline {
         }
     }
 
-    /// The groups of the selected clips.
-    fn selected_groups(&self, project: &one_core::Project) -> Vec<u32> {
+    /// The groups of the selected clips, one for each clip.
+    pub(crate) fn selected_groups(&self, project: &one_core::Project) -> Vec<u32> {
         let selected: HashSet<u32> = self.selected.iter().copied().collect();
         let clips = project.clips().filter(|c| selected.contains(&c.id));
         clips.map(|c| c.group).collect()

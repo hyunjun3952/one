@@ -512,3 +512,80 @@ fn a_locked_clip_in_the_selection_does_not_keep_the_others_from_being_deleted() 
         app.editor.undo();
     }
 }
+
+/// The key says why nothing happens, and a cut does not say that it copied what it leaves behind.
+#[test]
+fn a_command_on_a_locked_clip_is_off_and_says_to_unlock_the_track() {
+    let (mut app, _) = three_pieces("locked-commands");
+    app.playhead = 4 * SECOND;
+    app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.locked = true));
+    let before = app.editor.project.clone();
+    for action in [
+        Action::Cut,
+        Action::Delete,
+        Action::RippleDelete,
+        Action::Unlink,
+        Action::LayerUp,
+        Action::Nest,
+        Action::Split,
+        Action::SlipForward,
+        Action::SlideForward,
+        Action::Roll,
+    ] {
+        app.message.clear();
+        assert!(!app.can(action), "{action:?}");
+        app.run(action);
+        assert_eq!(app.message, "트랙 잠금을 푸세요", "{action:?}");
+    }
+    assert_eq!(app.editor.project, before);
+    assert!(app.can(Action::Copy) && app.copied.is_empty());
+    // The sound is linked and still open: the picture stays and the sound goes.
+    app.editor.edit(|p| p.tracks[1].locked = false);
+    assert!(app.can(Action::Delete) && app.can(Action::Split));
+    assert!(!app.can(Action::LayerUp), "only the picture has layers");
+}
+
+#[test]
+fn a_paste_with_nothing_copied_keeps_the_selection_and_the_playback() {
+    let mut app = with_a_clip("paste-nothing");
+    let selected = app.timeline.selected.clone();
+    app.play(1);
+    app.run(Action::Paste);
+    assert_eq!((app.speed(), app.timeline.selected.clone()), (1, selected));
+    assert_eq!(app.message, "클립을 복사하세요");
+}
+
+#[test]
+fn unlinking_and_moving_a_layer_work_on_every_selected_clip() {
+    let (mut app, _) = three_pieces("many-layers");
+    let ids: Vec<u32> = app.editor.project.tracks[0].clips.iter().map(|c| c.id).collect();
+    app.timeline.selected = ids.clone();
+    let on_track = |app: &App, i: usize| -> Vec<u32> {
+        let video = app.editor.project.tracks_of(TrackKind::Video);
+        let track = video.get(i).map(|&t| &app.editor.project.tracks[t]);
+        track.map_or(Vec::new(), |t| t.clips.iter().map(|c| c.id).collect())
+    };
+    app.run(Action::LayerUp);
+    assert_eq!((on_track(&app, 0), on_track(&app, 1)), (vec![], ids.clone()));
+    app.editor.undo();
+    assert_eq!(on_track(&app, 0), ids, "one step");
+
+    // One over the other: they move up together, and down again.
+    let film = app.editor.project.clip(ids[0]).unwrap().media;
+    let mut over = 0;
+    app.editor.edit(|p| over = p.overlay(film, 0).unwrap());
+    let over = (app.editor.project.group(over)).find(|c| on_track(&app, 1).contains(&c.id));
+    let over = over.unwrap().id;
+    app.timeline.selected = vec![over, ids[0]];
+    app.run(Action::LayerUp);
+    assert_eq!((on_track(&app, 1), on_track(&app, 2)), (vec![ids[0]], vec![over]));
+    app.run(Action::LayerDown);
+    assert_eq!((on_track(&app, 0)[0], on_track(&app, 1)), (ids[0], vec![over]));
+
+    app.timeline.selected = ids.clone();
+    app.run(Action::Unlink);
+    for id in ids {
+        let group = app.editor.project.clip(id).unwrap().group;
+        assert_eq!(app.editor.project.group(group).count(), 1);
+    }
+}

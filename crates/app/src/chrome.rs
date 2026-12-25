@@ -260,6 +260,9 @@ impl App {
         if self.source.is_some() && !in_source(action) {
             return false;
         }
+        if self.locked_out(action) {
+            return false;
+        }
         let selected = self.selected_group().is_some();
         match action {
             OpenSource => {
@@ -270,7 +273,9 @@ impl App {
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
             Record => self.recording() || self.microphone || self.recording_input.is_some(),
             RippleDelete | Delete => selected || self.timeline.cue.is_some() || !self.picked_media().is_empty(),
-            Cut | Copy | Duplicate | Unlink | LayerUp | LayerDown | Nest => selected,
+            Cut | Copy | Duplicate | Unlink | Nest => selected,
+            LayerUp | LayerDown => selected && !self.picture_groups().is_empty(),
+            Roll | SlipBack | SlipForward | SlideBack | SlideForward => self.target().is_some(),
             Link | MakeMulticam => self.timeline.selected.len() > 1,
             Export | SaveFrame => self.editor.project.duration() > 0,
             Paste => !self.copied.is_empty(),
@@ -292,6 +297,33 @@ impl App {
                 tracks.iter().any(|track| track.clip_at(t).is_some_and(|c| c.start < t))
             }
             _ => true,
+        }
+    }
+
+    /// Whether all the action would change is on locked tracks.
+    fn locked_out(&self, action: Action) -> bool {
+        let p = &self.editor.project;
+        if !p.tracks.iter().any(|t| t.locked) {
+            return false;
+        }
+        let selected = &self.timeline.selected;
+        match action {
+            RippleDelete | Delete | Cut | Unlink | LayerUp | LayerDown | Nest | Unnest => {
+                let groups = self.timeline.selected_groups(p);
+                !groups.is_empty() && groups.iter().all(|&g| p.open_group(g).next().is_none())
+            }
+            Link => selected.len() > 1 && selected.iter().filter(|&&id| !p.locked(id)).nth(1).is_none(),
+            Split => {
+                let t = self.playhead;
+                let mut cut = p
+                    .tracks
+                    .iter()
+                    .filter(|track| track.clip_at(t).is_some_and(|c| c.start < t))
+                    .peekable();
+                cut.peek().is_some() && cut.all(|track| track.locked)
+            }
+            Roll | SlipBack | SlipForward | SlideBack | SlideForward => self.target().is_some_and(|id| p.locked(id)),
+            _ => false,
         }
     }
 
@@ -391,9 +423,11 @@ impl App {
     }
 
     /// What to do before a greyed out action works, the open source first.
-    fn why(&self, action: Action) -> Option<&'static str> {
+    pub(crate) fn why(&self, action: Action) -> Option<&'static str> {
         if self.source.is_some() && !in_source(action) {
             Some("원본 보기를 닫으세요 (Esc)")
+        } else if self.locked_out(action) {
+            Some("트랙 잠금을 푸세요")
         } else {
             why_not(action)
         }
@@ -502,7 +536,10 @@ fn why_not(action: Action) -> Option<&'static str> {
     match action {
         RippleDelete | Delete => Some("삭제할 클립이나 자막을 선택하세요"),
         Link => Some("클립을 두 개 이상 선택하세요"),
-        Cut | Copy | Duplicate | Unlink | LayerUp | LayerDown | Nest => Some("클립을 선택하세요"),
+        Cut | Copy | Duplicate | Unlink | Nest | Roll | SlipBack | SlipForward | SlideBack | SlideForward => {
+            Some("클립을 선택하세요")
+        }
+        LayerUp | LayerDown => Some("영상 클립을 선택하세요"),
         Export | SaveFrame => Some("타임라인에 영상을 추가하세요"),
         Paste => Some("클립을 복사하세요"),
         Unnest | OpenSequence => Some("중첩 클립을 선택하세요"),
@@ -514,7 +551,7 @@ fn why_not(action: Action) -> Option<&'static str> {
         CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),
         Record => Some("마이크를 연결하세요"),
         AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
-        AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
+        AddVideoTrack | AddAudioTrack => Some("트랙은 종류별 16개까지입니다"),
         OpenSource => Some("영상이나 소리 클립을 선택하세요"),
         InsertSource | AppendSource | CloseSource => Some("원본 보기를 여세요"),
         Split => Some("재생 위치를 클립 안으로 옮기세요"),
