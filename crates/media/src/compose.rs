@@ -126,6 +126,27 @@ pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
     f
 }
 
+/// An NV12 picture with the opacity of every pixel, as YUVA420P.
+pub(crate) fn with_alpha(nv12: &frame::Video, alpha: &[u8]) -> frame::Video {
+    let (w, h) = (nv12.width() as usize, nv12.height() as usize);
+    let mut out = frame::Video::new(Pixel::YUVA420P, nv12.width(), nv12.height());
+    // Blue and red take turns in the second plane of NV12.
+    for (plane, from, stride, step, (w, h)) in [
+        (0, nv12.data(0), nv12.stride(0), 1, (w, h)),
+        (1, nv12.data(1), nv12.stride(1), 2, (w / 2, h / 2)),
+        (2, &nv12.data(1)[1..], nv12.stride(1), 2, (w / 2, h / 2)),
+        (3, alpha, w, 1, (w, h)),
+    ] {
+        let to = out.stride(plane);
+        for (line, from) in out.data_mut(plane).chunks_mut(to).zip(from.chunks(stride)).take(h) {
+            for (value, &new) in line[..w].iter_mut().zip(from.iter().step_by(step)) {
+                *value = new;
+            }
+        }
+    }
+    out
+}
+
 /// One thing to put on the canvas, bottom first.
 pub enum Item {
     Picture {

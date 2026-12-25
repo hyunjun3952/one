@@ -148,6 +148,8 @@ fn the_export_window_offers_what_the_format_can_do() {
         assert_eq!(bit_rate, codec.has_bit_rate(), "{codec:?}");
         let quality = probe.shows("품질", |ui| show(ui, &mut app));
         assert_eq!(quality, codec == Codec::ProRes, "{codec:?}");
+        let clear = probe.shows("투명 배경", |ui| show(ui, &mut app));
+        assert_eq!(clear, matches!(codec, Codec::ProRes | Codec::Gif), "{codec:?}");
     }
     app.exporting.window = None;
     app.timeline.marks = (Some(one_core::SECOND), None);
