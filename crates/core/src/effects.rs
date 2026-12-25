@@ -262,6 +262,7 @@ impl Clip {
             transform: Transform::default(),
             speed: normal_speed(),
             ramp: None,
+            keep_pitch: false,
             enter: Anim::None,
             blend: Blend::Normal,
             transition: None,
@@ -329,7 +330,7 @@ impl Clip {
 
     /// Whether it goes on where `before` ends, in the same recording at the same speed.
     fn continues(&self, before: &Clip) -> bool {
-        let plays = |c: &Clip| (c.media, c.stream, c.speed);
+        let plays = |c: &Clip| (c.media, c.stream, c.speed, c.keep_pitch);
         before.end() == self.start
             && plays(before) == plays(self)
             && before.ramp.is_none()
@@ -844,6 +845,13 @@ impl Project {
     pub fn set_ramp(&mut self, group: u32, from: i32, to: i32) -> bool {
         let [from, to] = [from, to].map(|s| s.clamp(*SPEEDS.start(), *SPEEDS.end()));
         self.retime(group, from, (from != to).then_some(to))
+    }
+
+    /// Whether the sound of a group keeps its pitch at another speed.
+    pub fn set_keep_pitch(&mut self, group: u32, keep: bool) {
+        for c in self.open_clips_where(move |c| c.group == group) {
+            c.keep_pitch = keep;
+        }
     }
 
     fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {

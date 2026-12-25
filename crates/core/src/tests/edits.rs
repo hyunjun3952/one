@@ -95,6 +95,7 @@ fn ripple_never_desyncs_or_overlaps() {
         transform: Transform::default(),
         speed: 100,
         transition: None,
+        keep_pitch: false,
         keys: Vec::new(),
         stabilized: false,
         look: Default::default(),

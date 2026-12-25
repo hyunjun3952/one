@@ -453,6 +453,7 @@ fn each_section_goes_back_to_how_a_new_clip_has_it_in_one_step() {
             Section::Speed,
             Box::new(move |p| {
                 p.set_speed(group, 200);
+                p.set_keep_pitch(group, true);
             }),
         ),
         (

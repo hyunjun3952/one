@@ -222,6 +222,7 @@ fn keyframes_ease_between_values_and_survive_cuts() {
 fn version_4_round_trips_and_bad_values_are_rejected() {
     let (mut p, g, id) = one_recording();
     p.set_speed(g, 150);
+    p.set_keep_pitch(g, true);
     p.set_key(id, S, Transform::default());
     p.set_look(
         id,

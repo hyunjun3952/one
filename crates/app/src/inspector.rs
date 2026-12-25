@@ -107,6 +107,7 @@ impl App {
             Section::Speed => {
                 if let Some(group) = group {
                     p.set_speed(group, 100);
+                    p.set_keep_pitch(group, false);
                 }
             }
             Section::Picture => {
@@ -298,6 +299,7 @@ impl App {
             return;
         };
         let (group, speed, ramp) = (clip.group, clip.speed, clip.ramp);
+        let mut keep_pitch = clip.keep_pitch && ramp.is_none();
         // A still picture has no speed.
         let media = self.editor.project.media(clip.media);
         if media.is_some_and(|m| m.is_still() || matches!(m.generated, Some(Generated::Title(_)))) {
@@ -305,6 +307,7 @@ impl App {
         }
         let (mut percent, mut freeze, mut reverse) =
             (if speed == 0 { 100 } else { speed.abs() }, speed == 0, speed < 0);
+        let sound = self.linked(TrackKind::Audio).is_some();
         self.section(ui, "속도", "속도", |app, ui| {
             let value = ui
                 .add_enabled_ui(!freeze, |ui| {
@@ -321,6 +324,20 @@ impl App {
                 | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생"))
                     .on_disabled_hover_text("정지 화면을 끄세요")
                     .changed();
+            if sound {
+                let why = if freeze {
+                    "정지 화면을 끄세요"
+                } else {
+                    "일정한 속도로 바꾸세요"
+                };
+                let kept = ui.add_enabled(
+                    !freeze && ramp.is_none(),
+                    egui::Checkbox::new(&mut keep_pitch, "음높이 유지"),
+                );
+                if kept.on_disabled_hover_text(why).changed() {
+                    app.editor.edit(|p| p.set_keep_pitch(group, keep_pitch));
+                }
+            }
             if let Some(end) = ramp
                 && !toggled
             {

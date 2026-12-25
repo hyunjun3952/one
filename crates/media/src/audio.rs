@@ -3,24 +3,29 @@ mod warp;
 
 use crate::dsp::{Ducker, Limiter, Strip};
 use anyhow::{Context as _, Result};
-use one_core::{Generated, Heard, Project, SECOND, Time, tick_time, ticks_in};
+use one_core::{Clip, Generated, Heard, Project, SECOND, Time, tick_time, ticks_in};
 use source::Source;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use warp::{Feed, Warp};
+use warp::{Feed, Pace, Warp};
 
 const CHANNELS: usize = 2;
 
 /// The key of the whole mix among `Mixer::levels`; the others are track indices.
 pub const MASTER: usize = usize::MAX;
 
+/// Whether the clip is heard faster or slower at the pitch it was recorded at.
+fn paced(clip: &Clip) -> bool {
+    clip.keep_pitch && clip.ramp.is_none() && clip.speed.abs() != 100
+}
+
 /// Sums the audio clips of a project. Playback and export use the same mix.
 pub struct Mixer {
     rate: u32,
     /// Stores each clip's decoder and next output sample index by clip ID.
     sources: HashMap<u32, (Source, i64)>,
-    /// The same for clips whose speed changes and for nested sequences.
-    warps: HashMap<u32, (Warp, i64)>,
+    /// The same for clips whose speed changes, those that keep their pitch and nested sequences.
+    warps: HashMap<u32, (Warp, Option<Pace>, i64)>,
     /// Clips whose file could not be read. They stay silent instead of stopping everything.
     broken: HashSet<u32>,
     /// Nested sequences that had such a clip: told once, although a jump reads them anew.
@@ -96,7 +101,7 @@ impl Mixer {
             Some(_) => return Ok(()),
             None => None,
         };
-        if inner.is_some() || clip.ramp.is_some() || clip.speed < 0 {
+        if inner.is_some() || clip.ramp.is_some() || clip.speed < 0 || paced(clip) {
             return self.add_warped(project, heard, inner, denoise, (begin, end), out);
         }
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
@@ -141,7 +146,7 @@ impl Mixer {
             let offset = tick_time(n, rate) - clip.start;
             clip.source_at(offset) as f64 * rate as f64 / SECOND as f64
         };
-        if self.warps.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
+        if self.warps.get(&clip.id).is_none_or(|(.., next)| *next != begin) {
             let first = at(begin) as i64;
             let feed = match inner {
                 // No ceiling inside: the limiter of the mix outside sees the sum, as if nothing were nested.
@@ -176,13 +181,18 @@ impl Mixer {
                 held: VecDeque::new(),
                 first,
             };
-            self.warps.insert(clip.id, (warp, begin));
+            let pace = paced(clip).then(|| Pace::new(rate, clip.speed, first)).transpose()?;
+            self.warps.insert(clip.id, (warp, pace, begin));
         }
-        let (warp, next) = self.warps.get_mut(&clip.id).unwrap();
+        let (warp, pace, next) = self.warps.get_mut(&clip.id).unwrap();
         for (i, n) in (begin..end).enumerate() {
             let t = tick_time(n, rate);
             let gain = heard.gain(t);
-            for (c, sample) in warp.sample(inner, at(n))?.into_iter().enumerate() {
+            let pair = match pace {
+                Some(pace) => pace.sample(warp, inner)?,
+                None => warp.sample(inner, at(n))?,
+            };
+            for (c, sample) in pair.into_iter().enumerate() {
                 out[i * CHANNELS + c] += sample * gain;
             }
         }
@@ -261,9 +271,16 @@ impl Mixer {
                 // A straight cut in a continuous recording can keep the decoder and its queued samples.
                 if begin == first
                     && let Some(prev) = heard.follows
-                    && let Some(source) = self.sources.remove(&prev.id)
                 {
-                    self.sources.insert(clip.id, source);
+                    if let Some(source) = self.sources.remove(&prev.id) {
+                        self.sources.insert(clip.id, source);
+                    }
+                    // What a sequence reads ends with its clip.
+                    if let Some(warp) = self.warps.remove(&prev.id)
+                        && !matches!(warp.0.feed, Feed::Nest(_))
+                    {
+                        self.warps.insert(clip.id, warp);
+                    }
                 }
                 let offset = (begin - from) as usize * CHANNELS;
                 if let Err(e) = self.add(project, &heard, track.mix.denoise, (begin, end), &mut sound[offset..]) {

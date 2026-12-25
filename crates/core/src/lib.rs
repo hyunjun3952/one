@@ -267,6 +267,9 @@ pub struct Clip {
     /// The speed at the end, when it changes evenly from `speed`. Only between forward speeds.
     #[serde(default)]
     pub ramp: Option<i32>,
+    /// The sound keeps its pitch at another `speed`. A `ramp` still bends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_pitch: bool,
     /// How the picture comes in.
     #[serde(default)]
     pub enter: Anim,

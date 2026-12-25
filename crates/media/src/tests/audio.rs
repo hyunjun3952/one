@@ -175,7 +175,7 @@ fn a_reversed_nest_is_mixed_once_for_each_block_not_once_for_each_sample() {
     // After an odd and an even number of samples.
     for n in [256, 257] {
         mixer.mix(&p, n, 1).unwrap();
-        let (warp, _) = mixer
+        let (warp, ..) = mixer
             .warps
             .values()
             .next()
@@ -303,5 +303,59 @@ fn a_recording_cut_in_two_sounds_unchanged_under_a_transition() {
     let cut = left(&p, 0, 4 * 48_000);
     let apart = whole.iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(apart < 0.001, "{apart}");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The sound of a clip that keeps its pitch is heard as high as recorded and in time with the picture: here it
+/// gets louder two thirds into the clip.
+#[test]
+fn a_clip_that_keeps_its_pitch_is_heard_as_recorded_and_in_time() {
+    let tone = |i: i32| (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin();
+    let samples: Vec<f32> = (0..12 * 48_000)
+        .map(|i| tone(i) * if i < 8 * 48_000 { 0.1 } else { 0.6 })
+        .collect();
+    let (mut p, mut group, path) = project("pitch", &samples);
+    let every: &[i32] = &[10, 50, 75, 130, 200, 333, 800, -50, -200];
+    for (nested, speeds) in [(false, every), (true, &[50, -200])] {
+        if nested {
+            let all: Vec<u32> = p.clips().map(|c| c.id).collect();
+            group = p.nest(&all).unwrap();
+        }
+        p.set_keep_pitch(group, true);
+        for &speed in speeds {
+            let mut p = p.clone();
+            assert!(p.set_speed(group, speed));
+            let frames = ticks_in(p.duration(), 48_000) as usize;
+            let heard = left(&p, 0, frames);
+            // Backwards the loud part comes first and ends at a third.
+            let loud = |s: &f32| s.abs() > 0.35 * 0.707;
+            let (edge, want) = if speed > 0 {
+                (heard.iter().position(loud), frames * 2 / 3)
+            } else {
+                (heard.iter().rposition(loud), frames / 3)
+            };
+            let late = (edge.unwrap() as f32 - want as f32) / 48.0;
+            // About half of what atempo moves at a time, which is as long in the recording when it runs slower.
+            let allowed = 25.0 * (100.0 / speed.abs() as f32).max(1.0);
+            assert!(late.abs() < allowed, "{speed} %, nested {nested}: {late} ms late");
+            let crossings = heard.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+            let pitch = crossings as f32 * 48_000.0 / frames as f32;
+            assert!((pitch - 440.0).abs() < 4.0, "{speed} %: {pitch} Hz");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Cutting a clip that keeps its pitch, to change the volume of a part of it say, is not heard.
+#[test]
+fn a_cut_in_a_clip_that_keeps_its_pitch_is_not_heard() {
+    let samples: Vec<f32> = (0..4 * 48_000).map(|i| (i as f32 * 0.06).sin() * 0.5).collect();
+    let (mut p, group, path) = project("pitch-cut", &samples);
+    p.set_speed(group, 130);
+    p.set_keep_pitch(group, true);
+    let frames = ticks_in(p.duration(), 48_000) as usize;
+    let whole = left(&p, 0, frames);
+    assert!(p.split(SECOND, None));
+    assert!(left(&p, 0, frames) == whole);
     std::fs::remove_file(path).unwrap();
 }
