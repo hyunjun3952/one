@@ -20,7 +20,7 @@ pub enum Finished {
     Saved(PathBuf, Result<(), String>),
 }
 
-/// Which files are gone. The disk is asked on a thread every two seconds: a network drive that is off answers only
+/// Which files are gone. The disk is asked on a thread every second: a network drive that is off answers only
 /// after many, and the list asks on every frame.
 #[derive(Default)]
 pub(crate) struct Gone {
@@ -55,7 +55,7 @@ impl Gone {
             }
             (self.answer, self.asked) = (None, Some(Instant::now()));
         }
-        if self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        if self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
         let files = media.iter().filter(|m| m.generated.is_none());
