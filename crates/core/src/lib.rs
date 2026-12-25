@@ -28,7 +28,7 @@ mod zoom;
 pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
-pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
+pub use effects::{Anim, Blend, Ease, Heard, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
 pub use file::{History, beside, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
@@ -319,7 +319,7 @@ impl Clip {
         t >= self.start && t < self.end()
     }
 
-    /// Volume with fades applied, at timeline time `t`.
+    /// Volume with fades applied, at timeline time `t`. The mix also has the transitions: [`Heard::gain`].
     pub fn gain(&self, t: Time) -> f32 {
         self.volume * self.fade(t)
     }

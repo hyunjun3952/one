@@ -140,6 +140,21 @@ fn every_inspector_section_offers_its_defaults() {
     assert_eq!(offered, 5, "speed, picture, sound, transition, colour: {drawn:?}");
 }
 
+#[test]
+fn a_sound_alone_is_offered_a_crossfade_and_no_picture_transition() {
+    let mut app = app("crossfade");
+    app.editor.edit(|p| {
+        *p = Project::default();
+        let id = p.add_media("m.wav".into(), 10 * SECOND, None, 1);
+        p.append(id);
+    });
+    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.view.closed.clear();
+    let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
+    let offered = |name: &str| drawn.iter().any(|t| t.0 == name);
+    assert!(offered("크로스페이드") && !offered("와이프"), "{drawn:?}");
+}
+
 /// The fold under a file lists what is in it on hover, including how to remove the file.
 #[test]
 fn the_fold_under_a_file_names_what_it_holds() {

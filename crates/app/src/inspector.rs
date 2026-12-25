@@ -122,11 +122,13 @@ impl App {
                 }
             }
             Section::Transition => {
-                if let Some(id) = video {
+                if let Some(id) = video.or(audio) {
                     p.set_transition(id, None);
-                    if let Some(volume) = p.clip(id).map(|c| c.volume) {
-                        p.set_sound(id, volume, 0, 0);
-                    }
+                }
+                if let Some(id) = video
+                    && let Some(volume) = p.clip(id).map(|c| c.volume)
+                {
+                    p.set_sound(id, volume, 0, 0);
                 }
             }
             Section::Colour => {
@@ -512,7 +514,8 @@ impl App {
     }
 
     fn transition_controls(&mut self, ui: &mut egui::Ui) {
-        let Some((id, _)) = self.linked(TrackKind::Video) else {
+        let picture = self.linked(TrackKind::Video);
+        let Some((id, _)) = picture.or_else(|| self.linked(TrackKind::Audio)) else {
             return;
         };
         let c = self.editor.project.clip(id).unwrap();
@@ -525,8 +528,12 @@ impl App {
             let mut length = current.map_or(1.0f32.min(longest), |t| seconds(t.duration));
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut kind, None, "없음");
-                ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "디졸브");
-                ui.selectable_value(&mut kind, Some(TransitionKind::Wipe), "와이프");
+                if picture.is_some() {
+                    ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "디졸브");
+                    ui.selectable_value(&mut kind, Some(TransitionKind::Wipe), "와이프");
+                } else {
+                    ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "크로스페이드");
+                }
             });
             let transition = |kind, length: f32| Transition {
                 kind,
@@ -551,13 +558,16 @@ impl App {
                 }
                 app.settle(&[drag]);
             }
-            let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
-            if responses.iter().any(|r| r.changed()) {
-                app.adjust(responses[0].id, |p| {
-                    p.set_sound(id, volume, ticks(fade_in), ticks(fade_out));
-                });
+            // Those of a sound are beside its volume.
+            if picture.is_some() {
+                let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
+                if responses.iter().any(|r| r.changed()) {
+                    app.adjust(responses[0].id, |p| {
+                        p.set_sound(id, volume, ticks(fade_in), ticks(fade_out));
+                    });
+                }
+                app.settle(&responses);
             }
-            app.settle(&responses);
             app.defaults_button(ui, Section::Transition);
         });
     }

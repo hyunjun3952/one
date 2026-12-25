@@ -223,12 +223,16 @@ fn a_dissolve_from_the_clip_before_survives_nesting_and_unnesting() {
     let mixed = |p: &Project| p.layers(4 * S + S / 2).iter().map(|l| l.opacity).collect::<Vec<_>>();
     let before = mixed(&p);
     assert_eq!(before.len(), 2);
+    let crossing: Vec<_> = p.tracks[1].clips.iter().map(|c| c.transition).collect();
+    assert!(crossing[1].is_some());
     let group = p.nest(&[right]).unwrap();
     assert_eq!(mixed(&p), before);
     let inner = p.sequence(sequence_of(&p, group)).unwrap();
     assert!(inner.clips().all(|c| c.transition.is_none()), "not dissolved twice");
+    let sounds = |p: &Project| p.tracks[1].clips.iter().map(|c| c.transition).collect::<Vec<_>>();
+    assert_eq!(sounds(&p), crossing, "the nested sound crosses over in its place");
     assert!(p.unnest(group));
-    assert_eq!(mixed(&p), before);
+    assert_eq!((mixed(&p), sounds(&p)), (before, crossing));
 }
 
 #[test]

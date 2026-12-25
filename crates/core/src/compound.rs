@@ -258,6 +258,12 @@ impl Project {
         // It comes in over the clip before it, which stays outside.
         let first = home.and_then(|(_, inside)| inner.tracks[inside].clips.first_mut());
         let transition = first.filter(|c| c.start == 0).and_then(|c| c.transition.take());
+        let mut crossing = transition;
+        for track in inner.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
+            if let Some(c) = track.clips.first_mut().filter(|c| c.start == 0) {
+                crossing = crossing.or(c.transition.take());
+            }
+        }
         let duration = to - from;
         let media = self.add_generated(Generated::Sequence(Box::new(inner)), (sounds > 0) as u32);
         let group = self.id();
@@ -272,8 +278,9 @@ impl Project {
             self.insert(track, clip);
         }
         if sounds > 0 {
-            let id = self.id();
-            self.put_sound(Clip::new(id, media, 0, group, from, duration), solo);
+            let mut clip = Clip::new(self.id(), media, 0, group, from, duration);
+            clip.transition = crossing;
+            self.put_sound(clip, solo);
         }
         self.drop_unused();
         Some(group)

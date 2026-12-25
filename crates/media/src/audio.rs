@@ -3,7 +3,7 @@ mod warp;
 
 use crate::dsp::{Ducker, Limiter, Strip};
 use anyhow::{Context as _, Result};
-use one_core::{Clip, Generated, Project, SECOND, Time, tick_time, ticks_in};
+use one_core::{Generated, Heard, Project, SECOND, Time, tick_time, ticks_in};
 use source::Source;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -83,11 +83,12 @@ impl Mixer {
     fn add(
         &mut self,
         project: &Project,
-        clip: &Clip,
+        heard: &Heard,
         denoise: bool,
         (begin, end): (i64, i64),
         out: &mut [f32],
     ) -> Result<()> {
+        let clip = heard.clip;
         let media = project.media(clip.media).context("clip without media")?;
         let inner = match &media.generated {
             Some(Generated::Sequence(inner)) => Some(inner.as_ref()),
@@ -96,7 +97,7 @@ impl Mixer {
             None => None,
         };
         if inner.is_some() || clip.ramp.is_some() || clip.speed < 0 {
-            return self.add_warped(project, clip, inner, denoise, (begin, end), out);
+            return self.add_warped(project, heard, inner, denoise, (begin, end), out);
         }
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
             let offset = tick_time(begin, self.rate) - clip.start;
@@ -119,7 +120,7 @@ impl Mixer {
         for (i, sample) in source.read((end - begin) as usize)?.enumerate() {
             let n = begin + (i / CHANNELS) as i64;
             let t = tick_time(n, self.rate);
-            out[i] += sample * clip.gain(t);
+            out[i] += sample * heard.gain(t);
         }
         *next = end;
         Ok(())
@@ -128,13 +129,13 @@ impl Mixer {
     fn add_warped(
         &mut self,
         project: &Project,
-        clip: &Clip,
+        heard: &Heard,
         inner: Option<&Project>,
         denoise: bool,
         (begin, end): (i64, i64),
         out: &mut [f32],
     ) -> Result<()> {
-        let rate = self.rate;
+        let (clip, rate) = (heard.clip, self.rate);
         // Where output sample `n` comes from, in samples of the source at the output rate.
         let at = |n: i64| {
             let offset = tick_time(n, rate) - clip.start;
@@ -146,11 +147,11 @@ impl Mixer {
                 // No ceiling inside: the limiter of the mix outside sees the sum, as if nothing were nested.
                 Some(_) => {
                     let source = |sample| {
-                        let offset = (tick_time(sample, rate) - clip.start).clamp(0, clip.duration);
+                        let offset = (tick_time(sample, rate) - clip.start).clamp(0, heard.end - clip.start);
                         clip.source_at(offset)
                     };
                     let first = self.source_window.0.max(self.sample_of(clip.start));
-                    let last = self.source_window.1.min(self.sample_of(clip.end()));
+                    let last = self.source_window.1.min(self.sample_of(heard.end));
                     let a = source(first);
                     let b = source(last);
                     let mut mixer = Mixer::with_master(rate, 1.0, f32::MAX);
@@ -180,7 +181,7 @@ impl Mixer {
         let (warp, next) = self.warps.get_mut(&clip.id).unwrap();
         for (i, n) in (begin..end).enumerate() {
             let t = tick_time(n, rate);
-            let gain = clip.gain(t);
+            let gain = heard.gain(t);
             for (c, sample) in warp.sample(inner, at(n))?.into_iter().enumerate() {
                 out[i * CHANNELS + c] += sample * gain;
             }
@@ -248,8 +249,9 @@ impl Mixer {
         let (near_from, near_to) = (tick_time(from - 2, self.rate), tick_time(to + 2, self.rate));
         for (index, track) in project.heard_tracks() {
             sound.fill(0.0);
-            for clip in track.between(near_from, near_to) {
-                let (first, last) = (self.sample_of(clip.start), self.sample_of(clip.end()));
+            for heard in track.heard(near_from, near_to) {
+                let clip = heard.clip;
+                let (first, last) = (self.sample_of(clip.start), self.sample_of(heard.end));
                 let begin = first.max(from).max(self.source_window.0);
                 let end = last.min(to).min(self.source_window.1);
                 if begin >= end || !clip.audible() || self.broken.contains(&clip.id) {
@@ -258,21 +260,13 @@ impl Mixer {
                 used.push(clip.id);
                 // A straight cut in a continuous recording can keep the decoder and its queued samples.
                 if begin == first
-                    && clip.speed == 100
-                    && clip.ramp.is_none()
-                    && let Some(prev) = track.clip_at(clip.start - 1)
-                    && prev.end() == clip.start
-                    && prev.media == clip.media
-                    && prev.stream == clip.stream
-                    && prev.speed == 100
-                    && prev.ramp.is_none()
-                    && prev.source_at(prev.duration) == clip.source_in
+                    && let Some(prev) = heard.follows
                     && let Some(source) = self.sources.remove(&prev.id)
                 {
                     self.sources.insert(clip.id, source);
                 }
                 let offset = (begin - from) as usize * CHANNELS;
-                if let Err(e) = self.add(project, clip, track.mix.denoise, (begin, end), &mut sound[offset..]) {
+                if let Err(e) = self.add(project, &heard, track.mix.denoise, (begin, end), &mut sound[offset..]) {
                     self.broken.insert(clip.id);
                     self.sources.remove(&clip.id);
                     self.warps.remove(&clip.id);

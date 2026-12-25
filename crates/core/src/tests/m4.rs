@@ -348,3 +348,47 @@ fn a_dissolve_plays_a_reversed_clip_on_past_its_end_too() {
     assert_eq!(p.layers(t)[0].clip.id, first);
     assert_eq!(p.layers(t)[0].source, 3 * S / 2 - half_frame(&p));
 }
+
+#[test]
+fn a_transition_reaches_the_sounds_that_start_with_the_picture() {
+    let (mut p, second) = cut_with(TransitionKind::Dissolve);
+    let transition = clip(&p, 1).transition;
+    let of_sounds = |p: &Project| p.tracks[1].clips.iter().map(|c| c.transition).collect::<Vec<_>>();
+    assert_eq!(of_sounds(&p), [None, transition]);
+    p.set_transition(second, None);
+    assert_eq!(of_sounds(&p), [None, None]);
+    // Cut later than the picture, the sound has no part in its transition.
+    p.tracks[1].clips[1].cut_start(S);
+    p.set_transition(second, transition);
+    assert_eq!(of_sounds(&p), [None, None]);
+}
+
+#[test]
+fn a_file_from_before_sounds_crossed_over_gives_them_the_transition_of_their_picture() {
+    let (p, _) = cut_with(TransitionKind::Dissolve);
+    let mut nested = p.clone();
+    let all: Vec<u32> = nested.clips().map(|c| c.id).collect();
+    nested.nest(&all).unwrap();
+    let path = std::env::temp_dir().join(format!("one-cross-{}.json", std::process::id()));
+    for p in [p, nested] {
+        let mut old = p.clone();
+        fn silence(p: &mut Project) {
+            for c in &mut p.tracks[1].clips {
+                c.transition = None;
+            }
+            for m in &mut p.media {
+                if let Some(Generated::Sequence(inner)) = &mut m.generated {
+                    silence(inner);
+                }
+            }
+        }
+        silence(&mut old);
+        assert_ne!(old, p);
+        for (version, want) in [(9, &p), (10, &old)] {
+            let file = serde_json::json!({ "version": version, "project": &old });
+            std::fs::write(&path, file.to_string()).unwrap();
+            assert_eq!(&load(&path).unwrap(), want, "{version}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

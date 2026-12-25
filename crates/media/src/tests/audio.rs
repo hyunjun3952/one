@@ -211,3 +211,97 @@ fn a_clock_that_jumps_back_does_not_silence_what_follows() {
     drop(source);
     std::fs::remove_file(path).unwrap();
 }
+
+/// The left channel in blocks as playback asks for them, from sample `from`.
+fn left(p: &Project, from: i64, frames: usize) -> Vec<f32> {
+    let mut mixer = Mixer::new(48_000);
+    let blocks = (0..frames).step_by(1024).flat_map(|at| {
+        let mix = mixer.mix(p, from + at as i64, 1024.min(frames - at)).unwrap();
+        mix.into_iter().step_by(CHANNELS)
+    });
+    let heard = blocks.collect();
+    assert_eq!(mixer.take_failure(), None);
+    heard
+}
+
+/// A dissolve of a second into the second clip of the sound track.
+fn crossed(p: &mut Project) {
+    let kind = one_core::TransitionKind::Dissolve;
+    let duration = SECOND;
+    let second = p.tracks[1].clips[1].id;
+    p.set_transition(second, Some(one_core::Transition { kind, duration }));
+}
+
+/// The clip before the cut plays on past its end and fades out while the next one fades in.
+#[test]
+fn the_sounds_of_two_clips_cross_over_under_a_transition() {
+    // One level for each second. Mono plays at 0.707 on each side.
+    let level = |second: usize| (second + 1) as f32 * 0.1;
+    let samples: Vec<f32> = (0..6 * 48_000).map(|i| level(i / 48_000)).collect();
+    let (mut p, _, path) = project("cross", &samples);
+    let media = p.media[0].id;
+    p.tracks[1].clips.clear();
+    p.append_range(media, 0, 2 * SECOND).unwrap();
+    p.append_range(media, 4 * SECOND, 6 * SECOND).unwrap();
+    // A transition out of a clip replaces its fade out.
+    let first = p.tracks[1].clips[0].id;
+    p.set_sound(first, 1.0, 0, SECOND);
+    crossed(&mut p);
+    // The same with both parts inside sequences, whose clips end where the parts do.
+    let mut nested = p.clone();
+    for i in [0, 1] {
+        let clip = nested.tracks[1].clips[i].id;
+        nested.nest(&[clip]).unwrap();
+    }
+    let half = 0.5f32.sqrt();
+    for (at, before, after) in [
+        (1.9, level(1), 0.0),
+        (2.5, level(2) * half, level(4) * half),
+        (3.5, 0.0, level(5)),
+    ] {
+        let want = (before + after) * 0.707;
+        let sample = (at * 48_000.0) as usize;
+        let heard = left(&p, 0, 4 * 48_000)[sample];
+        assert!((heard - want).abs() < 0.01, "{at} s: {heard} not {want}");
+        // Playing from the middle of the transition is no different.
+        let jumped = left(&p, sample as i64, 1024)[0];
+        assert!((jumped - want).abs() < 0.01, "from {at} s: {jumped} not {want}");
+    }
+    // Nested, there is no more of the first part than its sequence holds.
+    let heard = left(&nested, 0, 4 * 48_000)[(2.5 * 48_000.0) as usize];
+    let want = level(4) * half * 0.707;
+    assert!((heard - want).abs() < 0.01, "nested: {heard} not {want}");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A nested sequence trimmed at its end has more to play under the transition.
+#[test]
+fn a_trimmed_sequence_plays_on_under_a_transition() {
+    let samples: Vec<f32> = (0..4 * 48_000).map(|i| (i / 48_000 + 1) as f32 * 0.1).collect();
+    let (mut p, _, path) = project("cross-nest", &samples);
+    let all: Vec<u32> = p.clips().map(|c| c.id).collect();
+    p.nest(&all).unwrap();
+    let nest = p.tracks[1].clips[0].id;
+    p.trim(nest, one_core::Edge::End, 2 * SECOND);
+    let file = p.media.iter().find(|m| m.generated.is_none()).unwrap().id;
+    p.append_range(file, 0, 2 * SECOND).unwrap();
+    crossed(&mut p);
+    let heard = left(&p, 0, 3 * 48_000)[(2.5 * 48_000.0) as usize];
+    let want = (0.3 + 0.1) * 0.5f32.sqrt() * 0.707;
+    assert!((heard - want).abs() < 0.01, "{heard} not {want}");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// As when a dissolve joins two cameras of one moment: crossing over must not be heard at all.
+#[test]
+fn a_recording_cut_in_two_sounds_unchanged_under_a_transition() {
+    let samples: Vec<f32> = (0..4 * 48_000).map(|i| (i as f32 * 0.06).sin() * 0.5).collect();
+    let (mut p, _, path) = project("cross-same", &samples);
+    let whole = left(&p, 0, 4 * 48_000);
+    p.split(2 * SECOND, None);
+    crossed(&mut p);
+    let cut = left(&p, 0, 4 * 48_000);
+    let apart = whole.iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(apart < 0.001, "{apart}");
+    std::fs::remove_file(path).unwrap();
+}
