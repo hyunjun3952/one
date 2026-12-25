@@ -42,9 +42,35 @@ use super::*;
 #[test]
 fn the_view_follows_playback_a_screen_at_a_time_either_way() {
     let span = 10 * SECOND;
-    assert_eq!(follow(0, span, 5 * SECOND), 0);
-    assert_eq!(follow(0, span, 11 * SECOND), 11 * SECOND);
-    assert_eq!(follow(20 * SECOND, span, 19 * SECOND), 9 * SECOND);
+    let film = 60 * SECOND;
+    assert_eq!(follow(0, span, 5 * SECOND, film), 0);
+    assert_eq!(follow(0, span, 11 * SECOND, film), 11 * SECOND);
+    assert_eq!(follow(20 * SECOND, span, 19 * SECOND, film), 9 * SECOND);
+    assert_eq!(
+        follow(0, span, film, film),
+        55 * SECOND,
+        "not an empty view after the end"
+    );
+}
+
+#[test]
+fn a_jump_while_paused_brings_the_playhead_into_view_and_a_scroll_away_from_it_stays() {
+    let mut b = Bench::new();
+    b.timeline.zoom = 400.0;
+    b.frame(vec![]);
+    let shown = |b: &Bench| {
+        let span = b.timeline.span(b.timeline.width);
+        (b.timeline.scroll..=b.timeline.scroll + span).contains(&b.playhead)
+    };
+    b.playhead = 10 * SECOND;
+    b.frame(vec![]);
+    assert!(shown(&b), "the end key");
+    b.timeline.scroll = 0;
+    b.frame(vec![]);
+    assert_eq!(b.timeline.scroll, 0, "scrolled away by hand");
+    b.playhead -= SECOND;
+    b.frame(vec![]);
+    assert!(shown(&b), "an arrow key");
 }
 use egui::{Event, Modifiers, PointerButton, RawInput};
 use one_core::Project;
