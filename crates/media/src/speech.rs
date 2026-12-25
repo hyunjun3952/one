@@ -162,6 +162,7 @@ impl Whisper {
 }
 
 /// What whisper is told was said before, so that it writes the hesitations it would otherwise leave out.
+/// On Windows it arrives in the PC's code page rather than in UTF-8, and changed nothing in the speech tried.
 const HESITATIONS: &str = "음... 어, 그러니까 음 어... 아 네, 음.";
 
 fn log_tail(path: &Path) -> String {
