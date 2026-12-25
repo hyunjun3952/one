@@ -464,3 +464,49 @@ fn a_missing_file_that_comes_back_is_read() {
     drop(app);
     let _ = std::fs::remove_dir_all(data);
 }
+
+#[test]
+fn relinking_one_missing_file_finds_the_others_of_their_names_beside_it() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("relink-many");
+    std::fs::create_dir_all(&data).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    let old = data.join("old");
+    // "c" is not there, and the second "b" lay in another folder: it may be some other file.
+    let files = [
+        old.join("a.wav"),
+        old.join("b.wav"),
+        old.join("c.wav"),
+        old.join("x/b.wav"),
+    ];
+    app.editor.edit(|p| {
+        for file in &files {
+            p.add_media(file.clone(), SECOND / 2, None, 1);
+        }
+    });
+    for name in ["a.wav", "b.wav"] {
+        let mut wav = one_media::Wav::create(&data.join(name), 48_000, 1).unwrap();
+        wav.push(&[0.0; 48_000]).unwrap();
+        wav.finish().unwrap();
+    }
+    app.analyze(&ctx);
+    let revision = app.editor.revision;
+    app.relink(app.editor.project.media[0].id, data.join("a.wav"));
+    let paths: Vec<_> = app.editor.project.media.iter().map(|m| m.path.clone()).collect();
+    assert_eq!(
+        paths,
+        [
+            data.join("a.wav"),
+            data.join("b.wav"),
+            files[2].clone(),
+            files[3].clone()
+        ]
+    );
+    assert!(app.message.ends_with("외 1개"), "{}", app.message);
+    assert!(app.editor.revision > revision);
+    app.editor.undo();
+    assert_eq!(app.editor.project.media[1].path, files[1], "one step takes both back");
+    drop(app);
+    let _ = std::fs::remove_dir_all(data);
+}

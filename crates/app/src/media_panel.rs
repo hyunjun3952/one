@@ -276,21 +276,61 @@ impl App {
         self.silences = None;
     }
 
+    /// The other missing files that have one of their name in `dir`. None that the project has already: two missing
+    /// files of one name would become the same one.
+    fn missing_found_in(&self, dir: &Path, picked: &Path) -> Vec<(u32, PathBuf, one_media::Info)> {
+        let media = &self.editor.project.media;
+        let mut taken: Vec<PathBuf> = media.iter().map(|m| m.path.clone()).collect();
+        taken.push(picked.to_owned());
+        let mut found = Vec::new();
+        for m in media.iter().filter(|m| self.library.gone.has(m)) {
+            let Some(path) = m.path.file_name().map(|name| dir.join(name)) else {
+                continue;
+            };
+            if !taken.contains(&path)
+                && path.is_file()
+                && let Ok(info) = one_media::probe(&path)
+            {
+                taken.push(path.clone());
+                found.push((m.id, path, info));
+            }
+        }
+        found
+    }
+
+    /// Points a file of the list at `path`, and the other missing ones at those of their name beside it.
     fn relink(&mut self, media: u32, path: PathBuf) {
+        fn point(p: &mut Project, (id, path, info): &(u32, PathBuf, one_media::Info)) -> anyhow::Result<()> {
+            p.relink(*id, path.clone(), info.duration, info.video.clone(), info.audio_streams)
+        }
         let path = stored_path(path);
-        // Clips outside an open sequence must be able to use the new file too.
-        let result = one_media::probe(&path).and_then(|i| {
-            let relink = |p: &mut Project| p.relink(media, path.clone(), i.duration, i.video.clone(), i.audio_streams);
-            relink(&mut self.editor.root())?;
+        let result = one_media::probe(&path).and_then(|info| {
+            let first = (media, path.clone(), info);
+            // Clips outside an open sequence must be able to use the new files too.
+            let mut root = self.editor.root();
+            point(&mut root, &first)?;
+            let mut files = path.parent().map_or_default(|dir| self.missing_found_in(dir, &path));
+            files.retain(|file| file.0 != media && point(&mut root, file).is_ok());
             self.pause();
             let mut result = Ok(());
-            self.editor.edit(|p| result = relink(p));
-            result
+            self.editor.edit(|p| {
+                result = point(p, &first);
+                if result.is_ok() {
+                    files.retain(|file| point(p, file).is_ok());
+                }
+            });
+            result.map(|()| files)
         });
         match result {
-            Ok(()) => {
+            Ok(others) => {
                 self.forget(media);
-                self.message = format!("다시 연결: {}", path.display());
+                for (id, ..) in &others {
+                    self.forget(*id);
+                }
+                self.message = match others.len() {
+                    0 => format!("다시 연결: {}", path.display()),
+                    n => format!("다시 연결: {} 외 {n}개", path.display()),
+                };
             }
             Err(e) => self.fail(format!("다시 연결 실패: {e:#}")),
         }
