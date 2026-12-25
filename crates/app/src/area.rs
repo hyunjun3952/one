@@ -87,12 +87,23 @@ impl App {
         let around = Rect::from_points(&shown.corners().map(|c| c.1)).expand(REACH);
         let response = ui.interact(around, held, egui::Sense::drag());
         let press = ui.input(|i| i.pointer.press_origin());
+        let grabbed = |ui: &mut egui::Ui| ui.data_mut(|d| d.remove::<(u32, Grab, Boxed, Pos2)>(held));
+        // A drag that ended unseen, with the clip deselected under it, must not be taken up again.
+        if response.drag_started() {
+            grabbed(ui);
+        }
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(from) = press
             && let Some(grab) = shown.grab(from)
         {
             self.editor.start_gesture(held);
             ui.data_mut(|d| d.insert_temp(held, (id, grab, shown, from)));
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape))
+            && ui.data(|d| d.get_temp::<(u32, Grab, Boxed, Pos2)>(held).is_some())
+        {
+            grabbed(ui);
+            self.editor.cancel_gesture();
         }
         let start: Option<(u32, Grab, Boxed, Pos2)> = ui.data(|d| d.get_temp(held));
         if let Some((clip, grab, before, from)) = start
@@ -102,7 +113,7 @@ impl App {
             self.put_area(held, id, within, before.dragged(grab, from, to, canvas.size() * 0.05));
         }
         if response.drag_stopped() {
-            ui.data_mut(|d| d.remove::<(u32, Grab, Boxed, Pos2)>(held));
+            grabbed(ui);
             self.editor.finish_gesture();
         }
         if let Some(at) = response.hover_pos()

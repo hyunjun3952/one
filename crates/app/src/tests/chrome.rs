@@ -278,3 +278,13 @@ fn the_automatic_edits_stand_together_under_their_own_heading() {
     // The heading holds only the automatic ones: the clip's own entries follow them.
     assert!(y(auto[4]) < y("선택한 클립 묶기"), "they come first");
 }
+
+#[test]
+fn another_note_gets_its_own_time() {
+    let start = Instant::now();
+    let mut seen = None;
+    note("저장했습니다", &mut seen, start);
+    let later = start + NOTE_FOR - std::time::Duration::from_secs(1);
+    assert_eq!(note("삭제했습니다", &mut seen, later), "삭제했습니다");
+    assert_eq!(note("삭제했습니다", &mut seen, start + NOTE_FOR), "삭제했습니다");
+}

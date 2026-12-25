@@ -95,7 +95,7 @@ struct App {
     /// The revision of the project that playback last followed.
     followed: u64,
     /// When the current message first showed in the status line.
-    message_since: Option<std::time::Instant>,
+    message_since: Option<(String, std::time::Instant)>,
     jobs: (Sender<Finished>, Receiver<Finished>),
     workers: Workers,
     library: Library,

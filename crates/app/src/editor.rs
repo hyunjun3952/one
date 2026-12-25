@@ -324,6 +324,16 @@ impl Editor {
         }
     }
 
+    /// Escape: the drag is given up and nothing of it is kept.
+    pub fn cancel_gesture(&mut self) {
+        if let Some((_, before)) = self.gesture.take()
+            && before != self.project
+        {
+            self.project = before;
+            self.changed();
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
     }

@@ -317,6 +317,12 @@ impl Timeline {
         rows
     }
 
+    /// Lets go of a drag without finishing it. Whether there was one.
+    pub(crate) fn give_up_drag(&mut self) -> bool {
+        self.marquee = None;
+        self.drag.take().is_some()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,

@@ -259,6 +259,13 @@ impl App {
     }
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
         if let Some(action) = self.shortcuts.rebinding {
+            // Ctrl+C, X, V and Shift+Delete come as these, without a key: waiting on would never end.
+            let clipboard = |e: &egui::Event| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_));
+            if ctx.input(|i| i.events.iter().any(clipboard)) {
+                self.shortcuts.rebinding = None;
+                self.message = "복사·잘라내기·붙여넣기 키는 지정할 수 없습니다".to_owned();
+                return;
+            }
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::Key {
@@ -280,6 +287,12 @@ impl App {
                     self.save_keys();
                 }
             }
+            return;
+        }
+        // egui ends a drag on Escape as if it was let go, which would keep it.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.timeline.give_up_drag() {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            self.editor.cancel_gesture();
             return;
         }
         // Before anything that holds keys back: leaving full screen must always work.

@@ -120,10 +120,13 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
 }
 
 impl App {
-    pub(crate) fn save_presets(&mut self) {
-        if let Err(e) = self.presets.save(&self.data) {
+    /// Whether they were written.
+    pub(crate) fn save_presets(&mut self) -> bool {
+        let saved = self.presets.save(&self.data);
+        if let Err(e) = &saved {
             self.fail(format!("프리셋 저장 실패: {e}"));
         }
+        saved.is_ok()
     }
 
     pub(crate) fn look_presets(&mut self, ui: &mut egui::Ui, clip: u32, current: &Look) {

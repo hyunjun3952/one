@@ -209,7 +209,9 @@ impl App {
         if let Some(s) = &mut self.source {
             s.scrubbing = response.dragged();
         }
-        if let Some(pos) = response.interact_pointer_pos() {
+        if let Some(pos) = response.interact_pointer_pos()
+            && ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
+        {
             let along = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
             // Stopped while dragged, so that the audio device is not reopened on every frame.
             self.pause();

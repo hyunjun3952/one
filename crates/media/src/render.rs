@@ -92,6 +92,13 @@ impl Renderer {
                     let wider = (scale - 1.0) * (1.0 - l - r) / 2.0;
                     let taller = (scale - 1.0) * (1.0 - t - b) / 2.0;
                     look.area = [l + x - wider, t + y - taller, r - x - wider, b - y - taller];
+                    // As for a clip: without its LUT the rest of the look still shows.
+                    if let Some(path) = look.lut.as_deref()
+                        && let Err(e) = self.grader.lut(path)
+                    {
+                        self.problems.push(format!("{e:#}"));
+                        look.lut = None;
+                    }
                     items.push(Item::Adjust {
                         look: Box::new(look),
                         opacity: layer.opacity,

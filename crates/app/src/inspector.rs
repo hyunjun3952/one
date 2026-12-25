@@ -513,6 +513,7 @@ impl App {
                     "길이",
                     egui::DragValue::new(&mut length)
                         .range(0.1..=longest.max(0.1))
+                        .clamp_existing_to_range(false)
                         .speed(0.05)
                         .suffix("초"),
                 );

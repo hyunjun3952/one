@@ -69,12 +69,13 @@ impl Lut {
     pub fn load(path: &Path) -> Result<Self> {
         let file = std::fs::File::open(path)?;
         ensure!(file.metadata()?.is_file(), "not a file");
-        let mut text = String::new();
-        file.take(LUT_BYTES + 1).read_to_string(&mut text)?;
-        if text.len() as u64 > LUT_BYTES {
+        let mut bytes = Vec::new();
+        file.take(LUT_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LUT_BYTES {
             bail!("larger than {} MB", LUT_BYTES >> 20);
         }
-        Self::parse(&text)
+        // Only the title and comments may hold other than ASCII, in whatever encoding, and they are not used.
+        Self::parse(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}'))
     }
 
     /// Trilinear interpolation.

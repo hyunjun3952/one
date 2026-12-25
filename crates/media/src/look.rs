@@ -319,7 +319,7 @@ pub struct Grader {
 }
 
 impl Grader {
-    fn lut(&mut self, path: &Path) -> Result<Arc<Lut>> {
+    pub(crate) fn lut(&mut self, path: &Path) -> Result<Arc<Lut>> {
         let time = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         let found = self.luts.iter().position(|(p, ..)| p == path);
         let entry = match found.map(|i| self.luts.remove(i)) {
