@@ -3,11 +3,12 @@ use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
 use one_core::{Media, Project, SECOND, Time};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
 pub enum Finished {
@@ -17,6 +18,63 @@ pub enum Finished {
     Proxy(u32, PathBuf, Option<String>),
     /// A picture of the timeline was written, or why not.
     Saved(PathBuf, Result<(), String>),
+}
+
+/// Which files are gone. The disk is asked on a thread every two seconds: a network drive that is off answers only
+/// after many, and the list asks on every frame.
+#[derive(Default)]
+pub(crate) struct Gone {
+    paths: HashSet<PathBuf>,
+    asked: Option<Instant>,
+    answer: Option<Receiver<Vec<(PathBuf, bool)>>>,
+}
+
+impl Gone {
+    pub(crate) fn has(&self, m: &Media) -> bool {
+        self.paths.contains(&m.path)
+    }
+
+    fn set(&mut self, path: PathBuf, gone: bool) {
+        if gone {
+            self.paths.insert(path);
+        } else {
+            self.paths.remove(&path);
+        }
+    }
+
+    fn look(&mut self, media: &[Media], ctx: &egui::Context) {
+        if let Some(answer) = &self.answer {
+            match answer.try_recv() {
+                Ok(found) => {
+                    for (path, gone) in found {
+                        self.set(path, gone);
+                    }
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            (self.answer, self.asked) = (None, Some(Instant::now()));
+        }
+        if self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        let files = media.iter().filter(|m| m.generated.is_none());
+        let asked: Vec<(PathBuf, bool)> = files.map(|m| (m.path.clone(), self.has(m))).collect();
+        if asked.is_empty() {
+            return;
+        }
+        let (send, answer) = channel();
+        self.answer = Some(answer);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found: Vec<(PathBuf, bool)> = asked.iter().map(|(p, _)| (p.clone(), !p.exists())).collect();
+            let changed = found != asked;
+            let _ = send.send(found);
+            if changed {
+                ctx.request_repaint();
+            }
+        });
+    }
 }
 
 /// What was asked for of a file: from which path, by which analysis, and whether the file was missing then.
@@ -341,8 +399,9 @@ impl App {
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
         self.forget_removed();
+        self.library.gone.look(&self.editor.project.media, ctx);
         let mut new = false;
-        // A missing file is looked for again on every frame, and analysed once it is there (a drive plugged in).
+        // A missing file is looked for again and again, and analysed once it is there (a drive plugged in).
         let changed: Vec<Media> = self
             .editor
             .project
@@ -354,7 +413,7 @@ impl App {
                         .library
                         .analyzed
                         .get(&m.id)
-                        .is_none_or(|a| a.path != m.path || a.missing && m.path.exists())
+                        .is_none_or(|a| a.path != m.path || a.missing && !self.library.gone.has(m))
             })
             .cloned()
             .collect();
@@ -365,6 +424,7 @@ impl App {
             self.library.analyses += 1;
             let run = self.library.analyses;
             let missing = !m.path.exists();
+            self.library.gone.set(m.path.clone(), missing);
             self.library.analyzed.insert(
                 m.id,
                 Analyzed {
@@ -482,7 +542,8 @@ impl App {
             // Drag the picture or the name onto the timeline to lay it there (see `Timeline::take_drop`).
             // Not the whole card: a hand that moves while clicking a button would drag instead.
             // A file that is gone cannot be laid on the timeline.
-            let face = if m.path.exists() {
+            let gone = self.library.gone.has(m);
+            let face = if !gone {
                 let source = ui.scope_id().with(("media", m.id));
                 // One of several picked files takes the others along.
                 let ids = if self.library.selected.contains(&m.id) {
@@ -498,7 +559,7 @@ impl App {
                 let face = ui.scope(|ui| self.media_face(ui, m));
                 face.response.interact(egui::Sense::click())
             };
-            if face.double_clicked() && m.path.exists() && !m.is_still() {
+            if face.double_clicked() && !gone && !m.is_still() {
                 *click = Some(Click::Source(m.id));
             } else if face.clicked() {
                 *click = Some(Click::Pick(m.id, ui.input(|i| i.modifiers.command)));
@@ -510,7 +571,7 @@ impl App {
                 ui.add(egui::Label::new(m.tags.join(", ")).wrap());
             }
             // Only the picked file shows its buttons, so that many files fit. A missing one asks to be found.
-            if self.library.selected.contains(&m.id) || !m.path.exists() {
+            if self.library.selected.contains(&m.id) || gone {
                 self.media_buttons(ui, m, click);
             }
         });
@@ -531,7 +592,7 @@ impl App {
             entry(ui, &format!("{count}개 제거"), Click::RemovePicked);
             return;
         }
-        if m.path.exists() {
+        if !self.library.gone.has(m) {
             entry(ui, "타임라인에 추가", Click::Append(m.id));
             entry(ui, "재생 위치에 겹치기", Click::Overlay(m.id));
             if !m.is_still() {
@@ -576,7 +637,7 @@ impl App {
     }
 
     fn media_buttons(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
-        if !m.path.exists() {
+        if self.library.gone.has(m) {
             ui.colored_label(crate::chrome::DANGER, "파일 없음");
             if ui.button("다시 연결").clicked() {
                 *click = Some(Click::Relink(m.id));

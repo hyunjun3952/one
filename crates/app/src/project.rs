@@ -127,6 +127,7 @@ impl App {
             typed,
             open_bins,
             analyzed,
+            gone,
             analyses: _,
             thumbnails,
             peaks,
@@ -162,6 +163,7 @@ impl App {
         typed.get_mut().clear();
         open_bins.clear();
         analyzed.clear();
+        *gone = Default::default();
         thumbnails.clear();
         peaks.clear();
         // Work still running for the old project answers to nobody, and its results would be put on whatever has the

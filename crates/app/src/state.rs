@@ -35,6 +35,7 @@ pub(crate) struct Library {
     pub open_bins: std::collections::BTreeSet<String>,
     /// Media whose thumbnail and waveform were already asked for.
     pub analyzed: HashMap<u32, media_panel::Analyzed>,
+    pub gone: media_panel::Gone,
     /// Analyses started so far, to tell the results of an old one from a new one.
     pub analyses: u64,
     pub thumbnails: timeline::Thumbnails,

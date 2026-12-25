@@ -289,6 +289,7 @@ fn a_missing_file_offers_only_to_be_found_again_and_the_search_hides_the_rest() 
         p.set_media_tags(id, "Interview");
         p.add_media("other.mp4".into(), SECOND, None, 1);
     });
+    app.analyze(&egui::Context::default());
     let mut probe = crate::tests::probe::Probe::default();
     assert!(probe.shows("다시 연결", |ui| app.media_list(ui)));
     assert!(probe.shows("인터뷰", |ui| app.media_list(ui)));
@@ -436,5 +437,30 @@ fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
     app.timeline.selected = vec![1];
     probe.words(|ui| app.media_list(ui));
     assert_eq!(app.editor.project.media(b).unwrap().bin, "음악");
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// A drive that is plugged in again.
+#[test]
+fn a_missing_file_that_comes_back_is_read() {
+    let data = crate::tests::support::data_dir("comes-back");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("a.wav");
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data.clone());
+    app.editor.edit(|p| _ = p.add_media(file.clone(), SECOND, None, 1));
+    app.analyze(&ctx);
+    let id = app.editor.project.media[0].id;
+    assert!(app.library.analyzed[&id].missing);
+    std::fs::write(&file, b"x").unwrap();
+    let start = Instant::now();
+    while app.library.analyzed[&id].missing {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        app.library.gone.asked = None;
+        std::thread::sleep(Duration::from_millis(5));
+        app.analyze(&ctx);
+    }
+    assert!(!app.library.gone.has(&app.editor.project.media[0]));
+    drop(app);
     let _ = std::fs::remove_dir_all(data);
 }

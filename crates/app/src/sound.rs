@@ -168,7 +168,7 @@ impl App {
             .filter(|c| !self.library.peaks.contains_key(&(c.media, c.stream)))
             .all(|c| {
                 p.media(c.media)
-                    .is_none_or(|m| m.generated.is_some() || !m.path.exists())
+                    .is_none_or(|m| m.generated.is_some() || self.library.gone.has(m))
             })
     }
 

@@ -193,6 +193,7 @@ fn found_silences_are_kept_until_the_project_changes() {
 #[test]
 fn silences_are_found_when_a_file_is_missing() {
     let mut app = app("gone-wave");
+    app.analyze(&egui::Context::default());
     assert_eq!(app.found_silences(&sound::Silence::default()), Some(Vec::new()));
     app.editor.edit(|p| p.media[0].path = env!("CARGO_MANIFEST_DIR").into());
     assert_eq!(
