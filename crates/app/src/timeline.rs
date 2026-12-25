@@ -232,8 +232,11 @@ fn follow(scroll: Time, span: Time, playhead: Time, duration: Time) -> Time {
         scroll
     } else if playhead < scroll {
         (playhead - span).max(0)
-    } else {
+    } else if playhead <= duration {
         playhead.min((duration - span / 2).max(0))
+    } else {
+        // A narration take can run past the end of the film.
+        playhead
     }
 }
 

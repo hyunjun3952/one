@@ -45,6 +45,7 @@ fn the_view_follows_playback_a_screen_at_a_time_either_way() {
     let film = 60 * SECOND;
     assert_eq!(follow(0, span, 5 * SECOND, film), 0);
     assert_eq!(follow(0, span, 11 * SECOND, film), 11 * SECOND);
+    assert_eq!(follow(0, span, 70 * SECOND, film), 70 * SECOND, "a take past the end");
     assert_eq!(follow(20 * SECOND, span, 19 * SECOND, film), 9 * SECOND);
     assert_eq!(
         follow(0, span, film, film),

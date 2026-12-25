@@ -437,6 +437,21 @@ fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
     app.timeline.selected = vec![1];
     probe.words(|ui| app.media_list(ui));
     assert_eq!(app.editor.project.media(b).unwrap().bin, "음악");
+
+    // A field that only has the focus does not put its text back over an undo.
+    app.timeline.selected.clear();
+    probe.click("b.wav", |ui| app.media_list(ui));
+    probe.click("더 보기", |ui| app.media_list(ui));
+    probe.click("태그", |ui| app.media_list(ui));
+    probe.type_text("x", |ui| app.media_list(ui));
+    probe.click("a.wav", |ui| app.media_list(ui));
+    probe.click("b.wav", |ui| app.media_list(ui));
+    probe.click_last("x", |ui| app.media_list(ui));
+    app.editor.undo();
+    probe.words(|ui| app.media_list(ui));
+    app.timeline.selected = vec![1];
+    probe.words(|ui| app.media_list(ui));
+    assert_eq!(app.editor.project.media(b).unwrap().tags.len(), 0);
     let _ = std::fs::remove_dir_all(data);
 }
 

@@ -289,8 +289,16 @@ impl App {
         let Some(folder) = self.exporting.finished.as_deref().and_then(Path::parent) else {
             return;
         };
-        let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
-        if let Err(e) = std::process::Command::new(program).arg(folder).spawn() {
+        #[cfg(windows)]
+        let spawned = {
+            use std::os::windows::process::CommandExt;
+            // Quoted by hand: `explorer` also splits at a comma, and `arg` only quotes around spaces.
+            let quoted = format!("\"{}\"", folder.display());
+            std::process::Command::new("explorer").raw_arg(quoted).spawn()
+        };
+        #[cfg(not(windows))]
+        let spawned = std::process::Command::new("xdg-open").arg(folder).spawn();
+        if let Err(e) = spawned {
             self.fail(format!("폴더 열기 실패: {e}"));
         }
     }

@@ -585,9 +585,11 @@ impl App {
             let gone = self.library.gone.has(m);
             let face = if !gone {
                 let source = ui.scope_id().with(("media", m.id));
-                // One of several picked files takes the others along.
-                let ids = if self.library.selected.contains(&m.id) {
-                    self.picked_media()
+                // One of several picked files takes the others along, whatever is selected on the timeline.
+                let ids: Vec<u32> = if self.library.selected.contains(&m.id) {
+                    let media = self.editor.project.media.iter();
+                    let picked = media.filter(|m| self.library.selected.contains(&m.id) && !self.library.gone.has(m));
+                    picked.map(|m| m.id).collect()
                 } else {
                     vec![m.id]
                 };
@@ -755,7 +757,8 @@ impl App {
         // Its own id, or the field loses the focus when tags appear above it.
         let id = ui.scope_id().with((hint, m.id));
         let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(hint));
-        if response.has_focus() {
+        // Only what the user changed: an untouched field must not put its old text back over an undo.
+        if response.changed() {
             typed.retain(|t| (t.media, t.field) != (m.id, field));
             typed.push(Typed {
                 media: m.id,

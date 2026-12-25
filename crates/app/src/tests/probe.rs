@@ -67,6 +67,18 @@ impl Probe {
         let found = self.words(&mut draw);
         let at = found.iter().find(|w| w.0 == text);
         let at = at.unwrap_or_else(|| panic!("no {text:?} in {found:?}")).1;
+        self.click_at(modifiers, at, draw);
+    }
+
+    /// Clicks on the last of the words that are exactly `text`: a field below a label that says the same.
+    pub fn click_last(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) {
+        let found = self.words(&mut draw);
+        let at = found.iter().rfind(|w| w.0 == text);
+        let at = at.unwrap_or_else(|| panic!("no {text:?} in {found:?}")).1;
+        self.click_at(Modifiers::NONE, at, draw);
+    }
+
+    fn click_at(&mut self, modifiers: Modifiers, at: Pos2, mut draw: impl FnMut(&mut egui::Ui)) {
         self.frame(modifiers, Some(Event::PointerMoved(at)), &mut draw);
         for pressed in [true, false] {
             let button = crate::tests::support::pointer(at, PointerButton::Primary, pressed, modifiers);
