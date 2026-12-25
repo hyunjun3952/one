@@ -433,7 +433,7 @@ impl Track {
     }
 }
 
-/// New states of single clips: track, index in the track, clip.
+/// New states of single clips: the track it goes on, its index on the track it is on, the clip.
 pub type ClipEdits = Vec<(usize, usize, Clip)>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -17,7 +17,7 @@ impl Transform {
 }
 
 impl Project {
-    fn track_index(&self, clip: u32) -> Option<usize> {
+    pub(crate) fn track_index(&self, clip: u32) -> Option<usize> {
         self.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == clip))
     }
 
