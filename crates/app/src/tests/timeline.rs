@@ -467,28 +467,29 @@ fn the_playhead_sticks_to_a_clip_end_unless_snapping_is_off() {
 }
 
 #[test]
-fn a_file_dropped_on_the_timeline_is_laid_over_at_the_pointer_as_one_undo_step() {
+fn files_dropped_on_the_timeline_are_laid_over_from_the_pointer_on_as_one_undo_step() {
     let mut b = Bench::new();
-    let id = {
-        let mut id = 0;
-        b.editor.edit(|p| id = p.add_media("b.mp4".into(), 2 * SECOND, None, 1));
-        id
-    };
+    let mut ids = Vec::new();
+    b.editor.edit(|p| {
+        ids = ["b.wav", "c.wav"]
+            .map(|n| p.add_media(n.into(), 2 * SECOND, None, 1))
+            .to_vec();
+    });
     let steps = b.editor.revision;
     let to = at(5.0);
     let button = |pressed| crate::tests::support::pointer(to, PointerButton::Primary, pressed, Modifiers::NONE);
     b.frame(vec![Event::PointerMoved(to)]);
-    egui::DragAndDrop::set_payload(&b.ctx, id);
+    egui::DragAndDrop::set_payload(&b.ctx, ids.clone());
     b.frame(vec![button(true)]);
     b.frame(vec![button(false)]);
     b.frame(vec![]);
-    let sound = b.editor.project.clips().filter(|c| c.media == id).collect::<Vec<_>>();
-    assert_eq!(sound.len(), 1);
-    assert_eq!(sound[0].start, 5 * SECOND);
+    let sound = b.editor.project.clips().filter(|c| ids.contains(&c.media));
+    let placed: Vec<_> = sound.map(|c| (c.media, c.start / SECOND)).collect();
+    assert_eq!(placed, [(ids[0], 5), (ids[1], 7)]);
     assert!(b.editor.revision > steps);
     b.editor.undo();
     assert!(
-        b.editor.project.clips().all(|c| c.media != id),
+        b.editor.project.clips().all(|c| !ids.contains(&c.media)),
         "one undo takes it all back"
     );
 }

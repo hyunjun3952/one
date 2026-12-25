@@ -559,8 +559,8 @@ impl Timeline {
         }
     }
 
-    /// A media entry dragged from the media list: where it would land while over the timeline, laid there when let go.
-    /// On an empty timeline it starts the film; otherwise it goes over it, like "위에 겹치기".
+    /// Files dragged from the media list: where they would land while over the timeline, laid there one after another
+    /// when let go. On an empty timeline they start the film; otherwise they go over it, like "위에 겹치기".
     pub(super) fn take_drop(
         &mut self,
         ui: &egui::Ui,
@@ -575,14 +575,17 @@ impl Timeline {
                 .map_or(area.left() + HEADER, |p| p.x);
             editor.project.snap(s.time(area, x).max(0), s.near(), &[], &[head])
         };
-        self.drop_at = response.dnd_hover_payload::<u32>().map(|_| at(self, editor));
-        if let Some(media) = response.dnd_release_payload::<u32>() {
-            let t = at(self, editor);
+        self.drop_at = response.dnd_hover_payload::<Vec<u32>>().map(|_| at(self, editor));
+        if let Some(media) = response.dnd_release_payload::<Vec<u32>>() {
+            let mut t = at(self, editor);
             editor.edit(|p| {
-                if p.duration() == 0 {
-                    p.append(*media);
-                } else {
-                    p.overlay(*media, t);
+                let empty = p.duration() == 0;
+                for &id in media.iter() {
+                    if empty {
+                        p.append(id);
+                    } else if let Some(group) = p.overlay(id, t) {
+                        t = p.group(group).map(|c| c.end()).max().unwrap_or(t);
+                    }
                 }
             });
         }

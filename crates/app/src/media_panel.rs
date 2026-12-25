@@ -484,7 +484,13 @@ impl App {
             // A file that is gone cannot be laid on the timeline.
             let face = if m.path.exists() {
                 let source = ui.scope_id().with(("media", m.id));
-                let face = ui.dnd_drag_source(source, m.id, |ui| self.media_face(ui, m));
+                // One of several picked files takes the others along.
+                let ids = if self.library.selected.contains(&m.id) {
+                    self.picked_media()
+                } else {
+                    vec![m.id]
+                };
+                let face = ui.dnd_drag_source(source, ids, |ui| self.media_face(ui, m));
                 face.response
                     .interact(egui::Sense::click())
                     .on_hover_text("더블클릭: 원본 보기 · Ctrl+클릭: 여러 개 선택")
