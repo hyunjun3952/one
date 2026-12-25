@@ -138,12 +138,25 @@ impl Project {
             .unwrap_or_else(|| self.add_track(TrackKind::Video));
         let id = picture.id;
         self.insert(track, picture);
-        for set in &mut self.multicams {
-            set.retain(|a| !cameras.contains(&a.media));
-        }
-        self.multicams.retain(|set| set.len() > 1);
-        self.multicams.push(angles);
+        self.add_multicam(angles);
         Ok(id)
+    }
+
+    /// Its cameras leave the multicams they were in: a file is an angle of one at most.
+    fn add_multicam(&mut self, angles: Vec<Angle>) {
+        for set in &mut self.multicams {
+            set.retain(|a| angles.iter().all(|new| new.media != a.media));
+        }
+        self.multicams.push(angles);
+        self.multicams.retain(|set| set.len() > 1);
+    }
+
+    /// Takes over a multicam from inside a sequence, unless one here has all its cameras already.
+    pub(crate) fn bring_multicam(&mut self, angles: Vec<Angle>) {
+        let has_all = |set: &Vec<Angle>| angles.iter().all(|new| set.iter().any(|a| a.media == new.media));
+        if !self.multicams.iter().any(has_all) {
+            self.add_multicam(angles);
+        }
     }
 
     /// The picture and sound of the recording `group`, if it can be part of a multicam.

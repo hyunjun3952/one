@@ -1,7 +1,7 @@
 //! Nested sequences: how deep they go, and what becomes of one that no clip uses.
 mod common;
 use common::*;
-use one_core::{Generated, Project, TrackKind, Transition, TransitionKind, load, save};
+use one_core::{Angle, Generated, Project, TrackKind, Transition, TransitionKind, load, save};
 
 fn nest_all(p: &mut Project) -> Option<u32> {
     let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
@@ -229,4 +229,31 @@ fn a_dissolve_from_the_clip_before_survives_nesting_and_unnesting() {
     assert!(inner.clips().all(|c| c.transition.is_none()), "not dissolved twice");
     assert!(p.unnest(group));
     assert_eq!(mixed(&p), before);
+}
+
+#[test]
+fn a_multicam_made_inside_a_sequence_comes_out_with_it() {
+    let (mut p, _) = film(10);
+    let group = nest_all(&mut p).unwrap();
+    let sequence = sequence_of(&p, group);
+    let mut inner = p.open_sequence(sequence).unwrap();
+    let first = inner.media[0].id;
+    let second = inner.add_media("second.mkv".into(), 10 * S, Some(video(1920, 1080)), 1);
+    let angle = |media| Angle {
+        media,
+        lead: 0,
+        style: None,
+    };
+    inner.multicams.push(vec![angle(first), angle(second)]);
+    p.set_sequence(sequence, inner);
+    // The same file, listed outside under an id of its own since.
+    let outside = p.add_media("second.mkv".into(), 10 * S, Some(video(1920, 1080)), 1);
+    assert!(p.unnest(group));
+    assert!(p.switch_angle(3 * S, 1));
+    assert_eq!(p.visible(4 * S).unwrap().media, outside);
+    // Nested again and brought back, it is the same one.
+    let made = p.multicams.clone();
+    let group = nest_all(&mut p).unwrap();
+    assert!(p.unnest(group));
+    assert_eq!(p.multicams, made);
 }

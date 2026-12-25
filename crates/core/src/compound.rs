@@ -361,6 +361,17 @@ impl Project {
         true
     }
 
+    /// What `media` of a sequence is outside it. Files keep their ids from before; anything made up gets a new one,
+    /// the same for each use.
+    fn bring_media(&mut self, inner: &Project, media: u32, brought: &mut HashMap<u32, u32>) -> u32 {
+        let m = inner.media(media).unwrap();
+        if m.generated.is_none() && self.media(media).is_some() {
+            return media;
+        }
+        // A file imported inside may be listed here already.
+        *brought.entry(media).or_insert_with(|| self.adopt(m))
+    }
+
     /// Puts the clips of a nested sequence back where its clip is, as far as that clip was trimmed.
     /// The clip's own transform, look and sound settings are lost, not its transition. Not for a changed speed.
     pub fn unnest(&mut self, group: u32) -> bool {
@@ -431,15 +442,18 @@ impl Project {
                     }
                     c.id = self.id();
                     c.group = *groups.entry(c.group).or_insert_with(|| self.id());
-                    // Files keep their ids from before; anything made up gets a new one.
-                    let m = inner.media(c.media).unwrap().clone();
-                    if m.generated.is_some() || self.media(m.id).is_none() {
-                        // A file imported inside may be listed here already.
-                        c.media = *medias.entry(m.id).or_insert_with(|| self.adopt(&m));
-                    }
+                    c.media = self.bring_media(&inner, c.media, &mut medias);
                     self.insert(index, c);
                 }
                 self.tracks[index].locked = lock;
+            }
+            for mut set in std::mem::take(&mut inner.multicams) {
+                // A file from outside may name a camera that it does not list.
+                set.retain(|a| inner.media(a.media).is_some());
+                for a in &mut set {
+                    a.media = self.bring_media(&inner, a.media, &mut medias);
+                }
+                self.bring_multicam(set);
             }
         }
         // Linked copies of the sequence took the same text out of it; each needs its own.
