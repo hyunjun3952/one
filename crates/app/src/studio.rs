@@ -5,8 +5,7 @@ use crate::keys::Action;
 use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
 use one_core::{Anim, Blend, Generated, Key, Look, Mask, SECOND, SubtitleStyle, Title, TrackKind};
-use one_media::Colour;
-use one_media::{Canvas, VECTOR, WAVE, vectorscope, waveform};
+use one_media::{Canvas, Colour, VECTOR, WAVE, vectorscope, waveform};
 use std::sync::Arc;
 
 /// How long a new title or adjustment layer lasts.
@@ -41,7 +40,7 @@ impl App {
         }
         let (at, mut clip) = (self.playhead, None);
         let title = Title::templates()[template].1.clone();
-        self.editor.edit(|p| clip = p.add_title(at, NEW, title));
+        self.editor.edit(|p| clip = Some(p.add_title(at, NEW, title)));
         self.select_new(clip);
     }
 
@@ -50,7 +49,7 @@ impl App {
             return;
         }
         let (at, mut clip) = (self.playhead, None);
-        self.editor.edit(|p| clip = p.add_adjustment(at, NEW));
+        self.editor.edit(|p| clip = Some(p.add_adjustment(at, NEW)));
         self.select_new(clip);
     }
 
@@ -242,7 +241,7 @@ impl App {
         curve(ui, responses, &mut look.curves[self.view.curve]);
     }
 
-    pub fn cut_out_controls(&mut self, ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
+    pub fn cut_out_controls(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, look: &mut Look) {
         let mut keyed = look.key.is_some();
         let toggled = crate::chrome::check(ui, &mut keyed, "크로마키");
         if toggled.changed() {
@@ -269,7 +268,7 @@ impl App {
                 responses.push(ui.radio_value(&mut mask.ellipse, true, "타원"));
                 responses.push(crate::chrome::check(ui, &mut mask.invert, "반전"));
             });
-            for (i, name) in ["왼쪽", "위", "오른쪽", "아래"].into_iter().enumerate() {
+            for (i, name) in crate::inspector::SIDES.into_iter().enumerate() {
                 slider(ui, responses, &mut mask.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);
             }
             slider(ui, responses, &mut mask.feather, 0.0..=0.5, "가장자리 흐림", 100.0);

@@ -1,7 +1,6 @@
 use super::*;
 use one_core::Transform;
-use one_media::Colour;
-use one_media::{Canvas, rgb};
+use one_media::{Canvas, Colour, rgb};
 
 const SIZE: (u32, u32) = (64, 36);
 

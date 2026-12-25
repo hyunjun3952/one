@@ -28,14 +28,6 @@ fn put<T>(list: &mut Vec<(String, T)>, name: &str, value: T) -> bool {
 }
 
 impl Presets {
-    pub fn put_look(&mut self, name: &str, look: Look) -> bool {
-        put(&mut self.looks, name, look)
-    }
-
-    pub fn put_style(&mut self, name: &str, style: SubtitleStyle) -> bool {
-        put(&mut self.styles, name, style)
-    }
-
     /// A missing file gives none. A damaged one is moved to `presets.json.broken` first, so that the next
     /// save does not write over what was in it.
     pub fn load(data: &Path) -> Self {
@@ -55,7 +47,7 @@ impl Presets {
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data)?;
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::editor::replace_file(&data.join(FILE), text.as_bytes())
+        one_core::write_whole(&data.join(FILE), text)
     }
 }
 
@@ -144,7 +136,7 @@ impl App {
                 self.save_presets();
             }
             Some(Choice::Save(name)) => {
-                self.presets.put_look(&name, current.clone());
+                put(&mut self.presets.looks, &name, current.clone());
                 self.save_presets();
                 self.message = format!("\"{name}\" 프리셋 저장");
             }
@@ -167,8 +159,7 @@ impl App {
                 self.save_presets();
             }
             Some(Choice::Save(name)) => {
-                let style = self.editor.project.style.clone();
-                self.presets.put_style(&name, style);
+                put(&mut self.presets.styles, &name, self.editor.project.style.clone());
                 self.save_presets();
                 self.message = format!("\"{name}\" 프리셋 저장");
             }

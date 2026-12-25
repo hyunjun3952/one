@@ -1,6 +1,5 @@
 use super::*;
-use crate::Colour;
-use crate::{Grader, Item};
+use crate::{Colour, Grader, Item};
 use one_core::{Blend, Look, Mask, Transform};
 use std::sync::Arc;
 
@@ -244,7 +243,7 @@ fn a_turned_area_hides_what_it_lies_on_and_no_more() {
         slot: 1,
     };
     let seen = noise((64, 32), 7, false);
-    let original = seen.nv12.clone();
+    let original = seen.nv12;
     let draw = |angle| {
         let below = Item::Picture {
             frame: Arc::new(Frame {
@@ -417,7 +416,7 @@ fn a_scaled_picture_is_what_one_thread_would_make() {
             });
             // SAFETY: the frame is ours.
             unsafe {
-                (*source.nv12.as_mut_ptr()).chroma_location = ffmpeg_next::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT
+                (*source.nv12.as_mut_ptr()).chroma_location = ffmpeg_next::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT;
             };
             let mut canvas = Canvas::new(
                 (640, 360),

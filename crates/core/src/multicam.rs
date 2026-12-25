@@ -287,6 +287,7 @@ impl Project {
             .collect()
     }
 }
+
 #[cfg(test)]
 #[path = "tests/multicam.rs"]
 mod tests;

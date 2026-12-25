@@ -37,7 +37,7 @@ fn dragging_a_wheel_towards_red_adds_red() {
     let rect = place(vec2(64.0, 64.0));
     let mut rgb = [0.0; 3];
     drag(rect.center(), pos2(rect.center().x, rect.top()), |ui, r| {
-        wheel(ui, r, &mut rgb)
+        wheel(ui, r, &mut rgb);
     });
     assert!(rgb[0] > 0.3 && rgb[1] < 0.0 && rgb[2] < 0.0, "{rgb:?}");
 }
@@ -88,22 +88,20 @@ fn scopes_are_measured_again_only_for_another_picture() {
 
 #[test]
 fn keying_and_masking_are_switched_on_with_their_usual_values() {
-    let data = crate::tests::support::data_dir("cut-out");
-    let mut app = App::new(&egui::Context::default(), data);
     let mut look = Look::default();
     let mut probe = crate::tests::probe::Probe::default();
     let mut responses = Vec::new();
     for label in ["크로마키", "마스크"] {
-        probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
+        probe.click(label, |ui| App::cut_out_controls(ui, &mut responses, &mut look));
     }
     assert_eq!((&look.key, &look.mask), (&Some(Key::default()), &Some(Mask::default())));
     for label in ["타원", "반전"] {
-        probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
+        probe.click(label, |ui| App::cut_out_controls(ui, &mut responses, &mut look));
     }
     let mask = look.mask.unwrap();
     assert!(mask.ellipse && mask.invert);
     for label in ["크로마키", "마스크"] {
-        probe.click(label, |ui| app.cut_out_controls(ui, &mut responses, &mut look));
+        probe.click(label, |ui| App::cut_out_controls(ui, &mut responses, &mut look));
     }
     assert_eq!((look.key, look.mask), (None, None));
 }

@@ -15,6 +15,7 @@ pub struct Matte {
 
 impl Matte {
     /// The same with `range` analysed too.
+    #[must_use]
     pub fn with(mut self, range: (Time, Time)) -> Self {
         self.done.push(range);
         self.done.sort();

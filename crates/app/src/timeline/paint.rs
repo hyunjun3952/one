@@ -67,12 +67,12 @@ impl Timeline {
         };
         for (row, (index, name)) in rows.iter().enumerate() {
             let track = &editor.project.tracks[*index];
-            let top = area.top() + RULER + row as f32 * self.row;
+            let top = self.row_top(area, row);
             painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
             self.paint_header(&painter, area, row, *index, name, track);
             self.paint_clips(&body, area, top, track, &scene);
         }
-        self.paint_cues(&painter, &body, area, self.cue_row(area, rows.len()), editor);
+        self.paint_cues(&painter, &body, area, self.row_top(area, rows.len()), editor);
         self.paint_marks(&body, area, editor);
         self.paint_playhead(&painter, &body, area, playhead);
         self.paint_readout(ui, &painter, area, editor);

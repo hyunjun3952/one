@@ -1,5 +1,5 @@
 //! Smaller copies with a keyframe twice a second, for footage that is slow to seek or decode.
-use crate::compose::Scaler;
+use crate::compose::{Scaler, upright_size};
 use crate::encoders::{self, EncoderFailed, EncoderUse};
 use crate::export::hardware_failure;
 use crate::{Canvas, Cursor};
@@ -36,10 +36,7 @@ fn write(
     let mut cursor = Cursor::open(source)?;
     let mut frame = Some(cursor.frame_at(0)?);
     let first = frame.as_ref().unwrap();
-    let (mut w, mut h) = (first.nv12.width(), first.nv12.height());
-    if first.turn % 2 == 1 {
-        (w, h) = (h, w);
-    }
+    let (w, h) = upright_size((first.nv12.width(), first.nv12.height()), first.turn);
     let scale = (HEIGHT as f64 / w.min(h) as f64).min(1.0);
     let size = (
         ((w as f64 * scale) as u32 & !1).max(2),

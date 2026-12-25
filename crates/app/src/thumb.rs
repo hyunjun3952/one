@@ -65,7 +65,8 @@ impl App {
                     if let Some(result) = current.job.take() {
                         match result {
                             Ok(image) => {
-                                current.texture = Some(ctx.load_texture("thumbnail-preview", image, Default::default()))
+                                current.texture =
+                                    Some(ctx.load_texture("thumbnail-preview", image, Default::default()));
                             }
                             Err(error) => current.error = Some(error),
                         }

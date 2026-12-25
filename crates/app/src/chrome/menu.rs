@@ -1,6 +1,7 @@
 //! The menu bar and what is in each menu.
 use super::*;
 
+/// The actions of a menu. A line separates each inner slice from the next.
 pub(super) type Groups = &'static [&'static [Action]];
 
 use Action::*;
@@ -96,7 +97,6 @@ pub fn in_source(action: Action) -> bool {
 #[cfg(test)]
 pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, PLAY, VIEW];
 
-/// The menu bar and the menus that drop from it.
 /// The bar's menu that `--open menu-<name>` shows open, for a picture of it.
 pub(super) fn shot_menu(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -171,7 +171,7 @@ impl App {
             menu(ui, "자막", shown == Some("자막"), |ui| self.subtitle_menu(ui));
             menu(ui, "보기", shown == Some("보기"), |ui| self.view_menu(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.menu_buttons(ui)
+                self.menu_buttons(ui);
             });
         });
     }

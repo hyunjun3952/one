@@ -21,7 +21,7 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
     let mut unreadable = false;
     let copied = one_core::write_aside(to, |part| {
         let mut input = std::fs::File::open(from).inspect_err(|_| unreadable = true)?;
-        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
+        #[expect(clippy::disallowed_methods, reason = "the part file of write_aside")]
         let mut output = std::fs::File::create(part)?;
         let mut block = vec![0u8; 8 << 20];
         loop {
@@ -34,7 +34,7 @@ fn copy(from: &Path, to: &Path, cancelled: &impl Fn() -> bool) -> std::io::Resul
             }
             output.write_all(&block[..n])?;
         }
-        output.sync_all()
+        Ok(())
     });
     if unreadable { Ok(false) } else { copied.map(|()| true) }
 }
@@ -113,7 +113,7 @@ impl App {
                         })
                     })
             })
-            .and_then(|outcome| outcome);
+            .flatten();
             if outcome.is_err() {
                 // The folder is new, made for this: what was half done is of no use.
                 let _ = std::fs::remove_dir_all(&folder);

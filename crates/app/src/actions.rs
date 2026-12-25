@@ -36,7 +36,7 @@ impl App {
             Action::TrimEnd => self.trim_at_playhead(Edge::End),
             Action::SelectAtPlayhead => self.select_at_playhead(),
             Action::RippleDelete | Action::Delete if !self.picked_media().is_empty() => {
-                self.remove_files(&self.picked_media())
+                self.remove_files(&self.picked_media());
             }
             Action::RippleDelete => self.delete(true),
             Action::Delete => self.delete(false),
@@ -62,7 +62,7 @@ impl App {
             Action::LayerUp => self.shift_layer(group, 1),
             Action::LayerDown => self.shift_layer(group, -1),
             Action::AddVideoTrack | Action::AddAudioTrack if !self.can(action) => {
-                self.message = "트랙은 종류별 16개까지입니다".into()
+                self.message = "트랙은 종류별 16개까지입니다".into();
             }
             Action::AddVideoTrack => self.add_track(TrackKind::Video),
             Action::AddAudioTrack => self.add_track(TrackKind::Audio),
@@ -257,6 +257,7 @@ impl App {
         }
         self.restart_loop();
     }
+
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
         if let Some(action) = self.shortcuts.rebinding {
             // Ctrl+C, X, V and Shift+Delete come as these, without a key: waiting on would never end.

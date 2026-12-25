@@ -1,5 +1,6 @@
 //! The export window, the queue of exports, and chapter text.
 use crate::App;
+use crate::inspector::{rate_name, row, size_name};
 use crate::job::caught;
 use crate::sync::Locked;
 use eframe::egui;
@@ -225,7 +226,7 @@ impl App {
                 .map(|note| (settings.path.clone(), note))
                 .map_err(|e| format!("{e:#}"))
             })
-            .and_then(|outcome| outcome);
+            .flatten();
             *r.locked() = Some(outcome);
             ctx.request_repaint();
         });
@@ -321,13 +322,8 @@ impl App {
                     ui.separator();
                 }
                 let p = &project;
-                ui.label(format!(
-                    "{}x{}, {:.2}fps",
-                    p.size.0,
-                    p.size.1,
-                    p.rate.num as f64 / p.rate.den as f64
-                ));
-                crate::inspector::row(ui, "형식", |ui| {
+                ui.label(format!("{}, {}", size_name(p.size), rate_name(p.rate)));
+                row(ui, "형식", |ui| {
                     egui::ComboBox::from_id_salt("format")
                         .selected_text(format_name(form.codec))
                         .width(260.0)
@@ -338,7 +334,7 @@ impl App {
                         });
                 });
                 if form.codec == Codec::ProRes {
-                    crate::inspector::row(ui, "품질", |ui| {
+                    row(ui, "품질", |ui| {
                         egui::ComboBox::from_id_salt("prores")
                             .selected_text(profile_name(form.prores))
                             .width(260.0)

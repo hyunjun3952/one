@@ -1,6 +1,5 @@
 //! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
-use crate::within;
-use crate::{Project, Time};
+use crate::{Project, Time, within};
 use serde::{Deserialize, Serialize};
 
 /// No cue starts or lasts beyond this; edits and the file check agree on it.
@@ -114,6 +113,7 @@ impl SubtitleStyle {
         ]
     }
 
+    #[must_use]
     pub fn clamped(&self) -> Self {
         Self {
             size: within(self.size, 0.065, 0.02, 0.3),

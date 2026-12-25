@@ -155,6 +155,7 @@ fn the_fold_under_a_file_names_what_it_holds() {
     assert!(drawn.iter().any(|t| t.0.contains("목록에서 제거")), "{drawn:?}");
     std::fs::remove_file(file).unwrap();
 }
+
 #[test]
 fn inspector_values_stand_in_one_column_after_their_names() {
     let mut app = with_a_clip("columns");
@@ -312,7 +313,7 @@ fn typing_in_a_subtitle_that_is_off_the_frame_grid_keeps_it_selected() {
             duration: SECOND,
             text: "a".into(),
             words: Vec::new(),
-        }])
+        }]);
     });
     app.timeline.cue = Some(start);
     app.set_cue_text(start, "ab");

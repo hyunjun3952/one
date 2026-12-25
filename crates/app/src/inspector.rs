@@ -1,10 +1,9 @@
 //! Properties of the selected clip: where the picture sits, and how the sound plays.
 use crate::App;
 use eframe::egui;
-use one_core::from_seconds;
 use one_core::{
     Anim, Blend, Ease, Generated, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time, TrackKind, Transition,
-    TransitionKind,
+    TransitionKind, from_seconds,
 };
 use one_media::Lut;
 use std::path::PathBuf;
@@ -22,11 +21,11 @@ const RATES: [Rate; 8] = [
     Rate { num: 60, den: 1 },
 ];
 
-fn size_name((w, h): (u32, u32)) -> String {
+pub(crate) fn size_name((w, h): (u32, u32)) -> String {
     format!("{w}x{h}")
 }
 
-fn rate_name(r: Rate) -> String {
+pub(crate) fn rate_name(r: Rate) -> String {
     format!("{:.2}fps", r.num as f64 / r.den as f64)
 }
 
@@ -163,10 +162,10 @@ impl App {
                 let p = &self.editor.project;
                 let (mut size, mut rate) = (p.size, p.rate);
                 row(ui, "해상도", |ui| {
-                    pick(ui, "해상도", size_name(p.size), &SIZES, size_name, &mut size)
+                    pick(ui, "해상도", size_name(p.size), &SIZES, size_name, &mut size);
                 });
                 row(ui, "프레임", |ui| {
-                    pick(ui, "프레임", rate_name(p.rate), &RATES, rate_name, &mut rate)
+                    pick(ui, "프레임", rate_name(p.rate), &RATES, rate_name, &mut rate);
                 });
                 if (size, rate) != (p.size, p.rate) {
                     self.editor.edit(|p| p.set_format(size, rate));
@@ -531,7 +530,7 @@ impl App {
             let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
             if responses.iter().any(|r| r.changed()) {
                 app.adjust(responses[0].id, |p| {
-                    p.set_sound(id, volume, ticks(fade_in), ticks(fade_out))
+                    p.set_sound(id, volume, ticks(fade_in), ticks(fade_out));
                 });
             }
             app.settle(&responses);
@@ -585,7 +584,7 @@ impl App {
                 }
             }
             ui.collapsing("크로마키·마스크", |ui| {
-                app.cut_out_controls(ui, &mut responses, &mut look);
+                App::cut_out_controls(ui, &mut responses, &mut look);
                 app.matte_controls(ui, &mut responses, &mut look, id);
             });
             ui.collapsing("필터", |ui| {
@@ -645,7 +644,7 @@ impl App {
             let responses = [volume, first, second];
             if responses.iter().any(|r| r.changed()) {
                 app.adjust(responses[0].id, |p| {
-                    p.set_sound(id, now, ticks(fade_in), ticks(fade_out))
+                    p.set_sound(id, now, ticks(fade_in), ticks(fade_out));
                 });
             }
             app.settle(&responses);
@@ -654,7 +653,7 @@ impl App {
     }
 }
 
-const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
+pub(crate) const SIDES: [&str; 4] = ["왼쪽", "위", "오른쪽", "아래"];
 
 /// The bottom of the volume slider, which stands for silence.
 const SILENT_DB: f32 = -60.0;

@@ -3,7 +3,7 @@ use crate::tests::support::video_info;
 
 fn project() -> (Project, u32) {
     let mut p = Project::default();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     let m = p.add_media("a.mkv".into(), 10 * SECOND, info, 1);
     p.append(m).unwrap();
     let id = p.tracks[0].clips[0].id;

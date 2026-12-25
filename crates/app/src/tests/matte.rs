@@ -116,14 +116,14 @@ fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet(
         assert!(!probe.shows("배경", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
         look.matte = true;
         assert!(probe.shows("지원하지 않습니다", |ui| {
-            app.matte_controls(ui, &mut Vec::new(), &mut look, clip)
+            app.matte_controls(ui, &mut Vec::new(), &mut look, clip);
         }));
         return;
     }
     assert!(probe.shows("26 MB", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip)));
     look.matte = true;
     assert!(probe.shows("사람 찾기", |ui| {
-        app.matte_controls(ui, &mut Vec::new(), &mut look, clip)
+        app.matte_controls(ui, &mut Vec::new(), &mut look, clip);
     }));
     assert!(!probe.shows("배경", |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, 999)));
     // Only drawing the switch starts no search.

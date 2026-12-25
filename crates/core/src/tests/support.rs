@@ -2,18 +2,18 @@
 use crate::{Project, Rate, SECOND, VideoInfo};
 
 /// The picture of a 60 fps recording.
-pub(crate) fn video_info(width: u32, height: u32) -> Option<VideoInfo> {
-    Some(VideoInfo {
+pub(crate) fn video_info(width: u32, height: u32) -> VideoInfo {
+    VideoInfo {
         width,
         height,
         rate: Rate { num: 60, den: 1 },
-    })
+    }
 }
 
 /// One 10 s 1080p recording with picture and one sound stream: the project, its group and picture clip.
 pub(crate) fn one_recording() -> (Project, u32, u32) {
     let mut p = Project::default();
-    let m = p.add_media("a.mkv".into(), 10 * SECOND, video_info(1920, 1080), 1);
+    let m = p.add_media("a.mkv".into(), 10 * SECOND, Some(video_info(1920, 1080)), 1);
     let group = p.append(m).unwrap();
     let video = p.tracks[0].clips[0].id;
     (p, group, video)
@@ -42,4 +42,8 @@ pub(crate) fn tiny_recording(seconds: i64, streams: u32) -> Project {
     let media = p.add_media("a.mp4".into(), seconds * SECOND, Some(video), streams);
     p.append(media);
     p
+}
+
+pub(crate) fn marker_times(p: &crate::Project) -> Vec<crate::Time> {
+    p.markers.iter().map(|m| m.at).collect()
 }

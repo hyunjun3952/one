@@ -1,18 +1,18 @@
 use crate::*;
 
-fn video() -> Option<VideoInfo> {
+fn video() -> VideoInfo {
     let rate = Rate { num: 30, den: 1 };
-    Some(VideoInfo {
+    VideoInfo {
         width: 64,
         height: 48,
         rate,
-    })
+    }
 }
 
 /// A project with a still picture in the media list, which has no length of its own.
 fn still() -> (Project, u32) {
     let mut p = Project::default();
-    let id = p.add_media("logo.png".into(), 0, video(), 0);
+    let id = p.add_media("logo.png".into(), 0, Some(video()), 0);
     (p, id)
 }
 

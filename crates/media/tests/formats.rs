@@ -19,7 +19,7 @@ fn audio_only_export_ignores_a_missing_picture() {
         rate: project.rate,
     };
     let picture = dir.join("missing.mp4");
-    let media = project.add_media(picture.clone(), SECOND, Some(video), 0);
+    let media = project.add_media(picture, SECOND, Some(video), 0);
     project.overlay(media, 0).unwrap();
 
     let mut nested = project.clone();

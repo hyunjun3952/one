@@ -1,11 +1,10 @@
 //! Edits that change where cuts fall or how clips are grouped, and layering.
-use crate::MAX_TRACKS;
 use crate::effects::clamp_sides;
-use crate::within;
-use crate::{Clip, ClipEdits, Edge, Project, Time, Track, TrackKind, Transform};
+use crate::{Clip, ClipEdits, Edge, MAX_TRACKS, Project, Time, Track, TrackKind, Transform, within};
 
 impl Transform {
     /// The nearest usable value. Not-a-number falls back to the default.
+    #[must_use]
     pub fn clamped(self) -> Self {
         Self {
             x: within(self.x, 0.0, -2.0, 2.0),

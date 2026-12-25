@@ -79,7 +79,7 @@ fn mattes_reach_a_copy_of_the_file_inside_a_nested_sequence() {
     let media = p.add_media(
         "a.mp4".into(),
         10 * SECOND,
-        crate::tests::support::video_info(1920, 1080),
+        Some(crate::tests::support::video_info(1920, 1080)),
         1,
     );
     let group = p.append(media).unwrap();

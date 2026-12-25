@@ -1,8 +1,7 @@
 use super::*;
 use crate::{Colour, Cursor};
 use ff::util::format::Pixel;
-use one_core::SECOND;
-use one_core::{Transition, TransitionKind, VideoInfo};
+use one_core::{SECOND, Transition, TransitionKind, VideoInfo};
 
 #[test]
 fn a_dissolve_below_does_not_reopen_the_layer_above() {

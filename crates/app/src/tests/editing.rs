@@ -127,7 +127,7 @@ fn recognised_speech_does_not_land_on_a_changed_timeline() {
     }];
     app.editor.edit(|p| p.style.size = 0.1);
     app.recognised(&heard, cues.clone());
-    assert_eq!(app.editor.project.subtitles, cues, "the look is not timing");
+    assert_eq!(*app.editor.project.subtitles, cues, "the look is not timing");
     app.editor.edit(|p| {
         p.set_cues(Vec::new());
         p.remove_ranges(&[(0, SECOND)]);

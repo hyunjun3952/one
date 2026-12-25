@@ -20,7 +20,7 @@ fn odd(name: &str) -> PathBuf {
 fn a_file_name_that_is_not_unicode_saves_and_comes_back() {
     let dir = Folder::new("odd");
     let mut p = Project::default();
-    let media = p.add_media(odd("film"), 10 * S, video(640, 360), 1);
+    let media = p.add_media(odd("film"), 10 * S, Some(video(640, 360)), 1);
     p.append(media).unwrap();
     let clip = p.tracks[0].clips[0].id;
     p.set_look(
@@ -61,7 +61,7 @@ fn the_canvas_of_an_oversized_film_is_one_that_a_file_may_hold() {
     let dir = Folder::new("wide");
     for (film, want) in [((20_000, 1001), (16384, 1000)), ((1, 40_000), (2, 16384))] {
         let mut p = Project::default();
-        let media = p.add_media("wide.mkv".into(), S, video(film.0, film.1), 0);
+        let media = p.add_media("wide.mkv".into(), S, Some(video(film.0, film.1)), 0);
         p.append(media).unwrap();
         assert_eq!(p.size, want);
         assert_eq!(dir.round_trip(&p).unwrap(), p);

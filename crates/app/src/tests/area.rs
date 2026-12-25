@@ -17,7 +17,7 @@ fn app(name: &str, adjustment: bool) -> (App, egui::Context, u32) {
         p.append(media);
         id = p.tracks[0].clips[0].id;
         if adjustment {
-            id = p.add_adjustment(0, 5 * SECOND).unwrap();
+            id = p.add_adjustment(0, 5 * SECOND);
         }
         let mut look = p.clip(id).unwrap().look.clone();
         (look.mosaic, look.area) = (0.5, [0.25; 4]);

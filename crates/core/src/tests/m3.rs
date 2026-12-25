@@ -1,4 +1,4 @@
-use crate::tests::support::video_info;
+use crate::tests::support::{marker_times, video_info};
 use crate::*;
 
 const S: Time = SECOND;
@@ -6,7 +6,7 @@ const S: Time = SECOND;
 /// One 20 s recording with picture and one sound stream.
 fn project() -> Project {
     let mut p = Project::default();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     let a = p.add_media("a.mkv".into(), 20 * S, info, 1);
     p.append(a);
     p
@@ -80,7 +80,7 @@ fn removing_stretches_closes_every_gap_and_moves_subtitles_and_markers() {
     assert!(p.remove_ranges(&[(7 * S, 8 * S), (10 * S, 13 * S)]));
     assert_eq!(p.duration(), 16 * S);
     assert_eq!(cues(&p), [(1, 3, "stays"), (5, 8, "shortened"), (11, 12, "moves")]);
-    assert_eq!(p.markers, [12 * S]);
+    assert_eq!(marker_times(&p), [12 * S]);
     for track in &p.tracks {
         assert_eq!(track.clips.len(), 3);
         assert_eq!(track.clips[2].source_in, 13 * S);
@@ -99,7 +99,7 @@ fn ripple_edits_take_subtitles_along() {
 #[test]
 fn ripple_deleting_a_title_over_one_recording_leaves_its_subtitles() {
     let mut p = project();
-    let title = p.add_title(0, 3 * S, Title::default()).unwrap();
+    let title = p.add_title(0, 3 * S, Title::default());
     let group = p.clip(title).unwrap().group;
     p.add_cue(0, 4 * S, "words");
     p.add_cue(6 * S, S, "later");
@@ -478,7 +478,7 @@ fn word_times_come_from_the_tokens_whisper_writes_with_its_subtitles() {
 #[test]
 fn the_size_and_angle_of_an_area_hold_for_the_whole_clip_and_leave_its_path() {
     let mut p = Project::default();
-    let adjust = p.add_adjustment(0, 4 * S).unwrap();
+    let adjust = p.add_adjustment(0, 4 * S);
     let at = |x| Transform {
         x,
         ..Transform::default()

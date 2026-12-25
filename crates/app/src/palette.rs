@@ -62,8 +62,7 @@ impl App {
                         .of(action)
                         .into_iter()
                         .next()
-                        .map(keys::shown)
-                        .unwrap_or_default();
+                        .map_or_default(keys::shown);
                     let row = ui.horizontal(|ui| {
                         ui.set_min_width(ui.available_width());
                         let r = ui.selectable_label(Some(&action) == found.first(), action.label());

@@ -1,13 +1,11 @@
 //! The mixer window and removing silent stretches.
-/// What ducking does, in the mixer and in the menu of a track head.
-pub(crate) const DUCKING_HELP: &str = "배경음용. 말하는 동안 작아짐";
-
 use crate::App;
 use crate::inspector::finished;
 use eframe::egui;
-use one_core::Clip;
-use one_core::{SECOND, Time, TrackKind};
-use one_core::{from_seconds, to_seconds};
+use one_core::{Clip, SECOND, Time, TrackKind, from_seconds, to_seconds};
+
+/// What ducking does, in the mixer and in the menu of a track head.
+pub(crate) const DUCKING_HELP: &str = "배경음용. 말하는 동안 작아짐";
 
 /// The silences found last, and what they were found with.
 pub struct Found {

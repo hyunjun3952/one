@@ -1,11 +1,11 @@
 //! Every camera of the multicam at the playhead side by side, to pick one by looking. A thread with a
 //! decoder per camera draws small pictures, and catches up with playback as fast as it can.
 use crate::App;
-use crate::job::{Server, caught};
+use crate::job::caught;
 use crate::sync::Locked;
 use eframe::egui::{self, Color32, vec2};
 use one_core::{AngleView, Time};
-use one_media::{Cursor, shrunk};
+use one_media::{Cursor, Server, shrunk};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -133,6 +133,7 @@ impl Grid {
         std::thread::spawn(move || drop(decoder))
     }
 }
+
 /// A camera that cannot be read stays empty: the preview reports the file when its turn comes.
 fn picture(cursors: &mut HashMap<PathBuf, Cursor>, want: &Want) -> Option<egui::ColorImage> {
     let source = want.source?;

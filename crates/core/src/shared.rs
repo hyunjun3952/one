@@ -63,24 +63,6 @@ impl<T: PartialEq> PartialEq for Shared<T> {
     }
 }
 
-impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for Shared<Vec<T>> {
-    fn eq(&self, other: &[U; N]) -> bool {
-        *self.0 == *other
-    }
-}
-
-impl<T: PartialEq<U>, U> PartialEq<Vec<U>> for Shared<Vec<T>> {
-    fn eq(&self, other: &Vec<U>) -> bool {
-        *self.0 == *other
-    }
-}
-
-impl<T: PartialEq<U>, U> PartialEq<Shared<Vec<U>>> for Vec<T> {
-    fn eq(&self, other: &Shared<Vec<U>>) -> bool {
-        *self == *other.0
-    }
-}
-
 impl<T: std::fmt::Debug> std::fmt::Debug for Shared<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)

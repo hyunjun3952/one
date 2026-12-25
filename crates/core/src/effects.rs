@@ -1,7 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
-use crate::within;
-use crate::{Clip, Generated, Marker, Project, Rate, Time, Transform};
+use crate::{Clip, Generated, Marker, Project, Rate, Time, Transform, within};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -174,6 +173,7 @@ impl Look {
         b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
     }
 
+    #[must_use]
     pub fn clamped(self) -> Self {
         Self {
             exposure: within(self.exposure, 0.0, -3.0, 3.0),

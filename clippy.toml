@@ -3,4 +3,6 @@
 disallowed-methods = [
     { path = "std::fs::write", reason = "use one_core::write_whole" },
     { path = "std::fs::File::create", reason = "write through one_core::write_aside" },
+    { path = "std::thread::available_parallelism", reason = "use one_media's compose::cores" },
 ]
+max-fn-params-bools = 2

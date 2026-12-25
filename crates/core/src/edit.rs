@@ -337,7 +337,7 @@ impl Project {
 
     /// The first free place for `clips` (each with its track) at `delta` or further `later` or earlier. Each step
     /// goes past what is in the way, so a track without a gap is walked once.
-    fn free_place(&self, clips: &[(&Track, &Clip)], delta: Time, later: bool) -> Option<Time> {
+    fn free_place(clips: &[(&Track, &Clip)], delta: Time, later: bool) -> Option<Time> {
         let (start, end) = extent(clips)?;
         let (low, high) = (-start, crate::TIMELINE_LIMIT - 1 - end);
         let mut delta = delta;
@@ -414,7 +414,7 @@ impl Project {
         } else {
             self.duration() - start
         };
-        let places = [false, true].map(|later| self.free_place(&clips, delta, later));
+        let places = [false, true].map(|later| Self::free_place(&clips, delta, later));
         let best = places
             .into_iter()
             .flatten()
@@ -558,7 +558,7 @@ impl Project {
         video: Option<VideoInfo>,
         audio_streams: u32,
     ) -> Result<()> {
-        let was = self.media(media).map(|m| m.path.clone()).unwrap_or_default();
+        let was = self.media(media).map_or_default(|m| m.path.clone());
         let mut relinked = self.clone();
         relinked.point_at(media, &was, path, duration, video, audio_streams)?;
         *self = relinked;

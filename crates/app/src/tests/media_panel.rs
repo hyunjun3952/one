@@ -114,7 +114,7 @@ fn a_relinked_file_gets_its_own_proxy_while_the_old_one_is_in_the_making() {
     std::fs::write(&old, b"x").unwrap();
     std::fs::write(&new, b"x").unwrap();
     let ctx = egui::Context::default();
-    let mut app = App::new(&ctx, data.clone());
+    let mut app = App::new(&ctx, data);
     let id = app.editor.project.add_media(old, SECOND, None, 0);
     app.make_proxy(&ctx, id);
     app.editor.project.media[0].path = new;

@@ -29,7 +29,7 @@ pub(crate) trait SettingsFile: Default {
 
     fn save(&self, data: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data)?;
-        crate::editor::replace_file(&data.join(Self::FILE), self.text().as_bytes())
+        one_core::write_whole(&data.join(Self::FILE), self.text())
     }
 }
 
@@ -104,7 +104,7 @@ impl SettingsFile for Layout {
                         .parse::<usize>()
                         .ok()
                         .and_then(|n| Quality::ALL.get(n).copied())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
                 }
                 "sizes" => {
                     let n: Vec<u16> = value.split(',').filter_map(|v| v.parse().ok()).collect();

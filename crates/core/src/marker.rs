@@ -37,12 +37,6 @@ impl Marker {
     }
 }
 
-impl PartialEq<Time> for Marker {
-    fn eq(&self, other: &Time) -> bool {
-        self.at == *other
-    }
-}
-
 /// A plain marker is written as its time alone, as before markers had notes, so older versions still open the file.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]

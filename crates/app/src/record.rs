@@ -149,7 +149,7 @@ impl Recording {
                 config.config(),
                 move |data: &[f32], info: &cpal::InputCallbackInfo| {
                     note(info);
-                    send(&mut data.iter().copied())
+                    send(&mut data.iter().copied());
                 },
                 failed,
                 None,
@@ -158,7 +158,7 @@ impl Recording {
                 config.config(),
                 move |data: &[i16], info: &cpal::InputCallbackInfo| {
                     note(info);
-                    send(&mut data.iter().map(|&v| v as f32 / 32768.0))
+                    send(&mut data.iter().map(|&v| v as f32 / 32768.0));
                 },
                 failed,
                 None,
@@ -167,7 +167,7 @@ impl Recording {
                 config.config(),
                 move |data: &[i32], info: &cpal::InputCallbackInfo| {
                     note(info);
-                    send(&mut data.iter().map(|&v| v as f32 / 2_147_483_648.0))
+                    send(&mut data.iter().map(|&v| v as f32 / 2_147_483_648.0));
                 },
                 failed,
                 None,

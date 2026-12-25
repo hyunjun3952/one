@@ -80,6 +80,7 @@ struct Mixed {
     rgb: [[Lanes; 3]; 2],
     y: [[u8; LANES]; 2],
 }
+
 impl Layer<'_> {
     pub(super) fn band(&self, first: usize, ((y_rows, ys), (uv_rows, uvs)): Bands, mix: impl Fn(f32, f32) -> f32) {
         for (j, (rows, uv_row)) in y_rows.chunks_mut(ys * 2).zip(uv_rows.chunks_mut(uvs)).enumerate() {
@@ -228,8 +229,12 @@ fn store(
         (uv_row[x * 2], uv_row[x * 2 + 1]) = (byte(cb), byte(cr));
     }
 }
+
 /// Draws one plane of one layer, on all cores. `step` is both the bytes per pixel and the subsampling.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call for each plane, all of it the plane's own"
+)]
 pub(super) fn draw_plane(
     out: &mut [u8],
     stride: usize,

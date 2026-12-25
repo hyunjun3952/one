@@ -8,8 +8,7 @@ use crate::{App, sound};
 use Action::*;
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
 pub use menu::{in_source, watches};
-use one_core::MAX_TRACKS;
-use one_core::{Rate, SECOND, Time, Zoom};
+use one_core::{MAX_TRACKS, Rate, SECOND, Time, Zoom};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -203,7 +202,6 @@ pub fn side() -> egui::Frame {
     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))
 }
 
-/// Every action by menu; each inner slice is separated from the next by a line.
 /// The look of every panel and control.
 pub fn theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -272,13 +270,11 @@ impl App {
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
             Record => self.recording() || self.microphone || self.recording_input.is_some(),
             RippleDelete | Delete => selected || self.timeline.cue.is_some() || !self.picked_media().is_empty(),
-            Link => self.timeline.selected.len() > 1,
-            Cut | Copy | Duplicate => selected,
-            Export => self.editor.project.duration() > 0,
+            Cut | Copy | Duplicate | Unlink | LayerUp | LayerDown | Nest => selected,
+            Link | MakeMulticam => self.timeline.selected.len() > 1,
+            Export | SaveFrame => self.editor.project.duration() > 0,
             Paste => !self.copied.is_empty(),
-            Unlink | LayerUp | LayerDown | Nest => selected,
             Unnest | OpenSequence => self.selected_sequence(),
-            MakeMulticam => self.timeline.selected.len() > 1,
             SelectAll | SelectAfter => self.editor.project.clips().next().is_some(),
             RippleMarks => self.timeline.marks != (None, None),
             CloseGap => self.editor.project.gap_at(self.playhead).is_some(),
@@ -288,7 +284,6 @@ impl App {
             AddSubtitle => !self.editor.nested(),
             AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
             AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
-            SaveFrame => self.editor.project.duration() > 0,
             Undo => self.editor.can_undo(),
             Redo => self.editor.can_redo(),
             Split => {
@@ -462,7 +457,6 @@ impl App {
     }
 }
 
-/// Says on a greyed out control of an action what to do first.
 /// A question in a dialog, answered by the `yes` button or "취소". None while it waits. A `yes` that destroys
 /// something is not the primary button (DESIGN.md).
 pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes: egui::Button) -> Option<bool> {
@@ -483,6 +477,7 @@ pub(crate) fn ask(ctx: &egui::Context, title: &'static str, lines: &[&str], yes:
     answer
 }
 
+/// Says on a greyed out control of an action what to do first.
 pub(crate) fn explain(response: egui::Response, why: Option<&'static str>) -> egui::Response {
     match why {
         Some(why) => response.on_disabled_hover_text(why),
@@ -498,7 +493,7 @@ pub(crate) fn progress(ctx: &egui::Context, title: &'static str, body: impl FnOn
         body(ui);
         cancel = footer(ui, |ui| ui.button("취소").clicked());
     });
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    ctx.request_repaint_after(Duration::from_millis(200));
     cancel
 }
 
@@ -507,10 +502,9 @@ fn why_not(action: Action) -> Option<&'static str> {
     match action {
         RippleDelete | Delete => Some("삭제할 클립이나 자막을 선택하세요"),
         Link => Some("클립을 두 개 이상 선택하세요"),
-        Cut | Copy | Duplicate => Some("클립을 선택하세요"),
-        Export => Some("타임라인에 영상을 추가하세요"),
+        Cut | Copy | Duplicate | Unlink | LayerUp | LayerDown | Nest => Some("클립을 선택하세요"),
+        Export | SaveFrame => Some("타임라인에 영상을 추가하세요"),
         Paste => Some("클립을 복사하세요"),
-        Unlink | LayerUp | LayerDown | Nest => Some("클립을 선택하세요"),
         Unnest | OpenSequence => Some("중첩 클립을 선택하세요"),
         SelectAll | SelectAfter => Some("타임라인에 클립이 없습니다"),
         RippleMarks => Some("I와 O로 구간을 표시하세요"),
@@ -521,7 +515,6 @@ fn why_not(action: Action) -> Option<&'static str> {
         Record => Some("마이크를 연결하세요"),
         AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
         AddVideoTrack | AddAudioTrack => Some("트랙을 더 만들 수 없습니다"),
-        SaveFrame => Some("타임라인에 영상을 추가하세요"),
         OpenSource => Some("영상이나 소리 클립을 선택하세요"),
         InsertSource | AppendSource | CloseSource => Some("원본 보기를 여세요"),
         Split => Some("재생 위치를 클립 안으로 옮기세요"),

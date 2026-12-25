@@ -2,12 +2,11 @@
 //! does with one picture (putting it on the canvas, scaling it down) goes on while the next is being decoded
 //! and copied off the GPU.
 use crate::video::Reader;
-use crate::{Cursor, Frame};
-use anyhow::{Context as _, Result, anyhow};
+use crate::{Cursor, Frame, Server};
+use anyhow::{Context as _, Result};
 use one_core::{SECOND, Time};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
 
 /// A picture, the time from which the one after it shows, and whether it was ready before it was asked for.
 type Answer = Result<(Arc<Frame>, Time, bool)>;
@@ -15,9 +14,8 @@ type Answer = Result<(Arc<Frame>, Time, bool)>;
 /// Answers as the `Cursor` it holds would, whatever the times and their order: a guess about the next time
 /// only decides what is decoded in advance, and an answer is used only if it is the right one.
 pub struct Ahead {
-    wants: Option<Sender<Time>>,
+    decoder: Server<Time>,
     answers: Receiver<Answer>,
-    thread: Option<JoinHandle<()>>,
     /// The picture last given, and the time from which the one after it shows.
     held: Option<(Arc<Frame>, Time)>,
     /// How many asks were answered by a picture decoded before them.
@@ -28,12 +26,10 @@ pub struct Ahead {
 
 impl Ahead {
     pub fn new(cursor: Cursor) -> Self {
-        let (wants, asked) = channel();
         let (answered, answers) = channel();
         Self {
-            wants: Some(wants),
+            decoder: Server::new(move |asked| work(cursor, asked, answered)),
             answers,
-            thread: Some(std::thread::spawn(move || work(cursor, asked, answered))),
             held: None,
             hits: 0,
             kept: 0,
@@ -86,24 +82,11 @@ impl Reader for Ahead {
             self.kept += 1;
             return Ok(frame.clone());
         }
-        let stopped = || anyhow!("the decoder thread stopped");
-        let wants = self.wants.as_ref().context("the decoder was closed")?;
-        wants.send(t).map_err(|_| stopped())?;
-        let (frame, until, early) = self.answers.recv().map_err(|_| stopped())??;
+        self.decoder.send(t);
+        let (frame, until, early) = self.answers.recv().ok().context("the decoder thread stopped")??;
         self.hits += u32::from(early);
         self.held = Some((frame.clone(), until));
         Ok(frame)
-    }
-}
-
-impl Drop for Ahead {
-    /// A decoder holds the file and video memory, and one still being torn down when the process exits crashes
-    /// it: the thread is waited for.
-    fn drop(&mut self) {
-        self.wants = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 

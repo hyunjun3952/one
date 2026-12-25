@@ -1,25 +1,13 @@
 //! The open project, its undo history and where it is kept on disk.
 use anyhow::Result;
 use eframe::egui;
-use one_core::{Clip, ClipEdits, Edge, History, Project, Time, load, save};
-use std::io::Write as _;
+use one_core::{Clip, ClipEdits, Edge, History, Project, Time, load, save, write_whole};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How many projects the file menu remembers.
 const RECENT: usize = 8;
-
-/// Writes a temporary file first, so a crash leaves either the old file or the new one.
-pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    one_core::write_aside(path, |part| {
-        #[allow(clippy::disallowed_methods)] // The part file of write_aside.
-        let mut file = std::fs::File::create(part)?;
-        file.write_all(bytes)?;
-        // On disk before it takes the old file's place, or a power cut could leave it empty.
-        file.sync_all()
-    })
-}
 
 struct Parent {
     project: Project,
@@ -127,9 +115,7 @@ impl Editor {
     /// Opens the project used last. A file that cannot be read is left untouched and a new one is used.
     pub fn restore(data: &Path) -> (Self, Option<String>) {
         let fallback = data.join("project.one.json");
-        let last = std::fs::read_to_string(data.join("last.txt"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| fallback.clone());
+        let last = std::fs::read_to_string(data.join("last.txt")).map_or_else(|_| fallback.clone(), PathBuf::from);
         if !last.exists() && last == fallback {
             return (Self::new(Project::default(), last), None);
         }
@@ -384,12 +370,12 @@ impl Editor {
     pub fn save_now(&mut self, data: &Path) -> Result<()> {
         save(&self.root(), &self.path)?;
         std::fs::create_dir_all(data)?;
-        replace_file(&data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
+        write_whole(&data.join("last.txt"), self.path.to_string_lossy().as_bytes())?;
         let list: Vec<String> = Self::remember(Self::recent(data), &self.path)
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        replace_file(&data.join("recent.txt"), list.join("\n").as_bytes())?;
+        write_whole(&data.join("recent.txt"), list.join("\n"))?;
         (self.dirty_since, self.dirty_first) = (None, None);
         self.save_failed = false;
         Ok(())

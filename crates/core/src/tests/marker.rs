@@ -30,9 +30,9 @@ fn a_plain_marker_is_still_a_number_in_the_file_and_old_files_open() {
     assert_eq!(json[0], serde_json::json!(SECOND));
     assert_eq!(json[1]["note"], "a");
     let back: Vec<Marker> = serde_json::from_value(json).unwrap();
-    assert_eq!(back, p.markers);
+    assert_eq!(back, *p.markers);
     let old: Vec<Marker> = serde_json::from_str("[705600000, 1411200000]").unwrap();
-    assert_eq!(old, [SECOND, 2 * SECOND]);
+    assert_eq!(old, [Marker::new(SECOND), Marker::new(2 * SECOND)]);
 }
 
 /// A change of speed can leave a marker between two frames.

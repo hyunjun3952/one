@@ -1,4 +1,4 @@
-use crate::tests::support::video_info;
+use crate::tests::support::{marker_times, video_info};
 use crate::*;
 
 const S: Time = SECOND;
@@ -6,7 +6,7 @@ const S: Time = SECOND;
 /// Two 10 s recordings, each with picture and two audio streams.
 fn project() -> (Project, u32, u32) {
     let mut p = Project::default();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     let a = p.add_media("a.mkv".into(), 10 * S, info.clone(), 2);
     let b = p.add_media("b.mkv".into(), 10 * S, info, 2);
     let (a, b) = (p.append(a).unwrap(), p.append(b).unwrap());
@@ -300,9 +300,9 @@ fn markers_stay_sorted_toggle_and_follow_ripple_deletes() {
     p.toggle_marker(5 * S);
     p.toggle_marker(12 * S);
     p.toggle_marker(12 * S);
-    assert_eq!(p.markers, [5 * S, 15 * S]);
+    assert_eq!(marker_times(&p), [5 * S, 15 * S]);
     p.delete(a, true);
-    assert_eq!(p.markers, [5 * S], "the one inside goes, the later one moves");
+    assert_eq!(marker_times(&p), [5 * S], "the one inside goes, the later one moves");
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn relink_needs_a_file_that_covers_the_clips() {
 #[test]
 fn a_relink_follows_the_same_file_imported_inside_a_nested_sequence() {
     let (mut p, _, other) = project();
-    let info = video_info(1920, 1080);
+    let info = Some(video_info(1920, 1080));
     // Only b.mkv goes inside, so a.mkv imported in there is new to that project and gets an id of its own.
     let picked: Vec<u32> = p.clips().filter(|c| c.group == other).map(|c| c.id).collect();
     let nested = p.nest(&picked).unwrap();
@@ -535,7 +535,7 @@ fn a_new_speed_leaves_a_linked_title_alone() {
     let mut p = Project::default();
     let media = p.add_media("a.mp4".into(), 10 * S, None, 1);
     let sound = p.append(media).unwrap();
-    let title = p.add_title(0, 3 * S, Title::default()).unwrap();
+    let title = p.add_title(0, 3 * S, Title::default());
     let clip = p.group(sound).next().unwrap().id;
     assert!(p.link(&[clip, title]));
     let group = p.clip(title).unwrap().group;

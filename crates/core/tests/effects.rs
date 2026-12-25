@@ -51,7 +51,7 @@ fn a_clip_frozen_on_the_last_frame_does_not_run_past_the_file() {
 #[test]
 fn an_overlay_goes_over_every_picture_that_is_there() {
     let mut p = Project::default();
-    let media = p.add_media("a.mkv".into(), 4 * S, video(640, 360), 0);
+    let media = p.add_media("a.mkv".into(), 4 * S, Some(video(640, 360)), 0);
     for _ in 0..2 {
         p.add_track(TrackKind::Video);
     }
@@ -161,7 +161,7 @@ fn a_slip_keeps_keys_that_the_user_set() {
 #[test]
 fn placing_a_tracked_area_keeps_its_path() {
     let mut p = Project::default();
-    let id = p.add_adjustment(0, 10 * SECOND).unwrap();
+    let id = p.add_adjustment(0, 10 * SECOND);
     let mut look = p.clip(id).unwrap().look.clone();
     look.area = [0.1, 0.2, 0.5, 0.4];
     p.set_look(id, look);

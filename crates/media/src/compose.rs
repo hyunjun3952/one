@@ -4,8 +4,7 @@ mod blend;
 mod colour;
 mod scale;
 
-use crate::Colour;
-use crate::{Bitmap, Frame, Grader};
+use crate::{Bitmap, Colour, Frame, Grader};
 use anyhow::{Result, ensure};
 use blend::*;
 use colour::recolour;
@@ -32,7 +31,7 @@ pub struct Placement {
 
 /// `source` is the size of the decoded picture, before `turn`.
 pub fn place(source: (u32, u32), turn: u8, canvas: (u32, u32), t: &Transform) -> Placement {
-    let (w, h) = if turn % 2 == 1 { (source.1, source.0) } else { source };
+    let (w, h) = upright_size(source, turn);
     let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
     let scale = (cw / w as f32).min(ch / h as f32) * t.scale;
     Placement {
@@ -90,6 +89,12 @@ pub(crate) fn turned([u, v]: [f32; 2], turn: u8) -> [f32; 2] {
     }
 }
 
+/// The width and height of a picture of `size` after `turn` quarter turns.
+pub(crate) fn upright_size<T>((w, h): (T, T), turn: u8) -> (T, T) {
+    if turn % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+#[expect(clippy::disallowed_methods, reason = "the one place that asks")]
 pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
@@ -151,11 +156,8 @@ pub fn colours(items: &[Item], height: u32) -> Colour {
 /// `frame` upright and no larger than `max`, as RGB: its width, height and pixels. `draft` trades some
 /// exactness for time.
 pub fn shrunk(frame: &Frame, max: (u32, u32), draft: bool) -> Result<(u32, u32, Vec<u8>)> {
-    let (mut w, mut h) = (frame.nv12.width(), frame.nv12.height());
-    if frame.turn % 2 == 1 {
-        (w, h) = (h, w);
-    }
-    let (_, _, width, height) = crate::fit((w, h), max);
+    let size = upright_size((frame.nv12.width(), frame.nv12.height()), frame.turn);
+    let (_, _, width, height) = crate::fit(size, max);
     let mut canvas = Canvas::new((width, height), frame.colour);
     canvas.draft = draft;
     let small = canvas.compose(&[(frame, Default::default(), 1.0)])?;
@@ -331,8 +333,7 @@ impl Canvas {
         // One plane at a time can be borrowed from the frame.
         let mut uv_out = out.data(1)[..uvs * (h / 2)].to_vec();
         let y_out = &mut out.data_mut(0)[..ys * h];
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let band = (h / 2).div_ceil(threads).max(1);
+        let band = (h / 2).div_ceil(cores()).max(1);
         rayon::scope(|scope| {
             for (i, (y_rows, uv_rows)) in y_out
                 .chunks_mut(ys * 2 * band)

@@ -1,7 +1,7 @@
 //! HDR pictures (PQ or HLG, BT.2020) shown as BT.709 SDR. Each colour is looked up in a table built once, and
 //! highlights brighter than paper white are rolled off into the room left above it instead of clipping.
 use anyhow::{Result, ensure};
-use ffmpeg_next::{color, format::Pixel, frame, software};
+use ffmpeg_next::{color, format::Pixel, frame};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
@@ -139,25 +139,19 @@ fn look_up(table: &[[u16; 4]], y: u16, cb: u16, cr: u16) -> [u8; 3] {
     }
     [(sum[0] >> 10) as u8, (sum[1] >> 10) as u8, (sum[2] >> 10) as u8]
 }
-#[cfg(test)]
-#[path = "tests/hdr.rs"]
-mod tests;
 
 /// An HDR picture as BT.709 SDR NV12 in limited range, `width` wide.
 pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     // NVDEC gives P010 and the software decoders planar 4:2:0; anything else is made into that first.
-    let converted;
+    let planar;
     let raw = if matches!(raw.format(), Pixel::P010LE | Pixel::YUV420P10LE) {
         raw
     } else {
-        let flags = software::scaling::Flags::BILINEAR;
-        let (w, h) = (raw.width(), raw.height());
-        let mut out = frame::Video::empty();
-        software::scaling::Context::get(raw.format(), w, h, Pixel::YUV420P10LE, w, h, flags)?.run(raw, &mut out)?;
+        let mut out = crate::converted(raw, Pixel::YUV420P10LE, (raw.width(), raw.height()))?;
         out.set_color_transfer_characteristic(raw.color_transfer_characteristic());
         out.set_color_range(raw.color_range());
-        converted = out;
-        &converted
+        planar = out;
+        &planar
     };
     let pq = raw.color_transfer_characteristic() == color::TransferCharacteristic::SMPTE2084;
     let full_range = raw.color_range() == color::Range::JPEG;
@@ -217,3 +211,7 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     out.set_color_range(color::Range::MPEG);
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "tests/hdr.rs"]
+mod tests;

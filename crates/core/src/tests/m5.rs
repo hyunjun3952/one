@@ -60,7 +60,7 @@ fn silences_of_a_ramped_clip_follow_its_changing_speed() {
 #[test]
 fn a_title_goes_above_the_picture_and_stretches_without_limit() {
     let (mut p, _, _) = one_recording();
-    let id = p.add_title(2 * S, 3 * S, Title::default()).unwrap();
+    let id = p.add_title(2 * S, 3 * S, Title::default());
     assert_eq!(videos(&p).len(), 2);
     assert_eq!(videos(&p)[1].clips[0].id, id);
     assert_eq!(p.layers(3 * S).len(), 2);
@@ -84,7 +84,7 @@ fn a_title_goes_above_the_picture_and_stretches_without_limit() {
 #[test]
 fn a_title_does_not_decide_the_format_of_the_video_imported_later() {
     let mut p = Project::default();
-    p.add_title(0, S, Title::default()).unwrap();
+    p.add_title(0, S, Title::default());
     let info = Some(VideoInfo {
         width: 1280,
         height: 720,
@@ -116,7 +116,7 @@ fn an_entrance_moves_only_the_start_of_a_clip() {
 #[test]
 fn nesting_folds_clips_into_one_and_unnesting_brings_them_back() {
     let (mut p, _, _) = one_recording();
-    let title = p.add_title(S, 2 * S, Title::default()).unwrap();
+    let title = p.add_title(S, 2 * S, Title::default());
     p.split(4 * S, None);
     let picked = [p.tracks[0].clips[0].id, title];
     let g = p.nest(&picked).unwrap();
@@ -170,8 +170,8 @@ fn new_work_survives_a_save_and_a_damaged_file_is_refused() {
             ..Look::default()
         },
     );
-    p.add_title(0, S, Title::default()).unwrap();
-    p.add_adjustment(0, S).unwrap();
+    p.add_title(0, S, Title::default());
+    p.add_adjustment(0, S);
     p.nest(&[v]).unwrap();
     let path = std::env::temp_dir().join(format!("one-m5-{}.json", std::process::id()));
     save(&p, &path).unwrap();
@@ -483,7 +483,7 @@ fn slipping_a_clip_moves_past_a_linked_title_and_still() {
     let (mut p, _, v) = one_recording();
     assert!(p.trim(v, Edge::Start, 2 * S));
     assert!(p.trim(v, Edge::End, 6 * S));
-    let title = p.add_title(2 * S, 2 * S, Title::default()).unwrap();
+    let title = p.add_title(2 * S, 2 * S, Title::default());
     let png = p.add_media("logo.png".into(), 0, p.media[0].video.clone(), 0);
     p.overlay(png, 2 * S);
     let still = p.clips().find(|c| c.media == png).unwrap().id;
@@ -501,7 +501,7 @@ fn a_clip_copied_outside_pastes_into_a_nested_sequence_and_back() {
     let b = p.add_media("b.mkv".into(), 5 * S, p.media[0].video.clone(), 0);
     p.append(b).unwrap();
     let other = p.tracks[0].clips[1].id;
-    let title = p.add_title(0, S, Title::default()).unwrap();
+    let title = p.add_title(0, S, Title::default());
     let copied = p.copy_clips(&[other, title]);
     let g = p.nest(&[v]).unwrap();
     let media = p.group(g).next().unwrap().media;

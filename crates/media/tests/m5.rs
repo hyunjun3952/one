@@ -170,12 +170,12 @@ fn a_nested_sequence_sounds_and_looks_like_what_is_in_it() {
     p.set_speed(nest, 100);
 
     // A title and a blended copy on top, all of it exported.
-    p.add_title(SECOND, SECOND, Title::default()).unwrap();
+    p.add_title(SECOND, SECOND, Title::default());
     let media = p.media[0].id;
     let over = p.overlay(media, 3 * SECOND).unwrap();
     let top = p.group(over).next().unwrap().id;
     p.set_blend(top, Blend::Add);
-    let adjust = p.add_adjustment(2 * SECOND, SECOND).unwrap();
+    let adjust = p.add_adjustment(2 * SECOND, SECOND);
     p.set_look(
         adjust,
         Look {
@@ -241,7 +241,7 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
         );
     };
     let mut p = base.clone();
-    p.add_title(0, 2 * SECOND, Title::default()).unwrap();
+    p.add_title(0, 2 * SECOND, Title::default());
     run("title", &p);
     let mut p = base.clone();
     let id = p.tracks[0].clips[0].id;
@@ -267,7 +267,7 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
         start.elapsed().as_secs_f64() * 1000.0 / 60.0
     );
     let mut p = base.clone();
-    let adjust = p.add_adjustment(0, 2 * SECOND).unwrap();
+    let adjust = p.add_adjustment(0, 2 * SECOND);
     p.set_look(
         adjust,
         Look {

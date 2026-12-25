@@ -1,5 +1,5 @@
 //! Shared helpers for media integration tests.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "no test target uses all of it")]
 use one_core::Project;
 use one_media::{Export, export};
 use std::path::{Path, PathBuf};

@@ -2,7 +2,7 @@
 //!
 //! Invariants, kept by every edit and checked on load:
 //! clips on a track are sorted by start, never overlap, and last longer than zero.
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "files in a scratch folder"))]
 #![forbid(unsafe_code)]
 
 mod bundle;
@@ -180,7 +180,7 @@ fn unique_part_path(target: &Path) -> PathBuf {
 /// Writes `bytes` to a file that is either all there or as it was.
 pub fn write_whole(target: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     write_aside(target, |part| {
-        #[allow(clippy::disallowed_methods)] // The part file nobody else has.
+        #[expect(clippy::disallowed_methods, reason = "the part file nobody else has")]
         std::fs::write(part, bytes)
     })
 }
@@ -388,6 +388,7 @@ impl TrackMix {
         .clamped()
     }
 
+    #[must_use]
     pub fn clamped(self) -> Self {
         Self {
             volume: within(self.volume, 1.0, 0.0, 4.0),

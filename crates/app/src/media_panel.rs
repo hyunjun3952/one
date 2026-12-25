@@ -2,7 +2,7 @@
 use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
-use one_core::{Media, SECOND, Time};
+use one_core::{Media, Project, SECOND, Time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -199,17 +199,14 @@ impl App {
     fn relink(&mut self, media: u32, path: PathBuf) {
         let path = stored_path(path);
         // Clips outside an open sequence must be able to use the new file too.
-        let mut result = one_media::probe(&path).and_then(|i| {
-            let mut root = self.editor.root();
-            root.relink(media, path.clone(), i.duration, i.video, i.audio_streams)
-        });
-        if result.is_ok() {
+        let result = one_media::probe(&path).and_then(|i| {
+            let relink = |p: &mut Project| p.relink(media, path.clone(), i.duration, i.video.clone(), i.audio_streams);
+            relink(&mut self.editor.root())?;
             self.pause();
-            self.editor.edit(|p| {
-                result = one_media::probe(&path)
-                    .and_then(|i| p.relink(media, path.clone(), i.duration, i.video, i.audio_streams));
-            });
-        }
+            let mut result = Ok(());
+            self.editor.edit(|p| result = relink(p));
+            result
+        });
         match result {
             Ok(()) => {
                 self.forget(media);
@@ -249,7 +246,7 @@ impl App {
     /// The proxy view was switched.
     pub(crate) fn switch_proxies(&mut self, ctx: &egui::Context) {
         let media = self.editor.project.media.clone();
-        for m in media.iter() {
+        for m in &media {
             if m.generated.is_none() {
                 self.auto_proxy(ctx, m);
             }
@@ -275,7 +272,7 @@ impl App {
                     .and_then(|()| one_media::make_proxy(&source, &target, |_| !ended.load(Relaxed)))
                     .map_err(|e| format!("{e:#}"))
             })
-            .and_then(|result| result);
+            .flatten();
             let note = match result {
                 Ok(note) => note,
                 Err(e) => {

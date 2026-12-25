@@ -131,7 +131,7 @@ fn a_scrubbed_picture_is_followed_by_the_exact_one_without_asking_again() {
     let preview = Preview::new(egui::Context::default(), Default::default());
     // Keyframes at frames 0, 250 and 500: frame 420 is far from the one before it.
     let t = project.rate.frame_time(420);
-    preview.scrub(project.clone(), Default::default(), t);
+    preview.scrub(project, Default::default(), t);
     assert_eq!(shown(&preview, t), Some(t));
     drop(preview);
     std::fs::remove_file(path).unwrap();
@@ -149,7 +149,7 @@ fn a_still_picture_being_made_is_given_up_for_a_newer_one() {
     while preview.begun() == 0 {
         std::thread::yield_now();
     }
-    preview.request(project.clone(), Default::default(), t, false);
+    preview.request(project, Default::default(), t, false);
     assert_eq!(shown(&preview, t), Some(t));
     assert_eq!(preview.given_up(), 1);
     drop(preview);
@@ -163,12 +163,12 @@ fn quitting_gives_up_the_picture_being_made() {
     let path = cpu_pattern("quit", 10);
     let project = whole(&path);
     let preview = Preview::new(egui::Context::default(), Default::default());
-    let (begun, given_up) = (preview.begun.clone(), preview.given_up.clone());
+    let (begun, given_up) = (preview.shared.begun.clone(), preview.shared.given_up.clone());
     preview.request(project.clone(), Default::default(), project.rate.frame_time(480), true);
     while preview.begun() == 0 {
         std::thread::yield_now();
     }
-    preview.request(project.clone(), Default::default(), 0, true);
+    preview.request(project, Default::default(), 0, true);
     drop(preview);
     assert_eq!((begun.load(Relaxed), given_up.load(Relaxed)), (1, 1));
     std::fs::remove_file(path).unwrap();
@@ -411,7 +411,7 @@ fn heard_to_the_end(project: Arc<Project>, rate: u32, speed: i32, start: Time) -
 fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
     let mut project = Project::default();
     project.size = (1920, 1080);
-    project.add_title(0, SECOND, Default::default()).unwrap();
+    project.add_title(0, SECOND, Default::default());
     let project = Arc::new(project);
     let preview = Preview::new(egui::Context::default(), Default::default());
     for (playing, size) in [(true, (960, 540)), (false, (1920, 1080))] {
@@ -430,7 +430,7 @@ fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
 fn a_title_reaches_the_preview_composed() {
     let mut project = Project::default();
     project.size = (320, 180);
-    project.add_title(0, SECOND, Default::default()).unwrap();
+    project.add_title(0, SECOND, Default::default());
     let preview = Preview::new(egui::Context::default(), Default::default());
     preview.request(Arc::new(project), Default::default(), 0, false);
     let end = Instant::now() + Duration::from_secs(5);
@@ -495,7 +495,7 @@ fn reopening_shows_the_file_as_it_is_now() {
 fn a_request_from_before_a_clear_shows_nothing() {
     let mut project = Project::default();
     project.size = (320, 180);
-    project.add_title(0, SECOND, Default::default()).unwrap();
+    project.add_title(0, SECOND, Default::default());
     let project = Arc::new(project);
     let preview = Preview::new(egui::Context::default(), Default::default());
     for _ in 0..20 {
@@ -574,6 +574,7 @@ fn timing_the_audio_clock_reaches_the_end() {
         assert!(if speed > 0 { at >= SECOND } else { at <= 0 }, "speed {speed}: {at}");
     }
 }
+
 /// The device keeps asking after the last sample, while that sample is still on its way to the speaker.
 #[test]
 fn the_clock_runs_on_to_the_end_after_the_last_samples() {

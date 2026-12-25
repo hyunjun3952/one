@@ -5,7 +5,7 @@ use crate::{Clip, Edge, Project, SECOND, Time, Title, Track, TrackKind, Transfor
 /// A film of 10 s cut at 2 s and 6 s, its sound on A1 linked to it, and A1 locked.
 fn locked_sound() -> Project {
     let mut p = Project::default();
-    let m = p.add_media("a.mkv".into(), 20 * SECOND, video_info(640, 360), 1);
+    let m = p.add_media("a.mkv".into(), 20 * SECOND, Some(video_info(640, 360)), 1);
     p.append(m).unwrap();
     for c in [0, 1].map(|t| p.tracks[t].clips[0].id) {
         p.trim(c, Edge::End, 10 * SECOND);
@@ -94,7 +94,7 @@ fn a_clip_on_a_locked_track_cannot_be_the_one_edited() {
 #[test]
 fn settings_of_a_clip_on_a_locked_picture_track_stay() {
     let mut p = locked_sound();
-    p.add_title(0, SECOND, Title::default()).unwrap();
+    p.add_title(0, SECOND, Title::default());
     for t in &mut p.tracks {
         t.locked = true;
     }
@@ -120,7 +120,7 @@ fn nothing_new_is_put_on_a_locked_track() {
         let mut p = locked_sound();
         // Everything there is, locked, with room after the film.
         p.tracks[0].locked = true;
-        let m = p.add_media("b.mkv".into(), 2 * SECOND, video_info(640, 360), 1);
+        let m = p.add_media("b.mkv".into(), 2 * SECOND, Some(video_info(640, 360)), 1);
         (p, m)
     };
     let kept = |p: &Project, before: &Project| assert_eq!(p.tracks[..2], before.tracks[..2]);
@@ -137,7 +137,7 @@ fn nothing_new_is_put_on_a_locked_track() {
     assert_eq!(p.paste(&copied, 20 * SECOND).len(), 2);
     kept(&p, &before);
     p = before.clone();
-    p.add_adjustment(20 * SECOND, SECOND).unwrap();
+    p.add_adjustment(20 * SECOND, SECOND);
     kept(&p, &before);
     // Moving a layer up into a locked track.
     let mut p = locked_sound();
@@ -149,7 +149,7 @@ fn nothing_new_is_put_on_a_locked_track() {
 #[test]
 fn a_pasted_copy_of_a_locked_title_does_not_change_it() {
     let mut p = Project::default();
-    let id = p.add_title(0, SECOND, Title::default()).unwrap();
+    let id = p.add_title(0, SECOND, Title::default());
     p.tracks[0].locked = true;
     let before = p.tracks[0].clone();
     let copied = p.copy_clips(&[id]);
@@ -229,7 +229,7 @@ fn a_locked_track_is_not_cleaned_up_and_stays_locked_in_the_file() {
 #[test]
 fn a_cut_leaves_a_title_shared_with_a_locked_track_alone() {
     let mut p = Project::default();
-    let clip = p.add_title(0, 4 * SECOND, Title::default()).unwrap();
+    let clip = p.add_title(0, 4 * SECOND, Title::default());
     let mut locked = Track::new(TrackKind::Video);
     for (n, at) in [(500, 0), (502, 5 * SECOND)] {
         let mut copy = p.clip(clip).unwrap().clone();

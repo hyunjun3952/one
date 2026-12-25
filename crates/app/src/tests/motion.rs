@@ -28,7 +28,7 @@ fn tracking_keys_are_discarded_if_the_video_under_the_mosaic_changes() {
     let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
     let video = app.editor.project.clips().next().unwrap().id;
     let mut adjustment = None;
-    app.editor.edit(|p| adjustment = p.add_adjustment(0, SECOND));
+    app.editor.edit(|p| adjustment = Some(p.add_adjustment(0, SECOND)));
     let adjustment = adjustment.unwrap();
     let (mut analysis, keys) = job(&app, Kind::Track);
     analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
@@ -133,7 +133,7 @@ fn a_tracking_result_survives_opening_and_closing_a_sequence() {
     let data = crate::tests::support::data_dir("track-reopen");
     let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
     let mut adjustment = None;
-    app.editor.edit(|p| adjustment = p.add_adjustment(0, SECOND));
+    app.editor.edit(|p| adjustment = Some(p.add_adjustment(0, SECOND)));
     let adjustment = adjustment.unwrap();
     let (mut analysis, keys) = job(&app, Kind::Track);
     analysis.before = app.editor.project.clip(adjustment).unwrap().clone();

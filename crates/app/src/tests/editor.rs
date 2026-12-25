@@ -215,7 +215,7 @@ fn files_relinked_or_imported_inside_a_sequence_are_so_outside_it_too() {
     assert!(editor.open_sequence(sequence));
     editor.edit(|p| {
         p.relink(id, "moved.mp4".into(), 10 * one_core::SECOND, video, 1)
-            .unwrap()
+            .unwrap();
     });
     editor.edit(|p| {
         p.add_media("new.mp4".into(), one_core::SECOND, None, 1);

@@ -168,7 +168,7 @@ fn closing_the_window_does_not_wait_for_a_slow_camera() {
         }
         Some(pictures)
     };
-    let mut grid = Grid::drawing(ctx.clone(), draw);
+    let mut grid = Grid::drawing(ctx, draw);
     grid.request((0..5).map(|i| want(&i.to_string())).collect());
     std::thread::sleep(Duration::from_millis(50));
     app.angle_grid = Some(grid);
@@ -198,7 +198,7 @@ fn the_look_of_a_camera_goes_to_its_other_parts_in_one_undo_step() {
                 exposure: 1.0,
                 ..Look::default()
             },
-        )
+        );
     });
     app.grade_camera(part);
     assert_eq!((exposure(&app, 3 * SECOND), exposure(&app, 0)), (1.0, 0.0));

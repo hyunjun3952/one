@@ -1,9 +1,7 @@
 //! The picture side of a file being written: its encoder and what a composed picture goes through to reach it.
 use super::{Codec, Export, write_packets};
-use crate::Colour;
 use crate::compose::Scaler;
-use crate::encoders;
-use crate::vulkan;
+use crate::{Colour, encoders, vulkan};
 use anyhow::{Context as _, Result, ensure};
 use ff::{Dictionary, Rational, codec, color, encoder, filter, format, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
@@ -72,7 +70,6 @@ impl Change {
 }
 
 pub(super) fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational, colour: Colour) -> Result<filter::Graph> {
-    let mut graph = filter::Graph::new();
     let input = format!(
         "video_size={}x{}:pix_fmt=nv12:time_base={}/{}:pixel_aspect=1/1:colorspace={}:range={}",
         from.0,
@@ -82,15 +79,11 @@ pub(super) fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational, co
         if colour.bt709 { "bt709" } else { "smpte170m" },
         if colour.full_range { "pc" } else { "tv" },
     );
-    graph.add(&filter::find("buffer").context("buffer")?, "in", &input)?;
-    graph.add(&filter::find("buffersink").context("buffersink")?, "out", "")?;
     let chain = format!(
         "scale={}:{},split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1",
         to.0, to.1
     );
-    graph.output("in", 0)?.input("out", 0)?.parse(&chain)?;
-    graph.validate()?;
-    Ok(graph)
+    crate::filter_graph(["buffer", "buffersink"], &input, &chain)
 }
 
 pub(crate) const PRORES_ON_CPU: &str = "prores_aw";

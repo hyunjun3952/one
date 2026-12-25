@@ -427,11 +427,7 @@ fn opening_another_project_asks_before_running_work_is_thrown_away() {
     app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
     app.open_project_at(other.clone());
     assert_eq!(app.editor.path, app.data.join("project.one.json"), "it opened anyway");
-    let why = app
-        .leave_question
-        .as_ref()
-        .map(|(why, _)| why.clone())
-        .unwrap_or_default();
+    let why = app.leave_question.as_ref().map_or_default(|(why, _)| why.clone());
     assert!(why.contains("음성 인식 중"), "said nothing: {why}");
     // Agreed to: the same open runs again and goes through, without asking a second time.
     let (_, then) = app.leave_question.take().unwrap();

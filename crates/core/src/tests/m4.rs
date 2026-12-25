@@ -1,5 +1,5 @@
 //! Speed, transitions, keyframes and looks.
-use crate::tests::support::one_recording;
+use crate::tests::support::{marker_times, one_recording};
 use crate::*;
 
 const S: Time = SECOND;
@@ -300,7 +300,7 @@ fn speeding_up_keeps_the_subtitles_and_markers_inside_the_clip() {
     };
     p.set_cues(vec![cue(6 * S), cue(12 * S)]);
     p.set_speed(g, 200);
-    assert_eq!(p.markers, [4 * S]);
+    assert_eq!(marker_times(&p), [4 * S]);
     let times: Vec<_> = p.subtitles.iter().map(|c| (c.start, c.duration)).collect();
     assert_eq!(times, [(3 * S, S / 2), (7 * S, S)]);
 }

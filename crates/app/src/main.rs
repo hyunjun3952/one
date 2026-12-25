@@ -1,4 +1,4 @@
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "files in a scratch folder"))]
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
@@ -45,8 +45,7 @@ use editor::Editor;
 use eframe::egui::{self, Color32, vec2};
 use export_panel::{Form, Queue, Running};
 use keys::{Action, Keymap};
-use layout::Layout;
-use layout::SettingsFile as _;
+use layout::{Layout, SettingsFile as _};
 use media_panel::Finished;
 use one_core::{Copied, Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies, Quality};
@@ -293,7 +292,7 @@ impl eframe::App for App {
 
         // The meters belong to the timeline's tracks, not to a source's.
         let heard = self.player.as_ref().filter(|_| self.source.is_none());
-        let peaks = heard.map(Player::peaks).unwrap_or_default();
+        let peaks = heard.map_or_default(Player::peaks);
         if self.timeline.hear(&peaks) {
             ctx.request_repaint();
         }

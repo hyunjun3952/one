@@ -163,7 +163,7 @@ impl Project {
     }
 
     /// A still picture of any length on top of what is there. Returns the clip.
-    fn put_on_top(&mut self, generated: Generated, at: Time, duration: Time) -> Option<u32> {
+    fn put_on_top(&mut self, generated: Generated, at: Time, duration: Time) -> u32 {
         let start = self.on_timeline(at);
         let duration = self
             .rate
@@ -176,14 +176,14 @@ impl Project {
         clip.speed = 0;
         let track = self.track_above(start, start + duration, 0);
         self.insert(track, clip);
-        Some(id)
+        id
     }
 
-    pub fn add_title(&mut self, at: Time, duration: Time, title: Title) -> Option<u32> {
+    pub fn add_title(&mut self, at: Time, duration: Time, title: Title) -> u32 {
         self.put_on_top(Generated::Title(title), at, duration)
     }
 
-    pub fn add_adjustment(&mut self, at: Time, duration: Time) -> Option<u32> {
+    pub fn add_adjustment(&mut self, at: Time, duration: Time) -> u32 {
         self.put_on_top(Generated::Adjustment, at, duration)
     }
 
@@ -451,9 +451,9 @@ impl Clip {
                 let delta = ((excess as i128 * 100 + speed - 1) / speed) as Time;
                 // Backwards, the end of the source is what the clip shows first.
                 if self.speed > 0 {
-                    self.cut_end(delta)
+                    self.cut_end(delta);
                 } else {
-                    self.cut_start(delta)
+                    self.cut_start(delta);
                 }
             }
         }

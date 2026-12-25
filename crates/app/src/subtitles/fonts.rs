@@ -40,6 +40,7 @@ pub(super) fn row_label(info: &one_media::FontInfo) -> String {
 pub(super) fn writes_in_own_face(size: u64) -> bool {
     size <= 3 << 20
 }
+
 /// The egui family that draws with a project's font.
 fn face(font: &str) -> egui::FontFamily {
     egui::FontFamily::Name(font.into())

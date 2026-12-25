@@ -1,8 +1,7 @@
 //! Speech recognition with the `whisper-cli` program of whisper.cpp, which the user puts next to the editor.
 use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
-use one_core::ticks_in;
-use one_core::{Cue, Project, TrackMix, srt, whisper};
+use one_core::{Cue, Project, TrackMix, srt, ticks_in, whisper};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -38,19 +37,10 @@ impl Whisper {
         })
     }
 
-    /// Subtitles of what is said on the timeline. Background tracks (those that duck) are left out.
-    /// `cancelled` is asked while waiting.
-    pub fn transcribe(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        self.recognise_with_progress(project, work, false, cancelled, |_| {})
-    }
-
-    /// One cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
-    pub fn words(&self, project: &Project, work: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<Cue>> {
-        self.recognise_with_progress(project, work, true, cancelled, |_| {})
-    }
-
-    /// Reports percent complete once Whisper starts reporting progress.
-    pub fn recognise_with_progress(
+    /// Subtitles of what is said on the timeline. Background tracks (those that duck) are left out. With `words`
+    /// one cue for every word, with hesitations ("음", "어") kept, which whisper otherwise leaves out.
+    /// `cancelled` is asked while waiting. `report` gets the percent done once whisper says one.
+    pub fn recognise(
         &self,
         project: &Project,
         work: &Path,
@@ -83,7 +73,7 @@ impl Whisper {
     }
 
     /// One run of the program on `wav`, writing next to `out`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "`recognise` cut in two, for its two tries")]
     fn run(
         &self,
         wav: &Path,
@@ -97,7 +87,7 @@ impl Whisper {
         let srt_file = out.with_extension("srt");
         let _ = std::fs::remove_file(&srt_file);
         let _ = std::fs::remove_file(out.with_extension("json"));
-        #[allow(clippy::disallowed_methods)] // A log.
+        #[expect(clippy::disallowed_methods, reason = "a log")]
         let errors = File::create(log).context("create whisper error log")?;
         let mut command = Command::new(&self.program);
         command

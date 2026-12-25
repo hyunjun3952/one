@@ -1,5 +1,5 @@
 //! Needs the ffmpeg command and an NVIDIA GPU.
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 mod common;
 
 use common::{dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};

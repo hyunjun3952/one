@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 use one_core::{Generated, MarkerColor, Project, SECOND, TransitionKind, load, save};
 
 /// Written by the builds of their time. v0.19.0 is version 8 of the format, v0.23.0 version 9. No tagged

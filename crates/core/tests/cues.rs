@@ -67,7 +67,7 @@ fn words_follow_the_lowest_picture_under_a_longer_overlay() {
 #[test]
 fn music_under_a_cut_lets_the_words_close_up() {
     let mut p = Project::default();
-    let media = p.add_media("silent.mkv".into(), 60 * S, video(1920, 1080), 0);
+    let media = p.add_media("silent.mkv".into(), 60 * S, Some(video(1920, 1080)), 0);
     p.append(media).unwrap();
     p.split(10 * S, None);
     p.split(20 * S, None);
