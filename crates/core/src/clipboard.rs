@@ -19,8 +19,15 @@ impl Project {
         let mut copied = Vec::new();
         for kind in [TrackKind::Video, TrackKind::Audio] {
             for (n, track) in self.tracks_of(kind).into_iter().enumerate() {
-                let picked = self.tracks[track].clips.iter().filter(|c| groups.contains(&c.group));
-                copied.extend(picked.map(|c| (kind, n, c.clone())));
+                let mut before = None;
+                for c in self.tracks[track].clips.iter().filter(|c| groups.contains(&c.group)) {
+                    let mut c = c.clone();
+                    // It dissolved from a neighbour that is not copied.
+                    if before.replace(c.end()) != Some(c.start) {
+                        c.transition = None;
+                    }
+                    copied.push((kind, n, c));
+                }
             }
         }
         let media = self
@@ -84,12 +91,10 @@ impl Project {
                     group
                 }
             };
-            let clip = Clip {
+            let mut clip = Clip {
                 id: self.id(),
                 group,
                 start: clip.start + shift,
-                // It dissolved from a neighbour it does not have here.
-                transition: None,
                 ..clip
             };
             let tracks = self.tracks_of(*kind);
@@ -109,6 +114,11 @@ impl Project {
                         .find(|&i| self.free(i, clip.start, clip.end(), 0))
                 })
                 .unwrap_or_else(|| self.add_track(*kind));
+            // The neighbour it dissolves from came just before it, but maybe onto another track.
+            let mut there = self.tracks[track].clips.iter();
+            if !there.any(|c| new.last() == Some(&c.id) && c.end() == clip.start) {
+                clip.transition = None;
+            }
             new.push(clip.id);
             self.insert(track, clip);
         }
