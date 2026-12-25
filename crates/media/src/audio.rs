@@ -23,6 +23,8 @@ pub struct Mixer {
     warps: HashMap<u32, (Warp, i64)>,
     /// Clips whose file could not be read. They stay silent instead of stopping everything.
     broken: HashSet<u32>,
+    /// Nested sequences that had such a clip: told once, although a jump reads them anew.
+    told: HashSet<u32>,
     failure: Option<String>,
     /// Equalizer and compressor memory, by track.
     strips: HashMap<usize, Strip>,
@@ -47,6 +49,7 @@ impl Mixer {
             sources: HashMap::new(),
             warps: HashMap::new(),
             broken: HashSet::new(),
+            told: HashSet::new(),
             failure: None,
             strips: HashMap::new(),
             ducker: Ducker::new(rate),
@@ -183,6 +186,13 @@ impl Mixer {
             }
         }
         *next = end;
+        // The rest of the sequence is heard: who must not leave anything out fails on this one.
+        if let Feed::Nest(mixer) = &mut warp.feed
+            && let Some(failure) = mixer.take_failure()
+            && self.told.insert(clip.id)
+        {
+            self.failure.get_or_insert(failure);
+        }
         Ok(())
     }
 
