@@ -89,12 +89,27 @@ impl Timeline {
             | None => false,
         };
         let (from, dt) = ui.input(|i| (i.pointer.press_origin(), i.stable_dt.min(0.1)));
-        let (Some(p), Some(from), true) = (response.interact_pointer_pos(), from, moves) else {
+        // Files from the media list come from outside: they were not taken hold of here.
+        let (p, from) = if response.dnd_hover_payload::<Vec<u32>>().is_some() {
+            // Not over the track names, which they may only be passing on their way down.
+            let p = ui.input(|i| i.pointer.interact_pos());
+            let p = p.filter(|p| p.x >= area.left() + HEADER);
+            (p, p)
+        } else {
+            (response.interact_pointer_pos().filter(|_| moves), from)
+        };
+        let (Some(p), Some(from)) = (p, from) else {
             return;
         };
-        // Taken hold of near a side, it only moves the view once it is pulled further out.
-        let left = (area.left() + HEADER + SIDE).min(from.x);
-        let right = (area.right() - SIDE).max(from.x);
+        // Taken hold of near a side, it only moves the view once it is pulled further out. Files have no such start.
+        let held = response.dragged();
+        let left = area.left() + HEADER + SIDE;
+        let right = area.right() - SIDE;
+        let (left, right) = if held {
+            (left.min(from.x), right.max(from.x))
+        } else {
+            (left, right)
+        };
         let out = (p.x - p.x.clamp(left, right)).clamp(-2.0 * SIDE, 2.0 * SIDE);
         if out == 0.0 {
             return;

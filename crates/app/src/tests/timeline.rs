@@ -1119,3 +1119,16 @@ fn a_box_dragged_past_the_side_still_holds_the_clips_where_it_began() {
     assert!(b.timeline.scroll > 2 * SECOND);
     assert_eq!(b.timeline.selected.len(), 6, "three parts of picture and sound");
 }
+
+#[test]
+fn files_held_at_the_side_of_the_tracks_take_the_view_along() {
+    let mut b = Bench::new();
+    let side = pos2(995.0, at(0.0).y);
+    b.frame(vec![Event::PointerMoved(side)]);
+    button(&mut b, PointerButton::Primary, side, true);
+    egui::DragAndDrop::set_payload(&b.ctx, vec![1u32]);
+    for _ in 0..10 {
+        b.frame(vec![]);
+    }
+    assert!(b.timeline.scroll > 0);
+}

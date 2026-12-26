@@ -290,8 +290,9 @@ impl App {
     }
 
     pub(crate) fn save_as(&mut self) {
+        let name = format!("{}.one.json", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| only_projects(dialog).set_file_name("project.one.json").save_file(),
+            move |dialog| only_projects(dialog).set_file_name(name).save_file(),
             Self::save_as_at,
         );
     }
