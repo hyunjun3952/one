@@ -25,7 +25,10 @@ fn an_installer_that_is_there_already_is_not_downloaded_again() {
     let release = r#"{"tag_name":"v9999.1.1","assets":[{"name":"one-x-setup.exe",
         "browser_download_url":"http://127.0.0.1:1/setup.exe","digest":"sha256:ab"}]}"#;
     let found = fetch(release, &folder, || false).unwrap();
-    assert_eq!(found, Some(("9999.1.1".to_owned(), setup.clone())));
+    assert_eq!(
+        found.as_ref().map(|(version, path)| (version.as_str(), path)),
+        Some(("9999.1.1", &setup))
+    );
     // One that runs is installing this version now.
     #[cfg(windows)]
     {
