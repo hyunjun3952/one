@@ -44,16 +44,22 @@ fn newer(release: &str, current: &str) -> Result<Option<(String, String, String)
     Ok(Some((version.to_owned(), setup.browser_download_url, sha256)))
 }
 
-fn fetch(folder: &Path, cancelled: impl Fn() -> bool) -> Result<Option<(String, PathBuf)>> {
-    let release = one_media::get_text(LATEST)?;
-    let Some((version, url, sha256)) = newer(&release, env!("CARGO_PKG_VERSION"))? else {
+/// The version and installer of `release`, unless this is it or a later one.
+fn fetch(release: &str, folder: &Path, cancelled: impl Fn() -> bool) -> Result<Option<(String, PathBuf)>> {
+    let Some((version, url, sha256)) = newer(release, env!("CARGO_PKG_VERSION"))? else {
         // The installer of the version now running is of no more use.
         let _ = std::fs::remove_dir_all(folder);
         return Ok(None);
     };
     std::fs::create_dir_all(folder)?;
     let setup = folder.join(format!("setup-{version}.exe"));
-    one_media::download(&url, &sha256, &setup, "업데이트", &mut |_, _, _| {}, &cancelled)?;
+    // It has this name only once it is whole. The program may have ended without installing it.
+    if !setup.is_file() {
+        one_media::download(&url, &sha256, &setup, "업데이트", &mut |_, _, _| {}, &cancelled)?;
+    }
+    // Windows lets nobody write to a program that runs: started again too soon, this copy is being replaced now, and a
+    // second installer would get in the way of the first.
+    std::fs::File::options().append(true).open(&setup)?;
     Ok(Some((version, setup)))
 }
 
@@ -65,14 +71,16 @@ impl App {
             return;
         }
         let (worker, ctx, folder) = (self.update.job.worker(), self.ctx.clone(), self.data.join("update"));
-        std::thread::spawn(move || match fetch(&folder, || worker.cancelled()) {
-            Ok(Some(found)) => {
-                worker.finish(found);
-                ctx.request_repaint();
+        std::thread::spawn(move || {
+            match one_media::get_text(LATEST).and_then(|r| fetch(&r, &folder, || worker.cancelled())) {
+                Ok(Some(found)) => {
+                    worker.finish(found);
+                    ctx.request_repaint();
+                }
+                Ok(None) => {}
+                // Offline is usual and says nothing to the person: the next start asks again.
+                Err(e) => eprintln!("update: {e:#}"),
             }
-            Ok(None) => {}
-            // Offline is usual and says nothing to the person: the next start asks again.
-            Err(e) => eprintln!("update: {e:#}"),
         });
     }
 

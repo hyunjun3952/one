@@ -142,7 +142,9 @@ impl App {
 
     /// The nearest point before or after the playhead.
     pub(crate) fn jump(&mut self, points: impl Iterator<Item = Time>, forward: bool) {
-        let here = self.head();
+        let (here, rate) = (self.head(), self.watched().rate);
+        // Where `seek` stops: a point between two frames would be ahead of the playhead for ever.
+        let points = points.map(|t| rate.snap(t));
         let found = if forward {
             points.filter(|&t| t > here).min()
         } else {

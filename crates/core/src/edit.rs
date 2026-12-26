@@ -1,3 +1,4 @@
+use crate::effects::SPEEDS;
 use crate::file::SIDES;
 use crate::subtitle::CUE_LIMIT;
 use crate::{
@@ -67,9 +68,20 @@ impl Project {
         self.media.len() != before
     }
 
-    /// Clips keep their times; only the picture they are shown and written as changes.
+    /// Clips keep their times, but for cuts that go to the nearest frame of another rate.
     pub fn set_format(&mut self, size: (u32, u32), rate: Rate) {
-        (self.size, self.rate, self.format_chosen) = (canvas(size), rate, true);
+        (self.size, self.format_chosen) = (canvas(size), true);
+        self.set_rate(rate);
+    }
+
+    fn set_rate(&mut self, rate: Rate) {
+        if rate == self.rate {
+            return;
+        }
+        self.rate = rate;
+        for track in self.tracks.iter_mut().filter(|t| !t.locked) {
+            cut_on_frames(&mut track.clips, rate);
+        }
     }
 
     /// Puts the media at the end of the timeline: picture on V1, each audio stream on its own track.
@@ -125,7 +137,7 @@ impl Project {
             && !m.is_still()
             && let Some(v) = &m.video
         {
-            self.rate = v.rate;
+            self.set_rate(v.rate);
             self.size = canvas((v.width & !1, v.height & !1));
         }
     }
@@ -521,16 +533,22 @@ impl Project {
             match edge {
                 Edge::Start => {
                     let previous = i.checked_sub(1).map_or(0, |p| track.clips[p].end());
-                    low = low.max(previous).max(c.start - c.head_room(source));
+                    // Footage need not end on a frame, but a cut does.
+                    let first = self.rate.ceil(c.start - c.head_room(source)).min(c.start);
+                    low = low.max(previous).max(first);
                     high = high.min(c.end() - frame);
                 }
                 Edge::End => {
                     let next = track.clips.get(i + 1).map(|o| o.start);
                     low = low.max(c.start + frame);
                     // The last source frame may be partial: never force a clip shorter than it already is.
+                    let last = self
+                        .rate
+                        .floor(c.end().saturating_add(c.tail_room(source)))
+                        .max(c.end());
                     high = high
                         .min(next.unwrap_or(Time::MAX))
-                        .min(c.end().saturating_add(c.tail_room(source)))
+                        .min(last)
                         // A frozen clip stretches as far as asked, but not past what a project can hold.
                         .min(crate::TIMELINE_LIMIT - 1);
                 }
@@ -694,6 +712,24 @@ fn extent(clips: &[(&Track, &Clip)]) -> Option<(Time, Time)> {
 }
 
 /// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
+/// Moves the cuts of the clips of one track to the nearest frames of `rate`. What plays at a moment stays: a clip shows
+/// a little more or less of its source at its ends. One shorter than a frame gets a whole one, at the cost of the next.
+pub(crate) fn cut_on_frames(clips: &mut [Clip], rate: Rate) {
+    let mut free = 0;
+    for c in clips {
+        let start = rate.snap(c.start).max(free);
+        free = rate.snap(c.end()).max(start + rate.frame_time(1));
+        // The end first: the start may move past where it was.
+        c.cut_end(c.end() - free);
+        c.cut_start(start - c.start);
+        if let Some(end) = &mut c.ramp {
+            // A line made longer may leave the speeds there are.
+            *end = (*end).clamp(*SPEEDS.start(), *SPEEDS.end());
+            c.speed = c.speed.clamp(*SPEEDS.start(), *SPEEDS.end());
+        }
+    }
+}
+
 /// A still has no source time: any length of it will do.
 fn inside(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
     let from = from.max(0);

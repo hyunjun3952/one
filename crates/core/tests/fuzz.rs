@@ -105,7 +105,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
-        let op = rng.below(28);
+        let op = rng.below(29);
         let before = p.clone();
         let mut split_error = None;
         let what = match op {
@@ -279,6 +279,11 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 let merged = rng.below(2) == 0 && p.merge_cue(0);
                 let split = !merged && p.split_cue(t);
                 format!("subtitle at {t} merged {merged} split {split}")
+            }
+            27 => {
+                let num = [24, 25, 30, 60][rng.below(4) as usize];
+                p.set_format(p.size, Rate { num, den: 1 });
+                format!("rate {num}")
             }
             _ => {
                 p.remove_empty_tracks();

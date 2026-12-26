@@ -445,13 +445,12 @@ fn version_one_files_still_open() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A recording whose length is not a whole number of frames, trimmed out to its very end.
+/// A recording that ends between two frames, as one does after the frame rate of the project was changed.
 fn off_grid() -> (Project, u32) {
     let mut p = Project::default();
     let id = p.add_media("a.wav".into(), 10 * S + S / 200, None, 1);
     p.append(id);
-    let clip = p.tracks[1].clips[0].id;
-    assert!(p.trim(clip, Edge::End, 20 * S));
+    p.tracks[1].clips[0].duration = 10 * S + S / 200;
     (p, id)
 }
 
@@ -749,4 +748,147 @@ fn a_clip_does_not_go_on_a_locked_track_and_goes_beside_what_is_on_the_other() {
     let (_, edits) = p.moved(&[b], -S, Some((second, above)));
     p.place(edits);
     assert_eq!((spans(&p, 0), spans(&p, above)), (vec![], vec![(0, 4), (4, 8)]));
+}
+
+#[test]
+fn an_edge_dragged_to_the_end_of_its_footage_stays_on_a_frame() {
+    // Files rarely end with a whole frame.
+    let mut p = Project::default();
+    let m = p.add_media(
+        "a.mp4".into(),
+        10 * SECOND + SECOND / 200,
+        Some(video_info(640, 360)),
+        1,
+    );
+    p.append(m).unwrap();
+    let id = p.tracks[0].clips[0].id;
+    p.trim(id, Edge::End, 20 * SECOND);
+    let end = p.duration();
+    assert_eq!(end, 10 * SECOND);
+    // A source put in at the end, where the playhead stops, cuts no sliver off the clip.
+    p.insert_range(m, 0, SECOND, p.rate.snap(end)).unwrap();
+    assert_eq!(p.tracks[0].clips.len(), 2);
+
+    // A cut rolled to the end of the footage before it, and to the start of that after it.
+    let mut p = Project::default();
+    let m = p.add_media(
+        "a.mp4".into(),
+        10 * SECOND + SECOND / 200,
+        Some(video_info(640, 360)),
+        0,
+    );
+    p.append_range(m, 0, 9 * SECOND);
+    p.append_range(m, SECOND / 200, 5 * SECOND);
+    let id = p.tracks[0].clips[0].id;
+    for (to, at) in [(12, 10 * SECOND), (0, 9 * SECOND)] {
+        p.roll(id, Edge::End, to * SECOND);
+        assert_eq!(p.tracks[0].clips[1].start, at);
+    }
+    // And a start dragged back.
+    let second = p.tracks[0].clips[1].id;
+    p.tracks[0].clips.remove(0);
+    p.trim(second, Edge::Start, 0);
+    assert_eq!(p.tracks[0].clips[0].start, 9 * SECOND);
+}
+
+/// Every cut on a frame, and the sound still with its picture.
+fn on_frames(p: &Project) -> bool {
+    let whole = |t: Time| t == p.rate.snap(t);
+    no_overlap(p) && p.clips().all(|c| whole(c.start) && whole(c.end()))
+}
+
+#[test]
+fn another_frame_rate_moves_the_cuts_onto_its_frames() {
+    let (mut p, _) = in_three();
+    let frame = p.rate.frame_time(1);
+    // A cut off the new frames, and two clips of a single frame, shorter than a new one.
+    for n in [61, 303, 304, 305] {
+        p.split(n * frame, None);
+    }
+    p.set_speed(p.tracks[0].clips[3].group, 150);
+    let clips = p.clips().count();
+    for (num, den) in [(24, 1), (30000, 1001), (25, 1)] {
+        p.set_format(p.size, Rate { num, den });
+        assert!(on_frames(&p), "{num}");
+        assert_eq!(p.clips().count(), clips);
+        for pair in p.tracks[0].clips.windows(2) {
+            assert_eq!(pair[0].end(), pair[1].start, "no gap");
+        }
+        // Only the cuts moved, not what is played at a moment.
+        for (picture, sound) in p.tracks[0].clips.iter().zip(&p.tracks[1].clips) {
+            assert_eq!((picture.start, picture.source_in), (sound.start, sound.source_in));
+        }
+        let first = &p.tracks[0].clips[1];
+        assert_eq!(first.start, first.source_in);
+    }
+    // The first film decides the frame rate of a project that has only sound so far.
+    let mut p = Project::default();
+    let music = p.add_media("a.wav".into(), 10 * S, None, 1);
+    p.append(music);
+    p.split(61 * p.rate.frame_time(1), None);
+    let rate = Rate { num: 24, den: 1 };
+    let info = VideoInfo {
+        rate,
+        ..video_info(1920, 1080)
+    };
+    let film = p.add_media("a.mkv".into(), 10 * S, Some(info), 1);
+    p.append(film);
+    assert!(p.rate == rate && on_frames(&p));
+}
+
+#[test]
+fn another_frame_rate_keeps_a_ramp_that_a_file_can_hold() {
+    let mut p = Project::default();
+    let m = p.add_media("a.wav".into(), 10 * S, None, 1);
+    p.append(m);
+    let frame = p.rate.frame_time(1);
+    p.split(61 * frame, None);
+    p.split(64 * frame, None);
+    for (clip, (from, to)) in [(1, (10, 800)), (2, (800, 10))] {
+        let group = p.tracks[1].clips[clip].group;
+        p.set_ramp(group, from, to);
+    }
+    p.set_format(p.size, Rate { num: 25, den: 1 });
+    assert!(on_frames(&p));
+    let path = std::env::temp_dir().join(format!("one-ramp-{}.json", std::process::id()));
+    save(&p, &path).unwrap();
+    assert_eq!(load(&path).unwrap(), p);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_shorter_sequence_leaves_its_fast_clip_on_a_frame() {
+    for speed in [200, -200] {
+        let (mut p, _) = in_three();
+        let group = p.nest(&p.clips().map(|c| c.id).collect::<Vec<_>>()).unwrap();
+        let media = p.group(group).next().unwrap().media;
+        p.set_speed(group, speed);
+        let mut inner = p.open_sequence(media).unwrap();
+        inner.remove_ranges(&[(0, inner.rate.frame_time(61))]);
+        p.set_sequence(media, inner);
+        assert!(on_frames(&p) && p.clips().count() > 0, "{speed}");
+    }
+}
+
+/// The half frame at most that a cut moved for the frame rate needs past the footage costs the clip nothing.
+#[test]
+fn a_sequence_put_back_after_another_frame_rate_keeps_its_ramp_and_transition() {
+    let mut p = Project::default();
+    let m = p.add_media("a.wav".into(), 10 * S, None, 1);
+    p.append(m);
+    p.split(5 * S, None);
+    p.trim(p.tracks[1].clips[1].id, Edge::End, 5 * S + 19 * p.rate.frame_time(1));
+    let group = p.nest(&[p.tracks[1].clips[1].id]).unwrap();
+    let clip = p.group(group).next().unwrap().clone();
+    let transition = Transition {
+        kind: TransitionKind::Dissolve,
+        duration: S / 10,
+    };
+    p.set_transition(clip.id, Some(transition));
+    p.set_format(p.size, Rate { num: 24, den: 1 });
+    let before = p.group(group).next().unwrap().clone();
+    assert!(before.source_len() > p.source_length(clip.media));
+    let inner = p.open_sequence(clip.media).unwrap();
+    p.set_sequence(clip.media, inner);
+    assert_eq!(p.group(group).next().unwrap(), &before);
 }

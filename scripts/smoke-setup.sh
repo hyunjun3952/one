@@ -46,7 +46,10 @@ kept=$(sha256sum "$data/prefs.txt" "$root/projects/영상.one.json")
 
 install_one "${older:-$setup}"
 start_one
+# A library of an older FFmpeg, which an upgrade takes away.
+: >"$app/avcodec-0.dll"
 install_one "$setup"
+[ ! -e "$app/avcodec-0.dll" ] || { echo "The upgrade left an old library" >&2; exit 1; }
 start_one
 echo "Installed, upgraded and started from $app"
 
