@@ -183,6 +183,24 @@ impl Cue {
         (right.start, right.duration) = (t, self.duration - at);
         right.words.iter_mut().for_each(|w| *w -= at);
         let timed = self.timed();
+        // Two languages with no times: each line is cut on its own, or each half would get only one of them.
+        let hangul = |line: &str| line.chars().any(|c| ('가'..='힣').contains(&c));
+        let mut lines = self.text.lines();
+        if timed == 0
+            && let (Some(first), Some(second), None) = (lines.next(), lines.next(), lines.next())
+            && hangul(first) != hangul(second)
+        {
+            let [a, b] = [first, second].map(|line| {
+                Self {
+                    text: line.to_owned(),
+                    ..self.clone()
+                }
+                .split(t)
+            });
+            left.text = format!("{}\n{}", a.0.text, b.0.text);
+            right.text = format!("{}\n{}", a.1.text, b.1.text);
+            return (left, right);
+        }
         let letters: Vec<usize> = self.text.split_whitespace().map(|w| w.chars().count()).collect();
         let count = if timed > 0 { timed } else { letters.len() };
         if count < 2 {

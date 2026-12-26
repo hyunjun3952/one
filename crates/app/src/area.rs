@@ -167,12 +167,13 @@ impl App {
         if self.source.is_some() || self.view.fullscreen {
             return None;
         }
-        let look = &self.editor.project.clip(self.selected_clip()?)?.look;
+        // The picture's own clip: with the sound of a film selected, its blur is still the one to move.
+        let (id, _) = self.linked(TrackKind::Video)?;
+        let look = &self.editor.project.clip(id)?.look;
         if look.blur <= 0.0 && look.mosaic <= 0.0 {
             return self.picture_on(canvas);
         }
         let project = &self.editor.project;
-        let id = self.selected_clip()?;
         let clip = project.clip(id)?;
         if !clip.contains(self.playhead) || project.locked(id) {
             return None;

@@ -678,11 +678,7 @@ impl App {
                 app.adjust(responses[0].id, |p| p.set_look(id, Look { lut: now, ..look }));
             }
             app.settle(&responses);
-            app.apply_button(ui, id, |p, from, to| {
-                if let Some(look) = p.clip(from).map(|c| c.look.clone()) {
-                    p.set_look(to, look);
-                }
-            });
+            app.apply_button(ui, id, Project::copy_look);
             app.defaults_button(ui, Section::Colour);
         });
     }

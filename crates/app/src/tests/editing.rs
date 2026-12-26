@@ -640,6 +640,25 @@ fn picture_and_colour_settings_go_to_every_selected_clip_as_one_step() {
     }
     app.editor.undo();
     assert_eq!(app.editor.project, before, "one step");
+    app.editor.edit(|p| {
+        let blur = 0.5;
+        p.set_look(
+            first,
+            Look {
+                blur,
+                ..Default::default()
+            },
+        );
+    });
+    app.apply_to_selected(shown, Project::copy_look);
+    let look = &app.editor.project.clip(first).unwrap().look;
+    assert_eq!(
+        (look.contrast, look.blur),
+        (0.5, 0.5),
+        "the colour comes, the blur stays"
+    );
+    app.editor.undo();
+    app.editor.undo();
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     let offered = |drawn: &[(String, egui::Pos2)]| drawn.iter().any(|t| t.0 == "선택한 클립에 적용");
     assert!(offered(&drawn), "{drawn:?}");

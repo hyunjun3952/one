@@ -98,6 +98,11 @@ fn proxy_path(data: &Path, source: &Path) -> Option<PathBuf> {
     let mut key = source.as_os_str().as_encoded_bytes().to_vec();
     key.extend(meta.len().to_le_bytes());
     key.extend(modified.map_or(0, |d| d.as_nanos()).to_le_bytes());
+    // These can have clear parts, and older versions made opaque proxies of them: those are not looked at again.
+    let extension = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if ["mov", "avi", "gif"].iter().any(|e| extension.eq_ignore_ascii_case(e)) {
+        key.push(1);
+    }
     Some(data.join("proxies").join(format!("{:016x}.mp4", fnv(&key))))
 }
 
@@ -394,7 +399,8 @@ impl App {
             })
             .flatten();
             let note = match result {
-                Ok(note) => note,
+                Ok(Some(why)) => Some(format!("프록시를 CPU로 생성 (GPU 인코더 실패: {why})")),
+                Ok(None) => (!target.exists()).then(|| "투명한 부분이 있는 영상은 프록시를 만들지 않습니다".to_owned()),
                 Err(e) => {
                     if !ended.load(Relaxed) {
                         *errors.locked() = Some(format!("프록시 생성 실패: {e}"));
@@ -529,7 +535,7 @@ impl App {
                 Finished::Proxy(media, source, note) => {
                     self.proxy.making.remove(&(media, source));
                     if let Some(why) = note {
-                        self.message = format!("프록시를 CPU로 생성 (GPU 인코더 실패: {why})");
+                        self.message = why;
                     }
                     new = true;
                 }

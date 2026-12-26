@@ -254,6 +254,13 @@ fn a_subtitle_without_word_times_is_split_by_its_letters_and_never_into_an_empty
             "첫 줄입니다",
             "둘째 줄입니다",
         ),
+        // Two languages: each half has both.
+        (
+            "안녕 여러분\nhello everyone",
+            7 * S / 2,
+            "안녕\nhello",
+            "여러분\neveryone",
+        ),
         ("하나 둘 셋", 2 * S + S / 60, "하나", "둘 셋"),
         ("하나 둘 셋", 5 * S - S / 60, "하나 둘", "셋"),
         ("하나", 3 * S, "하나", "하나"),

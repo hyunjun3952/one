@@ -718,6 +718,22 @@ impl Project {
         }
     }
 
+    /// Gives `clip` the colour that `from` has. What hides or cuts out a part of its own picture stays: a blur over a
+    /// face must not go because another clip has none.
+    pub fn copy_look(&mut self, from: u32, clip: u32) {
+        let Some(from) = self.clip(from).map(|c| c.look.clone()) else {
+            return;
+        };
+        let Some(c) = self.clip_mut(clip) else { return };
+        c.look = Look {
+            blur: c.look.blur,
+            mosaic: c.look.mosaic,
+            area: c.look.area,
+            matte: c.look.matte,
+            ..from
+        };
+    }
+
     /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
     pub fn set_keys(&mut self, clip: u32, mut keys: Vec<Keyframe>) {
         let Some(c) = self.clip_mut(clip) else { return };
