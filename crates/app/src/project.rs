@@ -92,6 +92,7 @@ impl App {
             message: _,
             message_since: _,
             workers: _,
+            update: _,
             exporting: _,
             shortcuts: _,
             palette: _,

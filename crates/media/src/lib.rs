@@ -54,8 +54,8 @@ pub use render::{Fetch, Renderer, plain, smaller};
 pub use scope::{VECTOR, WAVE, vectorscope, waveform};
 pub use server::Server;
 pub use setup::{
-    CPU_PROGRAM_SHA256, CPU_PROGRAM_URL, MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, install_matting,
-    install_whisper,
+    CPU_PROGRAM_SHA256, CPU_PROGRAM_URL, MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, download, get_text,
+    install_matting, install_whisper,
 };
 pub use speech::Whisper;
 pub use still::{still, thumbnail, thumbnail_rgb};

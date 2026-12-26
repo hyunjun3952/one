@@ -292,11 +292,20 @@ switch ($Command) {
     }
     'stop' {
         $p = Get-Instance
+        # A file manager that takes over the file window stays on as a child and holds stderr.txt open.
+        $all = Get-CimInstance Win32_Process
+        $left = @($p.Id)
+        for ($i = 0; $i -lt $left.Count; $i++) {
+            $left += @($all | Where-Object { $_.ParentProcessId -eq $left[$i] -and $_.CreationDate -ge $p.StartTime } |
+                ForEach-Object ProcessId)
+        }
         [void]$p.CloseMainWindow()
         if (-not $p.WaitForExit(15000)) {
             Stop-Process -Id $p.Id -Force
             throw "pid $($p.Id) did not close in 15 s and was stopped"
         }
+        $left | Select-Object -Skip 1 |
+            ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
         "closed pid $($p.Id)"
     }
 }
