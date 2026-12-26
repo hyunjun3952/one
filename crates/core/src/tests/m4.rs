@@ -365,31 +365,14 @@ fn a_transition_reaches_the_sounds_that_start_with_the_picture() {
 }
 
 #[test]
-fn a_file_from_before_sounds_crossed_over_gives_them_the_transition_of_their_picture() {
-    let (p, _) = cut_with(TransitionKind::Dissolve);
-    let mut nested = p.clone();
-    let all: Vec<u32> = nested.clips().map(|c| c.id).collect();
-    nested.nest(&all).unwrap();
-    let path = std::env::temp_dir().join(format!("one-cross-{}.json", std::process::id()));
-    for p in [p, nested] {
-        let mut old = p.clone();
-        fn silence(p: &mut Project) {
-            for c in &mut p.tracks[1].clips {
-                c.transition = None;
-            }
-            for m in &mut p.media {
-                if let Some(Generated::Sequence(inner)) = &mut m.generated {
-                    silence(inner);
-                }
-            }
-        }
-        silence(&mut old);
-        assert_ne!(old, p);
-        for (version, want) in [(9, &p), (10, &old)] {
-            let file = serde_json::json!({ "version": version, "project": &old });
-            std::fs::write(&path, file.to_string()).unwrap();
-            assert_eq!(&load(&path).unwrap(), want, "{version}");
-        }
+fn a_file_from_before_sounds_crossed_over_keeps_its_sound() {
+    let (mut old, _) = cut_with(TransitionKind::Dissolve);
+    for c in &mut old.tracks[1].clips {
+        c.transition = None;
     }
+    let path = std::env::temp_dir().join(format!("one-cross-{}.json", std::process::id()));
+    let file = serde_json::json!({ "version": 9, "project": &old });
+    std::fs::write(&path, file.to_string()).unwrap();
+    assert_eq!(load(&path).unwrap(), old);
     std::fs::remove_file(path).unwrap();
 }

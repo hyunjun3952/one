@@ -1,10 +1,10 @@
 use crate::compound::TITLE_LENGTH;
 use crate::effects::{SPEEDS, clamp_speed};
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Project, Shared, TrackKind};
+use crate::{Generated, Project, Shared};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::{fs, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
@@ -52,9 +52,6 @@ pub fn load(path: &Path) -> Result<Project> {
         repair_overlaps(&mut p);
     }
     check(&p).context("손상된 프로젝트 파일")?;
-    if file.version < 10 {
-        cross_sounds(&mut p);
-    }
     tidy(&mut p);
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         beside(&mut p, dir);
@@ -88,23 +85,6 @@ fn tidy(p: &mut Project) {
     for m in &mut p.media {
         if let Some(Generated::Sequence(inner)) = &mut m.generated {
             tidy(inner);
-        }
-    }
-}
-
-/// Before version 10 only pictures had transitions: the sounds that start with one get it too, as an edit now does.
-fn cross_sounds(p: &mut Project) {
-    let joined = p.pictures().filter_map(|c| Some(((c.group, c.start), c.transition?)));
-    let joined: HashMap<_, _> = joined.collect();
-    for track in p.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
-        for c in &mut track.clips {
-            c.transition = joined.get(&(c.group, c.start)).copied();
-            c.fit_ramps();
-        }
-    }
-    for m in &mut p.media {
-        if let Some(Generated::Sequence(inner)) = &mut m.generated {
-            cross_sounds(inner);
         }
     }
 }
