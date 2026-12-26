@@ -24,6 +24,7 @@ pub(super) const CLIP: Groups = &[
     &[AddTitle, AddAdjustment, AddSubtitle],
     &[OpenSource, InsertSource, AppendSource, CloseSource],
 ];
+const SUBTITLE: Groups = &[&[SplitSubtitle, MergeSubtitle]];
 pub(super) const PLAY: Groups = &[
     &[PlayPause, Backward, Stop, Forward],
     &[StepBack, StepForward, SecondBack, SecondForward],
@@ -95,7 +96,7 @@ pub fn in_source(action: Action) -> bool {
 }
 
 #[cfg(test)]
-pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, PLAY, VIEW];
+pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, SUBTITLE, PLAY, VIEW];
 
 /// The bar's menu that `--open menu-<name>` shows open, for a picture of it.
 pub(super) fn shot_menu(name: &str) -> Option<&'static str> {
@@ -285,15 +286,24 @@ impl App {
             self.view.inspector = true;
             self.view.closed.retain(|c| c != "자막 목록");
         }
+        self.actions(ui, SUBTITLE);
         if item(ui, "자막 가져오기", blocked(&[nested])) {
             self.import_subtitles();
         }
         if item(ui, "번역 자막 붙이기", blocked(&[nested, no_subtitles])) {
             self.import_translation();
         }
-        if item(ui, "자막 내보내기", blocked(&[nested, no_subtitles])) {
-            self.export_subtitles();
-        }
+        let why = blocked(&[nested, no_subtitles]);
+        let menu = ui.add_enabled_ui(why.is_none(), |ui| {
+            ui.menu_button("자막 내보내기", |ui| {
+                for format in one_core::SubtitleFormat::ALL {
+                    if item(ui, format.name(), None) {
+                        self.export_subtitles(format);
+                    }
+                }
+            });
+        });
+        crate::chrome::explain(menu.response, why);
         if item(ui, "자동 자막", blocked(&[nested, empty, listening])) {
             self.recognise_speech(ui.ctx());
         }

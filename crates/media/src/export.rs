@@ -133,6 +133,8 @@ pub struct Export {
     pub loudness: Option<f32>,
     /// The stretch of the timeline to write. None writes all of it.
     pub range: Option<(Time, Time)>,
+    /// What no clip covers stays clear instead of black. Only for ProRes, then 4444 whatever `prores` says, and GIF.
+    pub transparent: bool,
 }
 
 /// What YouTube plays videos at.
@@ -160,6 +162,19 @@ impl Export {
             bit_rate: (mbps[fast as usize] * 1e6) as usize,
             loudness: Some(YOUTUBE_LOUDNESS),
             range: None,
+            transparent: false,
+        }
+    }
+
+    fn clear(&self) -> bool {
+        self.transparent && matches!(self.codec, Codec::ProRes | Codec::Gif)
+    }
+
+    fn encoders(&self) -> &'static [&'static str] {
+        match self.codec {
+            // The GPU's is not tried with an opacity.
+            Codec::ProRes if self.clear() => &[PRORES_ON_CPU],
+            codec => encoders::encoders(codec),
         }
     }
 }
@@ -186,7 +201,7 @@ pub fn export(
     write_aside(&settings.path, |part| {
         // An encoder that failed after it had started is dropped and the next one writes the file instead.
         let mut passed_over = None;
-        let retried = encoders::retry_next(encoders::encoders(settings.codec), |names, used| {
+        let retried = encoders::retry_next(settings.encoders(), |names, used| {
             passed_over = write(project, settings, part, names, used, &mut progress)?;
             Ok(())
         })?;
@@ -303,6 +318,7 @@ fn write(
     let total = rate.frame_at(to - 1) + 1 - first_frame;
     let fps = rate.num as f64 / rate.den as f64;
     let mut picture = Picture::default();
+    picture.transparent = settings.clear();
 
     crate::demux::check_name(part)?;
     let mut octx = format::output_as(part, codec.muxer(&settings.path))?;

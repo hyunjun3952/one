@@ -287,6 +287,12 @@ impl App {
             CloseSequence => self.editor.nested(),
             // A sequence is shown without subtitles, so none can be made in one.
             AddSubtitle => !self.editor.nested(),
+            SplitSubtitle => {
+                let p = &self.editor.project;
+                let t = p.rate.snap(self.playhead);
+                p.subtitle_at(t).is_some_and(|c| c.start < t)
+            }
+            MergeSubtitle => self.cue_to_merge().is_some(),
             AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
             AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
             // Ending the take is an edit, which would be the one undone.
@@ -405,6 +411,8 @@ impl App {
             AddAudioTrack,
             RemoveEmptyTracks,
             AddSubtitle,
+            SplitSubtitle,
+            MergeSubtitle,
         ]
         .map(|a| (a, self.keys_text(a), self.can(a), self.why(a)))
         .to_vec()
@@ -557,6 +565,8 @@ fn why_not(action: Action) -> Option<&'static str> {
         CloseSequence => Some("중첩 시퀀스를 열지 않았습니다"),
         Record => Some("마이크를 연결하세요"),
         AddSubtitle => Some("자막은 중첩 밖에서 넣습니다"),
+        SplitSubtitle => Some("재생 위치를 자막 안으로 옮기세요"),
+        MergeSubtitle => Some("뒤에 다른 자막이 있는 자막을 선택하세요"),
         AddVideoTrack | AddAudioTrack => Some("트랙은 종류별 16개까지입니다"),
         OpenSource => Some("영상이나 소리 클립을 선택하세요"),
         InsertSource | AppendSource | CloseSource => Some("원본 보기를 여세요"),

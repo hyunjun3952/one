@@ -28,14 +28,14 @@ mod zoom;
 pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
-pub use effects::{Anim, Blend, Ease, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
+pub use effects::{Anim, Blend, Ease, Heard, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
 pub use file::{History, beside, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
-pub use ranges::after_cut;
+pub use ranges::{after_cut, is_filler};
 pub use shared::Shared;
-pub use subtitle::{Cue, SubtitleStyle, srt, whisper};
+pub use subtitle::{Cue, SubtitleFormat, SubtitleStyle, read_cues, srt, whisper};
 pub use zoom::Zoom;
 
 use serde::{Deserialize, Serialize};
@@ -267,6 +267,9 @@ pub struct Clip {
     /// The speed at the end, when it changes evenly from `speed`. Only between forward speeds.
     #[serde(default)]
     pub ramp: Option<i32>,
+    /// The sound keeps its pitch at another `speed`. A `ramp` still bends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_pitch: bool,
     /// How the picture comes in.
     #[serde(default)]
     pub enter: Anim,
@@ -319,7 +322,7 @@ impl Clip {
         t >= self.start && t < self.end()
     }
 
-    /// Volume with fades applied, at timeline time `t`.
+    /// Volume with fades applied, at timeline time `t`. The mix also has the transitions: [`Heard::gain`].
     pub fn gain(&self, t: Time) -> f32 {
         self.volume * self.fade(t)
     }
@@ -433,7 +436,7 @@ impl Track {
     }
 }
 
-/// New states of single clips: track, index in the track, clip.
+/// New states of single clips: the track it goes on, its index on the track it is on, the clip.
 pub type ClipEdits = Vec<(usize, usize, Clip)>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

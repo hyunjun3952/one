@@ -2,7 +2,7 @@
 use super::*;
 
 fn only_subtitles(dialog: rfd::FileDialog) -> rfd::FileDialog {
-    dialog.add_filter("자막", &["srt"])
+    dialog.add_filter("자막", &["srt", "vtt", "smi"])
 }
 
 /// What would replace the subtitles.
@@ -30,7 +30,7 @@ impl App {
 
     pub(crate) fn bring_subtitles(&mut self, what: Replace, ctx: &egui::Context) {
         match what {
-            Replace::Import(path) => self.import_srt(&path),
+            Replace::Import(path) => self.import_subtitles_from(&path),
             Replace::Recognise => self.listen(ctx, Purpose::Subtitles),
         }
     }
@@ -48,7 +48,7 @@ impl App {
         }
     }
 
-    pub(crate) fn read_srt(path: &std::path::Path) -> anyhow::Result<(Vec<Cue>, usize)> {
+    pub(crate) fn read_subtitles(path: &std::path::Path) -> anyhow::Result<(Vec<Cue>, usize)> {
         let bytes = std::fs::read(path)?;
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
@@ -59,11 +59,11 @@ impl App {
                 text.into_owned()
             }
         };
-        srt::read(&text)
+        one_core::read_cues(&text)
     }
 
-    pub(crate) fn import_srt(&mut self, path: &std::path::Path) {
-        match Self::read_srt(path) {
+    pub(crate) fn import_subtitles_from(&mut self, path: &std::path::Path) {
+        match Self::read_subtitles(path) {
             Ok((mut cues, skipped)) => {
                 cues.retain(|c| c.duration > 0);
                 if cues.is_empty() {
@@ -89,7 +89,7 @@ impl App {
     }
 
     pub(crate) fn add_translation_from(&mut self, path: &std::path::Path) {
-        let lines = match Self::read_srt(path) {
+        let lines = match Self::read_subtitles(path) {
             // Cleaned up as an import is, or the counts differ for the same file.
             Ok((mut lines, _)) => {
                 lines.retain(|c| c.duration > 0);
@@ -109,12 +109,23 @@ impl App {
         self.message = "번역 추가".into();
     }
 
-    pub fn export_subtitles(&mut self) {
-        let name = format!("{}.srt", crate::bundle::stem(&self.editor.path));
+    /// The format is chosen before the dialog: Windows puts the extension of its first filter behind a typed one that
+    /// no program is registered for, such as `.vtt`.
+    pub fn export_subtitles(&mut self, format: SubtitleFormat) {
+        let extension = format.extension();
+        let name = format!("{}.{extension}", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            move |dialog| only_subtitles(dialog).set_file_name(name).save_file(),
-            |app, path| app.save_text(&path, &srt::format(&app.editor.project.subtitles)),
+            move |dialog| {
+                let dialog = dialog.add_filter(format.name(), &[extension]);
+                dialog.set_file_name(name).save_file()
+            },
+            move |app, path| app.write_subtitles(&path, format),
         );
+    }
+
+    pub(crate) fn write_subtitles(&mut self, path: &std::path::Path, format: SubtitleFormat) {
+        let text = format.write(&self.editor.project.subtitles);
+        self.save_text(path, &text);
     }
 
     /// Writes a text export, never over a media file or a project.

@@ -95,6 +95,7 @@ fn ripple_never_desyncs_or_overlaps() {
         transform: Transform::default(),
         speed: 100,
         transition: None,
+        keep_pitch: false,
         keys: Vec::new(),
         stabilized: false,
         look: Default::default(),
@@ -660,7 +661,7 @@ fn a_drag_written_in_place_matches_one_made_from_a_fresh_copy() {
     let start = in_three().0.clip(middle).unwrap().start;
     type Plan<'a> = Box<dyn Fn(&Project, Time) -> ClipEdits + 'a>;
     let plans: [(&str, Plan); 4] = [
-        ("move", Box::new(|p, d| p.moved(&[group], d).1)),
+        ("move", Box::new(|p, d| p.moved(&[group], d, None).1)),
         ("roll", Box::new(|p, d| p.rolled(middle, Edge::Start, start + d))),
         ("slip", Box::new(|p, d| p.slipped(middle, d))),
         ("slide", Box::new(|p, d| p.slid(middle, d))),
@@ -699,11 +700,53 @@ fn several_groups_move_as_one_past_what_is_in_the_way() {
     let m = p.add_media("a.wav".into(), 2 * S, None, 1);
     let groups: Vec<u32> = (0..3).map(|_| p.append(m).unwrap()).collect();
     let starts = |p: &Project| -> Vec<i64> { groups.iter().map(|&g| p.group(g).next().unwrap().start).collect() };
-    let (used, edits) = p.moved(&groups[..2], 5 * S);
+    let (used, edits) = p.moved(&groups[..2], 5 * S, None);
     p.place(edits);
     assert_eq!((used, starts(&p)), (6 * S, vec![6 * S, 8 * S, 4 * S]));
     // Onto each other's old places, which are free once both are gone, and no further than the start.
-    let (used, edits) = p.moved(&groups[..2], -7 * S);
+    let (used, edits) = p.moved(&groups[..2], -7 * S, None);
     p.place(edits);
     assert_eq!((used, starts(&p)), (-6 * S, vec![0, 2 * S, 4 * S]));
+}
+
+#[test]
+fn a_clip_goes_on_another_track_of_its_kind_and_what_is_linked_to_it_stays() {
+    let (mut p, a, _) = project();
+    let above = p.add_track(TrackKind::Video);
+    let picture = p.tracks[0].clips[0].id;
+    let onto = |p: &mut Project, clip, track, delta| {
+        let edits = p.moved(&[a], delta, Some((clip, track))).1;
+        p.place(edits);
+    };
+    onto(&mut p, picture, above, 0);
+    assert_eq!((spans(&p, above), spans(&p, 0)), (vec![(0, 10)], vec![(10, 20)]));
+    assert_eq!(spans(&p, 1), [(0, 10), (10, 20)]);
+    // Both sounds of the group would go down by one: there is no track for the second.
+    let sound = p.tracks[1].clips[0].id;
+    let before = p.clone();
+    onto(&mut p, sound, 2, 0);
+    assert_eq!(p, before);
+    let below = p.add_track(TrackKind::Audio);
+    onto(&mut p, sound, 2, 30 * S);
+    assert_eq!((spans(&p, 1), spans(&p, 2)), (vec![(10, 20)], vec![(10, 20), (30, 40)]));
+    assert_eq!(spans(&p, below), [(30, 40)]);
+}
+
+#[test]
+fn a_clip_does_not_go_on_a_locked_track_and_goes_beside_what_is_on_the_other() {
+    let mut p = Project::default();
+    let m = p.add_media("a.mp4".into(), 4 * S, Some(video_info(1920, 1080)), 0);
+    let (a, b) = (p.append(m).unwrap(), p.append(m).unwrap());
+    let above = p.add_track(TrackKind::Video);
+    let [first, second] = [0, 1].map(|i| p.tracks[0].clips[i].id);
+    p.tracks[above].locked = true;
+    let (_, edits) = p.moved(&[a], 0, Some((first, above)));
+    assert!(!p.place(edits));
+    p.tracks[above].locked = false;
+    let (_, edits) = p.moved(&[a], 0, Some((first, above)));
+    p.place(edits);
+    // Over it at 1 s there is no room: right after it is nearer than before it.
+    let (_, edits) = p.moved(&[b], -S, Some((second, above)));
+    p.place(edits);
+    assert_eq!((spans(&p, 0), spans(&p, above)), (vec![], vec![(0, 4), (4, 8)]));
 }

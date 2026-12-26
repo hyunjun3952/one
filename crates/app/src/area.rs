@@ -1,10 +1,14 @@
-//! The blur and mosaic area on the preview: dragged to move it, pulled at a corner to size it.
+//! The box of the selected clip on the preview, around its picture or around its blur and mosaic area: dragged to move
+//! it, pulled at a corner to size it.
 use crate::App;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, vec2};
-use one_core::Generated;
+use one_core::{Generated, TrackKind, Transform};
 
 /// How near a corner a press must be to take hold of it.
 const REACH: f32 = 10.0;
+
+/// The scales a clip can have, as `Transform::clamped` keeps them.
+const SCALES: (f32, f32) = (0.05, 10.0);
 
 /// A turned rectangle on the screen.
 #[derive(Clone, Copy)]
@@ -49,8 +53,18 @@ impl Boxed {
         (v.x.abs() <= self.size.x / 2.0 && v.y.abs() <= self.size.y / 2.0).then_some(Grab::Move)
     }
 
-    /// The box after the pointer went from `from` to `to`. A corner leaves the opposite one where it is.
-    fn dragged(self, grab: Grab, from: Pos2, to: Pos2, least: Vec2) -> Self {
+    /// The part of the box inside these fractions of it: left, top, right, bottom.
+    fn part(&self, [l, t, r, b]: [f32; 4]) -> Self {
+        Self {
+            centre: self.centre + self.screen(vec2(l - r, t - b) / 2.0 * self.size),
+            size: vec2(1.0 - l - r, 1.0 - t - b) * self.size,
+            ..*self
+        }
+    }
+
+    /// The box after the pointer went from `from` to `to`. A corner leaves the opposite one where it is; `allowed`
+    /// makes the size it is pulled to one the box can have.
+    fn dragged(self, grab: Grab, from: Pos2, to: Pos2, allowed: impl FnOnce(Vec2) -> Vec2) -> Self {
         match grab {
             Grab::Move => Self {
                 centre: self.centre + (to - from),
@@ -59,7 +73,7 @@ impl Boxed {
             Grab::Corner(way) => {
                 let fixed = self.corner(-way);
                 let reach = self.local(self.corner(way) + (to - from) - fixed) * way;
-                let size = reach.max(least);
+                let size = allowed(reach);
                 Self {
                     centre: fixed + self.screen(way * size / 2.0),
                     size,
@@ -70,24 +84,30 @@ impl Boxed {
     }
 }
 
-/// What the area is measured against: the canvas for an adjustment layer, the picture itself for a clip.
+/// What the box is around and measured against.
 #[derive(Clone, Copy)]
 enum Within {
+    /// The area of an adjustment layer, on the canvas.
     Canvas(Rect),
+    /// The area of a clip, on its picture.
     Picture(Boxed),
+    /// What is seen of the picture itself, which keeps its shape.
+    Whole { canvas: Rect, picture: Boxed, scale: f32 },
 }
 
+/// A drag of the box: the clip, what was taken hold of, and the box and the pointer then.
+type Held = (u32, Grab, Within, Boxed, Pos2);
+
 impl App {
-    /// Draws the area of the selected clip over the preview in `canvas` and lets it be dragged.
-    pub(crate) fn area_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) {
-        let Some((id, within, shown)) = self.area_on(canvas) else {
-            return;
-        };
+    /// Draws the box of the selected clip over the preview in `canvas` and lets it be dragged. Clicks on it are for the
+    /// preview, which gets none through it.
+    pub(crate) fn area_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) -> Option<egui::Response> {
+        let (id, within, shown) = self.area_on(canvas)?;
         let held = ui.scope_id().with("preview-area");
         let around = Rect::from_points(&shown.corners().map(|c| c.1)).expand(REACH);
-        let response = ui.interact(around, held, egui::Sense::drag());
+        let response = ui.interact(around, held, egui::Sense::click_and_drag());
         let press = ui.input(|i| i.pointer.press_origin());
-        let grabbed = |ui: &mut egui::Ui| ui.data_mut(|d| d.remove::<(u32, Grab, Boxed, Pos2)>(held));
+        let grabbed = |ui: &mut egui::Ui| ui.data_mut(|d| d.remove::<Held>(held));
         // A drag that ended unseen, with the clip deselected under it, must not be taken up again.
         if response.drag_started() {
             grabbed(ui);
@@ -97,14 +117,20 @@ impl App {
             && let Some(grab) = shown.grab(from)
         {
             self.editor.start_gesture(held);
-            ui.data_mut(|d| d.insert_temp(held, (id, grab, shown, from)));
+            ui.data_mut(|d| d.insert_temp::<Held>(held, (id, grab, within, shown, from)));
         }
-        let start: Option<(u32, Grab, Boxed, Pos2)> = ui.data(|d| d.get_temp(held));
-        if let Some((clip, grab, before, from)) = start
+        if let Some((clip, grab, within, before, from)) = ui.data(|d| d.get_temp::<Held>(held))
             && clip == id
             && let Some(to) = response.interact_pointer_pos()
         {
-            self.put_area(held, id, within, before.dragged(grab, from, to, canvas.size() * 0.05));
+            let to = before.dragged(grab, from, to, |size| match within {
+                Within::Canvas(_) | Within::Picture(_) => size.max(canvas.size() * 0.05),
+                Within::Whole { scale, .. } => {
+                    let one = before.size / scale;
+                    one * (size.dot(one) / one.length_sq()).clamp(SCALES.0, SCALES.1)
+                }
+            });
+            self.put_box(held, id, within, before, to);
         }
         if response.drag_stopped() {
             grabbed(ui);
@@ -133,18 +159,23 @@ impl App {
                 egui::StrokeKind::Outside,
             );
         }
+        Some(response)
     }
 
-    /// The selected clip, when blur or mosaic of it shows at the playhead, and where its area is.
-    fn area_on(&self, canvas: Rect) -> Option<(u32, Within, Boxed)> {
+    /// The selected clip at the playhead and where its box is: the area of its blur or mosaic, else its picture.
+    fn area_on(&mut self, canvas: Rect) -> Option<(u32, Within, Boxed)> {
         if self.source.is_some() || self.view.fullscreen {
             return None;
         }
+        // The picture's own clip: with the sound of a film selected, its blur is still the one to move.
+        let (id, _) = self.linked(TrackKind::Video)?;
+        let look = &self.editor.project.clip(id)?.look;
+        if look.blur <= 0.0 && look.mosaic <= 0.0 {
+            return self.picture_on(canvas);
+        }
         let project = &self.editor.project;
-        let id = self.selected_clip()?;
         let clip = project.clip(id)?;
-        let filtered = clip.look.blur > 0.0 || clip.look.mosaic > 0.0;
-        if !filtered || !clip.contains(self.playhead) || project.locked(id) {
+        if !clip.contains(self.playhead) || project.locked(id) {
             return None;
         }
         let media = project.media(clip.media)?;
@@ -165,22 +196,52 @@ impl App {
         // The area of a clip is measured on the picture as decoded: a phone's sideways one is left to the sliders.
         let turned = self.preview.layers().iter().any(|layer| layer.0.turn != 0);
         let video = media.video.as_ref().filter(|_| media.generated.is_none() && !turned)?;
-        let placed = one_media::place((video.width, video.height), 0, project.size, &t);
-        let scale = canvas.width() / project.size.0 as f32;
-        let picture = Boxed {
-            centre: canvas.min + vec2(placed.centre[0], placed.centre[1]) * scale,
-            size: vec2(placed.size[0], placed.size[1]) * scale,
-            angle,
-        };
-        let shown = Boxed {
-            centre: picture.centre + picture.screen(vec2(l - r, top - b) / 2.0 * picture.size),
-            size: vec2(1.0 - l - r, 1.0 - top - b) * picture.size,
-            angle,
-        };
-        Some((id, Within::Picture(picture), shown))
+        let picture = placed((video.width, video.height), project.size, &t, canvas);
+        Some((id, Within::Picture(picture), picture.part(clip.look.area)))
     }
 
-    fn put_area(&mut self, held: egui::Id, id: u32, within: Within, to: Boxed) {
+    /// The picture that goes with the selection and what is seen of it: what the crop leaves, of a title its text.
+    /// Not while playing, where it would only be in the way.
+    fn picture_on(&mut self, canvas: Rect) -> Option<(u32, Within, Boxed)> {
+        if self.player.is_some() {
+            return None;
+        }
+        let (id, _) = self.linked(TrackKind::Video)?;
+        let project = &self.editor.project;
+        let (clip, at) = (project.clip(id)?, project.rate.snap(self.playhead));
+        if !clip.contains(at) || project.locked(id) {
+            return None;
+        }
+        let media = project.media(clip.media)?;
+        let t = clip.transform_at(at - clip.start);
+        let (size, seen) = match &media.generated {
+            Some(Generated::Adjustment) => return None,
+            Some(Generated::Title(title)) => {
+                let size = project.size;
+                let text = self.overlay.titles.bitmap(&title.text, &title.style, size).ok()??;
+                let (left, top) = (text.x as f32 / size.0 as f32, text.y as f32 / size.1 as f32);
+                let right = 1.0 - left - text.width as f32 / size.0 as f32;
+                let bottom = 1.0 - top - text.height as f32 / size.1 as f32;
+                let text = [left, top, right, bottom];
+                (size, std::array::from_fn(|i| t.crop[i].max(text[i])))
+            }
+            None | Some(Generated::Sequence(_)) => {
+                let video = media.video.as_ref()?;
+                ((video.width, video.height), t.crop)
+            }
+        };
+        let picture = placed(size, project.size, &t, canvas);
+        let shown = picture.part(seen);
+        let within = Within::Whole {
+            canvas,
+            picture,
+            scale: t.scale,
+        };
+        (shown.size.min_elem() > 0.0).then_some((id, within, shown))
+    }
+
+    /// Makes the box `to`, which was `before` when it was taken hold of.
+    fn put_box(&mut self, held: egui::Id, id: u32, within: Within, before: Boxed, to: Boxed) {
         match within {
             Within::Canvas(canvas) => {
                 let at = self.playhead;
@@ -201,7 +262,40 @@ impl App {
                     }
                 });
             }
+            Within::Whole { canvas, picture, .. } => {
+                let zoom = to.size.x / before.size.x;
+                // The middle of the picture is not that of the box when only a part of it is seen.
+                let by = (to.centre - before.centre) - (before.centre - picture.centre) * (zoom - 1.0);
+                let by = by / canvas.size();
+                let at = self.editor.project.rate.snap(self.playhead);
+                self.adjust(held, |p| {
+                    let Some(t) = p.clip(id).map(|c| c.transform_at(at - c.start)) else {
+                        return;
+                    };
+                    let moved = Transform {
+                        x: t.x + by.x,
+                        y: t.y + by.y,
+                        scale: t.scale * zoom,
+                        ..t
+                    };
+                    // Held still, or brought back, it gets no keyframe.
+                    if moved != t {
+                        p.place_at(id, at, moved);
+                    }
+                });
+            }
         }
+    }
+}
+
+/// Where a picture of `size` stands on the screen, with the project's canvas in `canvas`.
+fn placed(size: (u32, u32), project: (u32, u32), t: &Transform, canvas: Rect) -> Boxed {
+    let placed = one_media::place(size, 0, project, t);
+    let scale = canvas.width() / project.0 as f32;
+    Boxed {
+        centre: canvas.min + vec2(placed.centre[0], placed.centre[1]) * scale,
+        size: vec2(placed.size[0], placed.size[1]) * scale,
+        angle: placed.angle,
     }
 }
 

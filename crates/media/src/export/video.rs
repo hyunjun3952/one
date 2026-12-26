@@ -41,7 +41,7 @@ impl Prep {
     }
 }
 
-/// How a composed NV12 picture becomes what the encoder takes.
+/// How a composed picture, NV12 or with an opacity YUVA420P, becomes what the encoder takes.
 pub(super) enum Change {
     None,
     Scale(Scaler),
@@ -69,11 +69,17 @@ impl Change {
     }
 }
 
-pub(super) fn palette_graph(from: (u32, u32), to: (u32, u32), time: Rational, colour: Colour) -> Result<filter::Graph> {
+pub(super) fn palette_graph(
+    (source, from): (Pixel, (u32, u32)),
+    to: (u32, u32),
+    time: Rational,
+    colour: Colour,
+) -> Result<filter::Graph> {
     let input = format!(
-        "video_size={}x{}:pix_fmt=nv12:time_base={}/{}:pixel_aspect=1/1:colorspace={}:range={}",
+        "video_size={}x{}:pix_fmt={}:time_base={}/{}:pixel_aspect=1/1:colorspace={}:range={}",
         from.0,
         from.1,
+        source.descriptor().context("pixel format")?.name(),
         time.numerator(),
         time.denominator(),
         if colour.bt709 { "bt709" } else { "smpte170m" },
@@ -163,6 +169,7 @@ pub(super) fn tune(name: &str, v: &mut encoder::video::Video, settings: &Export)
     // Among them the threads: FFmpeg encodes on one unless told otherwise, which made ProRes and VP9 take hours.
     let mut options = encoders::tune(name, v, encoders::EncoderUse::Export);
     match settings.codec {
+        Codec::ProRes if settings.clear() => options.set("profile", "4"),
         Codec::ProRes => options.set("profile", settings.prores.option()),
         Codec::Vp9 => {
             // Five times as quick as "good" at 4, for 0.15 dB at the same size.
@@ -204,7 +211,11 @@ pub(super) fn open_video(
     // Two different things: only the Vulkan ProRes encoder reads its pictures from the GPU's memory, while
     // every encoder on a card is one another can take over from.
     let (on_vulkan, on_card) = (name == PRORES_ON_GPU, !encoders::on_processor(name));
-    let pixel = encoders::pixel(name);
+    let (source, pixel) = match (settings.clear(), codec) {
+        (false, _) => (Pixel::NV12, encoders::pixel(name)),
+        (true, Codec::ProRes) => (Pixel::YUVA420P, Pixel::YUVA444P10LE),
+        (true, _) => (Pixel::YUVA420P, encoders::pixel(name)),
+    };
     let fps = rate.num as f64 / rate.den as f64;
     let step = if codec == Codec::Gif {
         (fps / 15.0).ceil().max(1.0) as i64
@@ -219,6 +230,7 @@ pub(super) fn open_video(
     };
     let frame_rate = Rational(rate.num as i32, rate.den as i32 * step as i32);
     let (mut v, found) = encoders::unopened(name, out_size, time, frame_rate)?;
+    v.set_format(pixel);
     // The pictures the encoder reads are in the GPU's memory; they are copied there from `pixel`.
     let upload = on_vulkan.then(|| vulkan::Frames::new(out_size, pixel)).transpose()?;
     if let Some(frames) = &upload {
@@ -251,12 +263,11 @@ pub(super) fn open_video(
         Err(e) => return Err(anyhow::Error::new(e).context(format!("{name} did not start"))),
     };
     let change = match codec {
-        Codec::Gif => Change::Palette(Box::new(palette_graph(size, out_size, time, colour)?), colour),
+        Codec::Gif => Change::Palette(Box::new(palette_graph((source, size), out_size, time, colour)?), colour),
         _ if pixel == Pixel::NV12 && out_size == size => Change::None,
-        _ => Change::Scale(Scaler::to_format(
-            size,
-            out_size,
-            pixel,
+        _ => Change::Scale(Scaler::between(
+            (source, size),
+            (pixel, out_size),
             software::scaling::Flags::BILINEAR,
         )?),
     };

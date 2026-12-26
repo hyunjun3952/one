@@ -214,10 +214,11 @@ impl App {
         };
     }
 
-    pub(crate) fn cut_ranges(&mut self, ranges: &[(Time, Time)]) {
+    /// Cuts the `ranges` out of every track, and the words said in them for which `gone` holds out of the subtitles.
+    pub(crate) fn cut_ranges(&mut self, ranges: &[(Time, Time)], gone: fn(&str) -> bool) {
         self.pause();
         self.editor.edit(|p| {
-            p.remove_ranges(ranges);
+            p.remove_ranges_saying(ranges, gone);
         });
         self.timeline.selected.clear();
         self.timeline.cue = None;
@@ -232,7 +233,7 @@ impl App {
             return;
         }
         let total: Time = found.iter().map(|r| r.1 - r.0).sum();
-        self.cut_ranges(found);
+        self.cut_ranges(found, |_| false);
         self.message = format!("무음 {}곳 삭제, {:.1}초", found.len(), to_seconds(total));
     }
 

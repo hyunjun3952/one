@@ -1,6 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
-use crate::{Clip, Generated, Marker, Project, Rate, Time, Transform, within};
+use crate::{Clip, Generated, Marker, Project, Rate, Time, Track, TrackKind, Transform, within};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -262,6 +262,7 @@ impl Clip {
             transform: Transform::default(),
             speed: normal_speed(),
             ramp: None,
+            keep_pitch: false,
             enter: Anim::None,
             blend: Blend::Normal,
             transition: None,
@@ -325,6 +326,16 @@ impl Clip {
             -1 => (self.source_at(offset) - half).max(if offset < self.duration { self.source_in } else { 0 }),
             _ => self.source_in + half,
         }
+    }
+
+    /// Whether it goes on where `before` ends, in the same recording at the same speed.
+    fn continues(&self, before: &Clip) -> bool {
+        let plays = |c: &Clip| (c.media, c.stream, c.speed, c.keep_pitch);
+        before.end() == self.start
+            && plays(before) == plays(self)
+            && before.ramp.is_none()
+            && self.ramp.is_none()
+            && before.source_at(before.duration) == self.source_at(0)
     }
 
     /// A frozen clip has no sound; a reversed one is heard back to front.
@@ -469,6 +480,77 @@ pub struct Layer<'a> {
     pub blend: Blend,
 }
 
+/// How the sound of one clip crosses over into the next.
+#[derive(Clone, Copy)]
+struct Cross {
+    length: Time,
+    /// Both play the same recording at the same place, as after a cut in the middle of it.
+    same: bool,
+}
+
+impl Cross {
+    fn between(a: &Clip, b: &Clip) -> Option<Self> {
+        let transition = b.transition.filter(|_| a.end() == b.start)?;
+        Some(Self {
+            length: transition.duration.min(b.duration),
+            same: b.continues(a),
+        })
+    }
+
+    /// The level `along` after silence. Two different sounds add up to an even loudness, one with itself to itself.
+    fn level(self, along: Time) -> f32 {
+        let part = ramp(along, self.length);
+        if self.same { part } else { part.sqrt() }
+    }
+}
+
+/// A clip as it is heard, with the transitions on both sides of it.
+pub struct Heard<'a> {
+    pub clip: &'a Clip,
+    /// Past the end of the clip where it plays on under the transition into the next one.
+    pub end: Time,
+    /// The clip whose sound goes on in this one without a break.
+    pub follows: Option<&'a Clip>,
+    into: Option<Cross>,
+    out: Option<Cross>,
+}
+
+impl Heard<'_> {
+    /// Volume with fades and transitions applied, at timeline time `t`.
+    pub fn gain(&self, t: Time) -> f32 {
+        let c = self.clip;
+        let rise = self.into.map_or(1.0, |cross| cross.level(t - c.start));
+        // A transition out of the clip replaces its fade out, as for the picture.
+        let fall = match self.out {
+            Some(cross) => cross.level(self.end - t),
+            None => ramp(c.end() - t, c.fade_out),
+        };
+        c.volume * ramp(t - c.start, c.fade_in) * rise * fall
+    }
+}
+
+impl Track {
+    /// The clips heard in `from..to`, in order, and maybe one that ended before.
+    pub fn heard(&self, from: Time, to: Time) -> impl Iterator<Item = Heard<'_>> {
+        let last = self.clips.partition_point(|c| c.start < to);
+        // The one before may play on under a transition.
+        let first = self.clips.partition_point(|c| c.end() <= from).saturating_sub(1);
+        (first..last).map(|i| {
+            let clip = &self.clips[i];
+            let previous = i.checked_sub(1).map(|j| &self.clips[j]);
+            let into = previous.and_then(|p| Cross::between(p, clip));
+            let out = self.clips.get(i + 1).and_then(|n| Cross::between(clip, n));
+            Heard {
+                clip,
+                end: clip.end() + out.map_or(0, |cross| cross.length),
+                follows: previous.filter(|p| into.is_none() && clip.continues(p)),
+                into,
+                out,
+            }
+        })
+    }
+}
+
 /// How long an entrance takes.
 const ENTRANCE: Time = crate::SECOND / 2;
 
@@ -584,10 +666,21 @@ impl Project {
         }
     }
 
+    /// The sounds that start with the clip get it too, so that they cross over along with the picture.
     pub fn set_transition(&mut self, clip: u32, transition: Option<Transition>) {
-        if let Some(c) = self.clip_mut(clip) {
-            c.transition = transition.filter(|t| t.duration > 0);
-            c.fit_ramps();
+        let Some((group, start)) = self.clip_mut(clip).map(|c| (c.group, c.start)) else {
+            return;
+        };
+        let tracks = self.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
+        let sounds = tracks
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.group == group && c.start == start);
+        let ids: Vec<u32> = sounds.map(|c| c.id).chain([clip]).collect();
+        for id in ids {
+            if let Some(c) = self.clip_mut(id) {
+                c.transition = transition.filter(|t| t.duration > 0);
+                c.fit_ramps();
+            }
         }
     }
 
@@ -605,6 +698,40 @@ impl Project {
             (c.transform, c.keys) = (Transform::default(), Vec::new());
             c.stabilized = false;
         }
+    }
+
+    /// Gives the picture of `clip` the place, movement, entrance and blend mode that `from` has.
+    pub fn copy_picture(&mut self, from: u32, clip: u32) {
+        let Some((from, to)) = self.clip(from).cloned().zip(self.clip(clip)) else {
+            return;
+        };
+        // An adjustment layer has no picture: its position is that of its blur.
+        let adjusts = |m: &crate::Media| matches!(m.generated, Some(Generated::Adjustment));
+        if from.id == clip || self.media(to.media).is_some_and(adjusts) {
+            return;
+        }
+        if let Some(c) = self.clip_mut(clip) {
+            (c.transform, c.enter, c.blend) = (from.transform, from.enter, from.blend);
+            // Keys that undo the shake of one film would shake another.
+            c.keys = if from.stabilized { Vec::new() } else { from.keys };
+            c.stabilized = false;
+        }
+    }
+
+    /// Gives `clip` the colour that `from` has. What hides or cuts out a part of its own picture stays: a blur over a
+    /// face must not go because another clip has none.
+    pub fn copy_look(&mut self, from: u32, clip: u32) {
+        let Some(from) = self.clip(from).map(|c| c.look.clone()) else {
+            return;
+        };
+        let Some(c) = self.clip_mut(clip) else { return };
+        c.look = Look {
+            blur: c.look.blur,
+            mosaic: c.look.mosaic,
+            area: c.look.area,
+            matte: c.look.matte,
+            ..from
+        };
     }
 
     /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
@@ -752,6 +879,13 @@ impl Project {
     pub fn set_ramp(&mut self, group: u32, from: i32, to: i32) -> bool {
         let [from, to] = [from, to].map(|s| s.clamp(*SPEEDS.start(), *SPEEDS.end()));
         self.retime(group, from, (from != to).then_some(to))
+    }
+
+    /// Whether the sound of a group keeps its pitch at another speed.
+    pub fn set_keep_pitch(&mut self, group: u32, keep: bool) {
+        for c in self.open_clips_where(move |c| c.group == group) {
+            c.keep_pitch = keep;
+        }
     }
 
     fn retime(&mut self, group: u32, speed: i32, ramp: Option<i32>) -> bool {

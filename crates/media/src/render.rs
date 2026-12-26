@@ -1,7 +1,7 @@
 //! Turns a moment of the timeline into things to draw. Export, preview and the saved frame all go
 //! through here; they differ only in how a file's pictures are decoded.
 use crate::matte::Mattes;
-use crate::{Canvas, Colour, Frame, Grader, Item, Subtitles, compose};
+use crate::{Bitmap, Canvas, Colour, Frame, Grader, Item, Subtitles, compose};
 use anyhow::{Context as _, Result};
 use one_core::{Generated, Look, Media, Project, Time, Title, Transform};
 use std::collections::{HashMap, HashSet};
@@ -71,6 +71,12 @@ impl Renderer {
     /// Draws the items on the canvas, black behind.
     pub fn compose(&mut self, canvas: &mut Canvas, items: &[Item]) -> Result<ffmpeg_next::frame::Video> {
         Ok(canvas.compose_items(items, &mut self.grader, false)?.0)
+    }
+
+    /// Draws the items over nothing, with the opacity of what comes out, in YUVA420P.
+    pub(crate) fn compose_clear(&mut self, canvas: &mut Canvas, items: &[Item]) -> Result<ffmpeg_next::frame::Video> {
+        let (nv12, cover) = canvas.compose_items(items, &mut self.grader, true)?;
+        Ok(compose::with_alpha(&nv12, &cover.context("no opacity")?))
     }
 
     fn collect(&mut self, project: &Project, t: Time, fetch: &mut Fetch, slot: &mut usize) -> Result<Vec<Item>> {
@@ -174,30 +180,36 @@ impl Renderer {
         if let Some((_, _, frame)) = self.titles.get(&slot).filter(|d| d.0 == *title && d.1 == size) {
             return Ok(frame.clone());
         }
-        let (w, h) = (size.0 as usize, size.1 as usize);
-        let colour = Colour::usual(size.1);
-        let mut nv12 = compose::blank(size.0, size.1, colour.full_range);
-        let mut alpha = vec![0; w * h];
-        if let Some(b) = self.text.bitmap(&title.text, &title.style, size)? {
-            // Colour everywhere under the bitmap, so that the edges of letters do not fade to black.
-            Canvas::new(size, colour).stamp(&mut nv12, &b);
-            let across = (-b.x).max(0) as usize..b.width.min((w as i32 - b.x).max(0) as usize);
-            for y in (-b.y).max(0) as usize..b.height.min((h as i32 - b.y).max(0) as usize) {
-                for x in across.clone() {
-                    let at = (b.y + y as i32) as usize * w + (b.x + x as i32) as usize;
-                    alpha[at] = b.rgba[(y * b.width + x) * 4 + 3];
-                }
-            }
-        }
-        let frame = Arc::new(Frame {
-            pts: 0,
-            nv12,
-            colour,
-            turn: 0,
-            alpha: Some(alpha),
-        });
+        let text = self.text.bitmap(&title.text, &title.style, size)?;
+        let frame = Arc::new(lettering(text.as_deref(), size));
         self.titles.insert(slot, (title.clone(), size, frame.clone()));
         Ok(frame)
+    }
+}
+
+/// Drawn text on an otherwise see-through picture of the canvas size.
+pub(crate) fn lettering(text: Option<&Bitmap>, size: (u32, u32)) -> Frame {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let colour = Colour::usual(size.1);
+    let mut nv12 = compose::blank(size.0, size.1, colour.full_range);
+    let mut alpha = vec![0; w * h];
+    if let Some(b) = text {
+        // Colour everywhere under the bitmap, so that the edges of letters do not fade to black.
+        Canvas::new(size, colour).stamp(&mut nv12, b);
+        let across = (-b.x).max(0) as usize..b.width.min((w as i32 - b.x).max(0) as usize);
+        for y in (-b.y).max(0) as usize..b.height.min((h as i32 - b.y).max(0) as usize) {
+            for x in across.clone() {
+                let at = (b.y + y as i32) as usize * w + (b.x + x as i32) as usize;
+                alpha[at] = b.rgba[(y * b.width + x) * 4 + 3];
+            }
+        }
+    }
+    Frame {
+        pts: 0,
+        nv12,
+        colour,
+        turn: 0,
+        alpha: Some(alpha),
     }
 }
 

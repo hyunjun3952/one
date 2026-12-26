@@ -6,6 +6,7 @@ use one_core::{
     TransitionKind, from_seconds,
 };
 use one_media::Lut;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 const SIZES: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1080, 1920)];
@@ -107,6 +108,7 @@ impl App {
             Section::Speed => {
                 if let Some(group) = group {
                     p.set_speed(group, 100);
+                    p.set_keep_pitch(group, false);
                 }
             }
             Section::Picture => {
@@ -122,11 +124,13 @@ impl App {
                 }
             }
             Section::Transition => {
-                if let Some(id) = video {
+                if let Some(id) = video.or(audio) {
                     p.set_transition(id, None);
-                    if let Some(volume) = p.clip(id).map(|c| c.volume) {
-                        p.set_sound(id, volume, 0, 0);
-                    }
+                }
+                if let Some(id) = video
+                    && let Some(volume) = p.clip(id).map(|c| c.volume)
+                {
+                    p.set_sound(id, volume, 0, 0);
                 }
             }
             Section::Colour => {
@@ -135,6 +139,29 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Does `copy` from clip `from` to every other picture of the selection, as one undo step.
+    pub(crate) fn apply_to_selected(&mut self, from: u32, copy: fn(&mut Project, u32, u32)) {
+        let to = self.others_selected(from);
+        self.editor.edit(|p| to.iter().for_each(|&id| copy(p, from, id)));
+        self.message = format!("클립 {}개에 적용", to.len());
+    }
+
+    fn others_selected(&self, picture: u32) -> Vec<u32> {
+        let p = &self.editor.project;
+        let groups: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
+        let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.locked);
+        let clips = video.flat_map(|t| &t.clips);
+        let others = clips.filter(|c| groups.contains(&c.group) && c.id != picture);
+        others.map(|c| c.id).collect()
+    }
+
+    /// Only with several clips selected: for one there is nothing to apply it to.
+    fn apply_button(&mut self, ui: &mut egui::Ui, from: u32, copy: fn(&mut Project, u32, u32)) {
+        if !self.others_selected(from).is_empty() && ui.button("선택한 클립에 적용").clicked() {
+            self.apply_to_selected(from, copy);
+        }
     }
 
     fn defaults_button(&mut self, ui: &mut egui::Ui, section: Section) {
@@ -296,6 +323,7 @@ impl App {
             return;
         };
         let (group, speed, ramp) = (clip.group, clip.speed, clip.ramp);
+        let mut keep_pitch = clip.keep_pitch && ramp.is_none();
         // A still picture has no speed.
         let media = self.editor.project.media(clip.media);
         if media.is_some_and(|m| m.is_still() || matches!(m.generated, Some(Generated::Title(_)))) {
@@ -303,6 +331,7 @@ impl App {
         }
         let (mut percent, mut freeze, mut reverse) =
             (if speed == 0 { 100 } else { speed.abs() }, speed == 0, speed < 0);
+        let sound = self.linked(TrackKind::Audio).is_some();
         self.section(ui, "속도", "속도", |app, ui| {
             let value = ui
                 .add_enabled_ui(!freeze, |ui| {
@@ -319,6 +348,20 @@ impl App {
                 | ui.add_enabled(!freeze, egui::Checkbox::new(&mut reverse, "역재생"))
                     .on_disabled_hover_text("정지 화면을 끄세요")
                     .changed();
+            if sound {
+                let why = if freeze {
+                    "정지 화면을 끄세요"
+                } else {
+                    "일정한 속도로 바꾸세요"
+                };
+                let kept = ui.add_enabled(
+                    !freeze && ramp.is_none(),
+                    egui::Checkbox::new(&mut keep_pitch, "음높이 유지"),
+                );
+                if kept.on_disabled_hover_text(why).changed() {
+                    app.editor.edit(|p| p.set_keep_pitch(group, keep_pitch));
+                }
+            }
             if let Some(end) = ramp
                 && !toggled
             {
@@ -507,12 +550,14 @@ impl App {
                 }
             }
             app.layer_controls(ui);
+            app.apply_button(ui, id, Project::copy_picture);
             app.defaults_button(ui, Section::Picture);
         });
     }
 
     fn transition_controls(&mut self, ui: &mut egui::Ui) {
-        let Some((id, _)) = self.linked(TrackKind::Video) else {
+        let picture = self.linked(TrackKind::Video);
+        let Some((id, _)) = picture.or_else(|| self.linked(TrackKind::Audio)) else {
             return;
         };
         let c = self.editor.project.clip(id).unwrap();
@@ -525,8 +570,12 @@ impl App {
             let mut length = current.map_or(1.0f32.min(longest), |t| seconds(t.duration));
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut kind, None, "없음");
-                ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "디졸브");
-                ui.selectable_value(&mut kind, Some(TransitionKind::Wipe), "와이프");
+                if picture.is_some() {
+                    ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "디졸브");
+                    ui.selectable_value(&mut kind, Some(TransitionKind::Wipe), "와이프");
+                } else {
+                    ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "크로스페이드");
+                }
             });
             let transition = |kind, length: f32| Transition {
                 kind,
@@ -551,13 +600,16 @@ impl App {
                 }
                 app.settle(&[drag]);
             }
-            let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
-            if responses.iter().any(|r| r.changed()) {
-                app.adjust(responses[0].id, |p| {
-                    p.set_sound(id, volume, ticks(fade_in), ticks(fade_out));
-                });
+            // Those of a sound are beside its volume.
+            if picture.is_some() {
+                let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
+                if responses.iter().any(|r| r.changed()) {
+                    app.adjust(responses[0].id, |p| {
+                        p.set_sound(id, volume, ticks(fade_in), ticks(fade_out));
+                    });
+                }
+                app.settle(&responses);
             }
-            app.settle(&responses);
             app.defaults_button(ui, Section::Transition);
         });
     }
@@ -626,6 +678,7 @@ impl App {
                 app.adjust(responses[0].id, |p| p.set_look(id, Look { lut: now, ..look }));
             }
             app.settle(&responses);
+            app.apply_button(ui, id, Project::copy_look);
             app.defaults_button(ui, Section::Colour);
         });
     }

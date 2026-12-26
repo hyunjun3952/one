@@ -293,12 +293,13 @@ impl Project {
             shift = shift.min(next - until);
         }
         let shift = if later_any { shift.max(0) } else { 0 };
+        let said = |_: &str| true;
         if until <= to - shift {
-            self.cut_time(to - shift, to);
+            self.cut_time(to - shift, to, said);
         } else if next.is_some() {
-            self.cut_time(until, until + shift);
+            self.cut_time(until, until + shift, said);
         } else if until < to {
-            self.cut_time(until, to);
+            self.cut_time(until, to, said);
         }
         for clip in self.open_clips_where(move |c| c.start >= to) {
             clip.start -= shift;
@@ -388,12 +389,19 @@ impl Project {
         for (track, hint, clip) in edits {
             let clips = &self.tracks[track].clips;
             // An earlier frame of a move may have taken the clip past others.
-            let i = match clips.get(hint) {
-                Some(c) if c.id == clip.id => hint,
-                _ => match clips.iter().position(|c| c.id == clip.id) {
-                    Some(i) => i,
-                    None => continue,
-                },
+            let there = match clips.get(hint) {
+                Some(c) if c.id == clip.id => Some(hint),
+                _ => clips.iter().position(|c| c.id == clip.id),
+            };
+            let Some(i) = there else {
+                let Some(from) = self.track_index(clip.id) else {
+                    continue;
+                };
+                self.tracks[from].clips.retain(|c| c.id != clip.id);
+                self.tracks[track].clips.push(clip);
+                unordered.push(track);
+                changed = true;
+                continue;
             };
             if clips[i] != clip {
                 if clips[i].start != clip.start && !unordered.contains(&track) {
@@ -414,17 +422,43 @@ impl Project {
 
     /// Moves a group by `delta`, or to the free position nearest to that. Returns the delta used.
     pub fn move_group(&mut self, group: u32, delta: Time) -> Time {
-        let (best, edits) = self.moved(&[group], delta);
+        let (best, edits) = self.moved(&[group], delta, None);
         self.place(edits);
         best
     }
 
+    /// Where the clips of each track go when `clip` goes on `track`: the members of `groups` on tracks of that kind go
+    /// up or down by as many. None when one would get to a locked track or past the last one.
+    fn lanes(&self, groups: &HashSet<u32>, clip: u32, track: usize) -> Option<Vec<usize>> {
+        let from = self.track_index(clip)?;
+        let same = self.tracks_of(self.tracks[from].kind);
+        let place = |track| same.iter().position(|&i| i == track);
+        let by = place(track)?.cast_signed() - place(from)?.cast_signed();
+        let mut lanes: Vec<usize> = (0..self.tracks.len()).collect();
+        for (n, &i) in same.iter().enumerate() {
+            let t = &self.tracks[i];
+            if !t.locked && t.clips.iter().any(|c| groups.contains(&c.group)) {
+                let to = *same.get(n.checked_add_signed(by)?)?;
+                if self.tracks[to].locked {
+                    return None;
+                }
+                lanes[i] = to;
+            }
+        }
+        Some(lanes)
+    }
+
     /// `move_group` for several groups at once, as a result: the delta used and every member, moved by it.
-    pub fn moved(&self, groups: &[u32], delta: Time) -> (Time, ClipEdits) {
+    /// `onto` is a clip and the track it is to go on, see [`Self::lanes`]: what is linked to it of the other kind stays
+    /// on its own track, and so does everything where they cannot all go.
+    pub fn moved(&self, groups: &[u32], delta: Time, onto: Option<(u32, usize)>) -> (Time, ClipEdits) {
         let groups: HashSet<u32> = groups.iter().copied().collect();
-        let open = self.tracks.iter().filter(|t| !t.locked);
+        let lanes = onto
+            .and_then(|(clip, track)| self.lanes(&groups, clip, track))
+            .unwrap_or_else(|| (0..self.tracks.len()).collect());
+        let open = self.tracks.iter().zip(&lanes).filter(|(t, _)| !t.locked);
         let clips: Vec<(&Track, &Clip)> = open
-            .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+            .flat_map(|(t, &to)| t.clips.iter().map(move |c| (&self.tracks[to], c)))
             .filter(|(_, c)| groups.contains(&c.group))
             .collect();
         let Some((start, end)) = extent(&clips) else {
@@ -446,7 +480,7 @@ impl Project {
         for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
             for (i, c) in t.clips.iter().enumerate().filter(|(_, c)| groups.contains(&c.group)) {
                 let start = c.start + best;
-                edits.push((track, i, Clip { start, ..c.clone() }));
+                edits.push((lanes[track], i, Clip { start, ..c.clone() }));
             }
         }
         (best, edits)

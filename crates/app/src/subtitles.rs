@@ -10,7 +10,7 @@ use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, vec2};
 pub(crate) use files::Replace;
 pub(crate) use fonts::font_picker;
-use one_core::{Cue, Project, SubtitleStyle, Time, srt};
+use one_core::{Cue, Project, SubtitleFormat, SubtitleStyle, Time, srt};
 use one_media::{Bitmap, Whisper};
 pub(crate) use speech::{Fetching, Listening, Purpose, Script};
 use std::sync::atomic::Ordering::Relaxed;
@@ -33,6 +33,8 @@ fn same_timing(before: &Project, now: &Project) -> bool {
 #[derive(Default)]
 pub struct Overlay {
     renderer: one_media::Subtitles,
+    /// Says where the text of the selected title lies, see `area.rs`.
+    pub(crate) titles: one_media::Subtitles,
     texture: Option<(Arc<Bitmap>, egui::TextureHandle)>,
 }
 
@@ -219,6 +221,15 @@ impl App {
                 p.remove_cue(i);
             }
         });
+    }
+
+    /// The selected cue, or else the one at the playhead, when another follows it.
+    pub(crate) fn cue_to_merge(&self) -> Option<usize> {
+        let p = &self.editor.project;
+        let here = || p.subtitle_at(self.playhead).map(|c| c.start);
+        let start = self.timeline.cue.or_else(here)?;
+        let last = p.subtitles.len().checked_sub(1)?;
+        p.subtitles[..last].iter().position(|c| c.start == start)
     }
 
     /// Draws the cue at the playhead over the preview, from the same bitmap as the export.

@@ -29,6 +29,7 @@ pub struct Form {
     prores: ProresProfile,
     mbps: f32,
     level: bool,
+    transparent: bool,
     pub(crate) marked_only: bool,
 }
 
@@ -154,6 +155,7 @@ impl App {
             prores: usual.prores,
             mbps: self.exporting.mbps.unwrap_or(usual.bit_rate as f32 / 1e6),
             level: usual.loudness.is_some(),
+            transparent: usual.transparent,
             marked_only: self.timeline.marks != (None, None),
         });
     }
@@ -189,6 +191,7 @@ impl App {
             prores: form.prores,
             bit_rate: (form.mbps * 1e6) as usize,
             loudness: form.level.then_some(YOUTUBE_LOUDNESS),
+            transparent: form.transparent,
         };
         let running = self.exporting.running.iter().map(|r| &r.path);
         let mut taken = running.chain(self.exporting.queue.iter().map(|q| &q.settings.path));
@@ -372,7 +375,7 @@ impl App {
                             }
                         });
                 });
-                if form.codec == Codec::ProRes {
+                if form.codec == Codec::ProRes && !form.transparent {
                     row(ui, "품질", |ui| {
                         egui::ComboBox::from_id_salt("prores")
                             .selected_text(profile_name(form.prores))
@@ -383,6 +386,10 @@ impl App {
                                 }
                             });
                     });
+                }
+                if matches!(form.codec, Codec::ProRes | Codec::Gif) {
+                    let clear = crate::chrome::check(ui, &mut form.transparent, "투명 배경");
+                    clear.on_hover_text("클립이 없는 곳을 비워 둔다. ProRes는 4444로 저장한다");
                 }
                 // Asked without waiting: the trial encodes run on a thread of their own (`App::find_encoders`).
                 let (note, startable) = encoder_state(form.codec, one_media::encoder_known(form.codec));
