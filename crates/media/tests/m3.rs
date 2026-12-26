@@ -143,10 +143,19 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
     let program = tools.join(format!("whisper-cli{}", std::env::consts::EXE_SUFFIX));
     let code = r#"
         fn main() {
-            let args: Vec<String> = std::env::args().collect();
+            let mut args: Vec<String> = std::env::args().skip(1).collect();
+            let list = args[0].strip_prefix('@').map(|list| std::fs::read_to_string(list).unwrap());
+            let listed = list.is_some();
+            if let Some(list) = list {
+                assert_eq!(args.len(), 1);
+                args = list.lines().map(String::from).collect();
+            }
             let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
             assert_eq!(std::fs::metadata(value("-f")).unwrap().len(), 64044);
-            assert_eq!(value("-m"), "ggml-test.bin");
+            // Windows hands whisper-cli its command line in the PC's code page, which spoils a Korean prompt.
+            assert_eq!(listed, cfg!(windows) && value("-l") != "far");
+            assert!(value("-m").is_ascii());
+            assert!(!listed || value("-f").is_ascii() && value("-of").is_ascii());
             assert_eq!(std::fs::read(value("-m")).unwrap(), b"model");
             if value("-l") == "fail" {
                 eprintln!("could not load the speech model");
@@ -154,6 +163,7 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
             }
             // Like large-v3-turbo on some speech: the hesitation prompt leaves it with nothing to write.
             let prompted = args.iter().any(|arg| arg == "--prompt");
+            assert!(!prompted || value("--prompt").starts_with("음... 어"));
             let said = if prompted { String::new() } else { value("-l").clone() };
             let srt = format!("1\n00:00:00,500 --> 00:00:01,500\n{said}\n");
             assert!(args.iter().any(|arg| arg == "-pp"));
@@ -174,28 +184,32 @@ fn speech_is_handed_to_whisper_and_its_subtitles_come_back() {
         .unwrap();
     assert!(built.success(), "rustc built the stand-in");
     let mut whisper = Whisper::find(&[d.join("nowhere"), d.join("홍길동/tools")]).unwrap();
+    let work = d.join("홍길동/work");
     let mut progress = Vec::new();
     let cues = whisper
-        .recognise(&p, &d.join("work"), false, || false, |value| progress.push(value))
+        .recognise(&p, &work, false, || false, |value| progress.push(value))
         .unwrap();
     assert_eq!(progress, [50]);
     assert_eq!(cues.len(), 1);
     assert_eq!((cues[0].start, cues[0].text.as_str()), (SECOND / 2, "ko"));
     // Words with the prompt came back empty: asked again without it.
-    let words = whisper.recognise(&p, &d.join("work"), true, || false, |_| {}).unwrap();
+    let words = whisper.recognise(&p, &work, true, || false, |_| {}).unwrap();
     assert_eq!(words.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["ko"]);
-    whisper.language = "en".to_owned();
+    // From elsewhere the model's path has Korean letters in it: named alone, from its own folder.
+    whisper.language = "far".to_owned();
     let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
+    assert_eq!(cues[0].text, "far");
+    whisper.language = "en".to_owned();
+    let cues = whisper.recognise(&p, &work, false, || false, |_| {}).unwrap();
     assert_eq!(cues[0].text, "en");
     whisper.language = "cut".to_owned();
-    let cues = whisper.recognise(&p, &d.join("work"), false, || false, |_| {}).unwrap();
+    let cues = whisper.recognise(&p, &work, false, || false, |_| {}).unwrap();
     assert_eq!((cues.len(), cues[0].text.as_str()), (2, "cut"));
     whisper.language = "fail".to_owned();
-    let error = whisper
-        .recognise(&p, &d.join("work"), false, || false, |_| {})
-        .unwrap_err();
+    let error = whisper.recognise(&p, &work, false, || false, |_| {}).unwrap_err();
     assert!(error.to_string().contains("could not load the speech model"), "{error}");
-    assert!(whisper.recognise(&p, &d.join("work"), false, || true, |_| {}).is_err());
+    assert!(whisper.recognise(&p, &work, false, || true, |_| {}).is_err());
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing is left behind");
     std::fs::remove_dir_all(d).unwrap();
 }
 

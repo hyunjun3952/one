@@ -38,6 +38,9 @@ fn ruler_label_x(x: f32, right: f32, width: f32) -> (f32, bool) {
 }
 
 const SNAP: f32 = 8.0;
+/// How near the side of the tracks a drag moves the view, and how fast: pixels a second for each pixel further out.
+const SIDE: f32 = 24.0;
+const SIDE_SPEED: f32 = 20.0;
 /// The outline of the clip under the pointer, and the bar on an edge that can be dragged.
 pub(crate) const HOVER: Color32 = Color32::from_rgb(170, 172, 178);
 const HANDLE: Color32 = Color32::from_rgb(236, 237, 240);
@@ -391,6 +394,7 @@ impl Timeline {
         if playing || *playhead != self.followed && self.drag.is_none() {
             self.scroll = follow(self.scroll, self.span(width), *playhead, editor.project.duration());
         }
+        self.scroll_at_side(ui, &response, area);
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
         let top = self.row_top(area, rows.len());

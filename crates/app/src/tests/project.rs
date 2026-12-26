@@ -346,6 +346,8 @@ fn quitting_stops_the_export_before_waiting_for_the_rest() {
         cancel,
         result: Default::default(),
         thread: None,
+        levelled: false,
+        pace: None,
     });
     eframe::App::on_exit(&mut app);
     assert!(heard.recv().unwrap(), "the export was told only after the rest ended");

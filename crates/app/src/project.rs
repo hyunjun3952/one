@@ -148,6 +148,7 @@ impl App {
         // What a dialog was opened for was in the old project.
         *asking = None;
         view.cue_find.clear();
+        view.cue_replace.clear();
         // Media ids mean other files in another project, and a file of the same name may have been rendered again.
         *copied = Default::default();
         returns.clear();
@@ -289,8 +290,9 @@ impl App {
     }
 
     pub(crate) fn save_as(&mut self) {
+        let name = format!("{}.one.json", crate::bundle::stem(&self.editor.path));
         self.ask_file(
-            |dialog| only_projects(dialog).set_file_name("project.one.json").save_file(),
+            move |dialog| only_projects(dialog).set_file_name(name).save_file(),
             Self::save_as_at,
         );
     }

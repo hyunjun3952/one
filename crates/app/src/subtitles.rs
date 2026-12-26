@@ -162,6 +162,25 @@ impl App {
                 ui.weak("검색 결과 없음");
                 return;
             }
+            if !find.is_empty() {
+                let with = &mut app.view.cue_replace;
+                let replace = ui.horizontal(|ui| {
+                    // The button first, from the right: the field takes the rest of a narrow panel.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let clicked = ui.button("모두 바꾸기").clicked();
+                        let field = egui::TextEdit::singleline(with).hint_text("바꿀 내용");
+                        ui.add(field.desired_width(f32::INFINITY));
+                        clicked
+                    })
+                    .inner
+                });
+                if replace.inner {
+                    let (mut changed, with) = (0, with.clone());
+                    app.editor.edit(|p| changed = p.replace_in_cues(&find, &with));
+                    app.message = format!("자막 {changed}개 수정");
+                    return;
+                }
+            }
             let height = ui.spacing().interact_size.y;
             let mut go = None;
             egui::ScrollArea::vertical()

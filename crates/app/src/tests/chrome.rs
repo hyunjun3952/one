@@ -32,9 +32,13 @@ fn the_timeline_toolbar_toggles_snapping() {
 
 #[test]
 fn the_status_line_shows_export_progress_and_the_queue() {
-    assert_eq!(export_note(1, 4, 0), "내보내는 중 25%");
-    assert_eq!(export_note(5, 4, 2), "내보내는 중 100% · 대기 2개");
-    assert_eq!(export_note(0, 0, 0), "내보내는 중 0%");
+    assert_eq!(export_note(1, 4, None, 0), "내보내는 중 25%");
+    assert_eq!(export_note(5, 4, None, 2), "내보내는 중 100% · 대기 2개");
+    assert_eq!(export_note(0, 0, None, 0), "내보내는 중 0%");
+    let left = |seconds| export_note(1, 4, Some(Duration::from_secs(seconds)), 1);
+    assert_eq!(left(20), "내보내는 중 25% · 1분 이내 남음 · 대기 1개");
+    assert_eq!(left(61), "내보내는 중 25% · 약 2분 남음 · 대기 1개");
+    assert_eq!(left(3600), "내보내는 중 25% · 약 1시간 0분 남음 · 대기 1개");
 }
 
 #[test]

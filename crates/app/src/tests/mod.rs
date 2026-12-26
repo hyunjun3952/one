@@ -568,6 +568,8 @@ fn running() -> Running {
         cancel: Default::default(),
         result: Default::default(),
         thread: None,
+        levelled: false,
+        pace: None,
     }
 }
 

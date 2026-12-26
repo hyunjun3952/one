@@ -42,6 +42,8 @@ pub struct Script {
     pub(super) heard: Arc<Project>,
     pub(super) words: Vec<Cue>,
     pub(super) marked: Vec<bool>,
+    /// The word clicked last: Shift+click marks from here.
+    pub(super) last: usize,
     pub(crate) fillers: bool,
 }
 
@@ -102,9 +104,9 @@ impl App {
         .default_size([420.0, 320.0])
         .show(ctx, |ui| {
             ui.label(if fillers {
-                "클릭: 재생 · Ctrl+클릭: 삭제 선택"
+                "클릭: 재생 · Ctrl+클릭: 삭제 선택 · Shift+클릭: 여기까지 선택"
             } else {
-                "클릭: 이동 · Ctrl+클릭: 삭제 선택"
+                "클릭: 이동 · Ctrl+클릭: 삭제 선택 · Shift+클릭: 여기까지 선택"
             });
             egui::ScrollArea::vertical()
                 // Room for the footer: its gap and line, the button and the spacing between them.
@@ -120,11 +122,17 @@ impl App {
                             };
                             let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
                             if r.clicked() {
-                                if ui.input(|i| i.modifiers.command) {
+                                let held = ui.input(|i| i.modifiers);
+                                if held.shift {
+                                    let range = &mut script.marked[script.last.min(i)..=script.last.max(i)];
+                                    let on = range.contains(&false);
+                                    range.fill(on);
+                                } else if held.command {
                                     script.marked[i] = !script.marked[i];
                                 } else {
                                     seek = Some(w.start);
                                 }
+                                script.last = i;
                             }
                         }
                     });
@@ -201,6 +209,7 @@ impl App {
             self.speech.script = Some(Script {
                 heard: self.editor.snapshot.clone(),
                 marked: vec![false; words.len()],
+                last: 0,
                 words,
                 fillers: script.fillers,
             });
@@ -272,6 +281,7 @@ impl App {
         self.speech.script = Some(Script {
             heard: self.editor.snapshot.clone(),
             marked: vec![true; found.len()],
+            last: 0,
             words: found
                 .into_iter()
                 .map(|(start, end)| Cue {
@@ -406,6 +416,7 @@ impl App {
             return;
         };
         self.speech.listening = None;
+        self.call_back();
         match result {
             Ok(cues) if cues.is_empty() => {
                 let language = crate::layout::LANGUAGES.iter().find(|l| l.0 == self.speech.language);
@@ -416,6 +427,7 @@ impl App {
                 self.speech.script = Some(Script {
                     heard,
                     marked: vec![false; words.len()],
+                    last: 0,
                     words,
                     fillers: false,
                 });
