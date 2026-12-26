@@ -1,6 +1,7 @@
 use super::*;
 use one_core::Transform;
 use one_media::{Canvas, Colour, rgb};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const SIZE: (u32, u32) = (64, 36);
 
@@ -16,19 +17,31 @@ fn wait<T>(future: impl std::future::Future<Output = T>) -> T {
     }
 }
 
+/// One device at a time: WARP, the software adapter of Windows that CI draws with, crashes or draws wrong
+/// colours when a process uses several at once.
+static ALONE: Mutex<()> = Mutex::new(());
+
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     nv12: Nv12,
+    /// Last, so that it is let go after the device.
+    _alone: MutexGuard<'static, ()>,
 }
 
 impl Gpu {
     fn new() -> Self {
+        let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let instance = wgpu::Instance::default();
         let adapter = wait(instance.request_adapter(&Default::default())).expect("a GPU");
         let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
         let nv12 = Nv12::new(&device, wgpu::TextureFormat::Rgba8Unorm);
-        Self { device, queue, nv12 }
+        Self {
+            device,
+            queue,
+            nv12,
+            _alone: alone,
+        }
     }
 
     /// What the preview shows of these layers on a black canvas, as RGBA.

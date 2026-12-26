@@ -68,9 +68,12 @@ fn audio_a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
     app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
     let second = || std::thread::sleep(std::time::Duration::from_millis(500));
     let takes = |p: &one_core::Project| {
-        p.media
-            .iter()
-            .filter(|m| m.path.extension().is_some_and(|e| e == "wav"))
+        // On the timeline: the list of media is shared with the sequences inside.
+        p.clips()
+            .filter(|c| {
+                p.media(c.media)
+                    .is_some_and(|m| m.path.extension().is_some_and(|e| e == "wav"))
+            })
             .count()
     };
     app.toggle_recording();
