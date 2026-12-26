@@ -184,6 +184,15 @@ fn webvtt_is_read_without_its_notes_styles_and_tags() {
     assert!(read_cues("WEBVTT\n\nNOTE nothing\n").is_err());
 }
 
+/// YouTube's own subtitles have a line of one space above the words of a cue, or under them.
+#[test]
+fn a_line_of_one_space_does_not_end_a_webvtt_cue() {
+    let text = "WEBVTT\n\n00:00.000 --> 00:02.000 align:start position:0%\n \n안녕<00:00:00.480><c> 하세요</c>\n\n\
+        00:02.000 --> 00:03.000\n안녕 하세요\n \n\n";
+    let (cues, _) = read_cues(text).unwrap();
+    assert_eq!(shown(&cues), [(0, 2000, "안녕 하세요"), (2000, 3000, "안녕 하세요")]);
+}
+
 #[test]
 fn smi_is_read_as_players_show_it() {
     let text = "<SAMI>\r\n<HEAD><TITLE>x</TITLE><STYLE TYPE=\"text/css\"><!--\r\n\
