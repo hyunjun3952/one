@@ -37,6 +37,7 @@ mod sync;
 mod thumb;
 mod timeline;
 mod transport;
+mod update;
 mod versions;
 mod view;
 
@@ -88,6 +89,7 @@ struct App {
     /// What every file dialog starts from: it knows the window it belongs to, which waits behind it.
     file_dialog: rfd::FileDialog,
     asking: Option<file_dialog::Asking>,
+    update: update::Update,
     /// For background threads to ask for a redraw.
     ctx: egui::Context,
     message: String,
@@ -169,6 +171,7 @@ impl App {
             proxy: Default::default(),
             file_dialog: Default::default(),
             asking: None,
+            update: Default::default(),
             message: String::new(),
             followed: 0,
             message_since: None,
@@ -265,6 +268,7 @@ impl eframe::App for App {
     /// Also runs while the window is hidden, when nothing is drawn: what must not wait for a drawing belongs here.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.file_chosen();
+        self.update_found();
         self.export_tick(ctx);
         self.recording_tick();
         self.follow_player();
@@ -367,6 +371,7 @@ impl eframe::App for App {
             let _ = thread.join();
         }
         media_panel::prune_proxies(&self.data);
+        self.install_update();
     }
 }
 
@@ -416,6 +421,7 @@ fn run() -> anyhow::Result<()> {
             let mut app = App::new(&cc.egui_ctx, data_dir());
             app.file_dialog = app.file_dialog.set_parent(cc);
             app.find_encoders();
+            app.check_update();
             let shot_with_media = shot.is_some() && !files.is_empty();
             app.open_files(files);
             // Screenshot presets such as select and export need a clip to work with.

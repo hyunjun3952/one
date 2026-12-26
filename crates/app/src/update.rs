@@ -1,0 +1,100 @@
+//! An installed Windows copy updates itself: a newer release is downloaded behind the window and installed on exit.
+use crate::App;
+use crate::job::Job;
+use anyhow::{Context as _, Result};
+use std::path::{Path, PathBuf};
+
+const LATEST: &str = "https://api.github.com/repos/hyunjun3952/one/releases/latest";
+
+#[derive(Default)]
+pub(crate) struct Update {
+    job: Job<(String, PathBuf)>,
+    installer: Option<PathBuf>,
+}
+
+#[derive(serde::Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(serde::Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+    digest: Option<String>,
+}
+
+/// `head.yearweek.build`, so that versions compare as numbers.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|n| n.parse().ok()).collect()
+}
+
+/// The version, address and SHA-256 of the installer of a release newer than `current`.
+fn newer(release: &str, current: &str) -> Result<Option<(String, String, String)>> {
+    let release: Release = serde_json::from_str(release)?;
+    let version = release.tag_name.trim_start_matches('v');
+    if numbers(version).context("버전 형식")? <= numbers(current).context("버전 형식")? {
+        return Ok(None);
+    }
+    let setup = release.assets.into_iter().find(|a| a.name.ends_with("-setup.exe"));
+    let setup = setup.context("설치 파일이 없습니다")?;
+    let sha256 = setup.digest.as_deref().and_then(|d| d.strip_prefix("sha256:"));
+    let sha256 = sha256.context("체크섬이 없습니다")?.to_owned();
+    Ok(Some((version.to_owned(), setup.browser_download_url, sha256)))
+}
+
+fn fetch(folder: &Path, cancelled: impl Fn() -> bool) -> Result<Option<(String, PathBuf)>> {
+    let release = one_media::get_text(LATEST)?;
+    let Some((version, url, sha256)) = newer(&release, env!("CARGO_PKG_VERSION"))? else {
+        // The installer of the version now running is of no more use.
+        let _ = std::fs::remove_dir_all(folder);
+        return Ok(None);
+    };
+    std::fs::create_dir_all(folder)?;
+    let setup = folder.join(format!("setup-{version}.exe"));
+    one_media::download(&url, &sha256, &setup, "업데이트", &mut |_, _, _| {}, &cancelled)?;
+    Ok(Some((version, setup)))
+}
+
+impl App {
+    /// Only the installed copy: the installer's uninstaller lies beside it. A zip or a build stays as it is.
+    pub(crate) fn check_update(&self) {
+        let installed = std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file());
+        if !cfg!(windows) || !installed {
+            return;
+        }
+        let (worker, ctx, folder) = (self.update.job.worker(), self.ctx.clone(), self.data.join("update"));
+        std::thread::spawn(move || match fetch(&folder, || worker.cancelled()) {
+            Ok(Some(found)) => {
+                worker.finish(found);
+                ctx.request_repaint();
+            }
+            Ok(None) => {}
+            // Offline is usual and says nothing to the person: the next start asks again.
+            Err(e) => eprintln!("update: {e:#}"),
+        });
+    }
+
+    pub(crate) fn update_found(&mut self) {
+        if let Some((version, setup)) = self.update.job.take() {
+            self.message = format!("새 버전 {version}: 종료하면 설치합니다");
+            self.update.installer = Some(setup);
+        }
+    }
+
+    /// The last thing on the way out: the installer replaces the files of this program.
+    pub(crate) fn install_update(&mut self) {
+        if let Some(setup) = self.update.installer.take()
+            && let Err(e) = std::process::Command::new(setup)
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+                .spawn()
+        {
+            eprintln!("update: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/update.rs"]
+mod tests;

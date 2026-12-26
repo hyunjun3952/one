@@ -81,6 +81,18 @@ impl Drop for Writing {
     }
 }
 
+/// What a small page holds.
+pub fn get_text(url: &str) -> Result<String> {
+    let request = ureq::get(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build();
+    let response = request
+        .call()
+        .with_context(|| format!("{url} 에 연결하지 못했습니다"))?;
+    Ok(response.into_body().read_to_string()?)
+}
+
 /// Downloads `url` to `dest` through `dest.part`, which is renamed when complete and its SHA-256 is `sha256`.
 /// A part left by a download that broke off or was cancelled is gone on from.
 pub fn download(
