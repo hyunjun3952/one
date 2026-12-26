@@ -70,6 +70,45 @@ impl Timeline {
         };
     }
 
+    /// Something dragged to a side of the tracks takes the view along, faster the further out it is.
+    pub(super) fn scroll_at_side(&mut self, ui: &egui::Ui, response: &egui::Response, area: Rect) {
+        let moves = match self.drag {
+            Some(
+                Drag::Scrub
+                | Drag::Move { .. }
+                | Drag::Trim { .. }
+                | Drag::Roll { .. }
+                | Drag::Slide { .. }
+                | Drag::Cue { .. }
+                | Drag::Marquee { .. },
+            ) => response.dragged(),
+            // A slip holds the clip where it is, and the others are not about a time.
+            Some(
+                Drag::Slip { .. } | Drag::Hand { .. } | Drag::Volume { .. } | Drag::Pan { .. } | Drag::Height { .. },
+            )
+            | None => false,
+        };
+        let (from, dt) = ui.input(|i| (i.pointer.press_origin(), i.stable_dt.min(0.1)));
+        let (Some(p), Some(from), true) = (response.interact_pointer_pos(), from, moves) else {
+            return;
+        };
+        // Taken hold of near a side, it only moves the view once it is pulled further out.
+        let left = (area.left() + HEADER + SIDE).min(from.x);
+        let right = (area.right() - SIDE).max(from.x);
+        let out = (p.x - p.x.clamp(left, right)).clamp(-2.0 * SIDE, 2.0 * SIDE);
+        if out == 0.0 {
+            return;
+        }
+        let before = self.scroll;
+        self.scroll = (before + self.span(out * SIDE_SPEED * dt)).max(0);
+        // The box stays on the time where it began.
+        let moved = to_seconds(self.scroll - before) as f32 * self.zoom;
+        if let Some(Drag::Marquee { from }) = &mut self.drag {
+            from.x -= moved;
+        }
+        ui.ctx().request_repaint();
+    }
+
     /// Drags of the scroll bar; a press beside the thumb brings the view there first. True when it was for it.
     pub(super) fn interact_bar(
         &mut self,

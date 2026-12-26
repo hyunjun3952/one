@@ -128,6 +128,20 @@ impl SubtitleStyle {
     }
 }
 
+/// The length of the start of `text` that is `find` in small letters.
+fn begins_with(text: &str, find: &str) -> Option<usize> {
+    let mut left = find;
+    for (at, letter) in text.char_indices() {
+        if left.is_empty() {
+            return Some(at);
+        }
+        for small in letter.to_lowercase() {
+            left = left.strip_prefix(small)?;
+        }
+    }
+    left.is_empty().then_some(text.len())
+}
+
 /// How long after it begins a word is certainly being said: what is heard before is within the error of a word time.
 const INTO_WORD: Time = SECOND / 10;
 
@@ -304,6 +318,38 @@ impl Project {
         if index < self.subtitles.len() {
             self.subtitles.remove(index);
         }
+    }
+
+    /// Puts `with` wherever a cue says `find`, in capital or small letters. A cue left without a word goes.
+    /// Returns how many cues it changed.
+    pub fn replace_in_cues(&mut self, find: &str, with: &str) -> usize {
+        let find = find.to_lowercase();
+        if find.is_empty() {
+            return 0;
+        }
+        let mut changed = 0;
+        self.subtitles.retain_mut(|cue| {
+            let (mut text, mut rest) = (String::new(), cue.text.as_str());
+            while let Some(letter) = rest.chars().next() {
+                let found = begins_with(rest, &find);
+                match found {
+                    Some(_) => text.push_str(with),
+                    None => text.push(letter),
+                }
+                rest = &rest[found.unwrap_or(letter.len_utf8())..];
+            }
+            if text == cue.text {
+                return true;
+            }
+            changed += 1;
+            // Heard times go by the count of the words: with as many as before they still fit.
+            if text.split_whitespace().count() != cue.text.split_whitespace().count() {
+                cue.words.clear();
+            }
+            cue.text = text;
+            !cue.text.trim().is_empty()
+        });
+        changed
     }
 
     /// Cuts the cue under `t` in two there.

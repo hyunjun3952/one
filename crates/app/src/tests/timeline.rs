@@ -1065,3 +1065,57 @@ fn a_clip_dragged_up_goes_on_the_track_there_and_its_sound_stays_on_its_own() {
     b.drag(own, own + vec2(80.0, ROW));
     assert_eq!(clips(&b), [vec![2 * SECOND], vec![2 * SECOND], vec![]]);
 }
+
+#[test]
+fn a_clip_held_at_the_side_of_the_tracks_takes_the_view_along() {
+    let mut b = Bench::new();
+    let (from, side) = (at(5.0), pos2(995.0, at(0.0).y));
+    b.frame(vec![Event::PointerMoved(from)]);
+    button(&mut b, PointerButton::Primary, from, true);
+    b.frame(vec![Event::PointerMoved(side)]);
+    let (first, seen) = (b.video().0, b.timeline.scroll);
+    // Held still there, both go on.
+    for _ in 0..10 {
+        b.frame(vec![]);
+    }
+    assert!(b.timeline.scroll > seen && b.video().0 > first + 1.0, "{:?}", b.video());
+    // And back past the other side to the very start.
+    b.frame(vec![Event::PointerMoved(pos2(HEADER - 40.0, side.y))]);
+    for _ in 0..20 {
+        b.frame(vec![]);
+    }
+    assert_eq!((b.timeline.scroll, b.video().0), (0, 0.0));
+    button(&mut b, PointerButton::Primary, side, false);
+}
+
+#[test]
+fn an_edge_taken_hold_of_near_the_side_does_not_move_the_view_by_itself() {
+    let mut b = Bench::new();
+    // The clip ends ten pixels before the side.
+    b.timeline.zoom = 87.0;
+    b.frame(vec![]);
+    let edge = pos2(HEADER + 868.0, at(0.0).y);
+    b.drag(edge, edge - vec2(8.0, 0.0));
+    assert!(b.video().1 < 10.0);
+    assert_eq!(b.timeline.scroll, 0);
+}
+
+#[test]
+fn a_box_dragged_past_the_side_still_holds_the_clips_where_it_began() {
+    let mut b = Bench::new();
+    b.timeline.zoom = 200.0;
+    b.frame(vec![]);
+    let empty = pos2(HEADER + 100.0, RULER + 3.0 * ROW + 10.0);
+    b.editor.edit(|p| {
+        p.split(SECOND, None);
+        p.split(9 * SECOND, None);
+    });
+    b.frame(vec![Event::PointerMoved(empty)]);
+    button(&mut b, PointerButton::Primary, empty, true);
+    b.frame(vec![Event::PointerMoved(pos2(999.0, RULER + 10.0))]);
+    for _ in 0..40 {
+        b.frame(vec![]);
+    }
+    assert!(b.timeline.scroll > 2 * SECOND);
+    assert_eq!(b.timeline.selected.len(), 6, "three parts of picture and sound");
+}

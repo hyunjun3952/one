@@ -37,12 +37,20 @@ fn note<'a>(message: &'a str, seen: &mut Option<(String, Instant)>, now: Instant
 }
 
 /// The status line while a file is being written, so the progress shows with the window closed.
-fn export_note(done: i64, total: i64, queued: usize) -> String {
+fn export_note(done: i64, total: i64, left: Option<Duration>, queued: usize) -> String {
     let percent = (done as f64 / total.max(1) as f64 * 100.0).clamp(0.0, 100.0) as u32;
-    match queued {
-        0 => format!("내보내는 중 {percent}%"),
-        n => format!("내보내는 중 {percent}% · 대기 {n}개"),
+    let mut note = format!("내보내는 중 {percent}%");
+    if let Some(left) = left {
+        note += &match left.as_secs().div_ceil(60) {
+            0 | 1 => " · 1분 이내 남음".to_owned(),
+            m @ 2..60 => format!(" · 약 {m}분 남음"),
+            m => format!(" · 약 {}시간 {}분 남음", m / 60, m % 60),
+        };
     }
+    if queued > 0 {
+        note += &format!(" · 대기 {queued}개");
+    }
+    note
 }
 
 pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
@@ -480,7 +488,7 @@ impl App {
                         let mut note = note(&self.message, &mut self.message_since, Instant::now()).to_owned();
                         if let Some(running) = &self.exporting.running {
                             let (done, total) = (running.done.load(Relaxed), running.total.load(Relaxed));
-                            note = export_note(done, total, self.exporting.queue.len());
+                            note = export_note(done, total, running.left(Instant::now()), self.exporting.queue.len());
                         }
                         if note.starts_with(EXPORTED) && ui.button("폴더 열기").clicked() {
                             self.open_exported_folder();
@@ -498,6 +506,14 @@ impl App {
                     });
                 });
             });
+    }
+
+    /// Long work has ended: the task bar button lights up when the user is in another program.
+    pub(crate) fn call_back(&self) {
+        if !self.ctx.input(|i| i.focused) {
+            let ask = egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational);
+            self.ctx.send_viewport_cmd(ask);
+        }
     }
 
     pub fn import_dialog(&mut self) {

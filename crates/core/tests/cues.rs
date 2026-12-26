@@ -310,3 +310,39 @@ fn a_subtitle_across_an_insert_is_cut_with_the_film() {
     let spans: Vec<_> = p.subtitles.iter().map(|c| (c.start / S, c.end() / S)).collect();
     assert_eq!(spans, [(19, 20)]);
 }
+
+/// Speech recognition writes a name wrong everywhere: one replacement puts it right.
+#[test]
+fn replacing_words_keeps_the_heard_times_that_still_fit_and_drops_cues_left_empty() {
+    let cue = |start: i64, text: &str, words: &[i64]| Cue {
+        start: start * S,
+        duration: 2 * S,
+        text: text.to_owned(),
+        words: words.iter().map(|w| w * S / 2).collect(),
+    };
+    let (mut p, _) = film(60);
+    p.subtitles = vec![
+        cue(0, "One 편집기", &[0, 1]),
+        cue(3, "그 one, ONE", &[0, 1, 2]),
+        cue(6, "one", &[0]),
+        cue(9, "둘째", &[0]),
+    ]
+    .into();
+    let kept = p.subtitles[3].clone();
+    assert_eq!(p.replace_in_cues("", "x"), 0);
+    assert_eq!(p.replace_in_cues("oNe", "원"), 3);
+    assert_eq!(p.subtitles[0], cue(0, "원 편집기", &[0, 1]));
+    assert_eq!(p.subtitles[1], cue(3, "그 원, 원", &[0, 1, 2]));
+    // Another count of words: their times are guessed again.
+    assert_eq!(p.replace_in_cues("원 편집기", "one 영상 편집기"), 1);
+    assert_eq!(p.subtitles[0], cue(0, "one 영상 편집기", &[]));
+    assert_eq!(p.replace_in_cues("원", ""), 2);
+    assert_eq!(p.subtitles.len(), 3, "the third said nothing else");
+    assert_eq!(p.subtitles[2], kept);
+    // What is put in is not looked through again, and letters that grow in small print are.
+    p.subtitles[2].text = "aaa İstanbul".to_owned();
+    p.replace_in_cues("a", "aa");
+    assert_eq!(p.subtitles[2].text, "aaaaaa İstaanbul");
+    assert_eq!(p.replace_in_cues("İSTAA", "이스타"), 1);
+    assert_eq!(p.subtitles[2].text, "aaaaaa 이스타nbul");
+}

@@ -160,6 +160,8 @@ pub(crate) struct View {
     pub picking: bool,
     /// What the subtitle list is searched for.
     pub cue_find: String,
+    /// What takes the place of the words found.
+    pub cue_replace: String,
     /// The layout and the preferences as last written to disk.
     pub saved_layout: Layout,
     pub saved_prefs: layout::Prefs,
@@ -184,6 +186,7 @@ impl View {
             curve: 0,
             picking: false,
             cue_find: String::new(),
+            cue_replace: String::new(),
             saved_layout: layout,
             saved_prefs: Default::default(),
         }

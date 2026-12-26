@@ -10,5 +10,3 @@
 - [x] 여러 앵글을 뒤로 넘길 때 파일마다 최대 256MB를 쓰는 것을 줄인다.
 
 보류 — 안전한 FFmpeg 래퍼 도입, Resizable BAR 설정 변경.
-
-보류 — 음성 인식이 한국어 군말을 빠뜨리지 않게 하는 `--prompt`는 whisper-cli에 PC의 코드 페이지로 전달된다. whisper-cli의 `@file` 응답 파일(upstream `examples/cli/cli.cpp`)로 고칠 수 있을지는 아직 확인하지 않았다.

@@ -2,9 +2,10 @@
 use crate::{Mixer, Wav};
 use anyhow::{Context as _, Result, bail, ensure};
 use one_core::{Cue, Project, TrackMix, srt, ticks_in, whisper};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -49,7 +50,7 @@ impl Whisper {
         mut report: impl FnMut(u8),
     ) -> Result<Vec<Cue>> {
         std::fs::create_dir_all(work)?;
-        // The program runs in the model's folder.
+        // The program may run in the model's folder.
         let work = std::path::absolute(work)?;
         // Its own files for every run: a cancelled one may still be cleaning up.
         static RUN: AtomicU64 = AtomicU64::new(0);
@@ -70,6 +71,7 @@ impl Whisper {
         let _ = std::fs::remove_file(&wav);
         let _ = std::fs::remove_file(out.with_extension("srt"));
         let _ = std::fs::remove_file(out.with_extension("json"));
+        let _ = std::fs::remove_file(out.with_extension("args"));
         let _ = std::fs::remove_file(log);
         result
     }
@@ -89,31 +91,50 @@ impl Whisper {
         let srt_file = out.with_extension("srt");
         let _ = std::fs::remove_file(&srt_file);
         let _ = std::fs::remove_file(out.with_extension("json"));
+        let work = wav.parent().context("no work folder")?;
+        let model = std::path::absolute(&self.model)?;
+        // Whisper gets its command line in the PC's code page on Windows, where the Korean prompt is lost. A file of
+        // arguments arrives as it is, but a path in it only when it is ASCII: seen from `work`, one mostly is.
+        // On Linux the command line is as good, and `..` may lead elsewhere from a linked folder.
+        let near = Some(seen_from(work, &model)).filter(|path| cfg!(windows) && path.as_os_str().is_ascii());
+        let (dir, model, wav, to) = match &near {
+            Some(near) => (work, near.as_os_str(), wav.file_name(), out.file_name()),
+            // The model by its name alone, from its folder: whisper crashes at a path with other letters.
+            None => (
+                model.parent().context("no model folder")?,
+                model.file_name().context("no model name")?,
+                Some(wav.as_os_str()),
+                Some(out.as_os_str()),
+            ),
+        };
+        let mut args = vec!["-m".as_ref(), model, "-f".as_ref(), wav.context("no sound name")?];
+        args.extend(["-of".as_ref(), to.context("no output name")?]);
+        // The full JSON also has when each word begins, from the same run.
+        args.extend(["-l", &self.language, "-osrt", "-ojf", "-pp"].map(OsStr::new));
+        if words {
+            args.extend(["-ml", "1", "-sow"].map(OsStr::new));
+        }
+        if let Some(prompt) = prompt {
+            args.extend(["--prompt", prompt].map(OsStr::new));
+        }
         #[expect(clippy::disallowed_methods, reason = "a log")]
         let errors = File::create(log).context("create whisper error log")?;
         let program = std::path::absolute(&self.program)?;
-        let model = std::path::absolute(&self.model)?;
         let mut command = Command::new(&program);
         command
-            // On Windows whisper crashes at a model path with letters outside ASCII, such as a Korean user name:
-            // it reads the path as UTF-8 and gets it in the code page. The name alone, from its folder, is safe.
-            .current_dir(model.parent().context("no model folder")?)
-            .arg("-m")
-            .arg(model.file_name().context("no model name")?)
-            .arg("-f")
-            .arg(wav)
-            // The full JSON also has when each word begins, from the same run.
-            .args(["-l", &self.language, "-osrt", "-ojf", "-pp"])
-            .arg("-of")
-            .arg(out)
+            .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(errors);
-        if words {
-            command.args(["-ml", "1", "-sow"]);
-        }
-        if let Some(prompt) = prompt {
-            command.args(["--prompt", prompt]);
+        if near.is_some() {
+            let list = out.with_extension("args");
+            let lines: Vec<&[u8]> = args.iter().map(|a| a.as_encoded_bytes()).collect();
+            one_core::write_whole(&list, lines.join(&b'\n')).context("write whisper arguments")?;
+            let mut at = OsString::from("@");
+            at.push(list.file_name().context("no list name")?);
+            command.arg(at);
+        } else {
+            command.args(args);
         }
         // A console program started from a window opens a console window of its own on Windows.
         #[cfg(windows)]
@@ -162,8 +183,15 @@ impl Whisper {
 }
 
 /// What whisper is told was said before, so that it writes the hesitations it would otherwise leave out.
-/// On Windows it arrives in the PC's code page rather than in UTF-8, and changed nothing in the speech tried.
 const HESITATIONS: &str = "음... 어, 그러니까 음 어... 아 네, 음.";
+
+/// `path` as it is called from the folder `dir`. On another drive that is all of it.
+fn seen_from(dir: &Path, path: &Path) -> PathBuf {
+    let shared = dir.components().zip(path.components()).take_while(|(a, b)| a == b);
+    let shared = shared.count();
+    let up = dir.components().skip(shared).map(|_| Component::ParentDir);
+    up.chain(path.components().skip(shared)).collect()
+}
 
 fn log_tail(path: &Path) -> String {
     const LIMIT: u64 = 4096;

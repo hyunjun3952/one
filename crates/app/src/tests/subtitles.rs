@@ -70,6 +70,7 @@ fn scripted(name: &str) -> crate::App {
         heard: app.editor.snapshot.clone(),
         words: Vec::new(),
         marked: Vec::new(),
+        last: 0,
     });
     app
 }
@@ -310,6 +311,7 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
         heard: app.editor.snapshot.clone(),
         words: vec![cue(2, "하나"), cue(6, "두울")],
         marked: vec![false; 2],
+        last: 0,
     });
     let mut probe = crate::tests::probe::Probe::default();
     probe.click("두울", |ui| app.script_ui(ui.ctx()));
@@ -348,6 +350,7 @@ fn only_what_was_cut_out_leaves_the_subtitles() {
         heard: app.editor.snapshot.clone(),
         words: vec![cue(0, "하나")],
         marked: vec![true],
+        last: 0,
     });
     app.cut_script();
     assert_eq!(words(&app), "두울 세엣");
@@ -644,8 +647,60 @@ fn words_are_not_cut_while_the_voice_track_is_locked() {
         heard: app.editor.snapshot.clone(),
         words: vec![cue(2, "하나"), cue(6, "두울")],
         marked: vec![true, false],
+        last: 0,
     });
     app.cut_script();
     assert_eq!(app.speech.script.as_ref().unwrap().words.len(), 2);
     assert!(crate::tests::probe::failure(&app).contains("잠금"));
+}
+
+/// A sentence is many words: Shift+click takes all from the word clicked last, or lets them all go.
+#[test]
+fn shift_click_marks_the_words_of_the_script_from_the_last_one_clicked() {
+    let mut app = talking("script-range");
+    app.speech.script = Some(super::Script {
+        fillers: false,
+        heard: app.editor.snapshot.clone(),
+        words: vec![cue(0, "하나"), cue(2, "두울"), cue(4, "세엣"), cue(6, "네엣")],
+        marked: vec![false; 4],
+        last: 0,
+    });
+    let mut probe = crate::tests::probe::Probe::default();
+    let mut click = |app: &mut crate::App, held, word| {
+        probe.click_with(held, word, |ui| app.script_ui(ui.ctx()));
+        app.speech.script.as_ref().unwrap().marked.clone()
+    };
+    click(&mut app, egui::Modifiers::NONE, "두울");
+    assert_eq!(
+        click(&mut app, egui::Modifiers::SHIFT, "네엣"),
+        [false, true, true, true]
+    );
+    assert_eq!(app.playhead, 2 * one_core::SECOND, "marking does not jump");
+    assert_eq!(click(&mut app, egui::Modifiers::SHIFT, "하나"), [true; 4], "backwards");
+    click(&mut app, egui::Modifiers::NONE, "하나");
+    assert_eq!(
+        click(&mut app, egui::Modifiers::SHIFT, "세엣"),
+        [false, false, false, true]
+    );
+}
+
+#[test]
+fn the_words_found_in_the_cues_are_all_replaced_in_one_undo_step() {
+    let mut app = with_cues("cue-replace", &[(1, "원 편집기"), (4, "둘째"), (8, "이 원")]);
+    let mut probe = crate::tests::probe::Probe::tall();
+    assert!(
+        !probe.shows("모두 바꾸기", |ui| app.subtitle_list(ui)),
+        "nothing is looked for"
+    );
+    app.view.cue_find = "원".to_owned();
+    app.view.cue_replace = "one".to_owned();
+    probe.click("모두 바꾸기", |ui| app.subtitle_list(ui));
+    let texts = |app: &crate::App| {
+        let cues = app.editor.project.subtitles.iter();
+        cues.map(|c| c.text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&app), ["one 편집기", "둘째", "이 one"]);
+    assert_eq!(app.message, "자막 2개 수정");
+    app.editor.undo();
+    assert_eq!(texts(&app), ["원 편집기", "둘째", "이 원"]);
 }

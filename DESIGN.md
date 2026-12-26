@@ -94,7 +94,7 @@ The interface is in Korean.
 - **Notices** — in one place only. Status notices vanish after 8 seconds; the export result path stays until the next one.
 - **Timeline** — automatic edit commands sit at the top of the clip menu. Tracks align the picture and sound switches, solo and lock.
 - **Clips** — selected: 2px white border (not `ACCENT`, which reads worse on clip colours). Under the mouse: 1px 170,172,178 border, not while dragging.
-- **Dragging** — a 236,237,240 4px bar marks a draggable clip end. A `PANEL` hint with a 1px `LINE` border and 4px radius shows position and delta beside the mouse. Dragged over another track of its kind, a clip goes onto it.
+- **Dragging** — a 236,237,240 4px bar marks a draggable clip end. A `PANEL` hint with a 1px `LINE` border and 4px radius shows position and delta beside the mouse. Dragged over another track of its kind, a clip goes onto it. Held within 24px of a side of the tracks, a drag scrolls them.
 - **Preview box** — the selected clip has a box on the preview: around its blur or mosaic area if it has one, else around its picture (a title: its text), which keeps its shape and has no box during playback. A 1px 236,237,240 line with 8px square corner handles. Drag inside to move, a corner to resize.
 - **Scrollbar** — under the timeline only when the video is longer than the view: `PANEL` ground, 10px, handle 60,63,70 (72,76,85 on hover).
 - **Subtitle list** — has search and highlights the playback position.

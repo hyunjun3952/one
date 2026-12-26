@@ -148,6 +148,7 @@ impl App {
         // What a dialog was opened for was in the old project.
         *asking = None;
         view.cue_find.clear();
+        view.cue_replace.clear();
         // Media ids mean other files in another project, and a file of the same name may have been rendered again.
         *copied = Default::default();
         returns.clear();

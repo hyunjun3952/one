@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub struct Running {
     pub path: PathBuf,
@@ -18,6 +19,30 @@ pub struct Running {
     pub cancel: Arc<AtomicBool>,
     pub result: Arc<Mutex<Option<Finished>>>,
     pub thread: Option<std::thread::JoinHandle<()>>,
+    /// The sound is measured first, in the first sixth of the steps and far faster than the rest.
+    pub levelled: bool,
+    /// When the pictures began, and the steps done by then: what the time left is worked out from.
+    pub pace: Option<(Instant, i64)>,
+}
+
+impl Running {
+    /// The time left, once enough is done to tell.
+    pub(crate) fn left(&self, now: Instant) -> Option<Duration> {
+        let (since, from) = self.pace?;
+        let (done, total) = (self.done.load(Relaxed), self.total.load(Relaxed));
+        let spent = now.duration_since(since);
+        (done > from && spent >= Duration::from_secs(5))
+            .then(|| spent.mul_f64((total - done).max(0) as f64 / (done - from) as f64))
+    }
+
+    fn keep_pace(&mut self, now: Instant) {
+        let (done, total) = (self.done.load(Relaxed), self.total.load(Relaxed));
+        // Another encoder starts over.
+        self.pace = self.pace.filter(|p| p.1 <= done);
+        if self.pace.is_none() && done > 0 && (!self.levelled || done >= total / 6) {
+            self.pace = Some((now, done));
+        }
+    }
 }
 
 /// The bit rates that can be asked for.
@@ -235,7 +260,7 @@ impl App {
             Arc::new(AtomicBool::new(false)),
         );
         let result = Arc::new(Mutex::new(None));
-        let path = settings.path.clone();
+        let (path, levelled) = (settings.path.clone(), settings.loudness.is_some());
         let (d, t, c, r, ctx) = (done.clone(), total.clone(), cancel.clone(), result.clone(), ctx.clone());
         let thread = std::thread::spawn(move || {
             let outcome = caught(|| {
@@ -259,6 +284,8 @@ impl App {
             cancel,
             result,
             thread: Some(thread),
+            levelled,
+            pace: None,
         });
     }
 
@@ -270,6 +297,9 @@ impl App {
             .and_then(|r| Some((r.result.locked().take()?, r.cancel.load(Relaxed))));
         if let Some((result, cancelled)) = finished {
             let failed = result.is_err() && !cancelled;
+            if failed || self.exporting.queue.is_empty() && !cancelled {
+                self.call_back();
+            }
             match result {
                 Ok((path, note)) => {
                     self.message = exported_message(&path, note.as_deref());
@@ -316,6 +346,9 @@ impl App {
 
     /// Takes in a finished export and starts the next one.
     pub(crate) fn export_tick(&mut self, ctx: &egui::Context) {
+        if let Some(running) = &mut self.exporting.running {
+            running.keep_pace(Instant::now());
+        }
         self.collect_finished();
         self.start_next(ctx);
     }

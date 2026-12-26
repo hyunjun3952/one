@@ -178,6 +178,8 @@ fn finished(app: &mut App) {
         cancel: Default::default(),
         result: Arc::new(Mutex::new(Some(Ok(("a.mp3".into(), None))))),
         thread: None,
+        levelled: false,
+        pace: None,
     });
 }
 
@@ -264,4 +266,49 @@ fn the_window_opens_with_the_last_format_and_the_bit_rate_that_was_chosen() {
     };
     let next = again(&mut app, form, "c.wav");
     assert!(next.codec == Codec::Wav && next.mbps == 30.0);
+}
+
+#[test]
+fn the_time_left_is_that_of_the_pictures_and_starts_over_with_the_encoder() {
+    let data = crate::tests::support::data_dir("export-left");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    finished(&mut app);
+    let mut running = app.exporting.running.take().unwrap();
+    running.levelled = true;
+    running.total.store(1200, Relaxed);
+    let start = Instant::now();
+    let mut at = |seconds, done| {
+        let now = start + Duration::from_secs(seconds);
+        running.done.store(done, Relaxed);
+        running.keep_pace(now);
+        running.left(now).map(|left| left.as_secs())
+    };
+    // The level of the sound is measured in no time, which says nothing of the pictures.
+    assert_eq!((at(1, 100), at(8, 199)), (None, None));
+    assert_eq!((at(10, 200), at(12, 220)), (None, None), "too early to tell");
+    assert_eq!(at(20, 300), Some(90));
+    assert_eq!((at(21, 0), at(30, 200)), (None, None), "the next encoder");
+    assert_eq!(at(40, 700), Some(10));
+}
+
+#[test]
+fn a_finished_export_calls_the_user_back_from_another_program() {
+    let data = crate::tests::support::data_dir("export-call");
+    let (mut app, _) = crate::tests::support::app_with_a_file(data);
+    let ctx = app.ctx.clone();
+    let mut called = |focused| {
+        finished(&mut app);
+        let input = egui::RawInput {
+            focused,
+            ..Default::default()
+        };
+        let output = crate::tests::support::frame(&ctx, input, |_| app.collect_finished());
+        let asks = |c: &egui::ViewportCommand| matches!(c, egui::ViewportCommand::RequestUserAttention(_));
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(asks)
+    };
+    assert!(called(false));
+    assert!(!called(true), "it is seen already");
 }
