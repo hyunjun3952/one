@@ -80,7 +80,7 @@ impl Project {
             };
             let mut clip = Clip { media, ..clip.clone() };
             // The sequence may have got shorter since the copy.
-            if clip.speed != 0 && !clip.fit_source(self.source_length(media)) {
+            if clip.speed != 0 && !clip.fit_source(self.source_length(media), self.rate) {
                 continue;
             }
             let group = match groups.iter().find(|g| g.0 == clip.group) {

@@ -1,7 +1,7 @@
 //! Nested sequences: how deep they go, and what becomes of one that no clip uses.
 mod common;
 use common::*;
-use one_core::{Angle, Generated, Project, TrackKind, Transition, TransitionKind, load, save};
+use one_core::{Angle, Generated, Project, Rate, TrackKind, Transition, TransitionKind, load, save};
 
 fn nest_all(p: &mut Project) -> Option<u32> {
     let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
@@ -260,4 +260,60 @@ fn a_multicam_made_inside_a_sequence_comes_out_with_it() {
     let group = nest_all(&mut p).unwrap();
     assert!(p.unnest(group));
     assert_eq!(p.multicams, made);
+}
+
+/// Two takes with two sounds each, and a transition into the second on the tracks that `crossed` says.
+fn takes(crossed: [bool; 3]) -> Project {
+    let mut p = Project::default();
+    for name in ["a.mkv", "b.mkv"] {
+        let media = p.add_media(name.into(), 10 * S, Some(video(1920, 1080)), 2);
+        p.append(media).unwrap();
+    }
+    for (track, crossed) in p.tracks.iter_mut().zip(crossed) {
+        track.clips[1].transition = crossed.then_some(Transition {
+            kind: TransitionKind::Dissolve,
+            duration: S,
+        });
+    }
+    p
+}
+
+fn crossings(p: &Project) -> Vec<bool> {
+    p.tracks
+        .iter()
+        .map(|t| t.clips.get(1).is_some_and(|c| c.transition.is_some()))
+        .collect()
+}
+
+#[test]
+fn nesting_does_not_cross_the_sound_under_a_transition_of_the_picture_alone() {
+    // As in a project from before sounds crossed over.
+    let mut p = takes([true, false, false]);
+    let group = p.nest(&[p.tracks[0].clips[1].id]).unwrap();
+    assert_eq!(crossings(&p)[..2], [true, false]);
+    assert!(p.unnest(group));
+    assert_eq!(crossings(&p), [true, false, false]);
+}
+
+#[test]
+fn unnesting_crosses_every_sound_over_again() {
+    let mut p = takes([true; 3]);
+    let group = p.nest(&[p.tracks[0].clips[1].id]).unwrap();
+    assert!(p.unnest(group));
+    assert_eq!(crossings(&p), [true; 3]);
+}
+
+#[test]
+fn the_cuts_of_a_sequence_with_another_frame_rate_come_out_on_frames() {
+    let (mut p, _) = film(10);
+    p.split(61 * p.rate.frame_time(1), None);
+    let group = nest_all(&mut p).unwrap();
+    p.set_format(p.size, Rate { num: 24, den: 1 });
+    assert!(p.unnest(group));
+    assert_eq!(p.clips().count(), 4);
+    for t in &p.tracks {
+        assert_eq!(t.clips[0].end(), t.clips[1].start);
+        assert_eq!(t.clips[1].start, p.rate.snap(t.clips[1].start));
+        assert_eq!(t.clips[1].start, t.clips[1].source_in, "the same is played at a moment");
+    }
 }

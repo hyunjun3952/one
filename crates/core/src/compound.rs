@@ -1,5 +1,6 @@
 //! Media that is not a file: titles, adjustment layers and nested sequences.
-use crate::{Clip, Media, Project, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
+use crate::edit::cut_on_frames;
+use crate::{Clip, Media, Project, Rate, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -258,7 +259,7 @@ impl Project {
         // It comes in over the clip before it, which stays outside.
         let first = home.and_then(|(_, inside)| inner.tracks[inside].clips.first_mut());
         let transition = first.filter(|c| c.start == 0).and_then(|c| c.transition.take());
-        let mut crossing = transition;
+        let mut crossing = None;
         for track in inner.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
             if let Some(c) = track.clips.first_mut().filter(|c| c.start == 0) {
                 crossing = crossing.or(c.transition.take());
@@ -326,10 +327,13 @@ impl Project {
             .tracks
             .iter()
             .any(|t| t.kind == TrackKind::Audio && !t.clips.is_empty());
+        let rate = self.rate;
         // A locked clip is not cut back: it shows nothing past the new end.
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
             if track.clips.iter().any(|c| c.media == media) {
-                track.clips.retain_mut(|c| c.media != media || c.fit_source(length));
+                track
+                    .clips
+                    .retain_mut(|c| c.media != media || c.fit_source(length, rate));
             }
         }
         if silent && sound {
@@ -409,15 +413,21 @@ impl Project {
             let solo = kind == TrackKind::Audio && inner.tracks.iter().any(|t| t.kind == kind && t.solo);
             let mut next = Some(home);
             for (track, &lock) in inner.tracks.iter().zip(&locks).filter(|(t, _)| t.kind == kind) {
-                let kept: Vec<&Clip> = track
+                let shift = clip.start - from;
+                let mut kept: Vec<Clip> = track
                     .clips
                     .iter()
                     .filter(|c| c.start >= from && c.end() <= to)
+                    .map(|c| Clip {
+                        start: c.start + shift,
+                        ..c.clone()
+                    })
                     .collect();
+                // The sequence may have another frame rate.
+                cut_on_frames(&mut kept, self.rate);
                 if kept.is_empty() {
                     continue;
                 }
-                let shift = clip.start - from;
                 // What was heard went through both: the inside first, then the nested clip's track.
                 let mix = track.mix.through(around.mix);
                 // A solo inside that ends with the sequence leaves the tracks it silenced muted.
@@ -429,7 +439,7 @@ impl Project {
                     !t.locked
                         // A lock comes onto a track of its own: it must not take other clips with it.
                         && (t.clips.is_empty() || !lock && (t.muted, t.solo, t.mix) == want)
-                        && kept.iter().all(|c| p.free(*i, c.start + shift, c.end() + shift, 0))
+                        && kept.iter().all(|c| p.free(*i, c.start, c.end(), 0))
                 };
                 let index = self
                     .tracks_of(kind)
@@ -439,11 +449,9 @@ impl Project {
                 next = Some(index + 1);
                 let t = &mut self.tracks[index];
                 (t.muted, t.solo, t.mix) = want;
-                for c in kept {
-                    let mut c = c.clone();
-                    c.start += shift;
-                    // Back to the clip that comes in over its neighbour.
-                    if index == home && c.start == clip.start {
+                for mut c in kept {
+                    // Back to the clip that comes in over its neighbour, and to every sound that crossed over in it.
+                    if (index == home || kind == TrackKind::Audio) && c.start == clip.start {
                         c.transition = clip.transition.or(c.transition);
                         c.fit_ramps();
                     }
@@ -471,18 +479,22 @@ impl Project {
 }
 
 impl Clip {
-    /// Cuts the clip back to the first `length` of its source. Whether anything of it is left.
-    pub(crate) fn fit_source(&mut self, length: Time) -> bool {
+    /// Cuts the clip back to the first `length` of its source, by whole frames. Whether anything of it is left.
+    pub(crate) fn fit_source(&mut self, length: Time, rate: Rate) -> bool {
         if self.source_in >= length {
             return false;
         }
-        if self.source_in + self.source_len() > length && self.speed != 0 {
+        // The nearest frame: a cut that was moved onto one may need up to half a frame more than there is.
+        let excess = |c: &Self| {
+            let speed = c.speed_at(c.duration).unsigned_abs().max(1);
+            let source = c.source_in + c.source_len() - length;
+            rate.snap((source as i128 * 100 / speed as i128) as Time)
+        };
+        if self.speed != 0 && excess(self) > 0 {
             // Without the ramp the clip uses less source, so what is too much is measured after.
             (self.ramp, self.transition) = (None, None);
-            let excess = self.source_in + self.source_len() - length;
-            if excess > 0 {
-                let speed = self.speed.unsigned_abs() as i128;
-                let delta = ((excess as i128 * 100 + speed - 1) / speed) as Time;
+            let delta = excess(self);
+            if delta > 0 {
                 // Backwards, the end of the source is what the clip shows first.
                 if self.speed > 0 {
                     self.cut_end(delta);

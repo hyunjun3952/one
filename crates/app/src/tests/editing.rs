@@ -48,6 +48,38 @@ fn a_duplicate_follows_the_selection_and_is_selected() {
     assert_eq!(app.editor.project.duration(), 20 * SECOND);
 }
 
+/// Another frame rate leaves the clips where they were, between its frames.
+#[test]
+fn a_duplicate_of_a_clip_that_ends_between_frames_stays_on_its_track() {
+    let mut app = app("duplicate_between");
+    let clip = app.editor.project.tracks[1].clips[0].id;
+    app.editor.edit(|p| {
+        p.trim(clip, one_core::Edge::End, 5 * SECOND + p.rate.frame_time(1));
+        p.set_format(p.size, one_core::Rate { num: 24, den: 1 });
+    });
+    app.run(Action::SelectAtPlayhead);
+    app.run(Action::Duplicate);
+    assert_eq!(app.editor.project.tracks.len(), 2);
+}
+
+/// The playhead stops on a frame, so a cut between two frames is never where it is.
+#[test]
+fn a_cut_between_frames_does_not_hold_the_playhead() {
+    let mut app = app("jump_between");
+    app.editor.edit(|p| {
+        p.split(5 * SECOND + p.rate.frame_time(1), None);
+        p.set_format(p.size, one_core::Rate { num: 24, den: 1 });
+    });
+    app.run(Action::NextCut);
+    app.run(Action::NextCut);
+    assert_eq!(app.playhead, 10 * SECOND);
+    app.editor
+        .edit(|p| p.set_format(p.size, one_core::Rate { num: 25, den: 1 }));
+    app.run(Action::PreviousCut);
+    app.run(Action::PreviousCut);
+    assert_eq!(app.playhead, 0);
+}
+
 #[test]
 fn a_subtitle_is_added_and_deleted_from_the_keyboard() {
     let mut app = app("cue");

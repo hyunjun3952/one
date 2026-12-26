@@ -495,8 +495,9 @@ pub mod srt {
     /// before it.
     pub(super) fn entries(text: &str, markup: fn(&str) -> Option<usize>, loose: bool) -> Result<(Vec<Cue>, usize)> {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-        // A line of only spaces separates entries too.
-        let lines: Vec<&str> = text.lines().map(|l| if l.trim().is_empty() { "" } else { l }).collect();
+        // A line of only spaces separates entries too, but not in WebVTT: YouTube's cues begin or end with one.
+        let blank = |l: &str| loose && l.trim().is_empty();
+        let lines: Vec<&str> = text.lines().map(|l| if blank(l) { "" } else { l }).collect();
         let text = lines.join("\n");
         let mut cues: Vec<Cue> = Vec::new();
         let mut skipped = 0;

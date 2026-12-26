@@ -48,12 +48,9 @@ Name: "desktop"; Description: "바탕 화면에 바로 가기 만들기"; Flags:
 
 [Files]
 ; Exactly what the zip holds. An upgrade writes over them; the uninstaller removes what it installed.
-Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
-
-[InstallDelete]
-; FFmpeg's libraries carry their version in their names: an upgrade to a newer FFmpeg leaves no old ones.
-Type: files; Name: "{app}\av*.dll"
-Type: files; Name: "{app}\sw*.dll"
+; The program comes last, so that an upgrade that breaks off before it leaves the old one with all its libraries.
+Source: "{#Source}\*"; Excludes: "\one.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs; AfterInstall: Keep
+Source: "{#Source}\one.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\one"; Filename: "{app}\one.exe"
@@ -61,3 +58,38 @@ Name: "{autodesktop}\one"; Filename: "{app}\one.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\one.exe"; Description: "one 실행"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  Kept: String;
+
+procedure Keep;
+begin
+  Kept := Kept + '|' + Lowercase(ExtractFileName(CurrentFileName)) + '|';
+end;
+
+procedure DeleteOld(Pattern: String);
+var
+  Found: TFindRec;
+begin
+  if FindFirst(ExpandConstant('{app}\') + Pattern, Found) then
+  try
+    repeat
+      if Pos('|' + Lowercase(Found.Name) + '|', Kept) = 0 then
+        DeleteFile(ExpandConstant('{app}\') + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// FFmpeg's libraries carry their version in their names: an upgrade to a newer FFmpeg leaves no old ones. Only once
+// the new ones are there, so that the program never lies without any.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and (Pos('|avcodec', Kept) > 0) then
+  begin
+    DeleteOld('av*.dll');
+    DeleteOld('sw*.dll');
+  end;
+end;

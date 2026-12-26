@@ -90,11 +90,11 @@ impl Project {
             let (Some((i, l)), Some((j, r))) = (left, right) else {
                 continue;
             };
-            low = low
-                .max(l.start + frame)
-                .max(r.start - r.head_room(self.source_length(r.media)));
-            let left_source_end = at.saturating_add(l.tail_room(self.source_length(l.media)));
-            high = high.min(r.end() - frame).min(left_source_end);
+            // Footage need not end on a frame, but a cut does.
+            let first = self.rate.ceil(at - r.head_room(self.source_length(r.media))).min(at);
+            let last = at.saturating_add(l.tail_room(self.source_length(l.media)));
+            low = low.max(l.start + frame).max(first);
+            high = high.min(r.end() - frame).min(self.rate.floor(last).max(at));
             pairs.push((index, (i, l), (j, r)));
         }
         if pairs.is_empty() || low > high {

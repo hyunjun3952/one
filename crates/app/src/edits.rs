@@ -42,7 +42,8 @@ impl App {
         // Not through the clipboard: what was copied before stays.
         let copied = p.copy_clips(&self.timeline.selected);
         let kept = std::mem::replace(&mut self.copied, copied);
-        self.paste_at(end);
+        // Not on the nearest frame, which may still be under the clip: the copy would go to another track.
+        self.paste_at(self.editor.project.rate.ceil(end));
         self.copied = kept;
     }
 
