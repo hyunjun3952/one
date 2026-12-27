@@ -540,7 +540,18 @@ fn a_ramp_is_one_line_over_a_camera_and_a_longer_microphone() {
         assert!(drift(&p, group) <= 3 * frame, "{from} to {to}: {}", drift(&p, group));
         assert!(p.open_group(group).all(|c| p.group_speed(c) == (from, Some(to))));
         assert_eq!(p.open_group(group).count(), clips, "{from} to {to}");
+        // Where it was cut, the microphone plays on from the very same source: anything else is a click.
+        let unbroken = |p: &Project| {
+            let mic = &p.tracks[p
+                .track_index(p.open_group(group).max_by_key(|c| c.end()).unwrap().id)
+                .unwrap()];
+            mic.clips
+                .array_windows()
+                .all(|[a, b]| a.source_at(a.duration) == b.source_at(0))
+        };
+        assert!(unbroken(&p), "{from} to {to}");
         assert!(p.set_speed(group, 100));
+        assert!(unbroken(&p), "{from} to {to} and back");
         assert!(drift(&p, group) <= 16, "{from} to {to} and back: {}", drift(&p, group));
         assert!((p.duration() - 22 * S * times).abs() <= 2 * frame);
     }
