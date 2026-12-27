@@ -1132,3 +1132,23 @@ fn files_held_at_the_side_of_the_tracks_take_the_view_along() {
     }
     assert!(b.timeline.scroll > 0);
 }
+
+#[test]
+fn holding_at_the_side_does_not_scroll_a_short_film_away_or_grow_the_box() {
+    let mut b = Bench::new();
+    let hold = |b: &mut Bench, from: Pos2| {
+        b.frame(vec![Event::PointerMoved(from)]);
+        button(b, PointerButton::Primary, from, true);
+        let side = pos2(995.0, from.y);
+        b.frame(vec![Event::PointerMoved(side)]);
+        for _ in 0..20 {
+            b.frame(vec![]);
+        }
+        button(b, PointerButton::Primary, side, false);
+    };
+    // The playhead, then a box begun past the end of the only clip.
+    hold(&mut b, pos2(HEADER + 40.0, 5.0));
+    assert_eq!(b.timeline.scroll, 0);
+    hold(&mut b, pos2(HEADER + 480.0, RULER + 2.0 * ROW + 10.0));
+    assert_eq!((b.timeline.scroll, b.timeline.selected.len()), (0, 0));
+}

@@ -967,12 +967,15 @@ impl Project {
             );
             // A sound on its own, such as music, does not carry the words.
             let lowest = self.lowest_picture(|c| c.group == group && c.start == start);
-            let (until, next) = self.staying(lowest, start, if grow > 0 { first_end } else { last_end });
+            let edge = if grow > 0 { first_end } else { last_end };
+            // The other members of the group are retimed where they are.
+            let along = self.carried(edge, Some(group));
+            let (until, next) = self.staying(lowest, start, edge, &along);
             let mut moved = grow;
             if grow > 0 {
-                self.open_gap(first_end, grow);
+                self.open_gap(first_end, grow, &along);
             } else if grow < 0 {
-                moved = -self.close_gap(last_end + grow, last_end, lowest);
+                moved = -self.close_gap(last_end + grow, last_end, lowest, &along);
             }
             let (end, new_end) = (last_end, last_end + grow);
             let place = |t: Time| {

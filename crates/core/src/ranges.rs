@@ -39,15 +39,16 @@ impl Project {
     }
 
     /// The words of a film belong to its lowest picture. For an edit of `from .. to` on video track `lowest` (None
-    /// for an edit of sound alone) that moves every clip starting at `to` or later: how far the pictures below
-    /// that track stay where they are, `from` when there are none, and where the first picture after that begins
-    /// which moves, on that track or below. Titles and adjustments say nothing, and stills only where there is no
-    /// film.
-    pub(crate) fn staying(&self, lowest: Option<usize>, from: Time, to: Time) -> (Time, Option<Time>) {
+    /// for an edit of sound alone) that moves every clip starting at `to` or later and those `along`: how far the
+    /// pictures below that track stay where they are, `from` when there are none, and where the first picture after
+    /// that begins which moves, on that track or below. Titles and adjustments say nothing, and stills only where
+    /// there is no film.
+    pub(crate) fn staying(&self, lowest: Option<usize>, from: Time, to: Time, along: &[u32]) -> (Time, Option<Time>) {
+        let stays = |t: &Track, c: &Clip| t.locked || c.start < to && !along.contains(&c.id);
         let own = lowest.unwrap_or(self.tracks.len());
         let pictures = (self.tracks.iter().enumerate())
             .filter(|(n, t)| *n <= own && t.kind == TrackKind::Video)
-            .flat_map(|(n, t)| t.clips.iter().map(move |c| (c, t.locked || c.start < to, n)))
+            .flat_map(|(n, t)| t.clips.iter().map(move |c| (c, stays(t, c), n)))
             .filter(|(c, stays, n)| c.end() > from && !(*stays && *n == own))
             .map(|(c, stays, _)| (c, stays))
             .filter(|(c, _)| {

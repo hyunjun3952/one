@@ -543,7 +543,23 @@ pub mod srt {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
         // A line of only spaces separates entries too, but not in WebVTT: YouTube's cues begin or end with one.
         let blank = |l: &str| loose && l.trim().is_empty();
-        let lines: Vec<&str> = text.lines().map(|l| if blank(l) { "" } else { l }).collect();
+        let timed = |l: &str| {
+            let sides = l.split_once("-->");
+            sides.is_some_and(|(from, to)| time(from).and(time(to)).is_some())
+        };
+        let mut lines: Vec<&str> = Vec::new();
+        for l in text.lines() {
+            // Some files leave out the blank line: a number with a time under it begins an entry all the same.
+            if let [.., text, number] = lines[..]
+                && loose
+                && timed(l)
+                && !text.is_empty()
+                && number.trim().parse::<u32>().is_ok()
+            {
+                lines.insert(lines.len() - 1, "");
+            }
+            lines.push(if blank(l) { "" } else { l });
+        }
         let text = lines.join("\n");
         let mut cues: Vec<Cue> = Vec::new();
         let mut skipped = 0;

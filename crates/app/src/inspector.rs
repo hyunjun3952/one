@@ -283,6 +283,7 @@ impl App {
         ui.label("마커");
         let field = ui.add(
             egui::TextEdit::singleline(&mut note)
+                .id_salt(("marker", at))
                 .hint_text("챕터 이름")
                 .desired_width(f32::INFINITY),
         );

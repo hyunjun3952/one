@@ -394,7 +394,7 @@ impl Timeline {
         if playing || *playhead != self.followed && self.drag.is_none() {
             self.scroll = follow(self.scroll, self.span(width), *playhead, editor.project.duration());
         }
-        self.scroll_at_side(ui, &response, area);
+        self.scroll_at_side(ui, &response, area, editor.project.duration());
         self.scroll = self.scroll.clamp(0, editor.project.duration());
 
         let top = self.row_top(area, rows.len());

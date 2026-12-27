@@ -704,3 +704,43 @@ fn the_words_found_in_the_cues_are_all_replaced_in_one_undo_step() {
     app.editor.undo();
     assert_eq!(texts(&app), ["원 편집기", "둘째", "이 원"]);
 }
+
+#[test]
+fn undo_in_a_cue_box_does_not_bring_in_the_text_of_another_cue() {
+    let mut app = talking("cue-undo");
+    app.editor.edit(|p| p.set_cues(vec![cue(1, "첫째"), cue(3, "넷째")]));
+    let ctx = egui::Context::default();
+    let draw = |app: &mut crate::App, events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        crate::tests::support::frame(&ctx, input, |ui| app.subtitle_controls(ui));
+    };
+    for second in [1, 3] {
+        app.timeline.cue = Some(second * one_core::SECOND);
+        app.timeline.type_cue = true;
+        for _ in 0..3 {
+            draw(&mut app, vec![]);
+        }
+    }
+    let undo = egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    draw(&mut app, vec![undo]);
+    assert_eq!(app.editor.project.subtitles[1].text, "넷째");
+}
+
+#[test]
+fn delete_takes_the_cue_when_the_clip_that_was_selected_is_gone() {
+    let mut app = talking("cue-delete");
+    app.editor.edit(|p| p.set_cues(vec![cue(1, "첫째")]));
+    app.timeline.selected = vec![u32::MAX];
+    app.timeline.cue = Some(one_core::SECOND);
+    app.delete(false);
+    assert!(app.editor.project.subtitles.is_empty());
+}
