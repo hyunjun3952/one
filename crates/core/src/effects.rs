@@ -1,5 +1,6 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
+use crate::compound::offset_of;
 use crate::{Clip, Generated, Marker, Project, Rate, Time, Track, TrackKind, Transform, within};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -372,6 +373,22 @@ impl Clip {
             self.ramp = Some(self.line(end, self.duration - delta) as i32);
         }
         self.duration -= delta;
+        self.fit_ramps();
+    }
+
+    /// Plays at another speed for `duration`. The source it starts at is up to the caller.
+    fn run_at(&mut self, speed: i32, ramp: Option<i32>, duration: Time) {
+        // Frozen, running the other way, or on a ramp, the footage no longer shakes as the keys undo:
+        // a ramp spreads the source unevenly, so stretching the keys below no longer lines them up.
+        if speed == 0 || (speed < 0) != (self.speed < 0) || ramp.is_some() || self.ramp.is_some() {
+            self.unsteady();
+        }
+        // Keyframes follow the content.
+        for k in &mut self.keys {
+            k.at = (k.at as i128 * duration as i128 / self.duration as i128) as Time;
+        }
+        self.keys.dedup_by_key(|k| k.at);
+        (self.speed, self.ramp, self.duration) = (speed, ramp, duration);
         self.fit_ramps();
     }
 
@@ -897,13 +914,7 @@ impl Project {
         // The speed that takes the same time over the same source, as a fraction: halving an odd sum would
         // round down and use more source than there is.
         let (num, den) = ramp.map_or((100, speed.abs()), |end| (200, speed + end));
-        // A title or an adjustment linked to the clip is a still: it has no speed and no source to scale.
-        let moves = |p: &Project, c: &Clip| {
-            let still = p.media(c.media).is_some_and(|m| {
-                m.is_still() || matches!(m.generated, Some(Generated::Title(_) | Generated::Adjustment))
-            });
-            !still && (c.speed, c.ramp) != (speed, ramp)
-        };
+        let moves = |p: &Project, c: &Clip| p.has_speed(c) && (c.speed, c.ramp) != (speed, ramp);
         let rate = self.rate;
         let frame = rate.frame_time(1);
         // A clip is never shorter than a frame: one with less to show would use footage that was cut away.
@@ -916,6 +927,14 @@ impl Project {
         };
         if self.open_group(group).any(vanishes) {
             return false;
+        }
+        // A part of the ramp asked for is there already, though it is not the whole ramp.
+        if !(self.open_group(group)).any(|c| moves(self, c) && self.group_speed(c) != (speed, ramp)) {
+            return false;
+        }
+        if let Some(together) = self.retimed_together(group, speed, ramp) {
+            *self = together;
+            return true;
         }
         let mut starts: Vec<Time> = self
             .open_group(group)
@@ -934,79 +953,224 @@ impl Project {
             let (mut first_end, mut last_end, mut grow) = (Time::MAX, 0, Time::MIN);
             for (id, source) in sources {
                 let c = self.clip_mut(id).unwrap();
-                // Frozen, running the other way, or on a ramp, the footage no longer shakes as the keys undo:
-                // a ramp spreads the source unevenly, so stretching the keys below no longer lines them up.
-                if speed == 0 || (speed < 0) != (c.speed < 0) || ramp.is_some() || c.ramp.is_some() {
-                    c.unsteady();
-                }
                 let (old, span) = (c.duration, c.source_len());
                 (first_end, last_end) = (first_end.min(c.end()), last_end.max(c.end()));
-                if speed == 0 {
+                let duration = if speed == 0 {
                     // The picture at the start of the clip is the one that stays.
                     if c.speed < 0 {
                         c.source_in += (span - frame).max(0);
                     }
+                    old
                 } else if c.speed == 0 {
-                    c.duration = old.min(rate.whole_frames(scaled(source - c.source_in, num, den)));
+                    old.min(rate.whole_frames(scaled(source - c.source_in, num, den)))
                 } else {
-                    c.duration = rate.whole_frames(scaled(span, num, den));
-                }
-                (c.speed, c.ramp) = (speed, ramp);
-                // Keyframes follow the content.
-                for k in &mut c.keys {
-                    k.at = (k.at as i128 * c.duration as i128 / old as i128) as Time;
-                }
-                c.keys.dedup_by_key(|k| k.at);
-                c.fit_ramps();
-                grow = grow.max(c.duration - old);
+                    rate.whole_frames(scaled(span, num, den))
+                };
+                c.run_at(speed, ramp, duration);
+                grow = grow.max(duration - old);
             }
-            // Only the clips move here; subtitles and markers are placed below.
-            let (cues, markers) = (
-                std::mem::take(&mut self.subtitles).into_inner(),
-                std::mem::take(&mut self.markers).into_inner(),
-            );
             // A sound on its own, such as music, does not carry the words.
             let lowest = self.lowest_picture(|c| c.group == group && c.start == start);
-            let edge = if grow > 0 { first_end } else { last_end };
-            // The other members of the group are retimed where they are.
-            let along = self.carried(edge, Some(group));
-            let (until, next) = self.staying(lowest, start, edge, &along);
-            let mut moved = grow;
-            if grow > 0 {
-                self.open_gap(first_end, grow, &along);
-            } else if grow < 0 {
-                moved = -self.close_gap(last_end + grow, last_end, lowest, &along);
-            }
-            let (end, new_end) = (last_end, last_end + grow);
-            let place = |t: Time| {
-                if t >= end {
-                    t + moved
-                } else if lowest.is_some() && t > start {
-                    start + ((t - start) as i128 * (new_end - start) as i128 / (end - start) as i128) as Time
-                } else {
-                    t.min(new_end + (moved - grow))
-                }
-            };
-            // Those over a picture that stays under the retimed one stay with it, and so do later ones when no
-            // other picture follows.
-            let place = |t: Time| {
-                if t < until || next.is_none() && until >= end {
-                    t
-                } else {
-                    place(t).max(until)
-                }
-            };
-            self.markers = markers.into_iter().map(|m| Marker { at: place(m.at), ..m }).collect();
-            self.markers.dedup_by_key(|m| m.at);
-            self.subtitles = cues
-                .into_iter()
-                .map(|mut c| {
-                    c.remap(place);
-                    c
-                })
-                .filter(|c| c.duration > 0)
-                .collect();
+            let new_length = last_end + grow - start;
+            let inside =
+                |t: Time| start + ((t - start) as i128 * new_length as i128 / (last_end - start) as i128) as Time;
+            self.make_room(group, (start, first_end, last_end), grow, lowest, inside, |_| ());
         }
         !starts.is_empty()
+    }
+
+    /// Whether a clip has a speed and a source to scale: a title or an adjustment linked to one is a still.
+    fn has_speed(&self, c: &Clip) -> bool {
+        self.media(c.media)
+            .is_none_or(|m| !m.is_still() && !matches!(m.generated, Some(Generated::Title(_) | Generated::Adjustment)))
+    }
+
+    /// Moves what follows a group that was at `from .. to` and ends `grow` later: when that is later, everything
+    /// from `first_end` on, where its first member ended. `put` lays the clips of the group where they go. Subtitles
+    /// and markers over it go where `inside` says.
+    fn make_room(
+        &mut self,
+        group: u32,
+        (from, first_end, to): (Time, Time, Time),
+        grow: Time,
+        lowest: Option<usize>,
+        inside: impl Fn(Time) -> Time,
+        put: impl FnOnce(&mut Self),
+    ) {
+        // Only the clips move here; subtitles and markers are placed below.
+        let (cues, markers) = (
+            std::mem::take(&mut self.subtitles).into_inner(),
+            std::mem::take(&mut self.markers).into_inner(),
+        );
+        let edge = if grow > 0 { first_end } else { to };
+        // The other members of the group are retimed where they are.
+        let along = self.carried(edge, Some(group));
+        let (until, next) = self.staying(lowest, from, edge, &along);
+        let mut moved = grow;
+        if grow > 0 {
+            self.open_gap(first_end, grow, &along);
+        }
+        put(self);
+        if grow < 0 {
+            moved = -self.close_gap(to + grow, to, lowest, &along);
+        }
+        let place = |t: Time| {
+            if t >= to {
+                t + moved
+            } else if lowest.is_some() && t > from {
+                inside(t)
+            } else {
+                t.min(to + moved)
+            }
+        };
+        // Those over a picture that stays under the retimed one stay with it, and so do later ones when no
+        // other picture follows.
+        let place = |t: Time| {
+            if t < until || next.is_none() && until >= to {
+                t
+            } else {
+                place(t).max(until)
+            }
+        };
+        self.markers = markers.into_iter().map(|m| Marker { at: place(m.at), ..m }).collect();
+        self.markers.dedup_by_key(|m| m.at);
+        self.subtitles = cues
+            .into_iter()
+            .map(|mut c| {
+                c.remap(place);
+                c
+            })
+            .filter(|c| c.duration > 0)
+            .collect();
+    }
+
+    /// The span and the speed of a group as one clip from source time 0, always forwards. None when its members do
+    /// not play along one line, as when only one of them was made faster before they were linked.
+    fn speed_line(&self, group: u32) -> Option<Clip> {
+        let members = || self.open_group(group).filter(|c| self.has_speed(c));
+        let (first, last) = (members().min_by_key(|c| c.start)?, members().max_by_key(|c| c.end())?);
+        let end = last.ramp.unwrap_or(last.speed).abs();
+        let mut line = Clip::new(0, 0, 0, group, first.start, last.end() - first.start);
+        line.speed = first.speed.abs();
+        line.ramp = (line.speed != end).then_some(end);
+        // Speeds are whole percents, so those of a member on a ramp are only near the line.
+        let near = |t: Time, speed: i32| (line.speed_at(t - line.start) - speed.abs()).abs() <= 1;
+        let along = |c: &Clip| {
+            c.speed.signum() == first.speed.signum()
+                && near(c.start, c.speed)
+                && near(c.end(), c.ramp.unwrap_or(c.speed))
+        };
+        (first.speed != 0 && members().all(along)).then_some(line)
+    }
+
+    /// The speed at the start of the whole group of `clip` and the one at its end if that is another. A member that
+    /// starts late or ends early on a ramp has only a part of it.
+    pub fn group_speed(&self, clip: &Clip) -> (i32, Option<i32>) {
+        let line = self.speed_line(clip.group);
+        line.map_or((clip.speed, clip.ramp), |l| (l.speed * clip.speed.signum(), l.ramp))
+    }
+
+    /// `retime` as a result for a group whose members start apart: how much later one starts than the first scales
+    /// with them, so that they stay in sync. The first one stays, unless another would run into the clip before it:
+    /// then all are as much later. None, and each is retimed where it is, when they start together (and end together,
+    /// for a group turned round), are not on one line to begin with, or have other clips in the way.
+    fn retimed_together(&self, group: u32, speed: i32, ramp: Option<i32>) -> Option<Self> {
+        let was = self.speed_line(group).filter(|_| speed != 0)?;
+        let members: Vec<&Clip> = self.open_group(group).filter(|c| self.has_speed(c)).collect();
+        // Turned round, those that end apart start apart.
+        let turned = members.iter().any(|c| (c.speed < 0) != (speed < 0));
+        if (members.iter()).all(|c| c.start == was.start && (!turned || c.end() == was.end())) {
+            return None;
+        }
+        let (rate, total) = (self.rate, was.source_len());
+        let (num, den) = ramp.map_or((100, speed.abs()), |end| (200, speed + end));
+        let mut line = Clip::new(0, 0, 0, group, was.start, scaled(total, num, den).max(1));
+        (line.speed, line.ramp) = (speed.abs(), ramp);
+        let mut placed = Vec::new();
+        for &old in &members {
+            let [from, to] = [old.start, old.end()].map(|t| was.source_at(t - was.start));
+            // The other way round, what was heard last comes first.
+            let (from, to) = if turned { (total - to, total - from) } else { (from, to) };
+            // The nearest frames, as for a change of rate: what plays at a moment stays, and what is cut away is
+            // still not seen.
+            let at = rate.snap(offset_of(&line, from));
+            let end = rate.snap(offset_of(&line, to)).max(at + rate.frame_time(1));
+            let (mut duration, span, late) = (end - at, old.source_len(), line.source_at(at) - from);
+            if old.ramp.is_some() && ramp.is_none() {
+                // Its whole percents took it a little past or short of the line.
+                let most = rate.snap(scaled(span - late, num, den));
+                duration = duration.min(most.max(rate.frame_time(1)));
+            }
+            let mut c = old.clone();
+            let (mut first, mut last) = (speed, ramp);
+            if let Some(to) = ramp {
+                let near = |t: Time| {
+                    let (t, length) = (t.clamp(0, line.duration) as i128, line.duration as i128);
+                    (speed as i128 + ((to - speed) as i128 * t * 2 + length).div_euclid(length * 2)) as i32
+                };
+                let (mut a, mut b) = (near(at), near(end));
+                // Rounded up, the speeds would need source that was cut away. The start of the first one is what was
+                // asked for, and so is the end of the last one.
+                let half = scaled(rate.frame_time(1) / 2, b, 100);
+                let most = ((span - late + half) as i128 * 200 / duration as i128) as i32;
+                if at == 0 {
+                    b = b.min(most.saturating_sub(a));
+                } else {
+                    a = a.min(most.saturating_sub(b));
+                }
+                if a.min(b) < *SPEEDS.start() {
+                    return None;
+                }
+                (first, last) = (a, (a != b).then_some(b));
+            }
+            c.run_at(first, last, duration);
+            c.start = was.start + at;
+            c.source_in = if speed > 0 {
+                old.source_in + late
+            } else {
+                old.source_in + span - late - c.source_len()
+            }
+            .max(0);
+            placed.push(c);
+        }
+        let own = |c: &Clip| members.iter().any(|m| m.id == c.id);
+        let around = |old: &Clip| {
+            let track = self.track_index(old.id).map(|n| &self.tracks[n].clips);
+            let others = track.into_iter().flatten().filter(|c| !own(c));
+            let (before, after): (Vec<&Clip>, Vec<&Clip>) = others.partition(|c| c.start < old.start);
+            (before.last().map_or(0, |c| c.end()), after.first().map(|c| c.start))
+        };
+        let around: Vec<(Time, Option<Time>)> = members.iter().map(|c| around(c)).collect();
+        let late = around.iter().zip(&placed).map(|((before, _), c)| before - c.start);
+        let late = late.max()?.max(0);
+        for c in &mut placed {
+            c.start += late;
+        }
+        let push = around
+            .iter()
+            .zip(&placed)
+            .filter_map(|((_, after), c)| Some(c.end() - (*after)?));
+        let push = push.max().unwrap_or(0);
+        let mut grow = placed.iter().map(Clip::end).max()? - was.end();
+        if push > 0 {
+            grow = grow.max(push);
+        }
+        let first_end = members.iter().map(|c| c.end()).min()?;
+        let lowest = self.lowest_picture(own);
+        let inside = |t: Time| was.start + late + offset_of(&line, was.source_at(t - was.start));
+        let mut p = self.clone();
+        p.make_room(group, (was.start, first_end, was.end()), grow, lowest, inside, |p| {
+            for c in placed {
+                let id = c.id;
+                if let Some(old) = p.clip_mut(id) {
+                    *old = c;
+                }
+                if let Some(n) = p.track_index(id) {
+                    p.tracks[n].clips.sort_by_key(|c| c.start);
+                }
+            }
+        });
+        let apart = |t: &Track| t.clips.array_windows().all(|[a, b]| a.end() <= b.start);
+        p.tracks.iter().all(apart).then_some(p)
     }
 }
