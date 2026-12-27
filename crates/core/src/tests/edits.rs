@@ -446,6 +446,96 @@ fn a_faster_or_slower_clip_keeps_later_picture_and_sound_together() {
     }
 }
 
+/// How far the two linked sources of the same recording are apart, at most, over what both play.
+fn drift(p: &Project, group: u32) -> Time {
+    let clips: Vec<&Clip> = p.open_group(group).collect();
+    let [a, b] = clips[..] else { panic!("{clips:?}") };
+    let (from, to) = (a.start.max(b.start), a.end().min(b.end()));
+    assert!(from < to);
+    (0..=100)
+        .map(|i| from + (to - from) / 100 * i)
+        .map(|t| (a.source_at(t - a.start) - b.source_at(t - b.start)).abs())
+        .max()
+        .unwrap()
+}
+
+/// The J-cut alone, its sound at 8 s and its picture at 10 s, with nothing before it.
+fn early_sound_alone() -> (Project, u32) {
+    let (mut p, a, b) = early_sound();
+    assert!(p.delete(a, false));
+    (p, b)
+}
+
+#[test]
+fn a_new_speed_scales_how_much_earlier_the_sound_begins() {
+    for (speed, picture, sound) in [
+        (200, (9, 19), (8, 19)),
+        (50, (12, 52), (8, 52)),
+        (-100, (8, 28), (8, 30)),
+        (-200, (8, 18), (8, 19)),
+    ] {
+        let (mut p, b) = early_sound_alone();
+        let before = p.clone();
+        assert!(p.set_speed(b, speed));
+        assert_eq!((spans(&p, 0), spans(&p, 1)), (vec![picture], vec![sound]), "{speed}%");
+        assert_eq!(drift(&p, b), 0, "{speed}%");
+        assert!(p.set_speed(b, 100));
+        assert_eq!(p, before, "{speed}% and back");
+    }
+}
+
+#[test]
+fn a_speed_that_puts_a_picture_between_frames_keeps_it_in_sync() {
+    let (mut p, b) = early_sound_alone();
+    let picture = p.tracks[0].clips[0].id;
+    assert!(p.trim(picture, Edge::Start, 10 * S + p.rate.frame_time(1)));
+    for speed in [200, 100, 300, -70, 130, 100] {
+        assert!(p.set_speed(b, speed));
+        assert!(drift(&p, b) <= 16, "{speed}%: {}", drift(&p, b));
+        assert!(p.clips().all(|c| p.rate.snap(c.start) == c.start));
+    }
+}
+
+#[test]
+fn a_ramp_is_one_line_over_a_picture_and_its_earlier_sound() {
+    let (mut p, b) = early_sound_alone();
+    assert!(p.set_ramp(b, 100, 300));
+    let (picture, sound) = (&p.tracks[0].clips[0], &p.tracks[1].clips[0]);
+    assert_eq!((sound.start, sound.speed, sound.ramp), (8 * S, 100, Some(300)));
+    assert!(picture.start > 9 * S && picture.start < 10 * S);
+    assert!((130..=132).contains(&picture.speed));
+    assert_eq!(picture.end(), sound.end());
+    // Speeds are whole percents: at most half a percent of what has played.
+    assert!(drift(&p, b) <= S / 10, "{}", drift(&p, b));
+    assert_eq!(p.group_speed(picture), (100, Some(300)));
+    assert!(!p.set_ramp(b, 100, 300), "nothing to change");
+    assert!(p.set_speed(b, 100));
+    let near = |t: Time, to: Time| (t - to).abs() <= S / 10;
+    assert!(near(p.tracks[0].clips[0].start, 10 * S) && near(p.tracks[1].clips[0].end(), 30 * S));
+    assert!(drift(&p, b) <= 16);
+}
+
+#[test]
+fn a_faster_group_waits_for_the_clip_before_its_picture() {
+    let (mut p, _, b) = early_sound();
+    let c = p.append(p.media[0].id).unwrap();
+    p.set_cues(vec![Cue {
+        start: 20 * S,
+        duration: S,
+        text: "words".into(),
+        words: Vec::new(),
+    }]);
+    assert!(p.set_speed(b, 200));
+    assert_eq!(spans(&p, 0), [(0, 10), (10, 20), (20, 30)]);
+    assert_eq!(spans(&p, 1), [(0, 8), (9, 20), (20, 30)]);
+    assert_eq!((drift(&p, b), drift(&p, c)), (0, 0));
+    assert_eq!(
+        p.subtitles[0].start,
+        15 * S,
+        "the words keep their place in the picture"
+    );
+}
+
 #[test]
 fn a_cut_before_the_picture_links_it_to_the_right_half_of_its_sound() {
     let (mut p, _, b) = early_sound();

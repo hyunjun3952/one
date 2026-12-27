@@ -323,7 +323,7 @@ impl App {
         let Some(clip) = self.selected_clip().and_then(|id| self.editor.project.clip(id)) else {
             return;
         };
-        let (group, speed, ramp) = (clip.group, clip.speed, clip.ramp);
+        let (group, (speed, ramp)) = (clip.group, self.editor.project.group_speed(clip));
         let mut keep_pitch = clip.keep_pitch && ramp.is_none();
         // A still picture has no speed.
         let media = self.editor.project.media(clip.media);
