@@ -239,12 +239,7 @@ impl Project {
                 continue;
             };
             let left = &mut track.clips[i];
-            let mut right = left.clone();
-            let length = t - left.start;
-            right.fade_in = 0;
-            right.transition = None;
-            right.enter = Default::default();
-            right.cut_start(length);
+            let mut right = left.cut_at(t);
             right.id = take();
             right.group = match new_groups.iter().find(|(old, _)| *old == left.group) {
                 Some(&(_, new)) => new,
@@ -254,8 +249,6 @@ impl Project {
                     new
                 }
             };
-            left.fade_out = 0;
-            left.cut_end(left.duration - length);
             track.clips.insert(i + 1, right);
         }
         self.next_id = next_id;
@@ -279,19 +272,19 @@ impl Project {
         self.remove_open(|c| c.group == group);
         self.drop_unused();
         if ripple {
-            let along = self.carried(to, None);
+            let along = self.carried(to, &[]);
             self.close_gap(from, to, lowest, &along);
         }
         true
     }
 
     /// The clips across `at` that are linked to one starting there or later, which an edit that moves the later one
-    /// must move too: the sound of a film may begin before its picture. Those of the group `but` stay all the same.
-    pub(crate) fn carried(&self, at: Time, but: Option<u32>) -> Vec<u32> {
+    /// must move too: the sound of a film may begin before its picture. Those in `but` stay all the same.
+    pub(crate) fn carried(&self, at: Time, but: &[u32]) -> Vec<u32> {
         let open = || self.tracks.iter().filter(|t| !t.locked);
         let across = open()
             .filter_map(|t| t.clip_at(at))
-            .filter(|c| c.start < at && Some(c.group) != but);
+            .filter(|c| c.start < at && !but.contains(&c.id));
         let later = |group| open().any(|t| t.clips.iter().any(|c| c.group == group && c.start >= at));
         across.filter(|c| later(c.group)).map(|c| c.id).collect()
     }
