@@ -1245,6 +1245,26 @@ impl Project {
             .max(0);
             placed.push(c);
         }
+        // Pieces of one sound that played on without a break still do: each rounded its own source, and a few
+        // milliseconds skipped or played twice at the cut are a click.
+        let joined =
+            |a: &Clip, b: &Clip| a.end() == b.start && (a.source_at(a.duration) - b.source_at(0)).abs() <= frame;
+        let was = |id| members.iter().find(|m| m.id == id);
+        placed.sort_by_key(|c| c.start);
+        for n in 1..placed.len() {
+            let (done, rest) = placed.split_at_mut(n);
+            let Some(c) = rest.first_mut() else { break };
+            let track = self.track_index(c.id);
+            let before = done
+                .iter()
+                .find(|b| b.media == c.media && b.end() == c.start && self.track_index(b.id) == track);
+            if let Some(b) = before
+                && let (Some(x), Some(y)) = (was(b.id), was(c.id))
+                && (joined(x, y) || joined(y, x))
+            {
+                c.source_in = (c.source_in + b.source_at(b.duration) - c.source_at(0)).max(0);
+            }
+        }
         let own = |c: &Clip| members.iter().any(|m| m.id == c.id);
         let (mut late, mut push, mut riders) = (0, Time::MIN, Vec::new());
         for clips in self.tracks.iter().filter(|t| !t.locked).map(|t| &t.clips) {
