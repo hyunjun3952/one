@@ -446,17 +446,19 @@ fn a_faster_or_slower_clip_keeps_later_picture_and_sound_together() {
     }
 }
 
-/// How far the two linked sources of the same recording are apart, at most, over what both play.
+/// How far the sources of a group, which are of one recording, are apart where two play at once, at most.
 fn drift(p: &Project, group: u32) -> Time {
     let clips: Vec<&Clip> = p.open_group(group).collect();
-    let [a, b] = clips[..] else { panic!("{clips:?}") };
-    let (from, to) = (a.start.max(b.start), a.end().min(b.end()));
-    assert!(from < to);
-    (0..=100)
-        .map(|i| from + (to - from) / 100 * i)
-        .map(|t| (a.source_at(t - a.start) - b.source_at(t - b.start)).abs())
-        .max()
-        .unwrap()
+    let mut most = None;
+    for (n, a) in clips.iter().enumerate() {
+        for b in &clips[n + 1..] {
+            let (from, to) = (a.start.max(b.start), a.end().min(b.end()));
+            for t in (0..100).map(|i| from + (to - from) / 100 * i).filter(|_| from < to) {
+                most = most.max(Some((a.source_at(t - a.start) - b.source_at(t - b.start)).abs()));
+            }
+        }
+    }
+    most.unwrap()
 }
 
 /// The J-cut alone, its sound at 8 s and its picture at 10 s, with nothing before it.
@@ -505,14 +507,85 @@ fn a_ramp_is_one_line_over_a_picture_and_its_earlier_sound() {
     assert!(picture.start > 9 * S && picture.start < 10 * S);
     assert!((130..=132).contains(&picture.speed));
     assert_eq!(picture.end(), sound.end());
-    // Speeds are whole percents: at most half a percent of what has played.
-    assert!(drift(&p, b) <= S / 10, "{}", drift(&p, b));
+    // Speeds are whole percents: a frame, at three times the speed.
+    assert!(drift(&p, b) <= p.rate.frame_time(3), "{}", drift(&p, b));
     assert_eq!(p.group_speed(picture), (100, Some(300)));
     assert!(!p.set_ramp(b, 100, 300), "nothing to change");
     assert!(p.set_speed(b, 100));
     let near = |t: Time, to: Time| (t - to).abs() <= S / 10;
     assert!(near(p.tracks[0].clips[0].start, 10 * S) && near(p.tracks[1].clips[0].end(), 30 * S));
-    assert!(drift(&p, b) <= 16);
+    assert!(drift(&p, b) <= p.rate.frame_time(1));
+}
+
+/// A camera of 20 s and a microphone of 22 s, linked, both from 0, or as many times longer.
+fn camera_and_longer_mic(times: Time) -> (Project, u32) {
+    let mut p = Project::default();
+    let camera = p.add_media("camera.mkv".into(), 20 * S * times, Some(video_info(1920, 1080)), 0);
+    let mic = p.add_media("mic.wav".into(), 22 * S * times, None, 1);
+    p.overlay(camera, 0).unwrap();
+    p.overlay(mic, 0).unwrap();
+    let ids: Vec<u32> = p.clips().map(|c| c.id).collect();
+    assert!(p.link(&ids));
+    let group = p.clip(ids[0]).unwrap().group;
+    (p, group)
+}
+
+#[test]
+fn a_ramp_is_one_line_over_a_camera_and_a_longer_microphone() {
+    // Where whole percents would be a frame out, seconds over 20 minutes, the microphone is cut at the camera's end.
+    for (times, from, to, clips) in [(1, 100, 300, 2), (1, 300, 100, 3), (60, 100, 110, 3), (60, 50, 200, 3)] {
+        let (mut p, group) = camera_and_longer_mic(times);
+        let frame = p.rate.frame_time(1);
+        assert!(p.set_ramp(group, from, to));
+        assert!(drift(&p, group) <= 3 * frame, "{from} to {to}: {}", drift(&p, group));
+        assert!(p.open_group(group).all(|c| p.group_speed(c) == (from, Some(to))));
+        assert_eq!(p.open_group(group).count(), clips, "{from} to {to}");
+        assert!(p.set_speed(group, 100));
+        assert!(drift(&p, group) <= 16, "{from} to {to} and back: {}", drift(&p, group));
+        assert!((p.duration() - 22 * S * times).abs() <= 2 * frame);
+    }
+}
+
+#[test]
+fn a_clip_between_two_linked_ones_moves_with_the_later_one() {
+    // The sound from 5 s to 12 s is cut out, and an effect of 2 s is there from 9 s.
+    for (speed, between, second) in [(50, (21, 23), 24), (200, (3, 5), 6)] {
+        let (mut p, group) = camera_and_longer_mic(1);
+        let mic = p.open_group(group).max_by_key(|c| c.end()).unwrap().id;
+        let track = p.track_index(mic).unwrap();
+        assert!(p.unlink(group));
+        p.split(5 * S, Some(p.clip(mic).unwrap().group));
+        p.split(12 * S, Some(p.tracks[track].clips[1].group));
+        let effect = p.add_media("effect.wav".into(), 2 * S, None, 1);
+        let (id, clips) = (p.id(), &mut p.tracks[track].clips);
+        clips[1] = Clip::new(id, effect, 0, id, 9 * S, 2 * S);
+        let ids: Vec<u32> = p.clips().map(|c| c.id).filter(|&c| c != id).collect();
+        assert!(p.link(&ids));
+        let camera = p.clips().find(|c| c.media == p.media[0].id).unwrap().clone();
+        assert!(p.set_speed(camera.group, speed));
+        let sound = spans(&p, track);
+        assert_eq!((sound[1], sound[2].0), (between, second), "{speed}%");
+        let (camera, sound) = (p.clip(camera.id).unwrap(), &p.tracks[track].clips[2]);
+        assert_eq!(camera.source_at(sound.start - camera.start), sound.source_at(0));
+    }
+}
+
+#[test]
+fn members_in_step_stay_so_beside_a_frozen_one_or_one_at_another_speed() {
+    for other in [0, 400] {
+        let (mut p, b) = early_sound_alone();
+        let a = p.overlay(p.media[0].id, 0).unwrap();
+        assert!(p.set_speed(a, other));
+        let ids: Vec<u32> = [a, b].iter().flat_map(|&g| p.group(g).map(|c| c.id)).collect();
+        assert!(p.link(&ids));
+        let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips.last().unwrap().id);
+        let group = p.clip(picture).unwrap().group;
+        assert!(p.set_speed(group, 200));
+        let [picture, sound] = [picture, sound].map(|id| p.clip(id).unwrap());
+        assert_eq!(picture.start - sound.start, S, "beside {other}%");
+        assert_eq!(picture.source_at(0), sound.source_at(S), "beside {other}%");
+        assert_eq!(p.group_speed(picture), (200, None));
+    }
 }
 
 #[test]
