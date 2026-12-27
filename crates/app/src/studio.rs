@@ -128,7 +128,11 @@ impl App {
         let mut title = title.clone();
         let before = title.clone();
         self.section(ui, "제목", "제목", |app, ui| {
-            let field = ui.add(egui::TextEdit::multiline(&mut title.text).desired_rows(2));
+            let field = ui.add(
+                egui::TextEdit::multiline(&mut title.text)
+                    .id_salt(("title", media))
+                    .desired_rows(2),
+            );
             ui.horizontal_wrapped(|ui| {
                 for (name, template) in Title::templates() {
                     if ui.button(name).clicked() {

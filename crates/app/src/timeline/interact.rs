@@ -71,7 +71,7 @@ impl Timeline {
     }
 
     /// Something dragged to a side of the tracks takes the view along, faster the further out it is.
-    pub(super) fn scroll_at_side(&mut self, ui: &egui::Ui, response: &egui::Response, area: Rect) {
+    pub(super) fn scroll_at_side(&mut self, ui: &egui::Ui, response: &egui::Response, area: Rect, duration: Time) {
         let moves = match self.drag {
             Some(
                 Drag::Scrub
@@ -115,7 +115,13 @@ impl Timeline {
             return;
         }
         let before = self.scroll;
-        self.scroll = (before + self.span(out * SIDE_SPEED * dt)).max(0);
+        // What is moved may go past the end of the film; anything else only needs to reach it.
+        let end = match self.drag {
+            _ if !held => duration,
+            Some(Drag::Move { .. }) => duration,
+            _ => (duration - self.span(self.width)).max(before),
+        };
+        self.scroll = (before + self.span(out * SIDE_SPEED * dt)).min(end).max(0);
         // The box stays on the time where it began.
         let moved = to_seconds(self.scroll - before) as f32 * self.zoom;
         if let Some(Drag::Marquee { from }) = &mut self.drag {

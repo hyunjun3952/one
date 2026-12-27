@@ -135,7 +135,7 @@ impl App {
     }
 
     pub(crate) fn delete(&mut self, ripple: bool) {
-        if self.timeline.cue.is_some() && self.timeline.selected.is_empty() {
+        if self.timeline.cue.is_some() && self.selected_group().is_none() {
             return self.delete_cue();
         }
         let p = &self.editor.project;

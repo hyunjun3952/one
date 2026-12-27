@@ -56,7 +56,10 @@ impl App {
         }
         self.section(ui, "자막", "자막", |app, ui| {
             let mut text = text;
-            let mut edit = egui::TextEdit::multiline(&mut text).desired_rows(3).show(ui);
+            let mut edit = egui::TextEdit::multiline(&mut text)
+                .id_salt(("cue", start))
+                .desired_rows(3)
+                .show(ui);
             let field = edit.response.response;
             // Asked for after the field is drawn: the key that added the cue is not typed into it.
             if std::mem::take(&mut app.timeline.type_cue) {

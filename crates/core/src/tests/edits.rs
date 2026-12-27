@@ -381,6 +381,95 @@ fn an_empty_track_with_settings_is_not_thrown_away() {
     assert!(!p.remove_empty_tracks());
 }
 
+/// A 10 s recording and one whose sound begins 2 s before its picture, at 10 s: a J-cut.
+fn early_sound() -> (Project, u32, u32) {
+    let mut p = Project::default();
+    let info = Some(video_info(1920, 1080));
+    let a = p.add_media("a.mkv".into(), 10 * S, info.clone(), 1);
+    let b = p.add_media("b.mkv".into(), 30 * S, info, 1);
+    let a = p.append(a).unwrap();
+    let b = p.append_range(b, 5 * S, 25 * S).unwrap();
+    p.unlink(a);
+    p.unlink(b);
+    let sound = p.tracks[1].clips[1].id;
+    p.roll(sound, Edge::Start, 8 * S);
+    for n in 0..2 {
+        let linked = [p.tracks[0].clips[n].id, p.tracks[1].clips[n].id];
+        assert!(p.link(&linked));
+    }
+    assert_eq!(
+        (spans(&p, 0), spans(&p, 1)),
+        (vec![(0, 10), (10, 30)], vec![(0, 8), (8, 30)])
+    );
+    let (a, b) = (p.tracks[0].clips[0].group, p.tracks[0].clips[1].group);
+    (p, a, b)
+}
+
+#[test]
+fn a_ripple_delete_moves_a_sound_that_begins_before_its_picture() {
+    let (mut p, a, _) = early_sound();
+    p.set_cues(vec![Cue {
+        start: 12 * S,
+        duration: S,
+        text: "words".into(),
+        words: Vec::new(),
+    }]);
+    assert!(p.delete(a, true));
+    assert_eq!((spans(&p, 0), spans(&p, 1)), (vec![(2, 22)], vec![(0, 22)]));
+    assert_eq!(p.subtitles[0].start, 4 * S, "the words stay with the picture");
+}
+
+#[test]
+fn a_ripple_delete_leaves_a_linked_sound_that_has_no_room() {
+    let (mut p, _, b) = early_sound();
+    let c = p.append(p.media[0].id).unwrap();
+    p.unlink(c);
+    // Sound under the whole of `b`, linked to the picture after it.
+    let (picture, sound) = (p.tracks[0].clips[2].id, p.tracks[1].clips[1].id);
+    assert!(p.unlink(b));
+    assert!(p.link(&[picture, sound]));
+    let b = p.tracks[0].clips[1].group;
+    p.trim(sound, Edge::End, 31 * S);
+    let before = p.tracks[1].clips.clone();
+    assert!(p.delete(b, true));
+    assert_eq!(spans(&p, 0), [(0, 10), (30, 40)]);
+    assert_eq!(p.tracks[1].clips, before);
+}
+
+#[test]
+fn a_faster_or_slower_clip_keeps_later_picture_and_sound_together() {
+    for speed in [50, 200] {
+        let (mut p, a, _) = early_sound();
+        assert!(p.set_speed(a, speed));
+        let (picture, sound) = (&p.tracks[0].clips[1], &p.tracks[1].clips[1]);
+        assert_eq!(picture.start - sound.start, 2 * S, "at {speed}%");
+    }
+}
+
+#[test]
+fn a_cut_before_the_picture_links_it_to_the_right_half_of_its_sound() {
+    let (mut p, _, b) = early_sound();
+    assert!(p.split(9 * S, None));
+    let right = p.tracks[1].clips[2].group;
+    assert_ne!(right, b);
+    assert_eq!(p.tracks[0].clips.last().unwrap().group, right);
+    assert_eq!(p.group(b).count(), 1, "only the sound before the cut");
+}
+
+#[test]
+fn relink_takes_the_same_file_after_a_change_of_rate() {
+    let mut p = Project::default();
+    let info = Some(video_info(1920, 1080));
+    let length = p.rate.frame_time(602);
+    let id = p.add_media("a.mkv".into(), length, info.clone(), 1);
+    p.append(id).unwrap();
+    p.set_format((1920, 1080), Rate { num: 24, den: 1 });
+    let clip = &p.tracks[0].clips[0];
+    assert!(clip.source_len() > length, "the cut moved to a frame past the end");
+    assert!(p.relink(id, "short.mkv".into(), length - S, info.clone(), 1).is_err());
+    p.relink(id, "moved.mkv".into(), length, info, 1).unwrap();
+}
+
 #[test]
 fn relink_needs_a_file_that_covers_the_clips() {
     let (mut p, ..) = project();
@@ -891,4 +980,12 @@ fn a_sequence_put_back_after_another_frame_rate_keeps_its_ramp_and_transition() 
     let inner = p.open_sequence(clip.media).unwrap();
     p.set_sequence(clip.media, inner);
     assert_eq!(p.group(group).next().unwrap(), &before);
+}
+
+#[test]
+fn srt_entries_without_a_blank_line_between_them_are_separate() {
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nA\n7\n2\n00:00:03,000 --> 00:00:04,000\nB --> C\n";
+    let cues = srt::parse(text).unwrap();
+    let read: Vec<_> = cues.iter().map(|c| (c.start / S, c.text.as_str())).collect();
+    assert_eq!(read, [(1, "A\n7"), (3, "B --> C")]);
 }
