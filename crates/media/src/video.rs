@@ -117,8 +117,9 @@ static WAITING: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         .expect("threads")
 });
 
-/// How many H.264 pictures are held back before the first is handed out.
-const LATE: i32 = 5;
+/// How many H.264 pictures are held back besides those that their order asks for. With more each jump takes longer,
+/// with fewer reading on is slower.
+const LATE: i32 = 2;
 
 /// Matroska, WebM and FLV round a picture's time to a millisecond: a time this close before a picture means it.
 const ROUNDING: Time = SECOND / 1000;
@@ -223,10 +224,11 @@ impl Cursor {
                 // Its pictures wait to be handed out in order. Waiting longer, more of them are in flight on the GPU,
                 // which needs room for them.
                 codec::Id::H264 => {
-                    // SAFETY: sets two integers of a context that is not open yet.
+                    // SAFETY: changes two integers of a context that is not open yet.
                     unsafe {
                         let context = context.as_mut_ptr();
-                        ((*context).has_b_frames, (*context).extra_hw_frames) = (LATE, LATE);
+                        (*context).has_b_frames += LATE;
+                        (*context).extra_hw_frames = LATE;
                     }
                     context.video()?
                 }
@@ -300,12 +302,18 @@ impl Cursor {
         picture
     }
 
+    /// Whether the next picture is worth asking for while one is made ready: in H.264 it is mostly decoded already.
+    fn overlaps(&self) -> bool {
+        self.hardware && self.source.decoder.id() != codec::Id::H264
+    }
+
     /// `picture` as a `Frame`, and what the file has next, which the GPU decodes while it hands `picture` over.
     fn finish_and_decode(&mut self, picture: Picture) -> (Result<Arc<Frame>>, Result<Option<Picture>>) {
+        let overlaps = self.overlaps();
         let (source, maker) = (&mut self.source, &mut self.maker);
         match self.early.take() {
             Some(early) => (maker.finish(picture), early),
-            None if self.hardware => {
+            None if overlaps => {
                 let mut next = Ok(None);
                 let frame = WAITING.in_place_scope(|scope| {
                     scope.spawn(|_| next = source.next_picture());
@@ -320,7 +328,9 @@ impl Cursor {
     /// The current picture, ready to show.
     fn shown(&mut self) -> Result<Arc<Frame>> {
         let current = self.current.take().expect("restart leaves a frame");
-        let ahead = self.hardware && self.next.is_some() && matches!(current, Picture::Decoded { .. });
+        // Only when reading on from where the last seek led: after a jump the next is seldom asked for.
+        let reads_on = self.landed.is_none_or(|(_, to)| current.pts() > to);
+        let ahead = self.overlaps() && reads_on && self.next.is_some() && matches!(current, Picture::Decoded { .. });
         let frame = if ahead {
             let (frame, early) = self.finish_and_decode(current);
             self.early = Some(early);
@@ -485,7 +495,10 @@ impl Cursor {
             pictures.set(pictures.get() + 1);
             pictures.get() > 1 && began.elapsed() >= GLIMPSE
         };
-        match self.frame_until(t, &give_up)? {
+        self.source.demux.all_come_out = true;
+        let frame = self.frame_until(t, &give_up);
+        self.source.demux.all_come_out = false;
+        match frame? {
             Some(frame) => Ok(frame),
             None => self.shown(),
         }

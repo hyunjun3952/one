@@ -61,6 +61,8 @@ pub(crate) struct Demux {
     /// The latest time among those left out since the last seek.
     pub(crate) dropped: Option<Time>,
     pub(crate) skipped: u32,
+    /// Every picture sent comes out of the decoder, also before `skip_before`: a glimpse stops at any of them.
+    pub(crate) all_come_out: bool,
     /// How many before `skip_before` were sent.
     passed: u32,
     /// How slices are told apart in this stream, when unreferenced pictures can be: see `slice_framing`.
@@ -101,6 +103,7 @@ impl Demux {
             skip_before: Time::MIN,
             dropped: None,
             skipped: 0,
+            all_come_out: false,
             passed: 0,
             framing,
             wait_key: false,
@@ -264,7 +267,7 @@ impl Demux {
                 // Others are built from the rest. Waiting for each to come out would leave the GPU idle, but some
                 // have to: a caller may give up there.
                 self.passed += 1;
-                if !self.passed.is_multiple_of(8) {
+                if !self.all_come_out && !self.passed.is_multiple_of(8) {
                     self.dropped = self.dropped.max(Some(t));
                     // SAFETY: sets one bit of a packet this function owns.
                     unsafe { (*packet.as_mut_ptr()).flags |= ff::ffi::AV_PKT_FLAG_DISCARD };
