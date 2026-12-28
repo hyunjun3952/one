@@ -1,18 +1,19 @@
 use crate::compound::TITLE_LENGTH;
-use crate::effects::{SPEEDS, clamp_speed};
+use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
 use crate::{Generated, Project, Shared};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::{fs, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
 /// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera, 9 media tags,
-/// 10 transitions of sounds and kept pitch.
+/// 10 transitions of sounds and kept pitch, 11 speeds finer than whole percents.
 /// Older files still open; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 
 /// The sides a canvas may have.
 pub(crate) const SIDES: std::ops::RangeInclusive<u32> = 2..=16384;
@@ -41,12 +42,15 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
 
 pub fn load(path: &Path) -> Result<Project> {
     let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-    let file: File<serde_json::Value> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
+    let mut file: File<Value> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
     ensure!(
         (1..=VERSION).contains(&file.version),
         "버전 {} 프로젝트를 열려면 앱을 업데이트하세요",
         file.version
     );
+    if file.version < 11 {
+        refine_speeds(&mut file.project);
+    }
     let mut p: Project = serde_json::from_value(file.project).context("손상된 프로젝트 파일")?;
     if file.version == 1 {
         repair_overlaps(&mut p);
@@ -63,8 +67,7 @@ pub fn load(path: &Path) -> Result<Project> {
 /// one are projects too, and writing anything else over one would lose it.
 pub fn is_project(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else { return false };
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .is_ok_and(|v| v.get("version").is_some() && v.get("project").is_some())
+    serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.get("version").is_some() && v.get("project").is_some())
 }
 
 /// A file the project reads that is gone, but whose name sits beside the project file, is that one: a bundle
@@ -77,6 +80,29 @@ pub fn beside(p: &mut Project, dir: &Path) {
             _ => from.to_owned(),
         }
     });
+}
+
+/// Before version 11 speeds were whole percents.
+fn refine_speeds(project: &mut Value) {
+    fn list<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+        v.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
+    }
+    for track in list(project, "tracks") {
+        for clip in list(track, "clips") {
+            for key in ["speed", "ramp"] {
+                if let Some(speed) = clip.get_mut(key)
+                    && let Some(percent) = speed.as_i64()
+                {
+                    *speed = percent.saturating_mul(PERCENT.into()).into();
+                }
+            }
+        }
+    }
+    for media in list(project, "media") {
+        if let Some(inner) = media.pointer_mut("/generated/Sequence") {
+            refine_speeds(inner);
+        }
+    }
 }
 
 /// Older builds kept titles and sequences whose clips were deleted.
@@ -175,9 +201,12 @@ fn check(p: &Project) -> Result<()> {
                 "겹치거나 범위를 벗어난 클립"
             );
             // Before the source length, which is worked out from them.
-            ensure!(c.speed == clamp_speed(c.speed), "잘못된 클립 속도");
             ensure!(
-                c.ramp.is_none_or(|end| c.speed > 0 && SPEEDS.contains(&end)),
+                c.speed == 0 || FINE.contains(&c.speed.saturating_abs()),
+                "잘못된 클립 속도"
+            );
+            ensure!(
+                c.ramp.is_none_or(|end| c.speed > 0 && FINE.contains(&end)),
                 "잘못된 속도 변화"
             );
             ensure!(

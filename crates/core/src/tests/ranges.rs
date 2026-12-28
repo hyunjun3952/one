@@ -54,8 +54,8 @@ fn sound_is_heard_where_the_clip_reaches_it() {
         (250, Some(90)),
     ] {
         let mut clip = Clip {
-            speed,
-            ramp,
+            speed: speed * (crate::NORMAL / 100),
+            ramp: ramp.map(|end: i32| end * (crate::NORMAL / 100)),
             ..middle.clone()
         };
         // A source that does not begin on a piece.

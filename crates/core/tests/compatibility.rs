@@ -1,9 +1,9 @@
 #![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
-use one_core::{Generated, MarkerColor, Project, SECOND, TransitionKind, load, save};
+use one_core::{Generated, MarkerColor, Project, SECOND, TransitionKind, load, percent, save};
 
 /// Written by the builds of their time. v0.19.0 is version 8 of the format, v0.23.0 version 9. No tagged
-/// release wrote the formats 2 to 6: those come from commits of their time.
-const FIXTURES: [(u32, &[u8]); 7] = [
+/// release wrote the formats 2 to 6 and 10: those come from commits of their time.
+const FIXTURES: [(u32, &[u8]); 8] = [
     (2, include_bytes!("fixtures/version2.json")),
     (3, include_bytes!("fixtures/version3.json")),
     (4, include_bytes!("fixtures/version4.json")),
@@ -11,6 +11,7 @@ const FIXTURES: [(u32, &[u8]); 7] = [
     (6, include_bytes!("fixtures/version6.json")),
     (8, include_bytes!("fixtures/v0.19.0.json")),
     (9, include_bytes!("fixtures/v0.23.0.json")),
+    (10, include_bytes!("fixtures/version10.json")),
 ];
 
 /// The project in a file, after a save and a load by this build, with the file untouched.
@@ -59,13 +60,20 @@ fn a_project_of_every_version_keeps_what_that_version_could_hold() {
         }
         if version >= 4 {
             let c = &v1[1];
-            assert_eq!((c.speed, c.keys.len(), c.look.exposure), (200, 2, 0.5), "{version}");
+            assert_eq!(
+                (percent(c.speed), c.keys.len(), c.look.exposure),
+                (200, 2, 0.5),
+                "{version}"
+            );
             assert_eq!(c.look.lut.as_deref(), Some("luts/warm.cube".as_ref()), "{version}");
             assert_eq!(c.transition.unwrap().kind, TransitionKind::Dissolve, "{version}");
         }
         if version >= 5 {
             // Cut in two a second before its end, which ran at three times the speed.
-            assert!(v1[2].ramp.is_some() && v1[3].ramp == Some(300), "{version}");
+            assert!(
+                v1[2].ramp.is_some() && v1[3].ramp.map(percent) == Some(300),
+                "{version}"
+            );
             let made = |is: fn(&Generated) -> bool| p.media.iter().filter_map(|m| m.generated.as_ref()).any(is);
             assert!(
                 made(|g| matches!(g, Generated::Title(t) if t.text == "제목")),
@@ -83,6 +91,11 @@ fn a_project_of_every_version_keeps_what_that_version_could_hold() {
             assert!(p.multicams[0].iter().any(|a| a.style.is_some()), "{version}");
             assert_eq!(p.subtitles[0].words.len(), 2, "{version}");
             assert!(p.tracks[1].locked && !p.tracks[0].locked, "{version}");
+        }
+        if version >= 10 {
+            assert!(v1[1].keep_pitch);
+            let inner = p.sequence(v1[0].media).unwrap();
+            assert_eq!(percent(inner.tracks[0].clips[0].speed), 50, "{version}");
         }
         if version >= 9 {
             assert_eq!(p.media[0].tags, ["보스", "하이라이트"]);

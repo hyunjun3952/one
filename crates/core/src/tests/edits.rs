@@ -93,7 +93,7 @@ fn ripple_never_desyncs_or_overlaps() {
         fade_in: 0,
         fade_out: 0,
         transform: Transform::default(),
-        speed: 100,
+        speed: NORMAL,
         transition: None,
         keep_pitch: false,
         keys: Vec::new(),
@@ -503,12 +503,14 @@ fn a_ramp_is_one_line_over_a_picture_and_its_earlier_sound() {
     let (mut p, b) = early_sound_alone();
     assert!(p.set_ramp(b, 100, 300));
     let (picture, sound) = (&p.tracks[0].clips[0], &p.tracks[1].clips[0]);
-    assert_eq!((sound.start, sound.speed, sound.ramp), (8 * S, 100, Some(300)));
+    assert_eq!(
+        (sound.start, sound.speed, sound.ramp),
+        (8 * S, NORMAL, Some(3 * NORMAL))
+    );
     assert!(picture.start > 9 * S && picture.start < 10 * S);
-    assert!((130..=132).contains(&picture.speed));
+    assert!((130..=132).contains(&percent(picture.speed)));
     assert_eq!(picture.end(), sound.end());
-    // Speeds are whole percents: a frame, at three times the speed.
-    assert!(drift(&p, b) <= p.rate.frame_time(3), "{}", drift(&p, b));
+    assert!(drift(&p, b) <= 1000, "{}", drift(&p, b));
     assert_eq!(p.group_speed(picture), (100, Some(300)));
     assert!(!p.set_ramp(b, 100, 300), "nothing to change");
     assert!(p.set_speed(b, 100));
@@ -532,26 +534,14 @@ fn camera_and_longer_mic(times: Time) -> (Project, u32) {
 
 #[test]
 fn a_ramp_is_one_line_over_a_camera_and_a_longer_microphone() {
-    // Where whole percents would be a frame out, seconds over 20 minutes, the microphone is cut at the camera's end.
-    for (times, from, to, clips) in [(1, 100, 300, 2), (1, 300, 100, 3), (60, 100, 110, 3), (60, 50, 200, 3)] {
+    for (times, from, to) in [(1, 100, 300), (1, 300, 100), (60, 100, 110), (60, 50, 200)] {
         let (mut p, group) = camera_and_longer_mic(times);
         let frame = p.rate.frame_time(1);
         assert!(p.set_ramp(group, from, to));
-        assert!(drift(&p, group) <= 3 * frame, "{from} to {to}: {}", drift(&p, group));
+        assert!(drift(&p, group) <= S / 100_000, "{from} to {to}: {}", drift(&p, group));
         assert!(p.open_group(group).all(|c| p.group_speed(c) == (from, Some(to))));
-        assert_eq!(p.open_group(group).count(), clips, "{from} to {to}");
-        // Where it was cut, the microphone plays on from the very same source: anything else is a click.
-        let unbroken = |p: &Project| {
-            let mic = &p.tracks[p
-                .track_index(p.open_group(group).max_by_key(|c| c.end()).unwrap().id)
-                .unwrap()];
-            mic.clips
-                .array_windows()
-                .all(|[a, b]| a.source_at(a.duration) == b.source_at(0))
-        };
-        assert!(unbroken(&p), "{from} to {to}");
+        assert_eq!(p.open_group(group).count(), 2, "{from} to {to}");
         assert!(p.set_speed(group, 100));
-        assert!(unbroken(&p), "{from} to {to} and back");
         assert!(drift(&p, group) <= 16, "{from} to {to} and back: {}", drift(&p, group));
         assert!((p.duration() - 22 * S * times).abs() <= 2 * frame);
     }
@@ -586,12 +576,110 @@ fn a_second_ramp_leaves_no_gap_or_jump_in_a_cut_sound_and_stays_in_the_file() {
                         assert!((a.source_at(a.duration) - b.source_at(0)).abs() <= 2, "{what}");
                     }
                     for c in clips {
-                        let spare = p.rate.frame_time(1) * Time::from(c.speed.max(c.ramp.unwrap_or(0))) / 100;
+                        let spare = sped(p.rate.frame_time(1), c.speed.max(c.ramp.unwrap_or(0)));
                         assert!(c.source_in + c.source_len() <= 20 * S + spare, "{what}");
                     }
                 }
             }
         }
+    }
+}
+
+/// The sound ends before the cut that the edit is at, its picture after it, and a third linked clip follows.
+#[test]
+fn a_sound_that_ends_before_the_edit_moves_with_its_picture() {
+    for (speed, room) in [(200, true), (50, true), (50, false)] {
+        let mut p = Project::default();
+        let film = p.add_media("a.mkv".into(), 10 * S, Some(video_info(1920, 1080)), 1);
+        let group = p.overlay(film, 2 * S).unwrap();
+        let ids: Vec<u32> = p.group(group).map(|c| c.id).collect();
+        assert!(p.unlink(group) && p.trim(ids[1], Edge::End, 9 * S));
+        let end = p.add_media("end.wav".into(), 2 * S, None, 1);
+        let third = p.overlay(end, 11 * S).unwrap();
+        let third = p.group(third).next().unwrap().id;
+        assert!(p.link(&[ids[0], ids[1], third]));
+        // Ends where the third one begins, on a track of its own.
+        let effect = p.add_media("effect.wav".into(), S, None, 1);
+        let effect = p.overlay(effect, 10 * S).unwrap();
+        if !room {
+            // Right after the sound, where it stays.
+            let after = p.add_media("after.wav".into(), S, None, 1);
+            let after = p.overlay(after, 20 * S).unwrap();
+            let (from, to) = (p.group(after).next().unwrap().id, p.track_index(ids[1]).unwrap());
+            let i = p.track_index(from).unwrap();
+            let mut c = p.tracks[i].clips.pop().unwrap();
+            c.start = 9 * S;
+            p.insert(to, c);
+        }
+        let before: Vec<Time> = [ids[0], ids[1], third].map(|id| p.clip(id).unwrap().start).to_vec();
+        assert!(p.set_speed(effect, speed));
+        let moved: Vec<Time> = [ids[0], ids[1], third].map(|id| p.clip(id).unwrap().start).to_vec();
+        let by: Vec<Time> = moved.iter().zip(&before).map(|(a, b)| a - b).collect();
+        let grow = if speed == 50 { S } else { -S / 2 };
+        assert_eq!(by, [grow, if room { grow } else { 0 }, grow], "{speed}% {room}");
+        assert!(
+            p.tracks
+                .iter()
+                .all(|t| t.clips.array_windows().all(|[a, b]| a.end() <= b.start))
+        );
+    }
+}
+
+/// Whole frames at a high speed are many frames of the recording, which show once the clip is slow again.
+#[test]
+fn clips_turned_round_after_a_high_speed_stay_in_sync_and_in_the_file() {
+    let speeds = [&[-20, -800, 10][..], &[-800, -100], &[800, -100]];
+    // How many frames later the picture begins, and earlier it ends, than its sound.
+    for (late, early) in (0..100).map(|n| (n / 10, n % 10)).filter(|&n| n != (0, 0)) {
+        let mut p = Project::default();
+        // 597 frames, which no high speed divides.
+        let length = p.rate.frame_time(597);
+        let film = p.add_media("a.mkv".into(), length, Some(video_info(1920, 1080)), 1);
+        let group = p.append(film).unwrap();
+        let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
+        let frame = p.rate.frame_time(1);
+        assert!(p.unlink(group));
+        p.trim(picture, Edge::Start, late * frame);
+        p.trim(picture, Edge::End, length - early * frame);
+        assert!(p.link(&[picture, sound]));
+        let group = p.clip(picture).unwrap().group;
+        for speeds in speeds {
+            let mut p = p.clone();
+            for &speed in speeds {
+                assert!(p.set_speed(group, speed));
+                let what = format!("{late} {early} {speeds:?} {speed}");
+                assert!(drift(&p, group) <= 1000, "{what}: {}", drift(&p, group));
+                for c in p.open_group(group) {
+                    let past = c.source_in + c.source_len() - length;
+                    assert!(past <= sped(frame, c.speed.abs()), "{what}: {past}");
+                }
+            }
+        }
+    }
+}
+
+/// Linked clips move together when they play together, in a chain too, and else stay where they are.
+#[test]
+fn an_edit_moves_all_that_plays_with_a_later_linked_clip_and_nothing_else() {
+    for (last, moves) in [(9, true), (13, false)] {
+        let mut p = Project::default();
+        let mut lay = |name: &str, at: Time, length: Time| {
+            let media = p.add_media(name.into(), length * S, None, 1);
+            let group = p.overlay(media, at * S).unwrap();
+            p.group(group).next().unwrap().id
+        };
+        // The edit ends at 10 s. The second plays with the first, the third with the second, the last with the third.
+        let chain = [lay("a", 2, 3), lay("b", 4, 4), lay("c", 7, 5)];
+        let effect = lay("effect", 8, 2);
+        let after = lay("after", last + 2, 4);
+        let ids = [chain[0], chain[1], chain[2], after];
+        assert!(p.link(&ids));
+        let starts = |p: &Project| ids.map(|id| p.clip(id).unwrap().start);
+        let before = starts(&p);
+        assert!(p.set_speed(p.clip(effect).unwrap().group, 200));
+        let by = if moves { S } else { 0 };
+        let want = [before[0] - by, before[1] - by, before[2] - by, before[3] - S];
+        assert_eq!(starts(&p), want, "{last}");
     }
 }
 

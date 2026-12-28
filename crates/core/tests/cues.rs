@@ -94,6 +94,43 @@ fn a_new_speed_of_an_overlay_leaves_the_words_on_the_recording_under_it() {
     }
 }
 
+/// Over what stays under an overlay that gets shorter there may be words already.
+#[test]
+fn a_faster_overlay_past_the_end_of_the_film_loses_no_words_or_markers() {
+    let (mut p, _) = film(10);
+    let overlay = cover(&mut p, 5, 10);
+    say(&mut p, &[7, 11, 13]);
+    p.subtitles[1].words = vec![0, S / 2];
+    assert!(p.set_speed(overlay, 200));
+    // Each half as far into the overlay as before.
+    assert_eq!(said(&p), [7000, 8000, 9000]);
+    assert_eq!(marked(&p), said(&p));
+    assert_eq!((p.subtitles[1].duration, p.subtitles[1].words[1]), (S / 2, S / 4));
+
+    let (mut p, _) = film(10);
+    let overlay = cover(&mut p, 5, 10);
+    say(&mut p, &[8, 11, 12, 13]);
+    assert!(p.set_speed(overlay, 200));
+    // Where the film has its own words, the others go right after them.
+    assert_eq!(said(&p), [8000, 9000, 9000 + 1000 / 60, 9000 + 2000 / 60]);
+    assert!(p.subtitles.array_windows().all(|[a, b]| a.end() <= b.start));
+    assert_eq!(p.markers.len(), 4);
+    assert!(Folder::new("overlay-words").round_trip(&p).is_ok());
+}
+
+/// Nothing else is there that the words of a recorded voice could be about.
+#[test]
+fn a_new_speed_of_a_sound_alone_takes_its_words_along() {
+    let mut p = Project::default();
+    let voice = p.add_media("voice.wav".into(), 20 * S, None, 1);
+    let group = p.append(voice).unwrap();
+    p.append(voice).unwrap();
+    say(&mut p, &[4, 18, 24]);
+    assert!(p.set_speed(group, 200));
+    assert_eq!(said(&p), [2000, 9000, 14000]);
+    assert_eq!(marked(&p), said(&p));
+}
+
 /// S1-5 for a sound alone, and for a recording after the one that stays.
 #[test]
 fn a_new_speed_of_a_sound_moves_only_the_words_on_what_it_pushes() {

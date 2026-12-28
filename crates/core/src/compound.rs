@@ -1,6 +1,7 @@
 //! Media that is not a file: titles, adjustment layers and nested sequences.
 use crate::edit::cut_on_frames;
-use crate::{Clip, Media, Project, Rate, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
+use crate::effects::scaled;
+use crate::{Clip, Media, NORMAL, Project, Rate, SubtitleStyle, Time, Track, TrackKind, VideoInfo, same_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -397,13 +398,16 @@ impl Project {
                 nested.map(move |c| (c.clone(), t.kind, i, t.clone()))
             })
             .collect();
-        if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != 100 || c.ramp.is_some()) {
+        if outer.is_empty() || outer.iter().any(|(c, ..)| c.speed != NORMAL || c.ramp.is_some()) {
             return false;
         }
         self.remove_open(|c| outer.iter().any(|o| o.0.id == c.id));
         let mut groups = HashMap::new();
         let mut medias = HashMap::new();
+        let mut added: Vec<usize> = Vec::new();
         for (clip, kind, home, around) in outer {
+            // A track put in below it moved it up.
+            let home = added.iter().fold(home, |home, &at| home + usize::from(at <= home));
             let mut inner = self.sequence(clip.media).unwrap().clone();
             let (from, to) = (clip.source_in, clip.source_in + clip.duration);
             // All of it comes out: a lock inside holds for edits in there, and goes with its track.
@@ -411,7 +415,7 @@ impl Project {
             inner.split_at(from, None);
             inner.split_at(to, None);
             let solo = kind == TrackKind::Audio && inner.tracks.iter().any(|t| t.kind == kind && t.solo);
-            let mut next = Some(home);
+            let mut next = home;
             for (track, &lock) in inner.tracks.iter().zip(&locks).filter(|(t, _)| t.kind == kind) {
                 let shift = clip.start - from;
                 let mut kept: Vec<Clip> = track
@@ -434,19 +438,28 @@ impl Project {
                 let silenced = solo && !track.solo;
                 let muted = track.muted || around.muted || silenced && !around.solo;
                 let want = (muted, around.solo && !silenced, mix);
-                let fits = |i: &usize, p: &Project| {
-                    let t = &p.tracks[*i];
-                    !t.locked
-                        // A lock comes onto a track of its own: it must not take other clips with it.
-                        && (t.clips.is_empty() || !lock && (t.muted, t.solo, t.mix) == want)
-                        && kept.iter().all(|c| p.free(*i, c.start, c.end(), 0))
+                let empty = |i: usize| kept.iter().all(|c| self.free(i, c.start, c.end(), 0));
+                let fits = |i: usize| {
+                    let t = &self.tracks[i];
+                    let set = (t.muted, t.solo, t.mix);
+                    // What the user set up on an empty track stays, except where the nested clip was.
+                    let usable = set == want || t.clips.is_empty() && (i == home || set == Default::default());
+                    // A lock comes onto a track of its own: it must not take other clips with it.
+                    !t.locked && usable && (t.clips.is_empty() || !lock) && empty(i)
                 };
-                let index = self
-                    .tracks_of(kind)
-                    .into_iter()
-                    .find(|i| next.is_some_and(|n| *i >= n) && fits(i, self))
-                    .unwrap_or_else(|| self.add_track(kind));
-                next = Some(index + 1);
+                // A picture must not go over one that was above the sequence.
+                let mut there = self.tracks_of(kind).into_iter().filter(|&i| i >= next);
+                let index = there.find(|&i| fits(i) || kind == TrackKind::Video && !empty(i));
+                let index = match index {
+                    Some(i) if fits(i) => i,
+                    None => self.add_track(kind),
+                    Some(i) => {
+                        self.tracks.insert(i, Track::new(kind));
+                        added.push(i);
+                        i
+                    }
+                };
+                next = index + 1;
                 let t = &mut self.tracks[index];
                 (t.muted, t.solo, t.mix) = want;
                 for mut c in kept {
@@ -486,9 +499,9 @@ impl Clip {
         }
         // The nearest frame: a cut that was moved onto one may need up to half a frame more than there is.
         let excess = |c: &Self| {
-            let speed = c.speed_at(c.duration).unsigned_abs().max(1);
+            let speed = c.speed_at(c.duration).abs().max(1);
             let source = c.source_in + c.source_len() - length;
-            rate.snap((source as i128 * 100 / speed as i128) as Time)
+            rate.snap(scaled(source, NORMAL, speed))
         };
         if self.speed != 0 && excess(self) > 0 {
             // Without the ramp the clip uses less source, so what is too much is measured after.
@@ -510,7 +523,7 @@ impl Clip {
 /// A picture read from a file at one moment, however deeply it is nested.
 pub struct FileLayer<'a> {
     pub media: &'a Media,
-    /// Percent of real time, through all the nesting.
+    /// Like [`Clip::speed`], through all the nesting.
     pub speed: i32,
     pub source: Time,
 }
@@ -526,7 +539,7 @@ pub(crate) fn offset_of(clip: &Clip, source: Time) -> Time {
             clip.source_in + clip.source_len() - source
         };
         let speed = i128::from(clip.speed.unsigned_abs());
-        let offset = (i128::from(gone) * 100 + speed - 1).div_euclid(speed);
+        let offset = (i128::from(gone) * i128::from(NORMAL) + speed - 1).div_euclid(speed);
         return offset.clamp(0, i128::from(clip.duration)) as Time;
     }
     let (mut low, mut high) = (0, clip.duration);
@@ -582,7 +595,7 @@ impl Project {
                 Some(Generated::Sequence(inner)) => {
                     let at = self.sequence_time(layer.source);
                     files.extend(inner.file_layers(at).into_iter().map(|f| FileLayer {
-                        speed: f.speed * speed / 100,
+                        speed: scaled(f.speed.into(), speed, NORMAL).clamp(i32::MIN.into(), i32::MAX.into()) as i32,
                         ..f
                     }));
                 }

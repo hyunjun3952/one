@@ -210,6 +210,9 @@ fn a_file_overlapped_by_the_first_version_opens() {
     p.split(4 * S, None);
     for track in &mut p.tracks {
         track.clips[0].duration += Rate { num: 60, den: 1 }.frame_time(1) / 2;
+        for c in &mut track.clips {
+            c.speed = 100;
+        }
     }
     let path = std::env::temp_dir().join(format!("one-overlap-{}.json", std::process::id()));
     let write = |version: u32| {

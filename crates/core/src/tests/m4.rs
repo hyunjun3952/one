@@ -65,9 +65,9 @@ fn speed_keeps_the_source_range_and_moves_what_follows() {
 fn speed_is_clamped() {
     let (mut p, g, _) = one_recording();
     p.set_speed(g, 5000);
-    assert_eq!(clip(&p, 0).speed, 800);
+    assert_eq!(percent(clip(&p, 0).speed), 800);
     p.set_speed(g, -3);
-    assert_eq!(clip(&p, 0).speed, -10);
+    assert_eq!(percent(clip(&p, 0).speed), -10);
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn version_4_round_trips_and_bad_values_are_rejected() {
 
     let good = std::fs::read_to_string(&path).unwrap();
     for (from, to) in [
-        ("\"speed\": 150", "\"speed\": 5"),
+        ("\"speed\": 150000000", "\"speed\": 5000000"),
         ("\"exposure\": 1.0", "\"exposure\": 1e39"),
         ("\"blur\": 0.0", "\"blur\": 7.0"),
         ("\"duration\": 705600000\n", "\"duration\": 0\n"),
@@ -257,7 +257,7 @@ fn version_4_round_trips_and_bad_values_are_rejected() {
     // A clip saved by an older build plays normally.
     let old = r#"{"id":1,"media":1,"stream":0,"group":1,"start":0,"source_in":0,"duration":1,"volume":1.0,"fade_in":0,"fade_out":0}"#;
     let c: Clip = serde_json::from_str(old).unwrap();
-    assert_eq!((c.speed, c.transition, c.keys.len()), (100, None, 0));
+    assert_eq!((c.speed, c.transition, c.keys.len()), (NORMAL, None, 0));
     assert_eq!(c.look, Look::default());
     std::fs::remove_file(path).unwrap();
 }
@@ -371,7 +371,12 @@ fn a_file_from_before_sounds_crossed_over_keeps_its_sound() {
         c.transition = None;
     }
     let path = std::env::temp_dir().join(format!("one-cross-{}.json", std::process::id()));
-    let file = serde_json::json!({ "version": 9, "project": &old });
+    let mut file = serde_json::json!({ "version": 9, "project": &old });
+    for track in file["project"]["tracks"].as_array_mut().unwrap() {
+        for clip in track["clips"].as_array_mut().unwrap() {
+            clip["speed"] = 100.into();
+        }
+    }
     std::fs::write(&path, file.to_string()).unwrap();
     assert_eq!(load(&path).unwrap(), old);
     std::fs::remove_file(path).unwrap();

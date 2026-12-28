@@ -34,7 +34,7 @@ pub(super) struct Source {
 }
 
 impl Source {
-    /// Stream number `stream` of the `count` its media has. At a `speed` other than 100 the sound is resampled and
+    /// Stream number `stream` of the `count` its media has. At a `speed` other than 100 percent the sound is resampled and
     /// played at `base`: the pitch follows.
     pub(super) fn open(
         path: &Path,

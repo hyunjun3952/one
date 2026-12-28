@@ -29,15 +29,6 @@ fn an_installer_that_is_there_already_is_not_downloaded_again() {
         found.as_ref().map(|(version, path)| (version.as_str(), path)),
         Some(("9999.1.1", &setup))
     );
-    // One that runs is installing this version now.
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 1;
-        let mut options = std::fs::File::options();
-        let _running = options.read(true).share_mode(FILE_SHARE_READ).open(&setup).unwrap();
-        assert!(fetch(release, &folder, || false).is_err());
-    }
 }
 
 #[test]
@@ -57,4 +48,45 @@ fn updates_turned_off_install_nothing_that_was_found() {
     assert!(app.update.installer.is_none());
     app.keep_prefs();
     assert!(App::new(&eframe::egui::Context::default(), dir).update.off);
+}
+
+/// Opened while the installer runs, the program comes back with its files, but not before the installer has ended.
+#[cfg(windows)]
+#[test]
+fn a_program_opened_during_an_update_opens_after_it() {
+    let folder = crate::tests::support::data_dir("installing").join("update");
+    std::fs::create_dir_all(&folder).unwrap();
+    let setup = folder.join("setup-9999.2.1.exe");
+    let system = PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap()).join("System32");
+    std::fs::copy(system.join("ping.exe"), &setup).unwrap();
+    assert_eq!(installing(&folder), None, "downloaded, not started");
+
+    let mut installer = std::process::Command::new(&setup)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(installing(&folder).as_ref(), Some(&setup));
+    let release = r#"{"tag_name":"v9999.2.1","assets":[{"name":"one-x-setup.exe",
+        "browser_download_url":"http://127.0.0.1:1/setup.exe","digest":"sha256:ab"}]}"#;
+    assert!(
+        fetch(release, &folder, || false).is_err(),
+        "a second installer would get in its way"
+    );
+    // Stands in for the program: what it does shows that it ran and was given both names, spaces and Korean included.
+    let (from, to) = (folder.join("내 영상.json"), folder.join("열린 영상.json"));
+    std::fs::write(&from, "whole").unwrap();
+    let files = ["/d".into(), "/c".into(), "copy".into(), from.into(), to.clone().into()];
+    reopen(&setup, &system.join("cmd.exe"), &files).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let early = to.exists();
+    installer.kill().unwrap();
+    installer.wait().unwrap();
+    assert!(!early, "opened while the installer ran");
+    let opened = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::fs::read(&to).is_ok_and(|text| text == b"whole")
+    });
+    assert!(opened, "not opened again");
+    assert_eq!(installing(&folder), None, "the installer has ended");
 }

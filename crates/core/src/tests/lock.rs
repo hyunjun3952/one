@@ -218,6 +218,9 @@ fn a_locked_track_is_not_cleaned_up_and_stays_locked_in_the_file() {
     json["version"] = 6.into();
     for track in json["project"]["tracks"].as_array_mut().unwrap() {
         track.as_object_mut().unwrap().remove("locked");
+        for clip in track["clips"].as_array_mut().unwrap() {
+            clip["speed"] = 100.into();
+        }
     }
     std::fs::write(&path, json.to_string()).unwrap();
     assert!(crate::load(&path).unwrap().tracks.iter().all(|t| !t.locked));

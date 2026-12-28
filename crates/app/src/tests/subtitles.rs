@@ -297,7 +297,8 @@ fn filler_candidates_are_discarded_after_relink_or_speed_ramp_changes() {
     assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
 
     let before = app.editor.snapshot.clone();
-    app.editor.edit(|p| p.tracks[1].clips[0].ramp = Some(150));
+    app.editor
+        .edit(|p| p.tracks[1].clips[0].ramp = Some(one_core::NORMAL * 3 / 2));
     app.review_fillers(&before, vec![cue(2, "음")]);
     assert!(app.speech.script.is_none());
     assert!(crate::tests::probe::failure(&app).contains("바뀌어"));

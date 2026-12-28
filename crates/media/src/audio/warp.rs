@@ -109,9 +109,9 @@ pub(super) struct Pace {
 }
 
 impl Pace {
-    /// At `speed` percent, backwards when negative, from source sample `next`.
+    /// At `speed`, like `Clip::speed`, backwards when negative, from source sample `next`.
     pub(super) fn new(rate: u32, speed: i32, next: i64) -> Result<Self> {
-        let tempo = f64::from(speed.abs()) / 100.0;
+        let tempo = f64::from(speed.abs()) / f64::from(one_core::NORMAL);
         // One atempo goes down to half the speed, and beyond double it leaves sound out instead of blending it.
         let stages = tempo.log2().abs().ceil() as usize;
         let stage = format!("atempo={}", tempo.powf(1.0 / stages as f64));

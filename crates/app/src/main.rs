@@ -388,6 +388,9 @@ fn main() -> anyhow::Result<()> {
     }
     let data = data_dir();
     crash::record_panics(&data);
+    if update::reopens_later(&data) {
+        return Ok(());
+    }
     crash::shown(data, run)
 }
 

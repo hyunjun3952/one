@@ -898,7 +898,7 @@ impl Worker {
         // Titles and the like need no decoder.
         let Some(next) = r.project.file_layers(at).into_iter().find(|next| {
             !now.iter().any(|n| {
-                let played = n.source + (at - r.t) * n.speed as Time / 100;
+                let played = n.source + one_core::sped(at - r.t, n.speed);
                 n.media.path == next.media.path && (next.source - played).abs() < SECOND / 10
             })
         }) else {
