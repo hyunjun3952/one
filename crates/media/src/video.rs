@@ -86,7 +86,12 @@ pub struct Cursor {
     pub seeks: u32,
     /// Nothing was read yet: the file is at its start.
     fresh: bool,
+    /// The packet time of the next picture since the last seek, in a file that says only when pictures are decoded.
+    due: Option<Time>,
 }
+
+/// Matroska, WebM and FLV round a picture's time to a millisecond: a time this close before a picture means it.
+const ROUNDING: Time = SECOND / 1000;
 
 /// How long a glimpse reads on before it shows what it has.
 const GLIMPSE: Duration = Duration::from_millis(20);
@@ -228,6 +233,7 @@ impl Cursor {
             landed: None,
             seeks: 0,
             fresh: true,
+            due: None,
         }
     }
 
@@ -252,7 +258,19 @@ impl Cursor {
             // FFmpeg falls back to the CPU on its own for a format NVDEC lacks, without threads: refuse it.
             ensure!(raw.format() == Pixel::CUDA, "not decoded on the GPU");
         }
-        let pts = self.demux.time(raw.timestamp().context("frame without a time")?);
+        let stamp = raw.timestamp().map(|ts| self.demux.time(ts));
+        let pts = if self.demux.unordered {
+            // The time is that of the packet that brought this picture out. The last ones come out after all packets.
+            let length = self.demux.time(raw.packet().duration) - self.demux.time(0);
+            let out = stamp.or(self.due).or(self.demux.sent.map(|t| t + length));
+            self.due = out.map(|t| t + length);
+            // SAFETY: reads one integer of the open decoder.
+            let held = unsafe { (*self.decoder.as_ptr()).has_b_frames };
+            out.map(|t| t - Time::from(held) * length)
+        } else {
+            stamp
+        };
+        let pts = pts.context("frame without a time")?;
         if self.picture {
             return Ok(Some(Picture::Ready(Arc::new(still_frame(&raw, pts, self.turn)?))));
         }
@@ -332,7 +350,7 @@ impl Cursor {
     fn restart(&mut self, t: Time) -> Result<()> {
         // A fresh file is already at its start, and some containers cannot seek to before their first packet.
         self.behind.clear();
-        (self.current, self.next) = (None, None);
+        (self.current, self.next, self.due) = (None, None, None);
         // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
         // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier, each
         // time twice as far back: how far apart the keyframes are is not known.
@@ -421,6 +439,7 @@ impl Cursor {
     /// `frame_at(t)`, unless `give_up` says so before one of the pictures on the way: then None, and the cursor
     /// stays where it got to, so that the next call for a time near `t` goes on from there.
     pub fn frame_until(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<Option<Arc<Frame>>> {
+        let t = t.saturating_add(ROUNDING);
         // Its share is smaller once other files are read backwards too.
         let kept = self.current.as_ref().map_or(0, Picture::kept);
         self.behind.drain(..self.behind.len().saturating_sub(kept));
@@ -471,7 +490,7 @@ impl Cursor {
         let past_a_key = self.key_before(t).is_some_and(|key| key > self.position());
         if !self.is_near(t) || past_a_key {
             self.backwards = None;
-            self.restart(t)?;
+            self.restart(t.saturating_add(ROUNDING))?;
             return self.shown();
         }
         let (began, pictures) = (Instant::now(), Cell::new(0));
@@ -491,7 +510,7 @@ impl Cursor {
     pub(crate) fn frame_span(&mut self, t: Time) -> Result<(Arc<Frame>, Time)> {
         let frame = self.frame_at(t)?;
         let end = if frame.pts >= self.from {
-            self.next.as_ref().map_or(Time::MAX, Picture::pts)
+            self.next.as_ref().map_or(Time::MAX, |n| n.pts() - ROUNDING)
         } else {
             // One of those kept for reading backwards: the one after it is in `behind` or is the current.
             self.behind
@@ -499,6 +518,7 @@ impl Cursor {
                 .map(|f| f.pts)
                 .find(|&p| p > frame.pts)
                 .unwrap_or(self.from)
+                - ROUNDING
         };
         Ok((frame, end))
     }

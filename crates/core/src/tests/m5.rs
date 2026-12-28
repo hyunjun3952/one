@@ -26,20 +26,39 @@ fn a_speed_ramp_uses_the_same_source_over_the_average_speed() {
     let (mut p, g, v) = one_recording();
     assert!(p.set_ramp(g, 100, 300));
     let c = p.clip(v).unwrap();
-    assert_eq!((c.duration, c.speed, c.ramp), (5 * S, 100, Some(300)));
+    assert_eq!((c.duration, c.speed, c.ramp), (5 * S, NORMAL, Some(3 * NORMAL)));
     assert_eq!(c.source_len(), 10 * S);
     // Half way through, speed is 200 % and a bit under half of the source has gone by.
-    assert_eq!(c.speed_at(5 * S / 2), 200);
+    assert_eq!(c.speed_at(5 * S / 2), 2 * NORMAL);
     assert_eq!(c.source_at(5 * S / 2), 15 * S / 4);
     assert_eq!(c.source_at(5 * S), 10 * S);
     // Both halves of a cut show what the whole showed.
     p.split(5 * S / 2, None);
     let (a, b) = (&p.tracks[0].clips[0], &p.tracks[0].clips[1]);
-    assert_eq!((a.ramp, b.speed, b.ramp), (Some(200), 200, Some(300)));
+    assert_eq!(
+        (a.ramp, b.speed, b.ramp),
+        (Some(2 * NORMAL), 2 * NORMAL, Some(3 * NORMAL))
+    );
     assert!(near(b.source_at(0), 15 * S / 4) && near(b.source_at(b.duration), 10 * S));
     // A constant speed ends the ramp.
     assert!(p.set_speed(p.tracks[0].clips[0].group, 100));
     assert_eq!(p.tracks[0].clips[0].ramp, None);
+}
+
+#[test]
+fn subtitles_and_markers_keep_their_place_in_a_picture_that_gets_or_loses_a_ramp() {
+    let (mut p, g, v) = one_recording();
+    let at = 6 * S;
+    p.toggle_marker(at);
+    p.add_cue(at, S, "a");
+    for (from, to) in [(100, 300), (400, 50), (100, 100), (50, 800), (200, 200)] {
+        assert!(p.set_ramp(g, from, to));
+        let c = p.clip(v).unwrap();
+        let cue = &p.subtitles[0];
+        for (t, source) in [(p.markers[0].at, at), (cue.start, at), (cue.end(), at + S)] {
+            assert!((c.source_at(t - c.start) - source).abs() < 100, "{from} to {to}");
+        }
+    }
 }
 
 #[test]
@@ -177,8 +196,8 @@ fn new_work_survives_a_save_and_a_damaged_file_is_refused() {
     save(&p, &path).unwrap();
     assert_eq!(load(&path).unwrap(), p);
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\"ramp\": 200"));
-    std::fs::write(&path, text.replace("\"ramp\": 200", "\"ramp\": 100000")).unwrap();
+    assert!(text.contains("\"ramp\": 200000000"));
+    std::fs::write(&path, text.replace("\"ramp\": 200000000", "\"ramp\": 2000000000")).unwrap();
     assert!(load(&path).is_err(), "a bad value inside a nested sequence");
     std::fs::remove_file(path).unwrap();
 }
@@ -222,6 +241,25 @@ fn a_refused_relink_changes_nothing() {
     assert_eq!(p, before);
 }
 
+/// Halves of a cut in a ramp begin at the source the whole had there, however often it is cut or trimmed.
+#[test]
+fn cutting_or_trimming_a_ramp_skips_no_source() {
+    let (mut p, g, _) = one_recording();
+    assert!(p.set_ramp(g, 100, 237));
+    let whole = p.tracks[0].clips[0].clone();
+    for n in [7, 31, 32, 100, 101, 180] {
+        assert!(p.split(p.rate.frame_time(n), None));
+    }
+    let first = p.tracks[0].clips[0].id;
+    assert!(p.trim(first, Edge::End, p.rate.frame_time(3)));
+    for c in &p.tracks[0].clips {
+        for at in [0, c.duration / 2, c.duration] {
+            let off = c.source_at(at) - whole.source_at(c.start + at);
+            assert!(off.abs() < S / 100_000, "{off}");
+        }
+    }
+}
+
 #[test]
 fn a_ramped_clip_stretches_along_its_speed_line() {
     let (mut p, g, v) = one_recording();
@@ -234,7 +272,7 @@ fn a_ramped_clip_stretches_along_its_speed_line() {
     p.trim(v, Edge::End, 5 * S);
     let c = p.clip(v).unwrap();
     assert!(c.duration > 4 * S, "{}", c.duration);
-    assert!(c.ramp > Some(300), "the line goes on: {:?}", c.ramp);
+    assert!(c.ramp > Some(3 * NORMAL), "the line goes on: {:?}", c.ramp);
     assert!(near(c.source_at(2 * S), before), "what was shown before stays");
     // It stops where the recording ends.
     p.trim(v, Edge::End, 60 * S);
@@ -251,7 +289,7 @@ fn a_ramped_clip_gets_its_start_back_after_a_trim() {
     let c = p.clip(v).unwrap();
     assert!(c.start < S / 50, "{}", c.start);
     assert!(
-        c.source_in < S / 10 && (99..=101).contains(&c.speed),
+        c.source_in < S / 10 && (99..=101).contains(&percent(c.speed)),
         "{} {}",
         c.source_in,
         c.speed
@@ -269,12 +307,12 @@ fn the_cuts_and_files_inside_a_nested_sequence_are_seen_from_outside() {
     let files = p.file_layers(5 * S);
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].media.path, std::path::Path::new("a.mkv"));
-    assert!(near(files[0].source, 5 * S) && files[0].speed == 100);
+    assert!(near(files[0].source, 5 * S) && files[0].speed == NORMAL);
     // At double speed the cut comes twice as soon.
     let outer = p.tracks[0].clips[0].group;
     assert!(p.set_speed(outer, 200));
     assert!(p.cuts().iter().any(|&c| near(c, 2 * S)), "{:?}", p.cuts());
-    assert_eq!(p.file_layers(3 * S)[0].speed, 200);
+    assert_eq!(p.file_layers(3 * S)[0].speed, 2 * NORMAL);
 }
 
 #[test]
@@ -392,6 +430,50 @@ fn unnesting_a_muted_inner_track_mutes_nothing_else() {
             .iter()
             .any(|t| t.muted && t.kind == TrackKind::Video && !t.clips.is_empty())
     );
+}
+
+/// The user set the empty track up: nothing of the sequence belongs there.
+#[test]
+fn unnesting_leaves_an_empty_track_with_a_solo_alone() {
+    let (mut p, _, v) = one_recording();
+    let empty = p.add_track(TrackKind::Audio);
+    p.tracks[empty].solo = true;
+    let nested = p.nest(&[v]).unwrap();
+    let solo = |p: &Project| p.tracks.iter().filter(|t| t.solo && t.clips.is_empty()).count();
+    assert_eq!(solo(&p), 1);
+    // The sound of the sequence has two tracks inside, and one outside.
+    let media = p.group(nested).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    let extra = inner.add_media("m.wav".into(), 3 * S, None, 1);
+    inner.overlay(extra, 0).unwrap();
+    assert!(p.set_sequence(media, inner) && p.unnest(nested));
+    assert_eq!(solo(&p), 1);
+    assert!(p.clips().any(|c| c.media != 1 && c.duration == 3 * S));
+}
+
+#[test]
+fn unnesting_puts_no_picture_over_what_was_above_the_sequence() {
+    let (mut p, _, v) = one_recording();
+    let film = p.media[0].id;
+    p.overlay(film, 0).unwrap();
+    let nested = p.nest(&p.clips().map(|c| c.id).collect::<Vec<_>>()).unwrap();
+    assert!(p.clip(v).is_none());
+    let above = p.overlay(film, 2 * S).unwrap();
+    let above = p.group(above).next().unwrap().id;
+    for locked in [false, true] {
+        let mut p = p.clone();
+        let over = p.track_index(above).unwrap();
+        p.tracks[over].locked = locked;
+        assert!(p.unnest(nested));
+        let top = videos(&p)
+            .last()
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>();
+        assert_eq!((top, videos(&p).len()), (vec![above], 3), "locked {locked}");
+    }
 }
 
 #[test]

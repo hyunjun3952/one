@@ -54,6 +54,7 @@ fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
         microphone: Some(cpal::DeviceId::new(cpal::default_host().id(), "{0.0.1}.{a=b}")),
         codec: Codec::ProRes,
         mbps: Some(22.5),
+        updates: false,
     };
     prefs.save(&dir).unwrap();
     assert_eq!(Prefs::load(&dir), prefs);

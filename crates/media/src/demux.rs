@@ -1,5 +1,6 @@
 //! Reading the packets of one stream of a file.
 use anyhow::{Context, Result, ensure};
+use ff::util::mathematics::rescale::{Rescale as _, TIME_BASE};
 use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, tick_time, ticks_in};
@@ -67,12 +68,18 @@ pub(crate) struct Demux {
     /// The container listed this stream's keyframes when it was opened. An index that a demuxer builds only
     /// as it reads holds what was read, and says nothing of the stretches between.
     indexed: bool,
+    /// AVI: the times are those of decoding, not of showing.
+    pub(crate) unordered: bool,
+    /// The decoding time of the last packet read.
+    pub(crate) sent: Option<Time>,
 }
 
 impl Demux {
     pub(crate) fn new(mut input: format::context::Input, index: usize) -> Self {
-        // Matroska reads its index (cues, at the end of a recording) at the first seek.
-        if input.format().name().contains("matroska") {
+        // Matroska reads its index (cues, at the end of a recording) at the first seek. That lands on the first keyframe,
+        // and sound may begin before it.
+        let video = input.stream(index).unwrap().parameters().medium() == Type::Video;
+        if video && input.format().name().contains("matroska") {
             let _ = input.seek(0, ..1);
         }
         let indexed = lists_keyframes(&input, index);
@@ -81,6 +88,8 @@ impl Demux {
         let origin = container_start(&input);
         Self {
             indexed,
+            unordered: input.format().name() == "avi",
+            sent: None,
             input,
             index,
             time_base,
@@ -129,6 +138,7 @@ impl Demux {
         // FFmpeg keeps an error of the drive and gives it again at the end of the file, long after the drive is back.
         self.input.clear_eof();
         let ts = ticks_in(to, ff::ffi::AV_TIME_BASE) + self.origin;
+        let video = self.input.stream(self.index).unwrap().parameters().medium() == Type::Video;
         if to <= 0 && self.input.format().name() == "mpegts" {
             // Without an index a seek by time is a guess, which can land past the first keyframe even for 0.
             // SAFETY: the context is open and `&mut self` is the only way to it.
@@ -136,11 +146,44 @@ impl Demux {
             ensure!(done >= 0, "seek to the start failed");
         } else {
             self.input.seek(ts, ..ts + 1)?;
+            // It went by the picture's keyframes. Where none comes before, sound from here to the first is behind it.
+            if !video && !self.key_of_picture(ts) && !self.seek_own(ts) {
+                self.input.seek(ts, ..ts + 1)?;
+            }
         }
         self.eof = false;
         (self.skip_before, self.dropped) = (Time::MIN, None);
-        self.wait_key = self.input.stream(self.index).unwrap().parameters().medium() == Type::Video;
+        self.wait_key = video;
         Ok(())
+    }
+
+    /// Whether the stream that a seek goes by lists a keyframe at or before `ts`, in AV_TIME_BASE units.
+    fn key_of_picture(&mut self, ts: i64) -> bool {
+        // SAFETY: the context is open and `&mut self` is the only way to it; the stream found belongs to it, and the
+        // lookup only reads its index.
+        unsafe {
+            let context = self.input.as_mut_ptr();
+            let Ok(main) = usize::try_from(ff::ffi::av_find_default_stream_index(context)) else {
+                return false;
+            };
+            let stream = *(*context).streams.add(main);
+            let ts = ts.rescale(TIME_BASE, ff::Rational::from((*stream).time_base));
+            !ff::ffi::avformat_index_get_entry_from_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD).is_null()
+        }
+    }
+
+    /// Goes to `ts`, in AV_TIME_BASE units, by this stream's own packets. False when the file cannot.
+    fn seek_own(&mut self, ts: i64) -> bool {
+        let ts = ts.rescale(TIME_BASE, self.time_base);
+        // SAFETY: the context is open, `&mut self` is the only way to it and it has a stream of this index.
+        unsafe {
+            ff::ffi::av_seek_frame(
+                self.input.as_mut_ptr(),
+                self.index as i32,
+                ts,
+                ff::ffi::AVSEEK_FLAG_BACKWARD,
+            ) >= 0
+        }
     }
 
     /// A decoder for this stream, not yet opened, that knows the packet time base.
@@ -196,6 +239,7 @@ impl Demux {
                 continue;
             }
             self.wait_key = false;
+            self.sent = packet.dts().map(|ts| self.time(ts));
             if let Some(t) = packet.pts().map(|ts| self.time(ts))
                 && t < self.skip_before
                 && let Some(framing) = self.framing

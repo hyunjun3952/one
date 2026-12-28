@@ -338,6 +338,10 @@ impl App {
         {
             self.switch_proxies(ui.ctx());
         }
+        let mut updates = !self.update.off;
+        if crate::update::installed() && switch(ui, &mut updates, "자동 업데이트").changed() {
+            self.switch_updates(updates);
+        }
         ui.separator();
         self.workspace_menu(ui);
     }

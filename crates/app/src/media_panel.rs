@@ -100,8 +100,12 @@ fn proxy_path(data: &Path, source: &Path) -> Option<PathBuf> {
     key.extend(modified.map_or(0, |d| d.as_nanos()).to_le_bytes());
     // These can have clear parts, and older versions made opaque proxies of them: those are not looked at again.
     let extension = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    if ["mov", "avi", "gif"].iter().any(|e| extension.eq_ignore_ascii_case(e)) {
+    if ["mov", "gif"].iter().any(|e| extension.eq_ignore_ascii_case(e)) {
         key.push(1);
+    }
+    // Those of AVI were also a picture or two late.
+    if extension.eq_ignore_ascii_case("avi") {
+        key.push(2);
     }
     Some(data.join("proxies").join(format!("{:016x}.mp4", fnv(&key))))
 }

@@ -28,7 +28,10 @@ mod zoom;
 pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
-pub use effects::{Anim, Blend, Ease, Heard, Key, Keyframe, Layer, Look, Mask, SPEEDS, Transition, TransitionKind};
+pub use effects::{
+    Anim, Blend, Ease, Heard, Key, Keyframe, Layer, Look, Mask, NORMAL, SPEEDS, Transition, TransitionKind, percent,
+    sped,
+};
 pub use file::{History, beside, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
@@ -233,7 +236,7 @@ impl Media {
         if self.is_still() {
             (STILL, 0)
         } else {
-            (self.duration, 100)
+            (self.duration, NORMAL)
         }
     }
 }
@@ -261,7 +264,7 @@ pub struct Clip {
     /// The picture without keyframes.
     #[serde(default)]
     pub transform: Transform,
-    /// Percent: 100 normal, 0 freeze frame, negative backwards. `source_in` stays the lowest source time used.
+    /// `NORMAL` as recorded, 0 freeze frame, negative backwards, see `percent`. `source_in` stays the lowest source time used.
     #[serde(default = "effects::normal_speed")]
     pub speed: i32,
     /// The speed at the end, when it changes evenly from `speed`. Only between forward speeds.

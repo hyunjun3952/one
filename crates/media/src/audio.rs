@@ -3,7 +3,7 @@ mod warp;
 
 use crate::dsp::{Ducker, Limiter, Strip};
 use anyhow::{Context as _, Result};
-use one_core::{Clip, Generated, Heard, Project, SECOND, Time, tick_time, ticks_in};
+use one_core::{Clip, Generated, Heard, NORMAL, Project, SECOND, Time, percent, tick_time, ticks_in};
 use source::Source;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -16,7 +16,7 @@ pub const MASTER: usize = usize::MAX;
 
 /// Whether the clip is heard faster or slower at the pitch it was recorded at.
 fn paced(clip: &Clip) -> bool {
-    clip.keep_pitch && clip.ramp.is_none() && clip.speed.abs() != 100
+    clip.keep_pitch && clip.ramp.is_none() && clip.speed.abs() != NORMAL
 }
 
 /// Sums the audio clips of a project. Playback and export use the same mix.
@@ -101,7 +101,9 @@ impl Mixer {
             Some(_) => return Ok(()),
             None => None,
         };
-        if inner.is_some() || clip.ramp.is_some() || clip.speed < 0 || paced(clip) {
+        // The resampler takes whole percents.
+        let between = clip.speed % (NORMAL / 100) != 0;
+        if inner.is_some() || clip.ramp.is_some() || clip.speed < 0 || between || paced(clip) {
             return self.add_warped(project, heard, inner, denoise, (begin, end), out);
         }
         if self.sources.get(&clip.id).is_none_or(|(_, next)| *next != begin) {
@@ -113,7 +115,7 @@ impl Mixer {
                     Source::open(
                         &media.path,
                         (clip.stream, media.audio_streams),
-                        (self.rate, clip.speed as u32),
+                        (self.rate, percent(clip.speed) as u32),
                         clip.source_at(offset),
                         denoise,
                     )?,
@@ -259,7 +261,7 @@ impl Mixer {
         let (near_from, near_to) = (tick_time(from - 2, self.rate), tick_time(to + 2, self.rate));
         for (index, track) in project.heard_tracks() {
             sound.fill(0.0);
-            for heard in track.heard(near_from, near_to) {
+            for heard in track.heard(project.rate, near_from, near_to) {
                 let clip = heard.clip;
                 let (first, last) = (self.sample_of(clip.start), self.sample_of(heard.end));
                 let begin = first.max(from).max(self.source_window.0);

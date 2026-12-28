@@ -618,8 +618,8 @@ impl Timeline {
             // The picture follows the pointer, so dragging left shows later material.
             Drag::Slip { clip, from } => editor.drag_clips(response.id, |project| {
                 // The source moves by what the clip shows over that stretch, backwards on a reversed clip.
-                let speed = project.clip(clip).map_or(100, |c| c.speed) as Time;
-                project.slipped(clip, (from - t).saturating_mul(speed) / 100)
+                let speed = project.clip(clip).map_or(one_core::NORMAL, |c| c.speed);
+                project.slipped(clip, one_core::sped(from - t, speed))
             }),
             Drag::Slide { clip, from } => editor.drag_clips(response.id, |project| project.slid(clip, t - from)),
             Drag::Trim { clip, edge, last } => {

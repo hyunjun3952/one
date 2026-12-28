@@ -359,3 +359,75 @@ fn a_cut_in_a_clip_that_keeps_its_pitch_is_not_heard() {
     assert!(left(&p, 0, frames) == whole);
     std::fs::remove_file(path).unwrap();
 }
+
+/// A cut in a ramp falls between two whole percents: each piece still plays on where the one before it ended.
+#[test]
+fn a_cut_in_a_ramp_is_not_heard() {
+    let samples: Vec<f32> = (0..4 * 48_000).map(|i| (i as f32 * 0.06).sin() * 0.5).collect();
+    let (mut p, group, path) = project("ramp-cut", &samples);
+    p.set_ramp(group, 100, 233);
+    let frames = ticks_in(p.duration(), 48_000) as usize;
+    let whole = left(&p, 0, frames);
+    for n in [17, 40, 41, 90] {
+        assert!(p.split(p.rate.frame_time(n), None));
+    }
+    let cut = left(&p, 0, frames);
+    let apart = whole.iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(apart < 0.001, "{apart}");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Each piece of a cut recording is made faster by itself and ends on a frame, which leaves out a little at each cut.
+#[test]
+fn cuts_made_before_a_new_speed_do_not_click() {
+    let samples: Vec<f32> = (0..8 * 48_000).map(|i| (i as f32 * 0.03).sin() * 0.5).collect();
+    let (p, group, path) = project("cut-speed", &samples);
+    for speed in [170_i32, 300, 700, -300] {
+        let mut p = p.clone();
+        p.set_speed(group, speed.signum() * 100);
+        let mut at = 0;
+        for n in 0..8 {
+            at += p.rate.frame_time(40 + n);
+            assert!(p.split(at, None));
+        }
+        let groups: Vec<u32> = p.clips().map(|c| c.group).collect();
+        for group in groups {
+            assert!(p.set_speed(group, speed));
+        }
+        // Without the first and last few samples, where the file ends.
+        let heard = left(&p, 0, ticks_in(p.duration(), 48_000) as usize - 100);
+        let step = heard[100..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        // The steepest the tone itself is at this speed.
+        let tone = 0.5 * 0.03 * speed.abs() as f32 / 100.0;
+        assert!(step < tone * 1.1 + 0.002, "{speed} %: {step}, {tone}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Each block read backwards is resampled on its own, up to half a sample from the one before.
+#[test]
+fn a_reversed_clip_of_another_rate_does_not_click_between_blocks() {
+    crate::init().unwrap();
+    let path = std::env::temp_dir().join(format!("one-audio-blocks-{}.wav", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let turn = std::f32::consts::TAU * 3000.0;
+    let samples: Vec<f32> = (0..8 * 44_100)
+        .map(|i| (turn * (i % 44_100) as f32 / 44_100.0).sin() * 0.5)
+        .collect();
+    let mut wav = Wav::create(&path, 44_100, 1).unwrap();
+    wav.push(&samples).unwrap();
+    wav.finish().unwrap();
+    let mut p = Project::default();
+    let id = p.add_media(path.clone(), 8 * SECOND, None, 1);
+    let group = p.append(id).unwrap();
+    p.set_speed(group, -100);
+    let heard = left(&p, 0, 7 * 48_000);
+    // In a pure tone each sample follows from the two before it.
+    let next = 2.0 * (turn / 48_000.0).cos();
+    let worst = heard[4_800..]
+        .windows(3)
+        .map(|w| (w[2] + w[0] - next * w[1]).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 0.005, "{worst}");
+    std::fs::remove_file(path).unwrap();
+}

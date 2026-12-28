@@ -177,7 +177,7 @@ impl Project {
         if [Some(&sound), picture.as_ref()]
             .into_iter()
             .flatten()
-            .any(|c| c.speed != 100 || c.ramp.is_some())
+            .any(|c| c.speed != crate::NORMAL || c.ramp.is_some())
         {
             return Err("속도가 100%인 녹화만 쓸 수 있습니다");
         }

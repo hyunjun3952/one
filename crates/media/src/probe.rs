@@ -28,8 +28,9 @@ pub fn probe(path: &Path) -> Result<Info> {
     }
     let shown = picture_stream(&input).map(|s| {
         let (width, height) = stored_size(&s.parameters());
-        let average = s.avg_frame_rate();
-        let rate = standard_rate(average.numerator() as f64 / average.denominator().max(1) as f64);
+        let [average, steps] =
+            [s.avg_frame_rate(), s.rate()].map(|r| r.numerator() as f64 / r.denominator().max(1) as f64);
+        let rate = standard_rate(average, steps);
         // A phone held upright records sideways and says so.
         let sideways = upright(&s).0 % 2 == 1;
         ((square_width(&input, &s, width), height), rate, sideways)
@@ -70,7 +71,9 @@ fn length(path: &Path, input: &mut format::context::Input) -> Result<i64> {
             // SAFETY: looks a codec's number up in a table.
             unsafe { ff::ffi::av_get_exact_bits_per_sample(s.parameters().id().into()) == 0 }
         });
-    if given > 0 && !guessed {
+    // Matroska may count its length from zero in a recording whose first time is later.
+    let late = input.format().name().starts_with("matroska") && container_start(input) > ff::ffi::AV_TIME_BASE as i64;
+    if given > 0 && !guessed && !late {
         return Ok(given);
     }
     Ok(match measure(path, input)? {
@@ -133,8 +136,9 @@ fn last_packet_end(input: &mut format::context::Input) -> Result<Option<i64>> {
     Ok(end)
 }
 
-/// Variable frame rate recordings report odd averages: take the nearest usual rate.
-fn standard_rate(fps: f64) -> Rate {
+/// Variable frame rate recordings report odd averages, and so do files with times rounded to milliseconds: take the
+/// nearest usual rate, or the usual one of the `steps` between pictures if that is about the average.
+fn standard_rate(fps: f64, steps: f64) -> Rate {
     // Some files do not say, and one frame a second would be the worst guess.
     let fps = if fps >= 1.0 { fps } else { 30.0 };
     const USUAL: [(u32, u32); 11] = [
@@ -151,10 +155,14 @@ fn standard_rate(fps: f64) -> Rate {
         (144, 1),
     ];
     let value = |(n, d): (u32, u32)| n as f64 / d as f64;
-    let (num, den) = USUAL
-        .into_iter()
-        .min_by(|a, b| (value(*a) - fps).abs().total_cmp(&(value(*b) - fps).abs()))
-        .filter(|&r| (value(r) - fps).abs() / value(r) < 0.0005)
+    let usual = |fps: f64| {
+        USUAL
+            .into_iter()
+            .min_by(|a, b| (value(*a) - fps).abs().total_cmp(&(value(*b) - fps).abs()))
+            .filter(|&r| (value(r) - fps).abs() / value(r) < 0.0005)
+    };
+    let (num, den) = usual(fps)
+        .or_else(|| usual(steps).filter(|&r| (value(r) - fps).abs() / fps < 0.05))
         .unwrap_or((fps.round().min(240.0) as u32, 1));
     Rate { num, den }
 }
