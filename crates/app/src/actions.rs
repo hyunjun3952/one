@@ -75,13 +75,9 @@ impl App {
                 });
             }
             Action::Unlink => {
-                let mut groups = self.timeline.selected_groups(&self.editor.project);
-                groups.sort_unstable();
-                groups.dedup();
+                let groups = self.timeline.selected_groups(&self.editor.project);
                 self.editor.edit(|p| {
-                    for group in groups {
-                        p.unlink(group);
-                    }
+                    p.unlink(&groups);
                 });
             }
             Action::Marker => self.editor.edit(|p| p.toggle_marker(t)),
@@ -219,9 +215,7 @@ impl App {
             groups.reverse();
         }
         self.editor.edit(|p| {
-            for group in groups {
-                p.shift_track(group, by);
-            }
+            p.shift_track(&groups, by);
         });
     }
 

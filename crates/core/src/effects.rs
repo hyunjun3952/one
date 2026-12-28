@@ -904,6 +904,7 @@ impl Project {
         let shift = [(l - r) / 2.0, (top - b) / 2.0];
         for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.transform)) {
             (t.x, t.y) = (t.x + shift[0], t.y + shift[1]);
+            *t = t.clamped();
         }
         let mut now = c.transform_at(t - c.start);
         let [x, y] = size.map(|s| ((1.0 - s / now.scale) / 2.0).clamp(0.0, 0.475));
@@ -947,7 +948,7 @@ impl Project {
         let Some(c) = self.clip_mut(clip) else { return };
         let key = c.keys.remove(i);
         if c.keys.is_empty() {
-            c.transform = key.transform;
+            (c.transform, c.stabilized) = (key.transform, false);
         }
     }
 

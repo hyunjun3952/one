@@ -214,7 +214,8 @@ impl Project {
     pub fn nest(&mut self, clips: &[u32]) -> Option<u32> {
         let groups = self.open_groups(clips);
         let picked = |c: &Clip| groups.contains(&c.group);
-        let open: Vec<&Clip> = groups.iter().flat_map(|&g| self.open_group(g)).collect();
+        let open = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
+        let open: Vec<&Clip> = open.filter(|c| picked(c)).collect();
         let from = open.iter().map(|c| c.start).min()?;
         let to = open.iter().map(|c| c.end()).max()?;
         let mut used: std::collections::HashSet<u32> = open.iter().map(|c| c.media).collect();
@@ -505,7 +506,7 @@ impl Clip {
         };
         if self.speed != 0 && excess(self) > 0 {
             // Without the ramp the clip uses less source, so what is too much is measured after.
-            (self.ramp, self.transition) = (None, None);
+            self.ramp = None;
             let delta = excess(self);
             if delta > 0 {
                 // Backwards, the end of the source is what the clip shows first.
@@ -513,6 +514,8 @@ impl Clip {
                     self.cut_end(delta);
                 } else {
                     self.cut_start(delta);
+                    // It no longer touches the clip that it came in over.
+                    self.transition = None;
                 }
             }
         }

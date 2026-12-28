@@ -698,3 +698,142 @@ fn picture_and_colour_settings_go_to_every_selected_clip_as_one_step() {
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     assert!(!offered(&drawn), "{drawn:?}");
 }
+
+/// Random actions, and drags on the timeline and the properties. Every edit is one undo step, drawing the window
+/// changes nothing, and what is left loads from its file.
+#[test]
+fn random_editing_keeps_the_project_whole() {
+    use Action::*;
+    let dialogs_and_sound = [
+        Import, Export, Save, SaveFrame, Record, PlayPause, Forward, Backward, OpenSource,
+    ];
+    let actions: Vec<Action> = (Action::ALL.iter().copied())
+        .filter(|a| !dialogs_and_sound.contains(a))
+        .collect();
+    let once = |app: &mut App, mut before: Project, what: String| {
+        let after = app.editor.project.clone();
+        if after != before {
+            app.editor.undo();
+            // Undo keeps the counter of ids.
+            before.keep_ids(&after);
+            assert!(app.editor.project == before, "{what}: undone");
+            app.editor.redo();
+            assert!(app.editor.project == after, "{what}: redone");
+        }
+        what
+    };
+    let fixed = std::env::var("ONE_FUZZ_SEED").ok().map(|s| s.parse::<u64>().unwrap());
+    let seeds = fixed.map_or(1..=5, |s| s..=s);
+    for seed in seeds {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut app = with_a_clip("random");
+        app.editor.edit(|p| {
+            let sound = p.add_media("a.wav".into(), 7 * SECOND, None, 1);
+            p.append(sound);
+        });
+        // A file dialog that stays open: no button opens another.
+        app.asking = Some(Default::default());
+        let ctx = egui::Context::default();
+        let draw = |app: &mut App, events| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            crate::tests::support::frame(&ctx, input, |ui| app.workspace(ui));
+        };
+        draw(&mut app, vec![]);
+        for step in 0..120 {
+            let before = app.editor.project.clone();
+            let what = if below(2) == 0 {
+                // The properties at the right, or the tracks between the tool strip and the status line.
+                let (corner, size) = [((930, 50), (260, 400)), ((60, 600), (1100, 150))][below(2)];
+                let mut at = || egui::pos2((corner.0 + below(size.0)) as f32, (corner.1 + below(size.1)) as f32);
+                let (from, to) = (at(), at());
+                let button = |pos, pressed| {
+                    let modifiers = egui::Modifiers::NONE;
+                    crate::tests::support::pointer(pos, egui::PointerButton::Primary, pressed, modifiers)
+                };
+                draw(&mut app, vec![egui::Event::PointerMoved(from)]);
+                draw(&mut app, vec![button(from, true)]);
+                draw(&mut app, vec![egui::Event::PointerMoved(to)]);
+                draw(&mut app, vec![button(to, false)]);
+                draw(&mut app, vec![]);
+                once(
+                    &mut app,
+                    before,
+                    format!("seed {seed} step {step}: drag {from} to {to}"),
+                )
+            } else {
+                app.playhead = (below(12 * 60) as Time * SECOND / 60).min(before.duration());
+                let action = actions[below(actions.len())];
+                app.run(action);
+                let what = format!("seed {seed} step {step}: {action:?}");
+                match action {
+                    Undo | Redo | OpenSequence | CloseSequence => what,
+                    _ => once(&mut app, before, what),
+                }
+            };
+            let after = app.editor.project.clone();
+            draw(&mut app, vec![]);
+            assert!(app.editor.project == after, "{what}: drawing changed the project");
+            one_core::save(&app.editor.root(), &app.editor.path).unwrap();
+            one_core::load(&app.editor.path).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+        }
+    }
+}
+
+/// The whole window and the edits of all of a long film at once.
+#[test]
+#[ignore = "timing; run scripts/dev.sh bench"]
+fn timing_editing_a_film_with_every_clip_selected() {
+    let ms = |start: std::time::Instant| start.elapsed().as_secs_f64() * 1000.0;
+    for clips in [3000, 10_000] {
+        let selected = || {
+            let mut app = app("long-selection");
+            app.editor
+                .edit(|p| *p = one_core::sample::cut_up("a.mp4".as_ref(), clips, 1));
+            app.run(Action::SelectAll);
+            app.run(Action::ZoomFit);
+            app
+        };
+        for (locked, name) in [(false, "selected"), (true, "selected and locked")] {
+            let mut app = selected();
+            app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.locked = locked));
+            let ctx = egui::Context::default();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)));
+            let mut frames = [0.0; 15].map(|_: f64| {
+                let input = egui::RawInput {
+                    screen_rect,
+                    ..Default::default()
+                };
+                let start = std::time::Instant::now();
+                crate::tests::support::frame(&ctx, input, |ui| app.workspace(ui));
+                ms(start)
+            });
+            frames.sort_by(f64::total_cmp);
+            println!("ONE_METRIC|window {clips} clips, all {name}, frame ms|{:.4}", frames[7]);
+        }
+        for action in [
+            Action::Duplicate,
+            Action::Unlink,
+            Action::LayerUp,
+            Action::Delete,
+            Action::RippleDelete,
+        ] {
+            let mut app = selected();
+            let before = app.editor.project.clone();
+            let start = std::time::Instant::now();
+            app.run(action);
+            println!("ONE_METRIC|edit {clips} clips, {action:?} all ms|{:.4}", ms(start));
+            assert!(app.editor.project != before, "{action:?}: nothing changed");
+        }
+    }
+}

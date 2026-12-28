@@ -113,7 +113,7 @@ fn ripple_deleting_a_title_over_one_recording_leaves_its_subtitles() {
     p.add_cue(6 * S, S, "later");
     p.toggle_marker(5 * S);
     // Nothing comes after the title: there is no gap to close, and nothing to shorten.
-    assert!(p.delete(group, true));
+    assert!(p.delete(&[group], true));
     assert_eq!(cues(&p), [(0, 4, "words"), (6, 7, "later")]);
     assert_eq!(p.markers[0].at, 5 * S);
     assert_eq!(p.duration(), 20 * S);
@@ -439,7 +439,7 @@ fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
         text: "가 나 다".to_owned(),
         words: vec![0, 2 * S, 4 * S],
     }]);
-    p.cut_time(S, 3 * S, |_| true);
+    p.cut_time(&[(S, 3 * S)], |_| true);
     assert_eq!(p.subtitles[0].text, "가 다");
     assert_eq!(p.subtitles[0].words, [0, 2 * S]);
 }

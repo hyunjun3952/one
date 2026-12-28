@@ -3,12 +3,13 @@ mod gpu;
 mod still;
 
 use crate::compose::Scaler;
+use crate::pool::Pool;
 use crate::{Demux, hdr, is_picture, open, picture_stream, shrunk, square_width, squared, upright};
 use anyhow::{Context as _, Result, bail, ensure};
 use deinterlace::{keep_one_field, own};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
-use gpu::{Pool, cuda, download};
+use gpu::{cuda, download};
 use one_core::{SECOND, Time, to_seconds};
 use std::cell::Cell;
 use std::collections::VecDeque;

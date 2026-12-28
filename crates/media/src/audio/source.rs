@@ -9,6 +9,10 @@ use one_core::{SECOND, Time, tick_time, ticks_in};
 use std::collections::VecDeque;
 use std::path::Path;
 
+/// How far ahead of where it is wanted compressed sound is decoded: a packet builds on those before it (Opus asks for
+/// 80 ms, a low-rate MP3 for up to 150 ms) and comes out silent or wrong without them.
+const PREROLL: Time = SECOND / 5;
+
 /// One audio stream of a file as stereo f32 at a chosen rate, starting at a chosen time.
 pub(super) struct Source {
     pub(super) demux: Demux,
@@ -55,8 +59,8 @@ impl Source {
         let index = *streams.get(stream as usize).context("audio stream is gone")?;
         let mut demux = Demux::new(input, index);
         let decoder = demux.decoder()?.audio()?;
-        if start > 0 {
-            demux.seek(start)?;
+        if start > PREROLL {
+            demux.seek(start - PREROLL)?;
         }
         Ok(Self {
             demux,
@@ -98,6 +102,14 @@ impl Source {
                 }
             };
             if !fed {
+                // What the resampler still holds, a fraction of a millisecond.
+                if let Some(mut resampler) = self.resampler.take() {
+                    let format = ff::format::Sample::F32(sample::Type::Packed);
+                    let mut out = frame::Audio::new(format, self.rate as usize / 10, ChannelLayout::STEREO);
+                    resampler.flush(&mut out)?;
+                    self.hand_on(out, None)?;
+                    return Ok(true);
+                }
                 // What the filter still holds.
                 if let Some(graph) = &mut self.denoise
                     && self.filtered.1.is_some()

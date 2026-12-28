@@ -190,7 +190,7 @@ fn random_edits_keep_every_invariant() {
                 2 => _ = p.insert_range(media, t.min(u), t.max(u), t),
                 3 => _ = p.split(t, None),
                 4 => _ = p.split(t, Some(group)),
-                5 => _ = p.delete(group, next().is_multiple_of(2)),
+                5 => _ = p.delete(&[group], next().is_multiple_of(2)),
                 6 => _ = p.move_group(group, t - u),
                 7 => _ = p.trim(clip, edge, t),
                 8 => _ = p.roll(clip, edge, t),
@@ -200,8 +200,8 @@ fn random_edits_keep_every_invariant() {
                 12 => _ = p.set_speed(group, (next() % 1200) as i32 - 100),
                 13 => _ = p.set_ramp(group, (next() % 900) as i32, (next() % 900) as i32),
                 14 => _ = p.overlay(media, t),
-                15 => _ = p.shift_track(group, (next() % 5) as i32 - 2),
-                16 => _ = p.unlink(group),
+                15 => _ = p.shift_track(&[group], (next() % 5) as i32 - 2),
+                16 => _ = p.unlink(&[group]),
                 17 => {
                     let ids: Vec<u32> = clips.iter().map(|c| c.0).filter(|_| next().is_multiple_of(2)).collect();
                     _ = p.link(&ids);

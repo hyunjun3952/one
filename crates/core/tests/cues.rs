@@ -10,7 +10,7 @@ fn ripple_deleting_a_title_over_one_recording_leaves_the_words_though_another_ti
     let first = title(&mut p, 2, 2);
     let second = title(&mut p, 10, 2);
     say(&mut p, &[1, 2, 3, 11, 30]);
-    assert!(p.delete(first, true));
+    assert!(p.delete(&[first], true));
     assert_eq!(said(&p), [1000, 2000, 3000, 11000, 30000]);
     assert_eq!(marked(&p), said(&p));
     assert_eq!(
@@ -30,7 +30,7 @@ fn words_on_a_recording_that_closes_up_go_with_it_and_those_before_it_stay() {
     let first = title(&mut p, 2, 2);
     title(&mut p, 10, 2);
     say(&mut p, &[3, 19, 26, 40]);
-    assert!(p.delete(first, true));
+    assert!(p.delete(&[first], true));
     assert_eq!(p.group(later).next().unwrap().start, 23 * S);
     assert_eq!(p.group(group).next().unwrap().start, 0);
     assert_eq!(said(&p), [3000, 19000, 24000, 38000]);
@@ -44,7 +44,7 @@ fn recordings_on_alternate_tracks_stay_in_step_when_a_title_goes() {
     let first = title(&mut p, 2, 2);
     title(&mut p, 10, 2);
     say(&mut p, &[3, 21]);
-    assert!(p.delete(first, true));
+    assert!(p.delete(&[first], true));
     assert_eq!(p.group(next).next().unwrap().start, 20 * S);
     assert_eq!(said(&p), [3000, 21000]);
 }
@@ -58,7 +58,7 @@ fn words_follow_the_lowest_picture_under_a_longer_overlay() {
     let middle = p.tracks[0].clips[1].group;
     let camera = cover(&mut p, 0, 60);
     say(&mut p, &[5, 15, 30]);
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     assert_eq!(p.group(camera).next().unwrap().start, 0);
     assert_eq!(said(&p), [5000, 20000]);
 }
@@ -75,7 +75,7 @@ fn music_under_a_cut_lets_the_words_close_up() {
     p.overlay(music, 0).unwrap();
     say(&mut p, &[5, 15, 30]);
     let middle = p.tracks[0].clips[1].group;
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     assert_eq!(said(&p), [5000, 20000]);
 }
 
@@ -249,7 +249,7 @@ fn a_ripple_delete_takes_the_words_of_its_clip() {
     p.split(4 * S, None);
     p.set_cues(vec![heard()]);
     let middle = p.tracks[0].clips[1].group;
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     assert_eq!(p.subtitles[0].text, "음 하나\n셋");
 }
 

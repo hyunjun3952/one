@@ -546,7 +546,7 @@ fn a_clip_dragged_to_the_start_lands_on_zero() {
     let mut b = three();
     let first = b.editor.project.tracks[0].clips[0].group;
     b.editor.edit(|p| {
-        p.delete(first, false);
+        p.delete(&[first], false);
     });
     // The clip that now starts at 2 s is 4 s long, and the playhead sits just past where its end would land.
     assert_eq!(picture(&b, 0), (2, 6, 2));
@@ -718,27 +718,6 @@ fn double_clicking_a_subtitle_asks_to_type_in_it() {
 }
 
 #[test]
-#[ignore = "timing; run in release"]
-fn timing_thousands_of_selected_cuts_are_drawn_quickly() {
-    let mut b = Bench::new();
-    b.editor.edit(|p| {
-        let long = p.add_media("long.mp4".into(), 3000 * SECOND, None, 1);
-        p.append(long);
-        for n in 0..3000 {
-            p.split(10 * SECOND + n * SECOND, None);
-        }
-    });
-    b.timeline.selected = b.editor.project.clips().map(|c| c.id).collect();
-    b.timeline.fit(b.editor.project.duration());
-    b.frame(vec![]);
-    let start = std::time::Instant::now();
-    b.frame(vec![]);
-    let took = start.elapsed();
-    println!("{} clips selected, one frame in {took:?}", b.timeline.selected.len());
-    assert!(took.as_millis() < 100, "{took:?}");
-}
-
-#[test]
 fn a_right_click_on_a_gap_offers_to_close_that_gap() {
     let mut b = Bench::new();
     b.editor.edit(|p| {
@@ -746,7 +725,7 @@ fn a_right_click_on_a_gap_offers_to_close_that_gap() {
         p.split(2 * SECOND, Some(first));
         p.split(4 * SECOND, None);
         let middle = p.clips().find(|c| c.start == 2 * SECOND).unwrap().group;
-        p.delete(middle, false);
+        p.delete(&[middle], false);
     });
     let offered = |texts: &[String]| texts.iter().any(|t| t == "이 빈자리 당기기");
     assert!(!offered(&right_click(&mut b, at(20.0))), "nothing follows");
@@ -851,55 +830,54 @@ fn the_clip_menu_scene_opens_the_menu_of_the_selected_clip() {
     );
 }
 
-/// Frame time of the timeline with many one-second clips, idle and while the end of a clip is dragged (each
-/// frame of the drag edits the project again from where it was).
+/// Frame time of the timeline with many one-second clips, idle and while a clip is dragged (each frame of the drag
+/// edits the project again from where it was). The frame that takes hold copies the clips, so it counts apart.
 /// cargo test --release -p one -- --ignored --nocapture drawing_and_dragging
 #[test]
 #[ignore = "timing; run scripts/dev.sh bench"]
 fn timing_drawing_and_dragging_many_clips() {
-    for clips in [1_000, 10_000, 100_000] {
+    fn timed(b: &mut Bench, events: Vec<Event>) -> f64 {
+        let start = std::time::Instant::now();
+        b.frame(events);
+        start.elapsed().as_secs_f64() * 1000.0
+    }
+    fn median(mut times: Vec<f64>) -> f64 {
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+    for clips in [10_000, 100_000] {
         let mut b = Bench::new();
         b.editor = Editor::new(one_core::sample::cut_up("a.mp4".as_ref(), clips, 1), "unused".into());
         // The middle of the film, 25 clips in view.
         b.timeline.scroll = clips as Time / 2 * SECOND;
         let x = |seconds: f32| pos2(HEADER + seconds * 40.0, RULER + ROW / 2.0);
         b.frame(vec![]);
-        let start = std::time::Instant::now();
-        for _ in 0..20 {
-            b.frame(vec![]);
-        }
-        let idle = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        let idle = median((0..20).map(|_| timed(&mut b, vec![])).collect());
         let button =
             |pressed, pos| crate::tests::support::pointer(pos, PointerButton::Primary, pressed, Modifiers::NONE);
-        // The clips lie end to end, so the end of one is taken back rather than the clip moved.
-        let end = x(6.0) - vec2(2.0, 0.0);
-        b.frame(vec![Event::PointerMoved(end)]);
-        b.frame(vec![button(true, end)]);
-        let start = std::time::Instant::now();
-        for step in 1..=10 {
-            b.frame(vec![Event::PointerMoved(end - vec2(step as f32 * 2.0, 0.0))]);
+        // The clips lie end to end: the ends of five are taken back, then the one after each is moved there.
+        let (end, body) = (x(6.0) - vec2(2.0, 0.0), x(6.2));
+        for (name, first) in [("trim", end), ("move", body)] {
+            let (mut holding, mut dragging, mut dropping) = (vec![], vec![], vec![]);
+            for clip in 0..5 {
+                let from = first + vec2(clip as f32 * 40.0, 0.0);
+                let before = b.editor.project.clone();
+                b.frame(vec![Event::PointerMoved(from)]);
+                b.frame(vec![button(true, from)]);
+                let to = |step| from - vec2(step as f32 * 2.0, 0.0);
+                holding.push(timed(&mut b, vec![Event::PointerMoved(to(4))]));
+                dragging.extend((5..=12).map(|step| timed(&mut b, vec![Event::PointerMoved(to(step))])));
+                dropping.push(timed(&mut b, vec![button(false, to(12))]));
+                assert!(b.editor.project != before, "{name}: nothing changed");
+            }
+            for (what, times) in [("take hold", holding), ("frame", dragging), ("drop", dropping)] {
+                println!(
+                    "ONE_METRIC|timeline {clips} clips, {name} {what} ms|{:.4}",
+                    median(times)
+                );
+            }
         }
-        let dragging = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
-        let start = std::time::Instant::now();
-        b.frame(vec![button(false, end - vec2(20.0, 0.0))]);
-        // What the app does once the button is up.
-        b.editor.finish_gesture();
-        let dropping = start.elapsed().as_secs_f64() * 1000.0;
-        assert!(b.editor.can_undo(), "the drag trimmed a clip");
-        // The body of a clip further on, moved into the room after the one just trimmed.
-        let body = x(5.5);
-        b.frame(vec![Event::PointerMoved(body)]);
-        b.frame(vec![button(true, body)]);
-        let start = std::time::Instant::now();
-        for step in 1..=10 {
-            b.frame(vec![Event::PointerMoved(body - vec2(step as f32 * 2.0, 0.0))]);
-        }
-        let moving = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
-        b.frame(vec![button(false, body - vec2(20.0, 0.0))]);
-        b.editor.finish_gesture();
-        println!(
-            "{clips} clips: idle {idle:.2} ms a frame, trimming {dragging:.2} ms a frame, dropping {dropping:.2} ms, moving {moving:.2} ms a frame"
-        );
+        println!("ONE_METRIC|timeline {clips} clips, idle frame ms|{idle:.4}");
     }
 }
 

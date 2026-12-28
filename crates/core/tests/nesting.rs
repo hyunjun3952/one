@@ -49,7 +49,7 @@ fn a_deleted_sequence_leaves_the_project_and_undo_brings_it_back() {
     let (mut p, _) = film(10);
     let group = nest_all(&mut p).unwrap();
     let before = p.clone();
-    assert!(p.delete(group, false));
+    assert!(p.delete(&[group], false));
     assert_eq!(sequences(&p), 0);
     let file = p.media[0].clone();
     p.relink(file.id, "short.mkv".into(), 5 * S, file.video, 1).unwrap();
@@ -315,5 +315,23 @@ fn the_cuts_of_a_sequence_with_another_frame_rate_come_out_on_frames() {
         assert_eq!(t.clips[0].end(), t.clips[1].start);
         assert_eq!(t.clips[1].start, p.rate.snap(t.clips[1].start));
         assert_eq!(t.clips[1].start, t.clips[1].source_in, "the same is played at a moment");
+    }
+}
+
+#[test]
+fn a_dissolve_into_a_sequence_stays_when_the_sequence_gets_shorter() {
+    let (mut p, _) = film(10);
+    p.split(4 * S, None);
+    let right = p.tracks[0].clips[1].id;
+    let (kind, duration) = (TransitionKind::Dissolve, S);
+    p.set_transition(right, Some(Transition { kind, duration }));
+    let group = p.nest(&[right]).unwrap();
+    let sequence = sequence_of(&p, group);
+    let mut inner = p.open_sequence(sequence).unwrap();
+    assert!(inner.remove_ranges(&[(3 * S, 4 * S)]));
+    p.set_sequence(sequence, inner);
+    for track in &p.tracks {
+        assert_eq!(track.clips[1].duration, 5 * S);
+        assert!(track.clips[1].transition.is_some());
     }
 }

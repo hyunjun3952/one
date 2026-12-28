@@ -169,7 +169,7 @@ fn a_dissolve_plays_the_previous_clip_past_its_end() {
     assert_eq!(p.layers(6 * S).len(), 1);
     // Without a touching clip before it, it comes out of black.
     let first = clip(&p, 0).group;
-    p.delete(first, false);
+    p.delete(&[first], false);
     let l = p.layers(5 * S);
     assert_eq!((l.len(), l[0].opacity), (1, 0.5));
 }

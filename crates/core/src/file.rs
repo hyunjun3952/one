@@ -3,6 +3,7 @@ use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
 use crate::{Generated, Project, Shared};
 use anyhow::{Context, Result, ensure};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -42,16 +43,22 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
 
 pub fn load(path: &Path) -> Result<Project> {
     let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-    let mut file: File<Value> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
+    // The version alone first: only an older file is worth reading into a tree to change it.
+    let file: File<IgnoredAny> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
     ensure!(
         (1..=VERSION).contains(&file.version),
         "버전 {} 프로젝트를 열려면 앱을 업데이트하세요",
         file.version
     );
-    if file.version < 11 {
-        refine_speeds(&mut file.project);
-    }
-    let mut p: Project = serde_json::from_value(file.project).context("손상된 프로젝트 파일")?;
+    let read = if file.version < 11 {
+        serde_json::from_slice::<File<Value>>(&bytes).and_then(|mut old| {
+            refine_speeds(&mut old.project);
+            serde_json::from_value(old.project)
+        })
+    } else {
+        serde_json::from_slice::<File<Project>>(&bytes).map(|f| f.project)
+    };
+    let mut p = read.context("손상된 프로젝트 파일")?;
     if file.version == 1 {
         repair_overlaps(&mut p);
     }

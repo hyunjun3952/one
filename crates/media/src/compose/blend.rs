@@ -105,6 +105,10 @@ impl Layer<'_> {
             under: [[128.0; LANES]; 2],
             over: [[128.0; LANES]; 2],
         };
+        if self.exact {
+            self.gather_exact((rows, ys), uv_row, top, from, blocks, &mut strip);
+            return strip;
+        }
         for block in 0..blocks {
             let x = from + block;
             let mut first_uv = None;
@@ -112,48 +116,68 @@ impl Layer<'_> {
                 for dx in 0..2 {
                     let lane = block * 2 + dx;
                     strip.y[dy][lane] = rows[dy * ys + x * 2 + dx] as f32;
-                    let uv = if self.exact {
-                        // The position is not needed then, only that the picture is here.
-                        Some([0.0; 2])
-                    } else {
-                        let at = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
-                        self.p.sample(at.0, at.1, self.turn)
+                    let at = ((x * 2 + dx) as f32 + 0.5, (top + dy) as f32 + 0.5);
+                    let Some(uv) = self.p.sample(at.0, at.1, self.turn) else {
+                        continue;
                     };
-                    let Some(uv) = uv else { continue };
                     first_uv = first_uv.or(Some(uv));
                     strip.covered[dy][lane] = true;
-                    let read = |plane: &Plane| {
-                        if self.exact {
-                            plane.data[(top + dy) * plane.stride + x * 2 + dx]
-                        } else {
-                            plane.sample(uv, 0)
-                        }
-                    };
-                    strip.up[dy][lane] = read(self.luma) as f32;
+                    strip.up[dy][lane] = self.luma.sample(uv, 0) as f32;
                     strip.a[dy][lane] = self
                         .alpha
-                        .map_or(self.opacity, |alpha| self.opacity * read(alpha) as f32 / 255.0);
+                        .map_or(self.opacity, |alpha| self.opacity * alpha.sample(uv, 0) as f32 / 255.0);
                 }
             }
             // Nothing of the layer here: the picture below stays as it is.
             let Some(first_uv) = first_uv else { continue };
             // The chroma sample sits in the middle of the block, as the picture's own do.
-            let pair = if self.exact {
-                let pair = &self.chroma.data[(top / 2) * self.chroma.stride + x * 2..][..2];
-                [pair[0] as f32, pair[1] as f32]
-            } else {
-                let centre = self
-                    .p
-                    .sample((x * 2 + 1) as f32, (top + 1) as f32, self.turn)
-                    .unwrap_or(first_uv);
-                self.chroma.sample_pair(centre)
-            };
+            let centre = self
+                .p
+                .sample((x * 2 + 1) as f32, (top + 1) as f32, self.turn)
+                .unwrap_or(first_uv);
+            let pair = self.chroma.sample_pair(centre);
             for k in 0..2 {
                 strip.under[k][block * 2..][..2].fill(uv_row[x * 2 + k] as f32);
                 strip.over[k][block * 2..][..2].fill(pair[k]);
             }
         }
         strip
+    }
+
+    /// `gather` for a layer that lies on the canvas pixel for pixel: whole runs are read, and nothing is sampled.
+    #[inline(always)]
+    fn gather_exact(
+        &self,
+        (rows, ys): (&[u8], usize),
+        uv_row: &[u8],
+        top: usize,
+        from: usize,
+        blocks: usize,
+        strip: &mut Strip,
+    ) {
+        let run = from * 2..(from + blocks) * 2;
+        let read = |to: &mut Lanes, from: &[u8]| to.iter_mut().zip(from).for_each(|(to, &v)| *to = v as f32);
+        for dy in 0..2 {
+            strip.covered[dy][..blocks * 2].fill(true);
+            read(&mut strip.y[dy], &rows[dy * ys..][run.clone()]);
+            let at = |plane: &Plane| (top + dy) * plane.stride;
+            read(&mut strip.up[dy], &self.luma.data[at(self.luma)..][run.clone()]);
+            match self.alpha {
+                Some(alpha) => {
+                    read(&mut strip.a[dy], &alpha.data[at(alpha)..][run.clone()]);
+                    strip.a[dy].iter_mut().for_each(|a| *a = self.opacity * *a / 255.0);
+                }
+                None => strip.a[dy] = [self.opacity; LANES],
+            }
+        }
+        let over = &self.chroma.data[top / 2 * self.chroma.stride..][run.clone()];
+        for (to, from) in [(&mut strip.under, &uv_row[run]), (&mut strip.over, over)] {
+            for (i, pair) in from.as_chunks::<2>().0.iter().enumerate() {
+                for k in 0..2 {
+                    to[k][i * 2..][..2].fill(pair[k] as f32);
+                }
+            }
+        }
     }
 
     /// Mixes the two in RGB, where the blend modes are defined.
@@ -254,6 +278,9 @@ pub(super) fn draw_plane(
     {
         return lay_plane(out, stride, size, from, alpha, opacity);
     }
+    if alpha.is_none() && p.angle == 0.0 && p.turn == 0 {
+        return move_plane(out, stride, size, from, p, opacity);
+    }
     let turn = p.angle.sin_cos();
     parallel_rows(&mut out[..stride * size.1], stride, |first, rows| {
         for (j, line) in rows.chunks_mut(stride).enumerate() {
@@ -274,6 +301,56 @@ pub(super) fn draw_plane(
                             new
                         };
                     }
+                }
+            }
+        }
+    });
+}
+
+/// `draw_plane` for an opaque picture that is not turned: every row reads the same columns.
+fn move_plane(out: &mut [u8], stride: usize, size: (usize, usize), from: &Plane, p: &Placement, opacity: f32) {
+    let step = from.step;
+    let [l, t, r, b] = p.crop;
+    let place = |at: usize| (at as f32 + 0.5) * step as f32;
+    // A row through the middle and a column through the middle, each cut only at its own two ends.
+    let (across, down) = (
+        Placement {
+            crop: [l, 0.0, r, 0.0],
+            ..*p
+        },
+        Placement {
+            crop: [0.0, t, 0.0, b],
+            ..*p
+        },
+    );
+    let turn = (0.0, 1.0);
+    let columns: Vec<_> = (0..size.0)
+        .map(|x| {
+            let uv = across.sample(place(x), p.centre[1], turn)?;
+            let ([x0, x1], _, fx, _) = from.around(uv);
+            Some((x0 * step, x1 * step, fx))
+        })
+        .collect();
+    let left = columns.iter().position(Option::is_some).unwrap_or(0) * step;
+    let columns: Vec<_> = columns.into_iter().flatten().collect();
+    parallel_rows(&mut out[..stride * size.1], stride, |first, rows| {
+        for (j, line) in rows.chunks_mut(stride).enumerate() {
+            let Some(uv) = down.sample(p.centre[0], place(first + j), turn) else {
+                continue;
+            };
+            let (_, [y0, y1], _, fy) = from.around(uv);
+            let [above, below] = [y0, y1].map(|y| &from.data[y * from.stride..][..from.width * step]);
+            for (pixel, &(x0, x1, fx)) in line[left..].chunks_mut(step).zip(&columns) {
+                for (channel, out) in pixel.iter_mut().enumerate() {
+                    let at = |row: &[u8], x: usize| row[x + channel] as f32;
+                    let top = at(above, x0) + (at(above, x1) - at(above, x0)) * fx;
+                    let bottom = at(below, x0) + (at(below, x1) - at(below, x0)) * fx;
+                    let new = byte(top + (bottom - top) * fy);
+                    *out = if opacity < 1.0 {
+                        byte(*out as f32 + (new as f32 - *out as f32) * opacity)
+                    } else {
+                        new
+                    };
                 }
             }
         }

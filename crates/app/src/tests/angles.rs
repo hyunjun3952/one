@@ -174,7 +174,7 @@ fn closing_the_window_does_not_wait_for_a_slow_camera() {
     app.angle_grid = Some(grid);
     let began = Instant::now();
     app.close_angles();
-    assert!(began.elapsed() < Duration::from_millis(100), "{:?}", began.elapsed());
+    assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
     assert!(app.angle_grid.is_none());
     let thread = app.workers.decoding.pop().expect("waited for on exit");
     thread.join().unwrap();

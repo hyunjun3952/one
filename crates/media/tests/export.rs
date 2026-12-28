@@ -77,7 +77,7 @@ fn cut_and_export_keeps_the_right_frames_and_sound() {
     assert!(p.split(2 * SECOND, None));
     assert!(p.split(5 * SECOND, None));
     let middle = p.tracks[0].clips[1].group;
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     let frames = p.rate.frame_at(p.duration());
     assert!((148..=151).contains(&frames), "{frames} frames");
 

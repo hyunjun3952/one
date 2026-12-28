@@ -353,7 +353,7 @@ fn a_tracked_blur_follows_on_into_the_next_clip() {
     p.split(2 * half, None);
     p.split(3 * half, None);
     let middle = p.tracks[0].clips[1].group;
-    p.delete(middle, true);
+    p.delete(&[middle], true);
     let length = p.duration();
     let adjust = boxed(&mut p, length);
     let keys = track(&p, adjust, &mut |_| true).unwrap().unwrap();

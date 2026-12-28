@@ -1,5 +1,6 @@
 //! Copies of clips, to put somewhere else on the timeline.
 use crate::{Clip, Generated, Media, Project, Time, TrackKind};
+use std::collections::{HashMap, HashSet};
 
 /// Clips taken off a timeline, each with the place of its track among those of its kind, and their media,
 /// for a timeline that lacks them (a nested sequence and the one around it).
@@ -15,7 +16,8 @@ impl Copied {
 impl Project {
     /// The whole groups of these clips.
     pub fn copy_clips(&self, clips: &[u32]) -> Copied {
-        let groups: Vec<u32> = clips.iter().filter_map(|&id| Some(self.clip(id)?.group)).collect();
+        let ids: HashSet<u32> = clips.iter().copied().collect();
+        let groups: HashSet<u32> = self.clips().filter(|c| ids.contains(&c.id)).map(|c| c.group).collect();
         let mut copied = Vec::new();
         for kind in [TrackKind::Video, TrackKind::Audio] {
             for (n, track) in self.tracks_of(kind).into_iter().enumerate() {
@@ -30,12 +32,8 @@ impl Project {
                 }
             }
         }
-        let media = self
-            .media
-            .iter()
-            .filter(|m| copied.iter().any(|c| c.2.media == m.id))
-            .cloned()
-            .collect();
+        let used: HashSet<u32> = copied.iter().map(|c| c.2.media).collect();
+        let media = self.media.iter().filter(|m| used.contains(&m.id)).cloned().collect();
         Copied(copied, media)
     }
 
@@ -71,7 +69,7 @@ impl Project {
         if copied.0.iter().any(|c| c.2.end() + shift >= crate::TIMELINE_LIMIT) {
             return Vec::new();
         }
-        let mut groups: Vec<(u32, u32)> = Vec::new();
+        let mut groups = HashMap::new();
         let mut new = Vec::new();
         let mut medias: Vec<(u32, u32)> = Vec::new();
         for (kind, n, clip) in &copied.0 {
@@ -83,14 +81,7 @@ impl Project {
             if clip.speed != 0 && !clip.fit_source(self.source_length(media), self.rate) {
                 continue;
             }
-            let group = match groups.iter().find(|g| g.0 == clip.group) {
-                Some(g) => g.1,
-                None => {
-                    let group = self.id();
-                    groups.push((clip.group, group));
-                    group
-                }
-            };
+            let group = *groups.entry(clip.group).or_insert_with(|| self.id());
             let mut clip = Clip {
                 id: self.id(),
                 group,
@@ -115,8 +106,9 @@ impl Project {
                 })
                 .unwrap_or_else(|| self.add_track(*kind));
             // The neighbour it dissolves from came just before it, but maybe onto another track.
-            let mut there = self.tracks[track].clips.iter();
-            if !there.any(|c| new.last() == Some(&c.id) && c.end() == clip.start) {
+            let there = &self.tracks[track].clips;
+            let previous = there.get(there.partition_point(|c| c.end() < clip.start));
+            if previous.is_none_or(|c| new.last() != Some(&c.id) || c.end() != clip.start) {
                 clip.transition = None;
             }
             new.push(clip.id);

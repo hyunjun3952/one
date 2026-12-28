@@ -24,6 +24,7 @@ mod modnet;
 #[path = "no_modnet.rs"]
 mod modnet;
 mod motion;
+mod pool;
 mod probe;
 mod proxy;
 mod render;

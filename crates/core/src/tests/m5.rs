@@ -145,7 +145,7 @@ fn nesting_folds_clips_into_one_and_unnesting_brings_them_back() {
     let inner = p.sequence(outer[0].media).unwrap();
     assert_eq!(inner.duration(), 4 * S);
     assert_eq!(inner.layers(2 * S).len(), 2);
-    assert_eq!(p.files_read(), ["a.mkv"; 2].map(std::path::PathBuf::from));
+    assert_eq!(p.files_read(), [std::path::PathBuf::from("a.mkv")]);
     assert_eq!(p.layers(2 * S).len(), 1);
     // Trimmed, only what is left comes out.
     let id = p.group(g).next().unwrap().id;
@@ -171,7 +171,7 @@ fn relinking_reaches_into_nested_sequences() {
         rate: Rate { num: 60, den: 1 },
     });
     p.relink(p.media[0].id, "b.mkv".into(), 10 * S, info, 1).unwrap();
-    assert_eq!(p.files_read(), ["b.mkv"; 2].map(std::path::PathBuf::from));
+    assert_eq!(p.files_read(), [std::path::PathBuf::from("b.mkv")]);
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn a_ramped_clip_stretches_along_its_speed_line() {
     let (mut p, g, v) = one_recording();
     p.split(8 * S, None);
     let rest = p.tracks[0].clips[1].group;
-    p.delete(rest, false);
+    p.delete(&[rest], false);
     // 8 s of source at 100 % rising to 300 %: 4 s on the timeline, 2 s of source left over.
     assert!(p.set_ramp(g, 100, 300));
     let before = p.clip(v).unwrap().source_at(2 * S);

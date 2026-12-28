@@ -67,9 +67,9 @@ fn split_cuts_all_tracks_and_keeps_source_position() {
 fn ripple_delete_closes_the_gap_and_plain_delete_keeps_it() {
     let (mut p, a, _) = project();
     let mut keep = p.clone();
-    assert!(p.delete(a, true));
+    assert!(p.delete(&[a], true));
     assert_eq!(spans(&p, 0), [(0, 10)]);
-    assert!(keep.delete(a, false));
+    assert!(keep.delete(&[a], false));
     assert_eq!(spans(&keep, 0), [(10, 20)]);
 }
 
@@ -115,7 +115,7 @@ fn ripple_never_desyncs_or_overlaps() {
         mix: Default::default(),
         clips: vec![long, late].into(),
     });
-    p.delete(a, true);
+    p.delete(&[a], true);
     // The late music clip can only move 3 s before hitting the long one, so everything moves 3 s.
     assert_eq!(spans(&p, 0), [(7, 17)]);
     assert_eq!(spans(&p, 3), [(0, 15), (15, 16)]);
@@ -175,7 +175,7 @@ fn undo_redo() {
     let mut h = History::default();
     let original = p.clone();
     h.record(p.clone());
-    p.delete(a, true);
+    p.delete(&[a], true);
     let deleted = p.clone();
     assert!(h.undo(&mut p));
     assert_eq!(p, original);
@@ -234,7 +234,7 @@ fn media_search_ignores_case_and_matches_the_file_name_only() {
 #[test]
 fn unlink_frees_every_clip_and_link_joins_them_again() {
     let (mut p, a, _) = project();
-    assert!(p.unlink(a));
+    assert!(p.unlink(&[a]));
     let ids: Vec<u32> = p.tracks.iter().map(|t| t.clips[0].id).collect();
     let groups: std::collections::HashSet<u32> = p.tracks.iter().map(|t| t.clips[0].group).collect();
     assert_eq!(groups.len(), 3);
@@ -315,7 +315,7 @@ fn markers_stay_sorted_toggle_and_follow_ripple_deletes() {
     p.toggle_marker(12 * S);
     p.toggle_marker(12 * S);
     assert_eq!(marker_times(&p), [5 * S, 15 * S]);
-    p.delete(a, true);
+    p.delete(&[a], true);
     assert_eq!(marker_times(&p), [5 * S], "the one inside goes, the later one moves");
 }
 
@@ -337,10 +337,10 @@ fn overlay_uses_a_free_track_above() {
 #[test]
 fn shift_track_moves_a_picture_up_and_down() {
     let (mut p, a, _) = project();
-    assert!(p.shift_track(a, 1));
+    assert!(p.shift_track(&[a], 1));
     assert_eq!(p.tracks.iter().filter(|t| t.kind == TrackKind::Video).count(), 2);
-    assert!(p.shift_track(a, -1));
-    assert!(!p.shift_track(a, -1), "nothing below V1");
+    assert!(p.shift_track(&[a], -1));
+    assert!(!p.shift_track(&[a], -1), "nothing below V1");
     assert_eq!(spans(&p, 0), [(0, 10), (10, 20)]);
 }
 
@@ -349,9 +349,9 @@ fn tracks_stay_until_removed_and_v1_always_stays() {
     let (mut p, a, _) = project();
     let v2 = p.add_track(TrackKind::Video);
     p.add_track(TrackKind::Audio);
-    assert!(p.shift_track(a, 1));
+    assert!(p.shift_track(&[a], 1));
     assert_eq!(p.tracks[v2].clips.len(), 1);
-    assert!(p.shift_track(a, -1));
+    assert!(p.shift_track(&[a], -1));
     // The emptied V2 is not dropped behind the user's back.
     assert_eq!(p.tracks_of(TrackKind::Video).len(), 2);
     assert!(p.remove_empty_tracks());
@@ -389,8 +389,8 @@ fn early_sound() -> (Project, u32, u32) {
     let b = p.add_media("b.mkv".into(), 30 * S, info, 1);
     let a = p.append(a).unwrap();
     let b = p.append_range(b, 5 * S, 25 * S).unwrap();
-    p.unlink(a);
-    p.unlink(b);
+    p.unlink(&[a]);
+    p.unlink(&[b]);
     let sound = p.tracks[1].clips[1].id;
     p.roll(sound, Edge::Start, 8 * S);
     for n in 0..2 {
@@ -414,7 +414,7 @@ fn a_ripple_delete_moves_a_sound_that_begins_before_its_picture() {
         text: "words".into(),
         words: Vec::new(),
     }]);
-    assert!(p.delete(a, true));
+    assert!(p.delete(&[a], true));
     assert_eq!((spans(&p, 0), spans(&p, 1)), (vec![(2, 22)], vec![(0, 22)]));
     assert_eq!(p.subtitles[0].start, 4 * S, "the words stay with the picture");
 }
@@ -423,15 +423,15 @@ fn a_ripple_delete_moves_a_sound_that_begins_before_its_picture() {
 fn a_ripple_delete_leaves_a_linked_sound_that_has_no_room() {
     let (mut p, _, b) = early_sound();
     let c = p.append(p.media[0].id).unwrap();
-    p.unlink(c);
+    p.unlink(&[c]);
     // Sound under the whole of `b`, linked to the picture after it.
     let (picture, sound) = (p.tracks[0].clips[2].id, p.tracks[1].clips[1].id);
-    assert!(p.unlink(b));
+    assert!(p.unlink(&[b]));
     assert!(p.link(&[picture, sound]));
     let b = p.tracks[0].clips[1].group;
     p.trim(sound, Edge::End, 31 * S);
     let before = p.tracks[1].clips.clone();
-    assert!(p.delete(b, true));
+    assert!(p.delete(&[b], true));
     assert_eq!(spans(&p, 0), [(0, 10), (30, 40)]);
     assert_eq!(p.tracks[1].clips, before);
 }
@@ -464,7 +464,7 @@ fn drift(p: &Project, group: u32) -> Time {
 /// The J-cut alone, its sound at 8 s and its picture at 10 s, with nothing before it.
 fn early_sound_alone() -> (Project, u32) {
     let (mut p, a, b) = early_sound();
-    assert!(p.delete(a, false));
+    assert!(p.delete(&[a], false));
     (p, b)
 }
 
@@ -557,7 +557,7 @@ fn a_second_ramp_leaves_no_gap_or_jump_in_a_cut_sound_and_stays_in_the_file() {
         let group = p.append(film).unwrap();
         p.append(film).unwrap();
         let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
-        assert!(p.unlink(group));
+        assert!(p.unlink(&[group]));
         let by = p.rate.frame_time(by);
         let to = if edge == Edge::Start { by } else { 20 * S - by };
         assert!(p.trim(picture, edge, to) && p.link(&[picture, sound]));
@@ -593,7 +593,7 @@ fn a_sound_that_ends_before_the_edit_moves_with_its_picture() {
         let film = p.add_media("a.mkv".into(), 10 * S, Some(video_info(1920, 1080)), 1);
         let group = p.overlay(film, 2 * S).unwrap();
         let ids: Vec<u32> = p.group(group).map(|c| c.id).collect();
-        assert!(p.unlink(group) && p.trim(ids[1], Edge::End, 9 * S));
+        assert!(p.unlink(&[group]) && p.trim(ids[1], Edge::End, 9 * S));
         let end = p.add_media("end.wav".into(), 2 * S, None, 1);
         let third = p.overlay(end, 11 * S).unwrap();
         let third = p.group(third).next().unwrap().id;
@@ -638,7 +638,7 @@ fn clips_turned_round_after_a_high_speed_stay_in_sync_and_in_the_file() {
         let group = p.append(film).unwrap();
         let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
         let frame = p.rate.frame_time(1);
-        assert!(p.unlink(group));
+        assert!(p.unlink(&[group]));
         p.trim(picture, Edge::Start, late * frame);
         p.trim(picture, Edge::End, length - early * frame);
         assert!(p.link(&[picture, sound]));
@@ -690,7 +690,7 @@ fn a_faster_clip_with_a_longer_sound_leaves_no_gap_after_it() {
     let group = p.append(film).unwrap();
     p.append(film).unwrap();
     let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
-    assert!(p.unlink(group) && p.trim(picture, Edge::End, 6 * S) && p.link(&[picture, sound]));
+    assert!(p.unlink(&[group]) && p.trim(picture, Edge::End, 6 * S) && p.link(&[picture, sound]));
     p.toggle_marker(5 * S);
     p.toggle_marker(8 * S);
     assert!(p.set_speed(p.clip(picture).unwrap().group, 200));
@@ -706,7 +706,7 @@ fn a_short_steep_ramp_is_one_line_over_clips_that_end_apart() {
     let group = p.append(film).unwrap();
     p.set_format(p.size, Rate { num: 24, den: 1 });
     let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
-    assert!(p.unlink(group) && p.trim(sound, Edge::End, 39 * S / 4) && p.link(&[picture, sound]));
+    assert!(p.unlink(&[group]) && p.trim(sound, Edge::End, 39 * S / 4) && p.link(&[picture, sound]));
     let group = p.clip(picture).unwrap().group;
     assert!(p.set_ramp(group, 800, 400));
     assert!(p.open_group(group).all(|c| p.group_speed(c) == (800, Some(400))));
@@ -719,7 +719,7 @@ fn a_clip_between_two_linked_ones_moves_with_the_later_one() {
         let (mut p, group) = camera_and_longer_mic(1);
         let mic = p.open_group(group).max_by_key(|c| c.end()).unwrap().id;
         let track = p.track_index(mic).unwrap();
-        assert!(p.unlink(group));
+        assert!(p.unlink(&[group]));
         p.split(5 * S, Some(p.clip(mic).unwrap().group));
         p.split(12 * S, Some(p.tracks[track].clips[1].group));
         let effect = p.add_media("effect.wav".into(), 2 * S, None, 1);
@@ -1016,7 +1016,7 @@ fn moving_up_stops_at_the_track_limit() {
     let (mut p, ..) = project();
     let group = p.tracks[0].clips[0].group;
     for _ in 0..40 {
-        p.shift_track(group, 1);
+        p.shift_track(&[group], 1);
     }
     assert_eq!(p.tracks_of(TrackKind::Video).len(), MAX_TRACKS);
 }
@@ -1317,4 +1317,127 @@ fn srt_entries_without_a_blank_line_between_them_are_separate() {
     let cues = srt::parse(text).unwrap();
     let read: Vec<_> = cues.iter().map(|c| (c.start / S, c.text.as_str())).collect();
     assert_eq!(read, [(1, "A\n7"), (3, "B --> C")]);
+}
+
+/// Edits of a large selection take one pass over the clips. What they leave is what one group after the other does.
+#[test]
+fn an_edit_of_many_groups_does_what_one_after_the_other_does() {
+    let mut x = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = move |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    // The groups by their members: which number a new one gets does not matter.
+    let plain = |mut p: Project| {
+        let mut numbers = std::collections::HashMap::new();
+        for c in p.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            let next = numbers.len() as u32;
+            c.group = *numbers.entry(c.group).or_insert(next);
+        }
+        p.next_id = 0;
+        p
+    };
+    for round in 0..400 {
+        let (mut p, ..) = project();
+        for t in 1..20 {
+            p.split(t * S, None);
+            if below(3) == 0 {
+                p.add_cue(t * S - S / 2, S * 3 / 4, "말");
+                p.toggle_marker(t * S);
+            }
+        }
+        // Sounds that begin before their picture.
+        for _ in 0..below(6) {
+            let (n, early) = (1 + below(19), (1 + below(5)) as Time * S / 4);
+            for track in &mut p.tracks[1..] {
+                if let [.., before, c] = &mut track.clips[..=n]
+                    && before.duration > early
+                    && c.source_in >= early
+                {
+                    before.duration -= early;
+                    (c.start, c.source_in, c.duration) = (c.start - early, c.source_in - early, c.duration + early);
+                }
+            }
+        }
+        // Music, titles, films over the others, gaps, sounds out of step and locks.
+        for _ in 0..below(16) {
+            let (at, media) = (below(20) as Time * S / 2, p.media[below(2)].id);
+            let clips: Vec<(u32, u32)> = p.clips().map(|c| (c.id, c.group)).collect();
+            let ((clip, group), other) = (clips[below(clips.len())], clips[below(clips.len())]);
+            match below(13) {
+                0 => {
+                    let music = p.add_track(TrackKind::Audio);
+                    let clip = Clip::new(p.id(), media, 0, p.next_id, at, 9 * S);
+                    p.id();
+                    p.insert(music, clip);
+                }
+                1 => _ = p.add_title(at, 3 * S, Title::default()),
+                2 => _ = p.overlay(media, at),
+                3 => _ = p.delete(&[group], false),
+                4 => _ = p.unlink(&[group]),
+                5 => _ = p.link(&[clip, other.0]),
+                // Some in a row, so that one takes the next along.
+                11 | 12 => {
+                    let row: Vec<u32> = clips.iter().map(|c| c.0).skip_while(|&c| c != clip).take(3).collect();
+                    p.link(&row);
+                }
+                6 => _ = p.move_group(group, at),
+                7 => _ = p.trim(clip, Edge::Start, at),
+                8 => _ = p.freeze(group, at),
+                9 => _ = p.add_adjustment(at, 4 * S),
+                _ => {
+                    let track = below(p.tracks.len());
+                    p.tracks[track].locked = true;
+                }
+            }
+        }
+        let mut groups: Vec<u32> = p.clips().map(|c| c.group).filter(|_| below(3) == 0).collect();
+        groups.dedup();
+        for ripple in [false, true] {
+            let (mut many, mut each) = (p.clone(), p.clone());
+            let mut spans: Vec<(Time, Time, u32)> = Vec::new();
+            for &g in &groups {
+                let (from, to) = (
+                    p.open_group(g).map(|c| c.start).min(),
+                    p.open_group(g).map(Clip::end).max(),
+                );
+                spans.extend(from.zip(to).map(|(from, to)| (from, to, g)));
+            }
+            spans.sort_unstable();
+            spans.dedup();
+            if ripple {
+                for &(.., g) in spans.iter().rev() {
+                    // A group between others may have moved with them.
+                    let from = each.open_group(g).map(|c| c.start).min().unwrap();
+                    let to = each.open_group(g).map(Clip::end).max().unwrap();
+                    let lowest = each.lowest_picture(|c| c.group == g);
+                    each.remove_open(|c| c.group == g);
+                    let along = each.carried(to, 0, &[]);
+                    each.close_gap(from, to, lowest, &along);
+                }
+                each.drop_unused();
+            } else {
+                for g in &groups {
+                    each.delete(&[*g], false);
+                }
+            }
+            assert_eq!(many.delete(&groups, ripple), !spans.is_empty());
+            assert!(many == each, "round {round}, ripple {ripple}: {groups:?}");
+        }
+        let (mut many, mut each) = (p.clone(), p.clone());
+        many.unlink(&groups);
+        for g in &groups {
+            each.unlink(&[*g]);
+        }
+        assert!(plain(many) == plain(each), "round {round}, unlink {groups:?}");
+        for by in [1, -1] {
+            let (mut many, mut each) = (p.clone(), p.clone());
+            let moved = many.shift_track(&groups, by);
+            let any = groups.iter().filter(|&&g| each.shift_track(&[g], by)).count() > 0;
+            assert_eq!(moved, any);
+            assert!(many == each, "round {round}, by {by}: {groups:?}");
+        }
+    }
 }

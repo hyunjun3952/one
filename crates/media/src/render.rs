@@ -128,6 +128,7 @@ impl Renderer {
                         *kept = made();
                     }
                     let canvas = &mut kept.0;
+                    canvas.draft = self.divide > 1;
                     let (nv12, alpha) = canvas.compose_items(&below, &mut self.grader, true)?;
                     Some(Arc::new(Frame {
                         pts: at,

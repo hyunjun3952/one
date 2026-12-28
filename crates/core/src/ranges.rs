@@ -1,33 +1,43 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
 use crate::{Clip, Generated, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind, to_seconds};
+use std::collections::{BTreeSet, HashMap};
 
 impl Project {
-    /// Takes `from .. to` out of the subtitles and markers; later ones move earlier. The words said in it for which
-    /// `gone` holds leave the subtitles.
-    pub(crate) fn cut_time(&mut self, from: Time, to: Time, gone: impl Fn(&str) -> bool) {
-        let map = |t: Time| {
-            if t < from {
-                t
-            } else if t < to {
-                from
-            } else {
-                t - (to - from)
-            }
-        };
+    /// Takes `ranges`, in order and apart, out of the subtitles and markers; later ones move earlier. The words said in
+    /// them for which `gone` holds leave the subtitles.
+    pub(crate) fn cut_time(&mut self, ranges: &[(Time, Time)], gone: impl Fn(&str) -> bool) {
+        let Some(&(first, _)) = ranges.first() else { return };
+        let before = cut_before(ranges);
         // Asked first: writing copies them, and a cut after the last one changes none.
-        if self.markers.last().is_some_and(|m| m.at >= from) {
-            self.markers.retain(|m| m.at < from || m.at >= to);
-            for m in &mut self.markers {
-                m.at = map(m.at);
-            }
-        }
-        if self.subtitles.last().is_some_and(|c| c.end() > from) {
-            self.subtitles.retain_mut(|c| {
-                let said = c.cut_words(from, to, &gone);
-                c.remap(map);
-                said && c.duration > 0
+        if self.markers.last().is_some_and(|m| m.at >= first) {
+            let near = self.markers.partition_point(|m| m.at < first);
+            let mut tail = self.markers.split_off(near);
+            tail.retain_mut(|m| {
+                let n = ranges.partition_point(|r| r.1 <= m.at);
+                let stays = ranges.get(n).is_none_or(|r| m.at < r.0);
+                m.at -= before[n];
+                stays
             });
+            self.markers.extend(tail);
+        }
+        if self.subtitles.last().is_some_and(|c| c.end() > first) {
+            let near = self.subtitles.partition_point(|c| c.end() <= first);
+            let mut tail = self.subtitles.split_off(near);
+            tail.retain_mut(|c| {
+                let n = ranges.partition_point(|r| r.1 <= c.start);
+                let over = &ranges[n..ranges.partition_point(|r| r.0 < c.end()).max(n)];
+                // Latest first, so that one does not move the words of those still to go.
+                for &(from, to) in over.iter().rev() {
+                    if !c.cut_words(from, to, &gone) {
+                        return false;
+                    }
+                    c.remap(|t| if t < from { t } else { (t - (to - from)).max(from) });
+                }
+                c.start -= before[n];
+                c.duration > 0
+            });
+            self.subtitles.extend(tail);
         }
     }
 
@@ -92,21 +102,84 @@ impl Project {
     /// `remove_ranges` where only the words for which `gone` holds were said: a pause next to a word may count as
     /// that word in the subtitles, which must not lose it with the pause.
     pub fn remove_ranges_saying(&mut self, ranges: &[(Time, Time)], gone: impl Fn(&str) -> bool) -> bool {
-        let mut ranges: Vec<(Time, Time)> = ranges.iter().copied().filter(|r| r.0 >= 0 && r.1 > r.0).collect();
-        // Latest first, so that closing one gap does not move the ones still to go.
-        ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
-        let before = self.clone();
-        for (from, to) in ranges {
-            self.split_at(from, None);
-            self.split_at(to, None);
-            self.remove_open(|c| c.end() > from && c.start < to);
-            for c in self.open_clips_where(move |c| c.start >= to) {
-                c.start -= to - from;
+        let mut sorted: Vec<(Time, Time)> = ranges.iter().copied().filter(|r| r.0 >= 0 && r.1 > r.0).collect();
+        sorted.sort_unstable();
+        // Those that touch are one, or a clip would be cut where nothing is left on either side.
+        sorted.dedup_by(|next, last| {
+            let touch = next.0 <= last.1;
+            if touch {
+                last.1 = last.1.max(next.1);
             }
-            self.cut_time(from, to, &gone);
-        }
+            touch
+        });
+        let before = self.clone();
+        self.cut_clips(&sorted);
+        self.cut_time(&sorted, gone);
         self.drop_unused();
         *self != before
+    }
+
+    /// Takes `ranges`, in order and apart, out of the clips of every unlocked track in one pass, for a long recording
+    /// has thousands of pauses. The groups are those that [`Self::split_at`] at every end would make: a cut through a
+    /// member parts what starts after it from the rest.
+    fn cut_clips(&mut self, ranges: &[(Time, Time)]) {
+        let Some(&(first, _)) = ranges.first() else { return };
+        let before = cut_before(ranges);
+        let ends: Vec<Time> = ranges.iter().flat_map(|r| [r.0, r.1]).collect();
+        let through = |c: &Clip| {
+            let from = ends.partition_point(|&t| t <= c.start);
+            &ends[from..ends.partition_point(|&t| t < c.end()).max(from)]
+        };
+        let mut parted = HashMap::<u32, BTreeSet<Time>>::new();
+        for c in self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips) {
+            let cuts = through(c);
+            if !cuts.is_empty() {
+                parted.entry(c.group).or_default().extend(cuts);
+            }
+        }
+        let mut groups = HashMap::new();
+        let mut tracks = std::mem::take(&mut self.tracks);
+        for track in tracks.iter_mut().filter(|t| !t.locked) {
+            // Asked first: writing copies them.
+            if track.clips.last().is_none_or(|c| c.end() <= first) {
+                continue;
+            }
+            let mut left = Vec::new();
+            for mut clip in std::mem::take(&mut track.clips) {
+                let cuts = through(&clip);
+                // Each from the whole clip: a piece of a piece of a ramp would add up what every cut rounds.
+                let piece = |(i, &t): (usize, &Time)| {
+                    let mut c = clip.clone().cut_at(t);
+                    if let Some(&next) = cuts.get(i + 1) {
+                        c.cut_at(next);
+                    }
+                    (true, c)
+                };
+                let later: Vec<(bool, Clip)> = cuts.iter().enumerate().map(piece).collect();
+                if let Some(&t) = cuts.first() {
+                    clip.cut_at(t);
+                }
+                for (new, mut c) in std::iter::once((false, clip)).chain(later) {
+                    let n = ranges.partition_point(|r| r.1 <= c.start);
+                    if ranges.get(n).is_some_and(|r| r.0 < c.end()) {
+                        continue;
+                    }
+                    if new {
+                        c.id = self.id();
+                    }
+                    if let Some(&cut) = parted.get(&c.group).and_then(|cuts| cuts.range(..=c.start).next_back()) {
+                        c.group = *groups.entry((c.group, cut)).or_insert_with(|| self.id());
+                    }
+                    c.start -= before[n];
+                    left.push(c);
+                }
+            }
+            track.clips = left.into();
+        }
+        self.tracks = tracks;
+        if !parted.is_empty() {
+            self.separate_titles();
+        }
     }
 
     /// Stretches of an audio track that stay below `threshold` (0..255) for at least `shortest`,
@@ -266,16 +339,18 @@ impl Project {
     /// Stretches of the timeline the `words` (sorted, one cue each) fill. Touching ones are joined, and the ends
     /// move inward to whole frames.
     pub fn word_ranges(&self, words: &[crate::Cue]) -> Vec<(Time, Time)> {
-        let mut found: Vec<(Time, Time)> = Vec::new();
+        let mut said: Vec<(Time, Time)> = Vec::new();
         for w in words.iter().filter(|w| w.duration > 0) {
-            let (from, to) = (self.rate.ceil(w.start), self.rate.floor(w.end()));
-            match found.last_mut() {
-                Some(last) if last.1 >= from => last.1 = last.1.max(to),
-                _ if to > from => found.push((from, to)),
-                _ => {}
+            match said.last_mut() {
+                Some(last) if last.1 >= w.start => last.1 = last.1.max(w.end()),
+                _ => said.push((w.start, w.end())),
             }
         }
-        found
+        // After joining: two words that touch between two frames would leave the one between them.
+        let inward = said
+            .into_iter()
+            .map(|(from, to)| (self.rate.ceil(from), self.rate.floor(to)));
+        inward.filter(|(from, to)| to > from).collect()
     }
 
     /// Every chapter of a video of `from .. to`: its start in that video and its name. The first starts at the
@@ -345,16 +420,20 @@ impl Project {
     fn change_of_subject(&self, a: Time, b: Time) -> f64 {
         const AROUND: Time = 60 * SECOND;
         let near = |from: Time, to: Time| {
-            let mut count = std::collections::HashMap::<String, f64>::new();
-            let said = self.subtitles.iter().filter(|c| c.start >= from && c.start < to);
-            for word in said.flat_map(|c| c.text.split_whitespace()).filter_map(stem) {
+            let mut count = HashMap::<String, f64>::new();
+            let at = |t: Time| self.subtitles.partition_point(|c| c.start < t);
+            for word in self.subtitles[at(from)..at(to)]
+                .iter()
+                .flat_map(|c| c.text.split_whitespace())
+                .filter_map(stem)
+            {
                 *count.entry(word).or_default() += 1.0;
             }
             count
         };
         // A cue may run a little into the pause that the silence detection found.
         let (before, after) = (near(a - AROUND, a), near(b - SECOND, b + AROUND));
-        let length = |m: &std::collections::HashMap<String, f64>| m.values().map(|v| v * v).sum::<f64>().sqrt();
+        let length = |m: &HashMap<String, f64>| m.values().map(|v| v * v).sum::<f64>().sqrt();
         let both = length(&before) * length(&after);
         if both == 0.0 {
             return 0.5;
@@ -378,6 +457,15 @@ impl Project {
             })
             .collect()
     }
+}
+
+/// How much goes before each of `ranges`, and at the end all of them.
+fn cut_before(ranges: &[(Time, Time)]) -> Vec<Time> {
+    let lengths = ranges.iter().scan(0, |sum, r| {
+        *sum += r.1 - r.0;
+        Some(*sum)
+    });
+    std::iter::once(0).chain(lengths).collect()
 }
 
 /// The front of a word, which stays when particles and endings change: two letters of Korean, five of others.

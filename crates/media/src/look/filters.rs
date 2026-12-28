@@ -49,7 +49,9 @@ pub(super) fn vignette(picture: &mut frame::Video, full: bool, strength: f32) {
                         for (sample, &dx2) in part.iter_mut().zip(&across[from..]) {
                             let u = reach(dx2, dy2).clamp(0.0, 1.0);
                             let keep = 1.0 - strength * u * u * (3.0 - 2.0 * u);
-                            *sample = byte(zero + (*sample as f32 - zero) * keep);
+                            // Never out of range, so without the clamp of `byte`, which would keep this from
+                            // being done many samples at a time.
+                            *sample = (zero + (*sample as f32 - zero) * keep + 0.5) as i32 as u8;
                         }
                     }
                 }
@@ -154,14 +156,15 @@ fn across<const N: usize>(from: &[u8], to: &mut [u8], [l, r]: [usize; 2], radius
 }
 
 /// Two box blurs one after the other, which looks smooth.
-fn blur(data: &mut [u8], s: Shape, area: Area, radius: usize) {
+fn blur(data: &mut [u8], s: Shape, area: Area, radius: usize, across: &mut Vec<u8>) {
     let [l, t, r, b] = area;
     // The vertical pass reads rows around the area.
     let wide = [l, t.saturating_sub(radius), r, (b + radius).min(s.height)];
-    let mut across = data.to_vec();
+    // As long as the plane; what it holds outside of what the first pass writes is not read.
+    across.resize(across.len().max(data.len()), 0);
     for _ in 0..2 {
-        box_pass(data, &mut across, s, wide, radius, false);
-        box_pass(&across, data, s, area, radius, true);
+        box_pass(data, across, s, wide, radius, false);
+        box_pass(across, data, s, area, radius, true);
     }
 }
 
@@ -195,8 +198,9 @@ fn mosaic(data: &mut [u8], s: Shape, [l, t, r, b]: Area, block: usize) {
 }
 
 /// Unsharp mask of the luma with a 3x3 neighbourhood.
-fn sharpen(data: &mut [u8], s: Shape, amount: f32) {
-    let from = data.to_vec();
+fn sharpen(data: &mut [u8], s: Shape, amount: f32, from: &mut Vec<u8>) {
+    from.clear();
+    from.extend_from_slice(data);
     parallel_rows(&mut data[..s.stride * s.height], s.stride, |first, rows| {
         // Three rows summed down each column, with one repeated column at both ends.
         let mut columns = vec![0u16; s.width + 2];
@@ -216,7 +220,8 @@ fn sharpen(data: &mut [u8], s: Shape, amount: f32) {
     });
 }
 
-pub(super) fn filters(picture: &mut frame::Video, turn: u8, look: &Look) {
+/// `bytes` is room to work in.
+pub(super) fn filters(picture: &mut frame::Video, turn: u8, look: &Look, bytes: &mut Vec<u8>) {
     let (w, h) = (picture.width() as usize, picture.height() as usize);
     // Sizes follow the picture's, so a proxy looks like its original.
     let side = w.min(h) as f32;
@@ -243,7 +248,7 @@ pub(super) fn filters(picture: &mut frame::Video, turn: u8, look: &Look) {
         }
         let data = picture.data_mut(plane);
         if look.blur > 0.0 {
-            blur(data, s, area, ((look.blur * 0.04 * side) as usize / step).max(1));
+            blur(data, s, area, ((look.blur * 0.04 * side) as usize / step).max(1), bytes);
         }
         if look.mosaic > 0.0 {
             mosaic(
@@ -261,6 +266,6 @@ pub(super) fn filters(picture: &mut frame::Video, turn: u8, look: &Look) {
             height: h,
             step: 1,
         };
-        sharpen(picture.data_mut(0), s, look.sharpen * 2.0);
+        sharpen(picture.data_mut(0), s, look.sharpen * 2.0, bytes);
     }
 }

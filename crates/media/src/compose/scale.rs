@@ -8,6 +8,7 @@ pub(crate) struct Scaler {
     pub(super) from: (u32, u32),
     pub(super) to: (u32, u32),
     context: *mut ffi::SwsContext,
+    pool: Option<Pool>,
 }
 
 // SAFETY: the context belongs to this value alone and is only used through `&mut self`.
@@ -49,6 +50,7 @@ impl Scaler {
                 from,
                 to,
                 context,
+                pool: None,
             };
             let source = ffi::AVPixelFormat::from(source) as i64;
             let target = ffi::AVPixelFormat::from(format) as i64;
@@ -76,7 +78,7 @@ impl Scaler {
     }
 
     pub(crate) fn run(&mut self, from: &frame::Video) -> Result<frame::Video> {
-        let mut out = frame::Video::new(self.format, self.to.0, self.to.1);
+        let mut out = Pool::picture(&mut self.pool, self.format, self.to)?;
         // SAFETY: both frames are allocated in the formats and sizes the context was made for.
         unsafe {
             // The same colour tags on both sides, so that only the size changes.

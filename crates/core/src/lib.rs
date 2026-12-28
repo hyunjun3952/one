@@ -16,6 +16,7 @@ mod matte;
 mod multicam;
 mod paths;
 mod ranges;
+mod ripple;
 pub mod sample;
 mod shared;
 mod subtitle;
@@ -247,6 +248,12 @@ pub enum TrackKind {
     Audio,
 }
 
+/// Whether `v` is what a project file has when it leaves it out. Most clips have no effects, and written out those
+/// were nine tenths of a file.
+fn usual<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u32,
@@ -262,31 +269,31 @@ pub struct Clip {
     pub fade_in: Time,
     pub fade_out: Time,
     /// The picture without keyframes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub transform: Transform,
     /// `NORMAL` as recorded, 0 freeze frame, negative backwards, see `percent`. `source_in` stays the lowest source time used.
     #[serde(default = "effects::normal_speed")]
     pub speed: i32,
     /// The speed at the end, when it changes evenly from `speed`. Only between forward speeds.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp: Option<i32>,
     /// The sound keeps its pitch at another `speed`. A `ramp` still bends it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_pitch: bool,
     /// How the picture comes in.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub enter: Anim,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub blend: Blend,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
     /// Sorted by `at`. Empty means `transform`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Keyframe>,
     /// The keys undo the shake of the footage shown, so they do not go with the clip to another camera.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stabilized: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub look: Look,
 }
 

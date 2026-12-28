@@ -3,7 +3,8 @@
 mod filters;
 mod lut;
 
-use crate::compose::{byte, cores, each_pixel, from_rgb, parallel_rows, to_rgb, turned, upright_size, weights};
+use crate::compose::{byte, cores, from_rgb, parallel_rows, to_rgb, turned, upright_size, weights};
+use crate::pool::Pool;
 use crate::{Colour, Frame};
 use anyhow::Result;
 use ff::{frame, util::format::Pixel};
@@ -16,16 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-fn copy(f: &frame::Video) -> frame::Video {
-    let mut out = frame::Video::new(Pixel::NV12, f.width(), f.height());
-    let (w, h) = (f.width() as usize, f.height() as usize);
-    for (plane, bytes, rows) in [(0, w, h), (1, w.div_ceil(2) * 2, h.div_ceil(2))] {
-        let (from, to) = (f.stride(plane), out.stride(plane));
-        for row in 0..rows {
-            out.data_mut(plane)[row * to..row * to + bytes].copy_from_slice(&f.data(plane)[row * from..][..bytes]);
-        }
-    }
-    out
+/// Room for what is worked out on the way to a picture, used again for the next.
+#[derive(Default)]
+struct Room {
+    pool: Option<Pool>,
+    bytes: Vec<u8>,
 }
 
 /// Points a side of the baked grade, one every four code values.
@@ -86,7 +82,7 @@ fn wheel(look: &Look, i: usize, v: f32) -> f32 {
 /// Opacity of every luma pixel after keying and masking.
 fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
     let (w, h) = (source.nv12.width() as usize, source.nv12.height() as usize);
-    let mut alpha = source.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
+    let mut alpha = vec![0; w * h];
     let key = key.map(|k| {
         let rgb = k.color.map(|v| v as f32 / 255.0);
         let [_, cb, cr] = from_rgb(rgb, source.colour);
@@ -96,13 +92,7 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
     // The mask is given on the upright picture.
     let (uw, uh) = upright_size((w, h), source.turn);
     let side = uw.min(uh) as f32;
-    each_pixel(&mut alpha, w, |x, y, a| {
-        let mut keep = 1.0;
-        if let Some((kcb, kcr, tolerance, softness)) = key {
-            let at = y / 2 * stride + x / 2 * 2;
-            let (cb, cr) = (chroma[at] as f32 - kcb, chroma[at + 1] as f32 - kcr);
-            keep = ((cb.hypot(cr) / 112.0 - tolerance) / softness).clamp(0.0, 1.0);
-        }
+    let shape = |x: usize, y: usize, mut keep: f32| {
         if let Some(m) = mask {
             let decoded = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
             let [u, v] = turned(decoded, (4 - source.turn % 4) % 4);
@@ -111,7 +101,7 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
             let inside = if m.ellipse {
                 let (rx, ry) = ((1.0 - l - r) / 2.0, (1.0 - t - b) / 2.0);
                 let (dx, dy) = ((u - l - rx) / rx, (v - t - ry) / ry);
-                (1.0 - dx.hypot(dy)) * (rx * uw as f32).min(ry * uh as f32)
+                (1.0 - length(dx, dy)) * (rx * uw as f32).min(ry * uh as f32)
             } else {
                 let across = (u - l).min(1.0 - r - u) * uw as f32;
                 across.min((v - t).min(1.0 - b - v) * uh as f32)
@@ -123,21 +113,46 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
             };
             keep *= if m.invert { 1.0 - shown } else { shown };
         }
-        *a = byte(*a as f32 * keep);
+        keep
+    };
+    parallel_rows(&mut alpha, w, |first, rows| {
+        // How much of each chroma sample the key keeps: two pixels across share one.
+        let mut keeps = vec![1.0; w.div_ceil(2)];
+        for (j, line) in rows.chunks_mut(w).enumerate() {
+            let y = first + j;
+            if let Some((kcb, kcr, tolerance, softness)) = key
+                && (j == 0 || y % 2 == 0)
+            {
+                let pairs = chroma[y / 2 * stride..].as_chunks::<2>().0;
+                for (keep, &[cb, cr]) in keeps.iter_mut().zip(pairs) {
+                    let far = length(cb as f32 - kcb, cr as f32 - kcr);
+                    *keep = ((far / 112.0 - tolerance) / softness).clamp(0.0, 1.0);
+                }
+            }
+            let before = source.alpha.as_deref().map(|alpha| &alpha[y * w..][..w]);
+            for (x, a) in line.iter_mut().enumerate() {
+                *a = byte(before.map_or(255.0, |b| b[x] as f32) * shape(x, y, keeps[x / 2]));
+            }
+        }
     });
     alpha
+}
+
+/// `hypot` takes many times as long, to be right for numbers far from any here.
+fn length(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
 }
 
 /// Takes the cast of the keyed colour off what stays: the rim around a person picks it up from the screen.
 /// Hues within some 25 degrees of the key lose it all, further ones less, those past 60 nothing.
 fn despill(picture: &mut frame::Video, colour: Colour, key: Key) {
     let [_, cb, cr] = from_rgb(key.color.map(|v| v as f32 / 255.0), colour);
-    let length = (cb - 128.0).hypot(cr - 128.0);
+    let far = length(cb - 128.0, cr - 128.0);
     // A grey key has no cast.
-    if length < 8.0 {
+    if far < 8.0 {
         return;
     }
-    let (kb, kr) = ((cb - 128.0) / length, (cr - 128.0) / length);
+    let (kb, kr) = ((cb - 128.0) / far, (cr - 128.0) / far);
     let (width, height) = (
         picture.width().div_ceil(2) as usize,
         picture.height().div_ceil(2) as usize,
@@ -151,7 +166,7 @@ fn despill(picture: &mut frame::Video, colour: Colour, key: Key) {
                 if along <= 0.0 {
                     continue;
                 }
-                let taken = along * ((along / b.hypot(r) - 0.5) / 0.4).clamp(0.0, 1.0);
+                let taken = along * ((along / length(b, r) - 0.5) / 0.4).clamp(0.0, 1.0);
                 *pair = [byte(b - taken * kb + 128.0), byte(r - taken * kr + 128.0)];
             }
         }
@@ -164,14 +179,83 @@ fn cell(code: u8) -> (usize, f32) {
     (code as usize / CELL as usize, (code % CELL as u8) as f32 / CELL)
 }
 
+/// Pixels across graded in one go.
+const STRIP: usize = 32;
+
+/// Two rows of `STRIP` pixels graded, before they are rounded. All four numbers of the table are kept in memory, though
+/// the last is not used: otherwise the compiler takes them apart and works on one or two at a time, half as quick.
+struct Strip([[[f32; 4]; STRIP]; 2]);
+
+impl Strip {
+    /// Grades one or two `rows` of luma, which share the chroma `uv`.
+    fn look_up<'a>(&mut self, table: &Baked, uv: &[u8], rows: impl Iterator<Item = &'a [u8]> + Clone) {
+        // The two luma points last looked up, as a value and a slope.
+        let (mut last, mut low, mut slope) = (usize::MAX, [0.0; 4], [0.0; 4]);
+        for (x, pair) in uv.as_chunks::<2>().0.iter().enumerate() {
+            let ((cb, fb), (cr, fr)) = (cell(pair[0]), cell(pair[1]));
+            // The luma axis of the table at the four chroma points around. Of a fixed length, so that no luma needs a
+            // check of the bounds.
+            let axis = |cb: usize, cr: usize| {
+                let axis = table.0[(cr * GRID + cb) * GRID..].first_chunk::<GRID>();
+                axis.expect("the table has every point")
+            };
+            let corners = [
+                (axis(cb, cr), (1.0 - fb) * (1.0 - fr)),
+                (axis(cb + 1, cr), fb * (1.0 - fr)),
+                (axis(cb, cr + 1), (1.0 - fb) * fr),
+                (axis(cb + 1, cr + 1), fb * fr),
+            ];
+            let key = |luma: u8| pair[0] as usize | (pair[1] as usize) << 8 | cell(luma).0 << 16;
+            for (values, row) in self.0.iter_mut().zip(rows.clone()) {
+                for (value, &luma) in values[x * 2..].iter_mut().zip(&row[x * 2..(x * 2 + 2).min(row.len())]) {
+                    let (y, fy) = cell(luma);
+                    if key(luma) != last {
+                        last = key(luma);
+                        (low, slope) = ([0.0; 4], [0.0; 4]);
+                        for (axis, weight) in corners {
+                            let (a, b) = (axis[y], axis[y + 1]);
+                            for i in 0..4 {
+                                low[i] += a[i] * weight;
+                                slope[i] += (b[i] - a[i]) * weight;
+                            }
+                        }
+                    }
+                    *value = std::array::from_fn(|i| low[i] + slope[i] * fy);
+                }
+            }
+        }
+    }
+
+    /// Writes the rows graded last: the luma of each pixel, and the mean chroma of each two by two.
+    fn store<'a>(&self, uv: &mut [u8], rows: impl Iterator<Item = &'a mut [u8]>) {
+        let (mut down, mut across) = (0, 0);
+        for (values, row) in self.0.iter().zip(rows) {
+            (down, across) = (down + 1, row.len());
+            for (out, value) in row.iter_mut().zip(values) {
+                *out = byte(value[0]);
+            }
+        }
+        for (x, pair) in uv.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let (mut sum, mut count) = ([0.0; 2], 0.0);
+            for values in &self.0[..down] {
+                for value in &values[x * 2..(x * 2 + 2).min(across)] {
+                    sum = [sum[0] + value[1], sum[1] + value[2]];
+                    count += 1.0;
+                }
+            }
+            *pair = [byte(sum[0] / count), byte(sum[1] / count)];
+        }
+    }
+}
+
 /// `from` with the grade applied, written to `to` of the same size: a plane is read where it is and written
 /// where it goes, with no copy of the picture first.
-fn colour(from: &frame::Video, to: &mut frame::Video, table: &Baked) {
+fn colour(from: &frame::Video, to: &mut frame::Video, table: &Baked, chroma_to: &mut Vec<u8>) {
     let (w, h) = (from.width() as usize, from.height() as usize);
     let ((ys, uvs), (yt, uvt)) = ((from.stride(0), from.stride(1)), (to.stride(0), to.stride(1)));
     let band = h.div_ceil(2).div_ceil(cores()).max(1);
     // One plane at a time can be borrowed from the frame.
-    let mut chroma_to = vec![0u8; uvt * h.div_ceil(2)];
+    chroma_to.resize(uvt * h.div_ceil(2), 0);
     let luma_to = &mut to.data_mut(0)[..yt * h];
     let (luma, chroma) = (&from.data(0)[..ys * h], &from.data(1)[..uvs * h.div_ceil(2)]);
     rayon::scope(|scope| {
@@ -181,71 +265,46 @@ fn colour(from: &frame::Video, to: &mut frame::Video, table: &Baked) {
             .zip(luma.chunks(ys * 2 * band).zip(chroma.chunks(uvs * band)));
         for ((rows_to, uv_to), (rows, uv_from)) in bands {
             scope.spawn(move |_| {
-                // The two luma points last looked up, as a value and a slope: neighbours mostly share them.
-                let (mut key, mut low, mut slope) = (usize::MAX, [0.0f32; 4], [0.0f32; 4]);
+                let mut graded = Strip([[[0.0; 4]; STRIP]; 2]);
                 // One chroma row and the (up to) two luma rows it colours.
                 let lines = rows_to.chunks_mut(yt * 2).zip(rows.chunks(ys * 2));
                 for ((rows_to, rows), (uv_to, uv)) in lines.zip(uv_to.chunks_mut(uvt).zip(uv_from.chunks(uvs))) {
-                    let pairs = uv_to[..w.div_ceil(2) * 2].as_chunks_mut::<2>().0.iter_mut();
-                    for (x, (out_pair, pair)) in pairs.zip(uv[..w.div_ceil(2) * 2].as_chunks::<2>().0).enumerate() {
-                        let ((cb, fb), (cr, fr)) = (cell(pair[0]), cell(pair[1]));
-                        let corner = |cb: usize, cr: usize| (cr * GRID + cb) * GRID;
-                        let corners = [
-                            (corner(cb, cr), (1.0 - fb) * (1.0 - fr)),
-                            (corner(cb + 1, cr), fb * (1.0 - fr)),
-                            (corner(cb, cr + 1), (1.0 - fb) * fr),
-                            (corner(cb + 1, cr + 1), fb * fr),
-                        ];
-                        let chroma = pair[0] as usize | (pair[1] as usize) << 8;
-                        let (mut sum, mut count) = ([0.0f32; 2], 0.0);
-                        for (row_to, row) in rows_to.chunks_mut(yt).zip(rows.chunks(ys)) {
-                            let first = x * 2;
-                            for at in first..(first + 2).min(w) {
-                                let (y, fy) = cell(row[at]);
-                                if key != chroma | y << 16 {
-                                    key = chroma | y << 16;
-                                    (low, slope) = ([0.0; 4], [0.0; 4]);
-                                    for (at, weight) in corners {
-                                        // Two neighbours on the luma axis, with one check of the bounds.
-                                        let [a, b] = table.0[at + y..][..2] else { unreachable!() };
-                                        for i in 0..4 {
-                                            low[i] += a[i] * weight;
-                                            slope[i] += (b[i] - a[i]) * weight;
-                                        }
-                                    }
-                                }
-                                let value: [f32; 4] = std::array::from_fn(|i| low[i] + slope[i] * fy);
-                                row_to[at] = byte(value[0]);
-                                sum = [sum[0] + value[1], sum[1] + value[2]];
-                                count += 1.0;
-                            }
-                        }
-                        *out_pair = [byte(sum[0] / count), byte(sum[1] / count)];
+                    let pairs = w.div_ceil(2) * 2;
+                    let strips = uv_to[..pairs].chunks_mut(STRIP).zip(uv[..pairs].chunks(STRIP));
+                    for (i, (uv_to, uv)) in strips.enumerate() {
+                        let from = i * STRIP;
+                        let across = from..(from + STRIP).min(w);
+                        graded.look_up(table, uv, rows.chunks(ys).map(|row| &row[across.clone()]));
+                        graded.store(uv_to, rows_to.chunks_mut(yt).map(|row| &mut row[across.clone()]));
                     }
                 }
             });
         }
     });
-    to.data_mut(1)[..chroma_to.len()].copy_from_slice(&chroma_to);
+    to.data_mut(1)[..chroma_to.len()].copy_from_slice(chroma_to);
 }
 
-fn grade(source: &Frame, look: &Look, table: Option<&Baked>) -> Frame {
+fn grade(source: &Frame, look: &Look, table: Option<&Baked>, room: &mut Room) -> Result<Frame> {
+    let Room { pool, bytes } = room;
     let (w, h) = (source.nv12.width(), source.nv12.height());
-    let despilled = look.key.map(|key| {
-        let mut picture = copy(&source.nv12);
-        despill(&mut picture, source.colour, key);
-        picture
-    });
+    let mut despilled = None;
+    if let Some(key) = look.key {
+        let picture = despilled.insert(Pool::copy(pool, &source.nv12)?);
+        despill(picture, source.colour, key);
+    }
     let mut nv12 = match table {
         // The grade writes the whole picture: no copy of the source first.
         Some(table) => {
-            let mut out = frame::Video::new(Pixel::NV12, w, h);
-            colour(despilled.as_ref().unwrap_or(&source.nv12), &mut out, table);
+            let mut out = Pool::picture(pool, Pixel::NV12, (w, h))?;
+            colour(despilled.as_ref().unwrap_or(&source.nv12), &mut out, table, bytes);
             out
         }
-        None => despilled.unwrap_or_else(|| copy(&source.nv12)),
+        None => match despilled {
+            Some(picture) => picture,
+            None => Pool::copy(pool, &source.nv12)?,
+        },
     };
-    filters(&mut nv12, source.turn, look);
+    filters(&mut nv12, source.turn, look, bytes);
     if look.vignette > 0.0 {
         vignette(&mut nv12, source.colour.full_range, look.vignette);
     }
@@ -254,13 +313,13 @@ fn grade(source: &Frame, look: &Look, table: Option<&Baked>) -> Frame {
     } else {
         source.alpha.clone()
     };
-    Frame {
+    Ok(Frame {
         alpha,
         pts: source.pts,
         nv12,
         colour: source.colour,
         turn: source.turn,
-    }
+    })
 }
 
 fn coloured(look: &Look) -> bool {
@@ -315,6 +374,7 @@ pub struct Grader {
     luts: Vec<(PathBuf, Option<SystemTime>, Loaded)>,
     done: HashMap<usize, Done>,
     tables: HashMap<usize, Table>,
+    room: Room,
 }
 
 impl Grader {
@@ -392,7 +452,7 @@ impl Grader {
             }
             &self.tables[&slot].baked
         });
-        let result = Arc::new(grade(frame, look, table));
+        let result = Arc::new(grade(frame, look, table, &mut self.room)?);
         let done = Done {
             source: frame.clone(),
             look: look.clone(),

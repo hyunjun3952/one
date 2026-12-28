@@ -5,7 +5,7 @@ use crate::{
     VideoInfo, same_path,
 };
 use anyhow::{Result, ensure};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,13 +230,11 @@ impl Project {
             next_id - 1
         };
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            let Some(i) = track
-                .clips
-                .iter()
-                .position(|c| c.start < t && t < c.end() && only.is_none_or(|g| c.group == g))
-            else {
+            let Some(i) = track.index_at(t) else { continue };
+            let c = &track.clips[i];
+            if c.start == t || only.is_some_and(|g| c.group != g) {
                 continue;
-            };
+            }
             let left = &mut track.clips[i];
             let mut right = left.cut_at(t);
             right.id = take();
@@ -261,19 +259,28 @@ impl Project {
         !new_groups.is_empty()
     }
 
-    /// Removes a group. With `ripple`, later clips close the gap, all tracks by the same amount so they stay in sync.
-    pub fn delete(&mut self, group: u32, ripple: bool) -> bool {
-        let Some(from) = self.open_group(group).map(|c| c.start).min() else {
-            return false;
-        };
-        let to = self.open_group(group).map(Clip::end).max().unwrap();
-        let lowest = self.lowest_picture(|c| c.group == group);
-        self.remove_open(|c| c.group == group);
-        self.drop_unused();
-        if ripple {
-            let along = self.carried(to, 0, &[]);
-            self.close_gap(from, to, lowest, &along);
+    /// Removes groups. With `ripple`, later clips close each gap, all tracks by the same amount so they stay in sync.
+    pub fn delete(&mut self, groups: &[u32], ripple: bool) -> bool {
+        let gone: HashSet<u32> = groups.iter().copied().collect();
+        let mut spans = HashMap::<u32, (Time, Time)>::new();
+        for c in self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips) {
+            if gone.contains(&c.group) {
+                let span = spans.entry(c.group).or_insert((c.start, c.end()));
+                *span = (span.0.min(c.start), span.1.max(c.end()));
+            }
         }
+        if spans.is_empty() {
+            return false;
+        }
+        let mut spans: Vec<(Time, Time, u32)> = spans.into_iter().map(|(g, (from, to))| (from, to, g)).collect();
+        spans.sort_unstable();
+        if ripple {
+            // Latest first, so that closing one gap does not move the ones still to go.
+            self.ripple_delete(spans.into_iter().rev().map(|s| s.2));
+        } else {
+            self.remove_open(|c| gone.contains(&c.group));
+        }
+        self.drop_unused();
         true
     }
 
@@ -346,11 +353,11 @@ impl Project {
         let edge = edge.max(from + shift);
         let said = |_: &str| true;
         if until <= edge - shift {
-            self.cut_time(edge - shift, edge, said);
+            self.cut_time(&[(edge - shift, edge)], said);
         } else if next.is_some() {
-            self.cut_time(until, until + shift, said);
+            self.cut_time(&[(until, until + shift)], said);
         } else if until < to {
-            self.cut_time(until, to, said);
+            self.cut_time(&[(until, to)], said);
         }
         for clip in self.open_clips_where(moves) {
             clip.start -= shift;
@@ -410,7 +417,7 @@ impl Project {
 
     /// The first free place for `clips` (each with its track) at `delta` or further `later` or earlier. Each step
     /// goes past what is in the way, so a track without a gap is walked once.
-    fn free_place(clips: &[(&Track, &Clip)], groups: &HashSet<u32>, delta: Time, later: bool) -> Option<Time> {
+    fn free_place(clips: &[(&Track, &Clip)], groups: &BTreeSet<u32>, delta: Time, later: bool) -> Option<Time> {
         let (start, end) = extent(clips)?;
         let (low, high) = (-start, crate::TIMELINE_LIMIT - 1 - end);
         let mut delta = delta;
@@ -480,7 +487,7 @@ impl Project {
 
     /// Where the clips of each track go when `clip` goes on `track`: the members of `groups` on tracks of that kind go
     /// up or down by as many. None when one would get to a locked track or past the last one.
-    fn lanes(&self, groups: &HashSet<u32>, clip: u32, track: usize) -> Option<Vec<usize>> {
+    fn lanes(&self, groups: &BTreeSet<u32>, clip: u32, track: usize) -> Option<Vec<usize>> {
         let from = self.track_index(clip)?;
         let same = self.tracks_of(self.tracks[from].kind);
         let place = |track| same.iter().position(|&i| i == track);
@@ -503,15 +510,17 @@ impl Project {
     /// `onto` is a clip and the track it is to go on, see [`Self::lanes`]: what is linked to it of the other kind stays
     /// on its own track, and so does everything where they cannot all go.
     pub fn moved(&self, groups: &[u32], delta: Time, onto: Option<(u32, usize)>) -> (Time, ClipEdits) {
-        let groups: HashSet<u32> = groups.iter().copied().collect();
+        // Asked for every clip on every frame of a drag, mostly about one group: hashing took longer than the rest.
+        let groups: BTreeSet<u32> = groups.iter().copied().collect();
         let lanes = onto
             .and_then(|(clip, track)| self.lanes(&groups, clip, track))
             .unwrap_or_else(|| (0..self.tracks.len()).collect());
         let open = self.tracks.iter().zip(&lanes).filter(|(t, _)| !t.locked);
-        let clips: Vec<(&Track, &Clip)> = open
-            .flat_map(|(t, &to)| t.clips.iter().map(move |c| (&self.tracks[to], c)))
-            .filter(|(_, c)| groups.contains(&c.group))
+        let members: Vec<(usize, usize, &Clip)> = open
+            .flat_map(|(t, &to)| t.clips.iter().enumerate().map(move |(i, c)| (to, i, c)))
+            .filter(|(.., c)| groups.contains(&c.group))
             .collect();
+        let clips: Vec<(&Track, &Clip)> = members.iter().map(|&(to, _, c)| (&self.tracks[to], c)).collect();
         let Some((start, end)) = extent(&clips) else {
             return (0, Vec::new());
         };
@@ -527,14 +536,11 @@ impl Project {
             .flatten()
             .min_by_key(|d| (d - delta).abs())
             .unwrap_or(0);
-        let mut edits = Vec::new();
-        for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
-            for (i, c) in t.clips.iter().enumerate().filter(|(_, c)| groups.contains(&c.group)) {
-                let start = c.start + best;
-                edits.push((lanes[track], i, Clip { start, ..c.clone() }));
-            }
-        }
-        (best, edits)
+        let moved = |c: &Clip| Clip {
+            start: c.start + best,
+            ..c.clone()
+        };
+        (best, members.into_iter().map(|(to, i, c)| (to, i, moved(c))).collect())
     }
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
@@ -752,7 +758,6 @@ fn extent(clips: &[(&Track, &Clip)]) -> Option<(Time, Time)> {
     Some((start, clips.iter().map(|(_, c)| c.end()).max()?))
 }
 
-/// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
 /// Moves the cuts of the clips of one track to the nearest frames of `rate`. What plays at a moment stays: a clip shows
 /// a little more or less of its source at its ends. One shorter than a frame gets a whole one, at the cost of the next.
 pub(crate) fn cut_on_frames(clips: &mut [Clip], rate: Rate) {
@@ -767,6 +772,7 @@ pub(crate) fn cut_on_frames(clips: &mut [Clip], rate: Rate) {
     }
 }
 
+/// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
 /// A still has no source time: any length of it will do.
 fn inside(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
     let from = from.max(0);

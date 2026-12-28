@@ -74,7 +74,7 @@ impl Picture {
         }
         let mut out = self.renderer.compose(canvas, &items)?;
         if let Some(bitmap) = words {
-            canvas.overlay(&mut out, &bitmap);
+            canvas.overlay(&mut out, &bitmap)?;
         }
         Ok(out)
     }

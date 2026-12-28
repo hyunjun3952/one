@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 mod common;
 
-use common::{dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};
+use common::{cost, dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};
 use one_core::{Look, Project, SECOND, Transition, TransitionKind};
 use one_media::{Cursor, Export, Grader, Mixer, export, probe, still};
 use std::path::Path;
@@ -201,10 +201,7 @@ fn the_cost_of_a_full_grade_at_1080p() {
             "{name}: first frame (bakes the colour table) {:.1} ms",
             first.elapsed().as_secs_f64() * 1000.0
         );
-        const RUNS: u32 = 100;
-        let start = std::time::Instant::now();
-        let mut worst = std::time::Duration::ZERO;
-        for _ in 0..RUNS {
+        cost(&format!("grade 1080p, {name}"), || {
             // A new frame every time, as in playback.
             let copy = Arc::new(one_media::Frame {
                 alpha: None,
@@ -213,15 +210,10 @@ fn the_cost_of_a_full_grade_at_1080p() {
                 colour: frame.colour,
                 turn: 0,
             });
-            let one = std::time::Instant::now();
+            let start = std::time::Instant::now();
             std::hint::black_box(grader.apply(0, &copy, &look).unwrap());
-            worst = worst.max(one.elapsed());
-        }
-        println!(
-            "{name}: {:.1} ms a frame, worst {:.1} ms",
-            start.elapsed().as_secs_f64() * 1000.0 / RUNS as f64,
-            worst.as_secs_f64() * 1000.0
-        );
+            start.elapsed().as_secs_f64() * 1000.0
+        });
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
