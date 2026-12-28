@@ -164,7 +164,7 @@ fn placing_a_tracked_area_keeps_its_path() {
     let id = p.add_adjustment(0, 10 * SECOND);
     let mut look = p.clip(id).unwrap().look.clone();
     look.area = [0.1, 0.2, 0.5, 0.4];
-    p.set_look(id, look);
+    p.set_look(id, look.into_inner());
     for (t, x) in [(0, 0.0), (8 * SECOND, 0.2)] {
         p.set_key(
             id,
@@ -199,7 +199,7 @@ fn an_area_placed_near_the_limits_of_the_canvas_can_be_saved() {
     let id = p.add_adjustment(0, 4 * S);
     let mut look = p.clip(id).unwrap().look.clone();
     look.area = [0.9, 0.0, 0.0, 0.0];
-    p.set_look(id, look);
+    p.set_look(id, look.into_inner());
     for t in [0, 2 * S] {
         let x = 1.9;
         p.set_key(

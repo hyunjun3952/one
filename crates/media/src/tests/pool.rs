@@ -1,9 +1,12 @@
 use super::*;
 
+/// A size of its own: other tests share the pool of any they use too.
+const SIZE: (u32, u32) = (102, 58);
+
 #[test]
 fn a_shared_picture_is_told_apart_and_its_memory_comes_back() {
     let mut kept = None;
-    let mut first = Pool::picture(&mut kept, Pixel::NV12, (64, 32)).unwrap();
+    let mut first = Pool::picture(&mut kept, Pixel::NV12, SIZE).unwrap();
     first.data_mut(0).fill(7);
     assert!(is_own(&mut first));
     first.set_pts(Some(9));
@@ -20,9 +23,10 @@ fn a_shared_picture_is_told_apart_and_its_memory_comes_back() {
     drop(first);
     assert!(is_own(&mut again), "the last one left has it alone");
     drop(again);
-    let next = Pool::picture(&mut kept, Pixel::NV12, (64, 32)).unwrap();
+    // Whoever asks next for that size.
+    let next = Pool::picture(&mut None, Pixel::NV12, SIZE).unwrap();
     assert_eq!(next.data(0).as_ptr(), memory);
     // Another size gets a pool of its own, and pictures of the old one stay good.
-    Pool::picture(&mut kept, Pixel::NV12, (128, 32)).unwrap();
+    Pool::picture(&mut kept, Pixel::NV12, (2 * SIZE.0, SIZE.1)).unwrap();
     assert_eq!(copy.data(0)[..64], [7; 64]);
 }

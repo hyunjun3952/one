@@ -619,7 +619,7 @@ impl App {
         let Some((id, _)) = self.linked(TrackKind::Video) else {
             return;
         };
-        let mut look = self.editor.project.clip(id).unwrap().look.clone();
+        let mut look = Look::clone(&self.editor.project.clip(id).unwrap().look);
         let lut = look.lut.clone();
         self.section(ui, "화질·색", "화질·색", |app, ui| {
             let mut responses = Vec::new();
@@ -648,7 +648,7 @@ impl App {
                     app.editor.edit(|p| {
                         let mut look = p.clip(id).unwrap().look.clone();
                         look.lut = None;
-                        p.set_look(id, look);
+                        p.set_look(id, look.into_inner());
                     });
                 }
             });
@@ -694,7 +694,7 @@ impl App {
             let Some(c) = p.clip(clip) else { return };
             let look = Look {
                 lut: Some(file),
-                ..c.look.clone()
+                ..Look::clone(&c.look)
             };
             p.set_look(clip, look);
         });

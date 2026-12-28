@@ -1,9 +1,11 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
 use crate::compound::offset_of;
-use crate::{Clip, Cue, Generated, Marker, Project, Rate, Time, Track, TrackKind, Transform, within};
+use crate::ripple::Ripple;
+use crate::{Clip, Cue, Generated, Marker, Project, Rate, Shared, Time, Track, TrackKind, Transform, within};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TransitionKind {
@@ -229,6 +231,12 @@ pub fn percent(speed: i32) -> i32 {
     (speed + speed.signum() * PERCENT / 2) / PERCENT
 }
 
+/// The look of a clip without one, the same for all.
+pub(crate) fn plain_look() -> Shared<Look> {
+    static PLAIN: LazyLock<Shared<Look>> = LazyLock::new(Shared::default);
+    PLAIN.clone()
+}
+
 pub(crate) fn normal_speed() -> i32 {
     NORMAL
 }
@@ -323,7 +331,7 @@ impl Clip {
             transition: None,
             keys: Vec::new(),
             stabilized: false,
-            look: Look::default(),
+            look: plain_look(),
         }
     }
 
@@ -764,7 +772,7 @@ impl Project {
 
     pub fn set_look(&mut self, clip: u32, look: Look) {
         if let Some(c) = self.clip_mut(clip) {
-            c.look = look.clamped();
+            c.look = look.clamped().into();
         }
     }
 
@@ -835,7 +843,7 @@ impl Project {
     /// Gives `clip` the colour that `from` has. What hides or cuts out a part of its own picture stays: a blur over a
     /// face must not go because another clip has none.
     pub fn copy_look(&mut self, from: u32, clip: u32) {
-        let Some(from) = self.clip(from).map(|c| c.look.clone()) else {
+        let Some(from) = self.clip(from).map(|c| Look::clone(&c.look)) else {
             return;
         };
         let Some(c) = self.clip_mut(clip) else { return };
@@ -845,7 +853,8 @@ impl Project {
             area: c.look.area,
             matte: c.look.matte,
             ..from
-        };
+        }
+        .into();
     }
 
     /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
@@ -1131,8 +1140,11 @@ impl Project {
             std::mem::take(&mut self.markers).into_inner(),
         );
         let edge = if grow > 0 { first_end } else { to };
-        let along = self.carried(edge, grow.max(0), ids);
-        let (until, next) = self.staying(lowest, from, edge, &along);
+        let mut ripple = Ripple::new(self);
+        ripple.part_at(edge);
+        let along = ripple.carried(edge, grow.max(0), ids);
+        let (until, next) = ripple.staying(lowest, from, &along);
+        let along = ripple.ids(&along);
         // Nothing else is there that the words could be about: they go with a sound too.
         let alone = lowest.is_none()
             && !self
@@ -1140,11 +1152,17 @@ impl Project {
                 .any(|c| c.start < to && c.end() > from && !ids.contains(&c.id));
         let mut moved = grow;
         if grow > 0 {
-            self.open_gap(first_end, grow, &along);
+            for c in self.open_clips_where(|c| c.start >= edge || along.contains(&c.id)) {
+                c.start += grow;
+            }
         }
         put(self);
         if grow < 0 {
-            moved = -self.close_gap(to + grow, to, lowest, &along);
+            // Again, for the clips have been laid anew.
+            let mut ripple = Ripple::new(self);
+            ripple.part_at(to);
+            moved = -ripple.close((to + grow, to), lowest, &ripple.numbers(&along)).0;
+            ripple.write(self);
         }
         let place = |t: Time| {
             if t >= to {

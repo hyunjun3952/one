@@ -258,7 +258,7 @@ impl App {
                 self.adjust(held, |p| {
                     if let Some(mut look) = p.clip(id).map(|c| c.look.clone()) {
                         look.area = [from.x, from.y, until.x, until.y];
-                        p.set_look(id, look);
+                        p.set_look(id, look.into_inner());
                     }
                 });
             }

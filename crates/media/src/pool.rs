@@ -3,17 +3,23 @@
 use anyhow::{Result, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-/// Buffers of one size, which come back to it when the last picture in them is let go.
-pub(crate) struct Pool {
+/// Buffers of one size, which come back when the last picture in them is let go. All who ask for the same size share
+/// them, so that what one is done with serves the next; they are freed once nobody holds the pool.
+pub(crate) struct Pool(Arc<Buffers>);
+
+struct Buffers {
     pool: *mut ffi::AVBufferPool,
     size: usize,
 }
 
-// SAFETY: owned here alone, and FFmpeg's buffer pools may be used and given back to from any thread.
-unsafe impl Send for Pool {}
+// SAFETY: FFmpeg's buffer pools may be used and given back to from any thread, and the size never changes.
+unsafe impl Send for Buffers {}
+// SAFETY: as above.
+unsafe impl Sync for Buffers {}
 
-impl Drop for Pool {
+impl Drop for Buffers {
     fn drop(&mut self) {
         // Buffers still in use are freed when they come back.
         // SAFETY: the pool was made by `av_buffer_pool_init` and is uninitialised once, here.
@@ -21,8 +27,25 @@ impl Drop for Pool {
     }
 }
 
+/// The pools in use, one for each size.
+static POOLS: Mutex<Vec<Weak<Buffers>>> = Mutex::new(Vec::new());
+
 impl Pool {
-    /// A picture in memory of the pool in `kept`, which is made anew for another size. What the picture shows is
+    fn of(size: usize) -> Result<Self> {
+        let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+        pools.retain(|pool| pool.strong_count() > 0);
+        if let Some(pool) = pools.iter().filter_map(Weak::upgrade).find(|pool| pool.size == size) {
+            return Ok(Self(pool));
+        }
+        // SAFETY: makes an empty pool, which `Buffers` owns.
+        let pool = unsafe { ffi::av_buffer_pool_init(size, None) };
+        ensure!(!pool.is_null(), "out of memory");
+        let made = Arc::new(Buffers { pool, size });
+        pools.push(Arc::downgrade(&made));
+        Ok(Self(made))
+    }
+
+    /// A picture in memory of the pool in `kept`, which is replaced for another size. What the picture shows is
     /// not set: it may be an earlier one.
     pub(crate) fn picture(kept: &mut Option<Self>, format: Pixel, (w, h): (u32, u32)) -> Result<frame::Video> {
         // Bytes after the end of each row that vector code may write to, and after the last.
@@ -35,12 +58,11 @@ impl Pool {
             let size = ffi::av_image_get_buffer_size(pixels, w, h, ALIGN);
             ensure!(size > 0, "a picture of unknown size");
             let size = (size + ALIGN) as usize;
-            if kept.as_ref().is_none_or(|p| p.size != size) {
-                let pool = ffi::av_buffer_pool_init(size, None);
-                ensure!(!pool.is_null(), "out of memory");
-                *kept = Some(Self { pool, size });
-            }
-            let buffer = ffi::av_buffer_pool_get(kept.as_ref().unwrap().pool);
+            let pool = match kept {
+                Some(pool) if pool.0.size == size => pool,
+                other => other.insert(Self::of(size)?),
+            };
+            let buffer = ffi::av_buffer_pool_get(pool.0.pool);
             ensure!(!buffer.is_null(), "out of memory");
             let f = out.as_mut_ptr();
             (*f).buf[0] = buffer;

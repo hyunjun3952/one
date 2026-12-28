@@ -254,6 +254,10 @@ fn usual<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
+fn plain(look: &Shared<Look>) -> bool {
+    *look == effects::plain_look()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u32,
@@ -293,8 +297,9 @@ pub struct Clip {
     /// The keys undo the shake of the footage shown, so they do not go with the clip to another camera.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stabilized: bool,
-    #[serde(default, skip_serializing_if = "usual")]
-    pub look: Look,
+    /// Shared, for it is most of a clip and few have one of their own: a drag copies every clip of a track.
+    #[serde(default = "effects::plain_look", skip_serializing_if = "plain")]
+    pub look: Shared<Look>,
 }
 
 /// How a picture sits on the canvas. The default fills it, keeping the shape.

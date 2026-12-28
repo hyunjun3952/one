@@ -258,7 +258,7 @@ fn version_4_round_trips_and_bad_values_are_rejected() {
     let old = r#"{"id":1,"media":1,"stream":0,"group":1,"start":0,"source_in":0,"duration":1,"volume":1.0,"fade_in":0,"fade_out":0}"#;
     let c: Clip = serde_json::from_str(old).unwrap();
     assert_eq!((c.speed, c.transition, c.keys.len()), (NORMAL, None, 0));
-    assert_eq!(c.look, Look::default());
+    assert_eq!(*c.look, Look::default());
     std::fs::remove_file(path).unwrap();
 }
 

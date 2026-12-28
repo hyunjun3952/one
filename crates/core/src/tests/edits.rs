@@ -1,3 +1,4 @@
+use crate::ripple::Ripple;
 use crate::tests::support::{marker_times, video_info};
 use crate::*;
 
@@ -1319,6 +1320,115 @@ fn srt_entries_without_a_blank_line_between_them_are_separate() {
     assert_eq!(read, [(1, "A\n7"), (3, "B --> C")]);
 }
 
+/// The rules of `ripple.rs` once more, written to be read and not to be fast: every question looks at every clip.
+impl Project {
+    /// The clips that begin before `at` but play with a linked one starting there or later, which an edit that moves
+    /// the later one must move too: the sound of a film may begin before its picture. So must what plays with those in
+    /// turn. Not those that end before `at` and have no room to go `later`, and not those in `but`.
+    fn carried(&self, at: Time, later: Time, but: &[u32]) -> Vec<u32> {
+        let open = || self.tracks.iter().filter(|t| !t.locked);
+        let goes_on = |c: &Clip| {
+            open().any(|t| {
+                let mut there = t.between(at, c.end()).iter();
+                there.any(|o| o.group == c.group && o.start >= at)
+            })
+        };
+        let mut along: Vec<&Clip> = open()
+            .filter_map(|t| t.clip_at(at))
+            .filter(|c| c.start < at && !but.contains(&c.id) && goes_on(c))
+            .collect();
+        let mut found = 0;
+        while found < along.len() {
+            found = along.len();
+            for track in open() {
+                // From the last one, which makes room for the one before it.
+                let mut free = Time::MAX;
+                for c in track.clips.iter().rev().filter(|c| c.start < at) {
+                    let with = |a: &&Clip| a.group == c.group && a.start < c.end() && c.start < a.end();
+                    let mut goes = along.iter().any(|a| a.id == c.id);
+                    if !goes && !but.contains(&c.id) && c.end().saturating_add(later) <= free && along.iter().any(with)
+                    {
+                        along.push(c);
+                        goes = true;
+                    }
+                    free = if goes { Time::MAX } else { c.start };
+                }
+            }
+        }
+        along.iter().map(|c| c.id).collect()
+    }
+
+    /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for, and the clips
+    /// `along` with it, see [`Self::carried`].
+    /// Nothing moves when no clip comes after `to`. Subtitles and markers stay with the pictures under `lowest`, the
+    /// track the gap was made on (a title deleted over a longer recording leaves the words on that recording as
+    /// they were), see [`Self::staying`].
+    fn close_gap(&mut self, from: Time, to: Time, lowest: Option<usize>, along: &[u32]) -> Time {
+        let moves = |c: &Clip| c.start >= to || along.contains(&c.id);
+        let mut shift = to - from;
+        let mut later_any = false;
+        // Where what moves begins: words said in a clip that comes along are not those of the gap.
+        let mut edge = to;
+        for track in self.tracks.iter().filter(|t| !t.locked) {
+            // Where the last clip ends that stays, for the one after it.
+            let mut before = Some(0);
+            for c in &track.clips {
+                if !moves(c) {
+                    before = Some(c.end());
+                } else if let Some(before) = before.take() {
+                    later_any = true;
+                    let floor = if c.start < to { before } else { before.max(from) };
+                    shift = shift.min(c.start - floor);
+                    edge = edge.min(c.start);
+                }
+            }
+        }
+        let (until, next) = self.staying(lowest, from, to, along);
+        if let Some(next) = next {
+            shift = shift.min(next - until);
+        }
+        let shift = if later_any { shift.max(0) } else { 0 };
+        let edge = edge.max(from + shift);
+        let said = |_: &str| true;
+        if until <= edge - shift {
+            self.cut_time(&[(edge - shift, edge)], said);
+        } else if next.is_some() {
+            self.cut_time(&[(until, until + shift)], said);
+        } else if until < to {
+            self.cut_time(&[(until, to)], said);
+        }
+        for clip in self.open_clips_where(moves) {
+            clip.start -= shift;
+        }
+        shift
+    }
+
+    /// The words of a film belong to its lowest picture. For an edit of `from .. to` on video track `lowest` (None
+    /// for an edit of sound alone) that moves every clip starting at `to` or later and those `along`: how far the
+    /// pictures below that track stay where they are, `from` when there are none, and where the first picture after
+    /// that begins which moves, on that track or below. Titles and adjustments say nothing, and stills only where
+    /// there is no film.
+    fn staying(&self, lowest: Option<usize>, from: Time, to: Time, along: &[u32]) -> (Time, Option<Time>) {
+        let stays = |t: &Track, c: &Clip| t.locked || c.start < to && !along.contains(&c.id);
+        let own = lowest.unwrap_or(self.tracks.len());
+        let pictures = (self.tracks.iter().enumerate())
+            .filter(|(n, t)| *n <= own && t.kind == TrackKind::Video)
+            .flat_map(|(n, t)| t.clips.iter().map(move |c| (c, stays(t, c), n)))
+            .filter(|(c, stays, n)| c.end() > from && !(*stays && *n == own))
+            .map(|(c, stays, _)| (c, stays))
+            .filter(|(c, _)| {
+                self.media(c.media)
+                    .is_some_and(|m| !matches!(m.generated, Some(Generated::Title(_) | Generated::Adjustment)))
+            });
+        let film = pictures.clone().any(|(c, _)| c.speed != 0);
+        let pictures = pictures.filter(|(c, _)| c.speed != 0 || !film);
+        let stay = pictures.clone().filter(|p| p.1).map(|(c, _)| c.end());
+        let until = stay.max().unwrap_or(from);
+        let moving = pictures.filter(|p| !p.1).map(|(c, _)| c.start);
+        (until, moving.filter(|&start| start >= until).min())
+    }
+}
+
 /// Edits of a large selection take one pass over the clips. What they leave is what one group after the other does.
 #[test]
 fn an_edit_of_many_groups_does_what_one_after_the_other_does() {
@@ -1425,6 +1535,28 @@ fn an_edit_of_many_groups_does_what_one_after_the_other_does() {
             }
             assert_eq!(many.delete(&groups, ripple), !spans.is_empty());
             assert!(many == each, "round {round}, ripple {ripple}: {groups:?}");
+        }
+        // A speed change asks where a clip ends, for clips that need room later and with some that do not come along.
+        for _ in 0..60 {
+            let clips: Vec<&Clip> = p.clips().collect();
+            let clip = clips[below(clips.len())];
+            let (from, to) = (clip.start, clip.end());
+            let later = below(4) as Time * S;
+            let but: Vec<u32> = p.group(clip.group).filter(|_| below(2) == 0).map(|c| c.id).collect();
+            let mut ripple = Ripple::new(&p);
+            ripple.part_at(to);
+            let along = ripple.carried(to, later, &but);
+            let (mut ids, mut want) = (ripple.ids(&along), p.carried(to, later, &but));
+            let lowest = Some(below(p.tracks.len())).filter(|&n| p.tracks[n].kind == TrackKind::Video);
+            let lowest = lowest.filter(|&n| !p.tracks[n].locked);
+            assert_eq!(
+                ripple.staying(lowest, from, &along),
+                p.staying(lowest, from, to, &want),
+                "round {round}"
+            );
+            ids.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(ids, want, "round {round}, {from}..{to} later by {later}");
         }
         let (mut many, mut each) = (p.clone(), p.clone());
         many.unlink(&groups);

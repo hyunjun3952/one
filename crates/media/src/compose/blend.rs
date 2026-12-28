@@ -41,6 +41,48 @@ impl Plane<'_> {
             top + (bottom - top) * fy
         })
     }
+
+    /// `sample` at a strip of places, for each of `STEP` channels: whole bytes still, as numbers.
+    #[inline(always)]
+    fn sample_strip<const STEP: usize>(&self, [u, v]: &[Lanes; 2]) -> [Lanes; STEP] {
+        // The first of two neighbours, and how far the place is from it. At the far edge that is the last but one.
+        let along = |at: &Lanes, size: usize| {
+            let (mut first, mut part) = ([0.0; LANES], [0.0; LANES]);
+            for i in 0..LANES {
+                let x = (at[i] * size as f32 - 0.5).clamp(0.0, (size - 1) as f32);
+                first[i] = x.trunc().min(size.saturating_sub(2) as f32);
+                part[i] = x - first[i];
+            }
+            (first, part)
+        };
+        let ((x0, fx), (y0, fy)) = (along(u, self.width), along(v, self.height));
+        // A plane one pixel wide or tall is its own neighbour.
+        let right = if self.width > 1 { STEP } else { 0 };
+        let down = if self.height > 1 { self.stride } else { 0 };
+        // By way of 32 bits, which vector instructions convert to.
+        let (x0, y0) = (x0.map(|x| x as i32), y0.map(|y| y as i32));
+        let mut near = [[[0.0; LANES]; 4]; STEP];
+        for i in 0..LANES {
+            let at = y0[i] as usize * self.stride + x0[i] as usize * STEP;
+            let (top, bottom) = (
+                &self.data[at..][..right + STEP],
+                &self.data[at + down..][..right + STEP],
+            );
+            for channel in 0..STEP {
+                near[channel][0][i] = top[channel] as f32;
+                near[channel][1][i] = top[right + channel] as f32;
+                near[channel][2][i] = bottom[channel] as f32;
+                near[channel][3][i] = bottom[right + channel] as f32;
+            }
+        }
+        near.map(|[a, b, c, d]| {
+            std::array::from_fn(|i| {
+                let top = a[i] + (b[i] - a[i]) * fx[i];
+                let bottom = c[i] + (d[i] - c[i]) * fx[i];
+                (top + (bottom - top) * fy[i] + 0.5).clamp(0.0, 255.0).trunc()
+            })
+        })
+    }
 }
 
 /// Pixels of a row mixed in one go: arrays this long are what the compiler turns into vector instructions.
@@ -281,25 +323,56 @@ pub(super) fn draw_plane(
     if alpha.is_none() && p.angle == 0.0 && p.turn == 0 {
         return move_plane(out, stride, size, from, p, opacity);
     }
+    match step {
+        1 => turn_plane::<1>(out, stride, size, from, p, opacity, alpha),
+        _ => turn_plane::<2>(out, stride, size, from, p, opacity, alpha),
+    }
+}
+
+/// `draw_plane` for a layer that lies any way: every pixel is sampled by itself, a strip at a time.
+fn turn_plane<const STEP: usize>(
+    out: &mut [u8],
+    stride: usize,
+    size: (usize, usize),
+    from: &Plane,
+    p: &Placement,
+    opacity: f32,
+    alpha: Option<&Plane>,
+) {
     let turn = p.angle.sin_cos();
     parallel_rows(&mut out[..stride * size.1], stride, |first, rows| {
         for (j, line) in rows.chunks_mut(stride).enumerate() {
             // The centre of this output sample, in luma pixels.
-            let y = ((first + j) as f32 + 0.5) * step as f32;
-            for x in 0..size.0 {
-                if let Some(uv) = p.sample((x as f32 + 0.5) * step as f32, y, turn) {
-                    let opacity = alpha.map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
-                    if opacity <= 0.0 {
-                        continue;
+            let y = ((first + j) as f32 + 0.5) * STEP as f32;
+            for (strip, pixels) in line[..size.0 * STEP].chunks_mut(LANES * STEP).enumerate() {
+                let mut at = [[0.0; LANES]; 2];
+                // How much of the layer shows, 0 where it does not reach.
+                let mut weight = [0.0; LANES];
+                for i in 0..LANES {
+                    let x = ((strip * LANES + i) as f32 + 0.5) * STEP as f32;
+                    let (uv, covered) = p.locate(x, y, turn);
+                    ([at[0][i], at[1][i]], weight[i]) = (uv, if covered { opacity.min(1.0) } else { 0.0 });
+                }
+                // Apart from the loop above, which is made of vector instructions without it.
+                if p.turn != 0 {
+                    for i in 0..LANES {
+                        [at[0][i], at[1][i]] = p.decoded([at[0][i], at[1][i]]);
                     }
-                    for channel in 0..step {
-                        let out = &mut line[x * step + channel];
-                        let new = from.sample(uv, channel);
-                        *out = if opacity < 1.0 {
-                            byte(*out as f32 + (new as f32 - *out as f32) * opacity)
-                        } else {
-                            new
-                        };
+                }
+                if weight == [0.0; LANES] {
+                    continue;
+                }
+                if let Some(alpha) = alpha {
+                    let [alpha] = alpha.sample_strip::<1>(&at);
+                    for i in 0..LANES {
+                        weight[i] = weight[i] * alpha[i] / 255.0;
+                    }
+                }
+                let new = from.sample_strip::<STEP>(&at);
+                for (i, pixel) in pixels.as_chunks_mut::<STEP>().0.iter_mut().enumerate() {
+                    for channel in 0..STEP {
+                        let old = pixel[channel] as f32;
+                        pixel[channel] = byte(old + (new[channel][i] - old) * weight[i]);
                     }
                 }
             }

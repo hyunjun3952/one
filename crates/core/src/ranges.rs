@@ -1,6 +1,6 @@
 //! Edits over stretches of time: cutting them out of everything, finding silent ones, chapter lists.
 use crate::compound::offset_of;
-use crate::{Clip, Generated, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind, to_seconds};
+use crate::{Clip, MarkerColor, PEAK, Project, SECOND, Time, Track, TrackKind, to_seconds};
 use std::collections::{BTreeSet, HashMap};
 
 impl Project {
@@ -46,31 +46,6 @@ impl Project {
         self.tracks
             .iter()
             .position(|t| t.kind == TrackKind::Video && !t.locked && t.clips.iter().any(&is))
-    }
-
-    /// The words of a film belong to its lowest picture. For an edit of `from .. to` on video track `lowest` (None
-    /// for an edit of sound alone) that moves every clip starting at `to` or later and those `along`: how far the
-    /// pictures below that track stay where they are, `from` when there are none, and where the first picture after
-    /// that begins which moves, on that track or below. Titles and adjustments say nothing, and stills only where
-    /// there is no film.
-    pub(crate) fn staying(&self, lowest: Option<usize>, from: Time, to: Time, along: &[u32]) -> (Time, Option<Time>) {
-        let stays = |t: &Track, c: &Clip| t.locked || c.start < to && !along.contains(&c.id);
-        let own = lowest.unwrap_or(self.tracks.len());
-        let pictures = (self.tracks.iter().enumerate())
-            .filter(|(n, t)| *n <= own && t.kind == TrackKind::Video)
-            .flat_map(|(n, t)| t.clips.iter().map(move |c| (c, stays(t, c), n)))
-            .filter(|(c, stays, n)| c.end() > from && !(*stays && *n == own))
-            .map(|(c, stays, _)| (c, stays))
-            .filter(|(c, _)| {
-                self.media(c.media)
-                    .is_some_and(|m| !matches!(m.generated, Some(Generated::Title(_) | Generated::Adjustment)))
-            });
-        let film = pictures.clone().any(|(c, _)| c.speed != 0);
-        let pictures = pictures.filter(|(c, _)| c.speed != 0 || !film);
-        let stay = pictures.clone().filter(|p| p.1).map(|(c, _)| c.end());
-        let until = stay.max().unwrap_or(from);
-        let moving = pictures.filter(|p| !p.1).map(|(c, _)| c.start);
-        (until, moving.filter(|&start| start >= until).min())
     }
 
     /// The empty stretch around `t` that can be closed: no clip on an unlocked track and no subtitle is in it,

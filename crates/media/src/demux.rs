@@ -1,5 +1,6 @@
 //! Reading the packets of one stream of a file.
 use anyhow::{Context, Result, ensure};
+use ff::codec::packet::Mut as _;
 use ff::util::mathematics::rescale::{Rescale as _, TIME_BASE};
 use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN};
 use ffmpeg_next as ff;
@@ -60,6 +61,8 @@ pub(crate) struct Demux {
     /// The latest time among those left out since the last seek.
     pub(crate) dropped: Option<Time>,
     pub(crate) skipped: u32,
+    /// How many before `skip_before` were sent.
+    passed: u32,
     /// How slices are told apart in this stream, when unreferenced pictures can be: see `slice_framing`.
     framing: Option<Framing>,
     /// A seek in a stream without an index (MPEG-TS) lands anywhere: pictures before the next keyframe
@@ -98,6 +101,7 @@ impl Demux {
             skip_before: Time::MIN,
             dropped: None,
             skipped: 0,
+            passed: 0,
             framing,
             wait_key: false,
         }
@@ -234,20 +238,37 @@ impl Demux {
 
     /// The next packet of this stream that is worth decoding, or None at the end.
     fn packet(&mut self) -> Result<Option<Packet>> {
-        while let Some(packet) = read_packet(&mut self.input)? {
+        while let Some(mut packet) = read_packet(&mut self.input)? {
             if packet.stream() != self.index || self.wait_key && !packet.is_key() {
                 continue;
             }
             self.wait_key = false;
             self.sent = packet.dts().map(|ts| self.time(ts));
+            // One before a long gap may be the answer.
+            let length = match self.time(packet.duration()) - self.time(0) {
+                length @ 1.. => 2 * length,
+                _ => SECOND / 10,
+            };
             if let Some(t) = packet.pts().map(|ts| self.time(ts))
-                && t < self.skip_before
-                && let Some(framing) = self.framing
-                && packet.data().is_some_and(|data| unreferenced(data, framing))
+                && t.saturating_add(length) < self.skip_before
             {
-                self.dropped = self.dropped.max(Some(t));
-                self.skipped += 1;
-                continue;
+                let framing = self.framing;
+                if packet
+                    .data()
+                    .is_some_and(|data| framing.is_some_and(|framing| unreferenced(data, framing)))
+                {
+                    self.dropped = self.dropped.max(Some(t));
+                    self.skipped += 1;
+                    continue;
+                }
+                // Others are built from the rest. Waiting for each to come out would leave the GPU idle, but some
+                // have to: a caller may give up there.
+                self.passed += 1;
+                if !self.passed.is_multiple_of(8) {
+                    self.dropped = self.dropped.max(Some(t));
+                    // SAFETY: sets one bit of a packet this function owns.
+                    unsafe { (*packet.as_mut_ptr()).flags |= ff::ffi::AV_PKT_FLAG_DISCARD };
+                }
             }
             return Ok(Some(packet));
         }

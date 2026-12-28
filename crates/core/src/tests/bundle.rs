@@ -72,7 +72,7 @@ fn a_lut_kept_for_a_multicam_camera_goes_too() {
         ..Look::default()
     };
     let style = crate::multicam::Style {
-        look,
+        look: look.into(),
         transform: Default::default(),
     };
     let media = p.add_media("/x/a.mp4".into(), SECOND, None, 1);

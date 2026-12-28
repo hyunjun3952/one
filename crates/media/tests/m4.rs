@@ -238,8 +238,9 @@ fn reading_backwards_does_not_seek_for_every_frame() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn jumps_skip_unreferenced_pictures(tag: &str, codec_args: &[&str]) {
+fn skipped_by_jumps(tag: &str, codec_args: &[&str]) -> u32 {
     let d = dir(tag);
+    let mut skipped = u32::MAX;
     // Fixed and variable frame rate: the second has gaps of half a second after bursts of five.
     for (name, filter) in [("fixed", "null"), ("variable", "select='lt(mod(n,20),5)'")] {
         let src = d.join(format!("{name}.mp4"));
@@ -266,9 +267,10 @@ fn jumps_skip_unreferenced_pictures(tag: &str, codec_args: &[&str]) {
             })
             .collect();
         assert!(wrong.is_empty(), "{name} (frame, want, got): {wrong:?}");
-        assert!(cursor.skipped() > 0, "{name}: nothing was skipped");
+        skipped = skipped.min(cursor.skipped());
     }
     std::fs::remove_dir_all(d).unwrap();
+    skipped
 }
 
 #[test]
@@ -286,7 +288,7 @@ fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_on
         "-b_ref_mode",
         "disabled",
     ];
-    jumps_skip_unreferenced_pictures("skip", &args);
+    assert!(skipped_by_jumps("skip", &args) > 0);
 }
 
 #[test]
@@ -303,5 +305,21 @@ fn a_jump_in_hevc_skips_pictures_too() {
         "-x265-params",
         "log-level=none",
     ];
-    jumps_skip_unreferenced_pictures("skip-hevc", &args);
+    assert!(skipped_by_jumps("skip-hevc", &args) > 0);
+}
+
+/// Its packets do not say which pictures nothing is built from: all are decoded, most without being handed out.
+#[test]
+fn a_jump_in_vp9_lands_on_the_right_picture() {
+    let args = [
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-g",
+        "250",
+    ];
+    assert_eq!(skipped_by_jumps("jump-vp9", &args), 0);
 }

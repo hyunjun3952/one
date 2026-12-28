@@ -771,10 +771,8 @@ fn a_long_session_levels_off() {
     // From the second sample on, when every kind of layer has been seen.
     let (first, last) = (samples[1], samples[samples.len() - 1]);
     assert!(last.0 < first.0 + 300, "memory grew: {first:?} to {last:?}");
-    // NVIDIA's driver (610.88) loses two handles for each decoder made on a thread that ends, as FFmpeg's do. Every
-    // clear opens the three files again. Beyond that, not even one handle every other round.
-    let driver = 2 * files.len() as u64 * (samples.len() as u64 - 2);
-    assert!(last.1 < first.1 + driver + 10, "handles grew: {first:?} to {last:?}");
+    // Every clear opens the three files again: fewer than one handle for each time.
+    assert!(last.1 < first.1 + 10, "handles grew: {first:?} to {last:?}");
     assert!(last.2 <= first.2 + 200, "video memory grew: {first:?} to {last:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }

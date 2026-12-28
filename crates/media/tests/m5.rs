@@ -257,6 +257,15 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
     );
     run("moved", &p, full);
     let mut p = base.clone();
+    p.set_transform(
+        id,
+        Transform {
+            rotate: 5.0,
+            ..Default::default()
+        },
+    );
+    run("turned", &p, full);
+    let mut p = base.clone();
     let adjust = p.add_adjustment(0, 2 * SECOND);
     p.set_look(
         adjust,

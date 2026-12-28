@@ -71,12 +71,20 @@ impl Placement {
     }
 
     /// The texture position showing at a canvas position, if the picture covers it.
-    fn sample(&self, x: f32, y: f32, (sin, cos): (f32, f32)) -> Option<[f32; 2]> {
+    fn sample(&self, x: f32, y: f32, turn: (f32, f32)) -> Option<[f32; 2]> {
+        let (uv, covered) = self.locate(x, y, turn);
+        covered.then(|| self.decoded(uv))
+    }
+
+    /// The position in the upright picture (0..1), and whether the picture covers it. Without a branch, for strips.
+    #[inline(always)]
+    fn locate(&self, x: f32, y: f32, (sin, cos): (f32, f32)) -> ([f32; 2], bool) {
         let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
         let u = (dx * cos + dy * sin) / self.size[0] + 0.5;
         let v = (dy * cos - dx * sin) / self.size[1] + 0.5;
         let [l, t, r, b] = self.crop;
-        (u >= l && u < 1.0 - r && v >= t && v < 1.0 - b).then(|| self.decoded([u, v]))
+        let covered = (u >= l) & (u < 1.0 - r) & (v >= t) & (v < 1.0 - b);
+        ([u, v], covered)
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::compound::TITLE_LENGTH;
 use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Project, Shared};
+use crate::{Generated, Look, Project, Shared};
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -181,7 +181,7 @@ fn check(p: &Project) -> Result<()> {
     ensure!(leads.into_iter().all(|l| (-LIMIT..LIMIT).contains(&l)), "잘못된 멀티캠");
     let mut styles = p.multicams.iter().flatten().filter_map(|a| a.style.as_deref());
     ensure!(
-        styles.all(|s| s.look == s.look.clone().clamped() && s.transform == s.transform.clamped()),
+        styles.all(|s| *s.look == Look::clone(&s.look).clamped() && s.transform == s.transform.clamped()),
         "잘못된 멀티캠"
     );
     let mut end = 0;
@@ -237,7 +237,7 @@ fn check(p: &Project) -> Result<()> {
                     && c.keys.is_sorted_by(|a, b| a.at < b.at),
                 "잘못된 키프레임"
             );
-            ensure!(c.look == c.look.clone().clamped(), "잘못된 클립 효과");
+            ensure!(*c.look == Look::clone(&c.look).clamped(), "잘못된 클립 효과");
             end = c.end();
         }
     }
@@ -249,9 +249,9 @@ fn check(p: &Project) -> Result<()> {
 }
 
 const UNDO_STEPS: usize = 500;
-/// What is kept over all steps, counted in units of a clip, about 100 MB: a long video is some thousands of
-/// them a copy.
-const UNDO_ITEMS: usize = 200_000;
+/// What is kept over all steps, counted in units of a clip, about 200 bytes, so 100 MB: a long video is some
+/// thousands of them a copy.
+const UNDO_ITEMS: usize = 500_000;
 
 fn items(p: &Project) -> usize {
     fresh(p, None)
@@ -264,7 +264,7 @@ fn fresh(p: &Project, by: Option<&Project>) -> usize {
         .iter()
         .filter(|t| !by.is_some_and(|b| b.tracks.iter().any(|o| Shared::same(&o.clips, &t.clips))))
         .flat_map(|t| &t.clips)
-        .map(|c| 1 + c.keys.len() / 8)
+        .map(|c| 1 + c.keys.len() / 4)
         .sum();
     let media: usize = if by.is_some_and(|b| Shared::same(&b.media, &p.media)) {
         0
@@ -274,7 +274,7 @@ fn fresh(p: &Project, by: Option<&Project>) -> usize {
             .map(|m| {
                 1 + match &m.generated {
                     Some(Generated::Sequence(inner)) => items(inner),
-                    Some(Generated::Title(t)) => t.text.len() / 500,
+                    Some(Generated::Title(t)) => t.text.len() / 200,
                     Some(Generated::Adjustment) | None => 0,
                 }
             })
@@ -311,9 +311,16 @@ impl History {
     pub fn record(&mut self, before: Project) {
         self.push(before);
         // The last step stays, however large.
+        let mut forgotten = Vec::new();
         while self.undo.len() > 1 && (self.undo.len() > UNDO_STEPS || self.kept > UNDO_ITEMS) {
-            let (_, cost) = self.undo.pop_front().expect("more than one");
+            let (project, cost) = self.undo.pop_front().expect("more than one");
             self.kept -= cost;
+            forgotten.push(project);
+        }
+        // Taking apart the clips of a long film takes a good part of a frame, and nobody waits for it.
+        if !forgotten.is_empty() {
+            // With no thread to be had it happens here.
+            _ = std::thread::Builder::new().spawn(move || drop(forgotten));
         }
         self.redo.clear();
     }
