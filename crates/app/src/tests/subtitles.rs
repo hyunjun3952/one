@@ -174,6 +174,7 @@ fn cue(at: i64, text: &str) -> one_core::Cue {
         duration: one_core::SECOND,
         text: text.to_owned(),
         words: Vec::new(),
+        style: Default::default(),
     }
 }
 
@@ -339,6 +340,7 @@ fn only_what_was_cut_out_leaves_the_subtitles() {
             duration: 8 * s,
             text: "하나 음, 두울 세엣".to_owned(),
             words: vec![0, 2 * s, 4 * s, 6 * s],
+            style: Default::default(),
         }]);
     });
     app.cut_silences(&[(4 * s, 5 * s)]);
@@ -444,6 +446,7 @@ fn typing_over_a_heard_cue_drops_its_word_times() {
         duration: 2 * one_core::SECOND,
         text: "안녕 여러분".to_owned(),
         words: vec![0, one_core::SECOND],
+        style: Default::default(),
     };
     app.editor.edit(|p| p.set_cues(vec![heard]));
     app.set_cue_text(0, "안녕 여러분");
@@ -744,4 +747,31 @@ fn delete_takes_the_cue_when_the_clip_that_was_selected_is_gone() {
     app.timeline.cue = Some(one_core::SECOND);
     app.delete(false);
     assert!(app.editor.project.subtitles.is_empty());
+}
+
+#[test]
+fn a_cue_gets_a_style_of_its_own_and_goes_back_to_that_of_all() {
+    let mut app = app("cue-style");
+    app.editor.edit(|p| {
+        p.add_cue(0, one_core::SECOND, "하나");
+        p.add_cue(one_core::SECOND, one_core::SECOND, "둘");
+    });
+    app.timeline.cue = Some(0);
+    app.view.closed = vec!["자막 모양".to_owned()];
+    let mut probe = crate::tests::probe::Probe::tall();
+    let own = |app: &crate::App| app.editor.project.subtitles[0].style;
+    probe.drag("크기 %", egui::vec2(150.0, 0.0), |ui| app.subtitle_controls(ui));
+    assert!(own(&app).size.is_some(), "{:?}", own(&app));
+    assert_eq!(
+        (own(&app).color, own(&app).bottom),
+        (None, None),
+        "only what was changed"
+    );
+    assert_eq!(app.editor.project.subtitles[1].style, Default::default());
+    assert!(!app.editor.dragging());
+    app.editor.undo();
+    assert_eq!(own(&app), Default::default());
+    app.editor.redo();
+    probe.click("기본값으로", |ui| app.subtitle_controls(ui));
+    assert_eq!(own(&app), Default::default());
 }

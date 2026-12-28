@@ -1,7 +1,7 @@
 //! Subtitles and markers stay with the pictures they are about when something over those is taken out or retimed.
 mod common;
 use common::*;
-use one_core::{Cue, Project, TrackKind};
+use one_core::{Cue, CueStyle, Project, TrackKind};
 
 /// S1-4: the recording runs on under both titles, so the words on it do not move.
 #[test]
@@ -186,6 +186,7 @@ fn heard() -> Cue {
         duration: 3 * S,
         text: "음 하나\n둘 셋".to_owned(),
         words: vec![0, 2 * S / 5, S, 2 * S],
+        style: Default::default(),
     }
 }
 
@@ -356,6 +357,7 @@ fn replacing_words_keeps_the_heard_times_that_still_fit_and_drops_cues_left_empt
         duration: 2 * S,
         text: text.to_owned(),
         words: words.iter().map(|w| w * S / 2).collect(),
+        style: Default::default(),
     };
     let (mut p, _) = film(60);
     p.subtitles = vec![
@@ -382,4 +384,37 @@ fn replacing_words_keeps_the_heard_times_that_still_fit_and_drops_cues_left_empt
     assert_eq!(p.subtitles[2].text, "aaaaaa İstaanbul");
     assert_eq!(p.replace_in_cues("İSTAA", "이스타"), 1);
     assert_eq!(p.subtitles[2].text, "aaaaaa 이스타nbul");
+}
+
+#[test]
+fn a_cue_keeps_its_own_style_through_edits_and_the_file() {
+    let (mut p, _) = film(20);
+    say(&mut p, &[1, 5, 12]);
+    let own = CueStyle {
+        color: Some([255, 0, 0]),
+        size: Some(0.1),
+        bottom: None,
+    };
+    p.subtitles[1].style = own;
+    p.style.bottom = 0.5;
+    let looks = p.subtitles[1].styled(&p.style);
+    assert_eq!((looks.color, looks.size, looks.bottom), ([255, 0, 0], 0.1, 0.5));
+    assert_eq!(p.subtitles[0].styled(&p.style), p.style);
+    // Cut in two, both halves have it; what is before a cue gives its style to both.
+    let (start, end) = (p.subtitles[1].start, p.subtitles[1].end());
+    p.set_cue(1, start, end + S, "하나 둘");
+    assert!(p.split_cue(start + S));
+    let styles = |p: &Project| p.subtitles.iter().map(|c| c.style).collect::<Vec<_>>();
+    let none = CueStyle::default();
+    assert_eq!(styles(&p), [none, own, own, none]);
+    p.remove_ranges(&[(2 * S, 3 * S)]);
+    assert_eq!(styles(&p), [none, own, own, none]);
+    assert!(p.merge_cue(2));
+    assert_eq!(styles(&p), [none, own, own]);
+    assert!(p.merge_cue(0));
+    assert_eq!(styles(&p), [none, own]);
+    let folder = Folder::new("cue-style");
+    assert_eq!(folder.round_trip(&p).unwrap(), p);
+    p.subtitles[1].style.size = Some(9.0);
+    assert!(folder.round_trip(&p).is_err());
 }

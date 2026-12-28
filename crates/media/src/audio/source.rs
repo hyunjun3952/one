@@ -45,7 +45,7 @@ impl Source {
         (stream, count): (u32, u32),
         (base, speed): (u32, u32),
         start: Time,
-        denoise: bool,
+        denoise: f32,
     ) -> Result<Self> {
         let rate = (base as u64 * 100 / speed.max(1) as u64) as u32;
         let input = open(path)?;
@@ -66,7 +66,7 @@ impl Source {
             demux,
             decoder,
             resampler: None,
-            denoise: denoise.then(|| noise_filter(rate)).transpose()?,
+            denoise: (denoise > 0.0).then(|| noise_filter(rate, denoise)).transpose()?,
             filtered: (0, None),
             rate,
             exact: (base, speed.max(1)),
@@ -270,8 +270,11 @@ impl Source {
 /// afftdn hands its input back this much late, under unchanged time stamps.
 pub(super) const DENOISE_DELAY: Time = SECOND / 40;
 
-pub(super) fn noise_filter(rate: u32) -> Result<filter::Graph> {
+/// Takes 20 dB off the noise at the `strength` 1.
+pub(super) fn noise_filter(rate: u32, strength: f32) -> Result<filter::Graph> {
     let input = format!("sample_rate={rate}:sample_fmt=flt:channel_layout=stereo:time_base=1/{rate}");
-    let chain = "afftdn=nr=20:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo";
-    crate::filter_graph(["abuffer", "abuffersink"], &input, chain)
+    // The least the filter takes is 0.01.
+    let reduction = (20.0 * strength).max(0.01);
+    let chain = format!("afftdn=nr={reduction}:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo");
+    crate::filter_graph(["abuffer", "abuffersink"], &input, &chain)
 }

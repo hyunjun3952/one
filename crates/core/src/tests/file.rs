@@ -16,6 +16,7 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
             duration: 1,
             text: String::new(),
             words: Vec::new(),
+            style: Default::default(),
         };
         5000
     ]);
@@ -95,6 +96,7 @@ fn undone_steps_free_their_room_for_new_ones() {
         duration: 1,
         text: String::new(),
         words: Vec::new(),
+        style: Default::default(),
     };
     let mut p = Project {
         subtitles: vec![cue; 5000].into(),

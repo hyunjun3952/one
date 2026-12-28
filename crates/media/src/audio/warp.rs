@@ -21,7 +21,7 @@ pub(super) struct Warp {
 pub(super) enum Feed {
     File(Box<Source>),
     /// A file read backwards, opened anew for every block: path, stream and how many there are, rate and noise reduction.
-    Reread(PathBuf, (u32, u32), u32, bool),
+    Reread(PathBuf, (u32, u32), u32, f32),
     Nest(Box<Mixer>),
 }
 

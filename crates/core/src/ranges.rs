@@ -202,7 +202,7 @@ impl Project {
 
     /// Tracks whose waveforms contribute to highlight suggestions.
     pub fn highlight_tracks(&self) -> impl Iterator<Item = &Track> {
-        self.heard_tracks().map(|(_, t)| t).filter(|t| !t.mix.duck)
+        self.heard_tracks().map(|(_, t)| t).filter(|t| t.mix.duck == 0.0)
     }
 
     /// The `count` stretches of `length` most likely to be highlights, best first and never overlapping: where

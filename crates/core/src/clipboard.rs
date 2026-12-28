@@ -100,7 +100,7 @@ impl Project {
                     above
                         .filter(|&i| {
                             let t = &self.tracks[i];
-                            !t.muted && !t.locked && !t.mix.duck
+                            !t.muted && !t.locked && t.mix.duck == 0.0
                         })
                         .find(|&i| self.free(i, clip.start, clip.end(), 0))
                 })

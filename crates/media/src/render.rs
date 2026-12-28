@@ -150,7 +150,10 @@ impl Renderer {
                 }
                 None => frame,
             };
-            let frame = self.look(mine, frame, layer.look)?;
+            let mut frame = self.look(mine, frame, layer.look)?;
+            if layer.veil != 0.0 {
+                frame = Arc::new(self.grader.veiled(&frame, layer.veil)?);
+            }
             items.push(Item::Picture {
                 frame,
                 transform: layer.transform,

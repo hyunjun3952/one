@@ -207,7 +207,7 @@ fn narration_does_not_land_on_the_music_that_ducks() {
     let (mut p, _, _) = one_recording();
     let m = p.add_media("n.wav".into(), 2 * S, None, 1);
     let music = TrackMix {
-        duck: true,
+        duck: 1.0,
         ..TrackMix::default()
     };
     p.overlay(m, 20 * S);
@@ -215,7 +215,7 @@ fn narration_does_not_land_on_the_music_that_ducks() {
     let g = p.overlay(m, 40 * S).unwrap();
     let id = p.group(g).next().unwrap().id;
     let track = p.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == id)).unwrap();
-    assert!(!track.mix.duck);
+    assert_eq!(track.mix.duck, 0.0);
 }
 
 #[test]
@@ -531,7 +531,7 @@ fn unnesting_combines_the_mix_inside_with_that_of_the_nested_clips_track() {
         volume: 0.5,
         pan: -0.5,
         low: 6.0,
-        denoise: true,
+        denoise: 1.0,
         ..Default::default()
     };
     let outside = p.tracks_of(TrackKind::Audio)[0];
@@ -540,7 +540,7 @@ fn unnesting_combines_the_mix_inside_with_that_of_the_nested_clips_track() {
         pan: -0.75,
         low: 8.0,
         high: -3.0,
-        compress: true,
+        compress: 1.0,
         ..Default::default()
     };
     assert!(p.unnest(g));
@@ -553,8 +553,8 @@ fn unnesting_combines_the_mix_inside_with_that_of_the_nested_clips_track() {
         pan: -1.0,
         low: 12.0,
         high: -3.0,
-        compress: true,
-        denoise: true,
+        compress: 1.0,
+        denoise: 1.0,
         ..Default::default()
     };
     assert_eq!(mix.unwrap().mix, both.clamped());

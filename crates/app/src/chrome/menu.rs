@@ -222,6 +222,9 @@ impl App {
             self.thumbnail.get_or_insert_with(Default::default);
         }
         self.actions(ui, EXPORT);
+        if item(ui, "타임라인 내보내기 (OTIO)", blocked(&[empty])) {
+            self.export_otio();
+        }
     }
 
     fn clip_menu(&mut self, ui: &mut egui::Ui) {

@@ -118,9 +118,10 @@ impl Strip {
 
     pub fn run(&mut self, samples: &mut [f32]) {
         let mix = self.mix;
-        // 3:1 above -18 dB, with 4 dB of make-up.
+        // 3:1 above -18 dB, with 4 dB of make-up, at the usual strength.
         let threshold = amplitude(-18.0);
-        let makeup = amplitude(4.0);
+        let makeup = amplitude(4.0 * mix.compress);
+        let slope = 1.0 / (1.0 + 2.0 * mix.compress) - 1.0;
         let sides = [(1.0 - mix.pan).min(1.0), (1.0 + mix.pan).min(1.0)].map(|g| g * mix.volume);
         for frame in samples.as_chunks_mut::<2>().0 {
             for (channel, x) in frame.iter_mut().enumerate() {
@@ -129,10 +130,10 @@ impl Strip {
                 }
             }
             let mut gain = 1.0;
-            if mix.compress {
+            if mix.compress > 0.0 {
                 let level = self.level.follow(frame[0].abs().max(frame[1].abs()));
                 if level > threshold {
-                    gain = (level / threshold).powf(1.0 / 3.0 - 1.0);
+                    gain = (level / threshold).powf(slope);
                 }
                 gain *= makeup;
             }
@@ -142,7 +143,12 @@ impl Strip {
     }
 }
 
-/// Turns the background down by 12 dB while the voice is above -35 dB.
+/// What ducking takes from the background at the strength `duck`: 12 dB at the usual one.
+pub(crate) fn ducked(duck: f32) -> f32 {
+    1.0 - amplitude(-12.0 * duck)
+}
+
+/// Turns the background down while the voice is above -35 dB.
 pub(crate) struct Ducker {
     voice: Envelope,
     gain: Envelope,
@@ -157,12 +163,14 @@ impl Ducker {
         }
     }
 
-    pub fn run(&mut self, voice: &[f32], background: &mut [f32]) {
-        for (v, b) in voice.as_chunks::<2>().0.iter().zip(background.as_chunks_mut::<2>().0) {
+    /// `cut` is the sum of what `ducked` takes from each background track, as they need not be equally strong.
+    pub fn run(&mut self, voice: &[f32], background: &mut [f32], cut: &[f32]) {
+        let sounds = background.as_chunks_mut::<2>().0.iter_mut().zip(cut.as_chunks::<2>().0);
+        for (v, (b, cut)) in voice.as_chunks::<2>().0.iter().zip(sounds) {
             let talking = self.voice.follow(v[0].abs().max(v[1].abs())) > amplitude(-35.0);
-            let cut = self.gain.follow(if talking { 1.0 - amplitude(-12.0) } else { 0.0 });
-            b[0] *= 1.0 - cut;
-            b[1] *= 1.0 - cut;
+            let part = self.gain.follow(f32::from(talking));
+            b[0] -= part * cut[0];
+            b[1] -= part * cut[1];
         }
     }
 }

@@ -283,7 +283,7 @@ fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
         ]);
         let mut p = project_of(&src).0;
         let frames = (want as usize + 1) * 48_000;
-        for denoise in [false, true] {
+        for denoise in [0.0, 1.0] {
             let audio = p
                 .tracks
                 .iter()

@@ -403,6 +403,31 @@ impl Grader {
         self.tables.retain(|slot, _| slot % SECOND_SLOT < count);
     }
 
+    /// `frame` on its way to black (-1) or white (1), as see-through as it was.
+    pub(crate) fn veiled(&mut self, frame: &Frame, veil: f32) -> Result<Frame> {
+        let luma = match (veil > 0.0, frame.colour.full_range) {
+            (true, true) => 255.0,
+            (true, false) => 235.0,
+            (false, true) => 0.0,
+            (false, false) => 16.0,
+        };
+        let mut nv12 = Pool::copy(&mut self.room.pool, &frame.nv12)?;
+        for (plane, full) in [(0, luma), (1, 128.0)] {
+            let table: [u8; 256] = std::array::from_fn(|v| byte(v as f32 + (full - v as f32) * veil.abs()));
+            let stride = nv12.stride(plane);
+            parallel_rows(nv12.data_mut(plane), stride, |_, rows| {
+                rows.iter_mut().for_each(|v| *v = table[*v as usize]);
+            });
+        }
+        Ok(Frame {
+            pts: frame.pts,
+            nv12,
+            colour: frame.colour,
+            turn: frame.turn,
+            alpha: frame.alpha.clone(),
+        })
+    }
+
     /// `slot` names the layer, so that two layers do not push each other out of the memory.
     pub fn apply(&mut self, slot: usize, frame: &Arc<Frame>, look: &Look) -> Result<Arc<Frame>> {
         // The matte is applied before, by the renderer.

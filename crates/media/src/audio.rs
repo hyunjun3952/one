@@ -1,7 +1,7 @@
 mod source;
 mod warp;
 
-use crate::dsp::{Ducker, Limiter, Strip};
+use crate::dsp::{Ducker, Limiter, Strip, ducked};
 use anyhow::{Context as _, Result};
 use one_core::{Clip, Generated, Heard, NORMAL, Project, SECOND, Time, percent, tick_time, ticks_in};
 use source::Source;
@@ -42,8 +42,8 @@ pub struct Mixer {
     levels: Vec<(usize, f32)>,
     /// Where the memory above stops being valid.
     next: i64,
-    /// Voice, background and one track, kept from block to block so that each block does not ask for memory.
-    buffers: [Vec<f32>; 3],
+    /// Voice, background, what ducking takes from that and one track, kept from block to block so that each block does not ask for memory.
+    buffers: [Vec<f32>; 4],
 }
 
 impl Mixer {
@@ -89,7 +89,7 @@ impl Mixer {
         &mut self,
         project: &Project,
         heard: &Heard,
-        denoise: bool,
+        denoise: f32,
         (begin, end): (i64, i64),
         out: &mut [f32],
     ) -> Result<()> {
@@ -138,7 +138,7 @@ impl Mixer {
         project: &Project,
         heard: &Heard,
         inner: Option<&Project>,
-        denoise: bool,
+        denoise: f32,
         (begin, end): (i64, i64),
         out: &mut [f32],
     ) -> Result<()> {
@@ -250,8 +250,8 @@ impl Mixer {
     /// The mix before the limiter.
     fn sum(&mut self, project: &Project, from: i64, frames: usize) -> Vec<f32> {
         let to = from + frames as i64;
-        let [mut voice, mut background, mut sound] = std::mem::take(&mut self.buffers);
-        for buffer in [&mut voice, &mut background, &mut sound] {
+        let [mut voice, mut background, mut cut, mut sound] = std::mem::take(&mut self.buffers);
+        for buffer in [&mut voice, &mut background, &mut cut, &mut sound] {
             buffer.clear();
             buffer.resize(frames * CHANNELS, 0.0);
         }
@@ -300,20 +300,27 @@ impl Mixer {
                 .run(&mut sound);
             self.levels
                 .push((index, sound.iter().fold(0.0, |m, s| f32::max(m, s.abs()))));
-            let bus = if track.mix.duck { &mut background } else { &mut voice };
+            let duck = track.mix.duck;
+            let bus = if duck > 0.0 { &mut background } else { &mut voice };
             for (sum, s) in bus.iter_mut().zip(&sound) {
                 *sum += s;
+            }
+            if duck > 0.0 {
+                let depth = ducked(duck);
+                for (sum, s) in cut.iter_mut().zip(&sound) {
+                    *sum += s * depth;
+                }
             }
         }
         self.sources.retain(|id, _| used.contains(id));
         self.warps.retain(|id, _| used.contains(id));
-        self.ducker.run(&voice, &mut background);
+        self.ducker.run(&voice, &mut background, &cut);
         let mixed = voice
             .iter()
             .zip(&background)
             .map(|(v, b)| (v + b) * self.master)
             .collect();
-        self.buffers = [voice, background, sound];
+        self.buffers = [voice, background, cut, sound];
         mixed
     }
 }
@@ -321,7 +328,7 @@ impl Mixer {
 /// Loudest sample of every 10 ms, 0..=255, for drawing waveforms. `stream` is its number and how many the media has.
 pub fn peaks(path: &Path, stream: (u32, u32)) -> Result<Vec<u8>> {
     const RATE: u32 = 8000;
-    let mut source = Source::open(path, stream, (RATE, 100), 0, false)?;
+    let mut source = Source::open(path, stream, (RATE, 100), 0, 0.0)?;
     let step = ticks_in(one_core::PEAK, RATE) as usize * CHANNELS;
     let mut peaks = Vec::new();
     let mut more = true;

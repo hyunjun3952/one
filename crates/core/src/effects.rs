@@ -7,11 +7,27 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+/// Where something moves to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Direction {
+    #[default]
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+/// Sounds cross over in the same way under all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TransitionKind {
     Dissolve,
-    /// The new picture is uncovered from the left.
-    Wipe,
+    /// The new picture is uncovered by an edge that moves this way.
+    Wipe(Direction),
+    /// The new picture moves in this way and takes the one before along.
+    Push(Direction),
+    /// The picture before turns black, and the new one comes out of it.
+    Black,
+    White,
 }
 
 /// Sits at the start of a clip, over the clip before it if that one touches.
@@ -590,6 +606,8 @@ pub struct Layer<'a> {
     pub source: Time,
     pub transform: Transform,
     pub opacity: f32,
+    /// How far its colours have gone to black (-1) or white (1).
+    pub veil: f32,
     pub look: &'a Look,
     pub blend: Blend,
 }
@@ -690,16 +708,34 @@ fn enter(anim: Anim, offset: Time, mut transform: Transform, mut opacity: f32) -
         Anim::Fade => opacity *= u,
         Anim::Rise => (transform.y, opacity) = (transform.y + 0.08 * (1.0 - eased), opacity * u),
         Anim::Pop => (transform.scale, opacity) = (transform.scale * (0.6 + 0.4 * eased), opacity * u),
-        Anim::Reveal => transform = transform.uncovered(u),
+        Anim::Reveal => transform = transform.uncovered(u, Direction::Right),
     }
     (transform, opacity)
 }
 
 impl Transform {
-    /// The first `part` of the picture, from the left: a wipe under way.
-    fn uncovered(mut self, part: f32) -> Self {
-        let [left, _, right, _] = self.crop;
-        self.crop[2] = 1.0 - (left + (1.0 - left - right) * part);
+    /// The first `part` of the picture that an edge moving `toward` uncovers.
+    fn uncovered(mut self, part: f32, toward: Direction) -> Self {
+        let (from, to) = match toward {
+            Direction::Right => (0, 2),
+            Direction::Left => (2, 0),
+            Direction::Down => (1, 3),
+            Direction::Up => (3, 1),
+        };
+        let (near, far) = (self.crop[from], self.crop[to]);
+        self.crop[to] = 1.0 - (near + (1.0 - near - far) * part);
+        self
+    }
+
+    /// The picture moved along `step`, one of the four directions, `part` of the way to where a canvas of this size
+    /// shows nothing of it: a canvas length, or more for a picture that reaches further.
+    fn aside(mut self, step: [f32; 2], part: f32, (w, h): (u32, u32)) -> Self {
+        let (sin, cos) = self.rotate.to_radians().sin_cos();
+        let (sin, cos, shape) = (sin.abs(), cos.abs(), w as f32 / h as f32);
+        // Half of what a picture as large as the canvas takes when turned: no picture is larger.
+        let half = [cos + sin / shape, cos + sin * shape].map(|side| side * self.scale / 2.0);
+        self.x += step[0] * part * (0.5 + half[0] - step[0] * self.x).max(1.0);
+        self.y += step[1] * part * (0.5 + half[1] - step[1] * self.y).max(1.0);
         self
     }
 }
@@ -720,13 +756,14 @@ impl Project {
             (source, transform, opacity)
         };
         let mut layers = Vec::new();
-        let mut push = |clip, (source, transform, opacity)| {
+        let mut push = |clip, (source, transform, opacity), veil| {
             let clip: &Clip = clip;
             layers.push(Layer {
                 clip,
                 source,
                 transform,
                 opacity,
+                veil,
                 look: &clip.look,
                 blend: clip.blend,
             });
@@ -754,18 +791,45 @@ impl Project {
                 (progress < 1.0).then_some((tr.kind, progress))
             });
             let Some((kind, progress)) = running else {
-                push(clip, layer(clip, opacity));
+                push(clip, layer(clip, opacity), 0.0);
                 continue;
             };
-            if let Some(p) = previous {
-                push(p, layer(p, 1.0));
-            }
+            let mut before = previous.map(|p| layer(p, 1.0));
             let (source, mut transform, mut opacity) = layer(clip, opacity);
+            // Of the picture before and of this one.
+            let mut veils = [0.0; 2];
             match kind {
                 TransitionKind::Dissolve => opacity *= progress,
-                TransitionKind::Wipe => transform = transform.uncovered(progress),
+                TransitionKind::Wipe(toward) => transform = transform.uncovered(progress, toward),
+                TransitionKind::Push(toward) => {
+                    let [x, y] = match toward {
+                        Direction::Right => [1.0, 0.0],
+                        Direction::Left => [-1.0, 0.0],
+                        Direction::Down => [0.0, 1.0],
+                        Direction::Up => [0.0, -1.0],
+                    };
+                    if let Some((_, transform, _)) = &mut before {
+                        *transform = transform.aside([x, y], progress, self.size);
+                    }
+                    transform = transform.aside([-x, -y], 1.0 - progress, self.size);
+                }
+                TransitionKind::Black | TransitionKind::White => {
+                    let full = if kind == TransitionKind::White { 1.0 } else { -1.0 };
+                    veils = match &mut before {
+                        // One at a time, but both are there, so that the decoder of the new one is ready in the middle.
+                        Some((_, _, shown)) => {
+                            *(if progress < 0.5 { &mut opacity } else { shown }) = 0.0;
+                            [2.0 * progress, 2.0 - 2.0 * progress]
+                        }
+                        None => [0.0, 1.0 - progress],
+                    }
+                    .map(|veil: f32| full * veil.min(1.0));
+                }
             }
-            push(clip, (source, transform, opacity));
+            if let Some((p, before)) = previous.zip(before) {
+                push(p, before, veils[0]);
+            }
+            push(clip, (source, transform, opacity), veils[1]);
         }
         layers
     }

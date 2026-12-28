@@ -62,15 +62,19 @@ fn noise_reduction_quiets_hiss_and_keeps_the_timing() {
     let sound = "aevalsrc='0.02*(random(0)*2-1)+if(between(t,2,3),0.5*sin(2*PI*440*t),0)':s=48000:d=4";
     let mut p = source(&d, "noisy.wav", sound, false);
     let before = rms(&mix(&p, 1.0, 1.9));
-    p.set_mix(
-        1,
-        TrackMix {
-            denoise: true,
+    let [least, half, strong, after] = [0.0001, 0.5, 2.0, 1.0].map(|denoise| {
+        let set = TrackMix {
+            denoise,
             ..Default::default()
-        },
-    );
-    let after = rms(&mix(&p, 1.0, 1.9));
+        };
+        p.set_mix(1, set);
+        rms(&mix(&p, 1.0, 1.9))
+    });
     assert!(after < before * 0.5, "{before} -> {after}");
+    assert!(
+        least > half && half > after && after > strong,
+        "{least} {half} {after} {strong}"
+    );
     assert!(rms(&mix(&p, 2.01, 2.05)) > 0.2, "the tone starts on time");
     assert!(rms(&mix(&p, 1.93, 1.97)) < 0.05, "and not early");
     assert!(rms(&mix(&p, 3.03, 3.07)) < 0.05, "and ends on time");

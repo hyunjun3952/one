@@ -47,6 +47,7 @@ fn speed_keeps_the_source_range_and_moves_what_follows() {
         duration: S,
         text: "a".into(),
         words: Vec::new(),
+        style: Default::default(),
     }]);
     assert!(p.set_speed(g, 50));
     for track in &p.tracks {
@@ -176,9 +177,63 @@ fn a_dissolve_plays_the_previous_clip_past_its_end() {
 
 #[test]
 fn a_wipe_is_a_crop_of_the_incoming_picture() {
-    let (p, _) = cut_with(TransitionKind::Wipe);
+    let (p, _) = cut_with(TransitionKind::Wipe(Direction::Right));
     let l = p.layers(4 * S + S / 2);
     assert_eq!((l[1].opacity, l[1].transform.crop), (1.0, [0.0, 0.0, 0.75, 0.0]));
+}
+
+#[test]
+fn a_wipe_can_come_from_every_side() {
+    for (toward, crop) in [
+        (Direction::Left, [0.75, 0.0, 0.0, 0.0]),
+        (Direction::Down, [0.0, 0.0, 0.0, 0.75]),
+        (Direction::Up, [0.0, 0.75, 0.0, 0.0]),
+    ] {
+        let (p, _) = cut_with(TransitionKind::Wipe(toward));
+        assert_eq!(p.layers(4 * S + S / 2)[1].transform.crop, crop, "{toward:?}");
+    }
+}
+
+#[test]
+fn a_push_moves_both_pictures_and_starts_with_a_large_one_out_of_sight() {
+    let at = |toward, scale| {
+        let (mut p, second) = cut_with(TransitionKind::Push(toward));
+        let large = Transform {
+            scale,
+            ..Default::default()
+        };
+        p.set_transform(second, large);
+        let place = |t: Time| [0, 1].map(|i| p.layers(t)[i].transform).map(|t| (t.x, t.y));
+        (place(4 * S), place(4 * S + S / 2))
+    };
+    assert_eq!(
+        at(Direction::Right, 1.0),
+        ([(0.0, 0.0), (-1.0, 0.0)], [(0.25, 0.0), (-0.75, 0.0)])
+    );
+    assert_eq!(at(Direction::Left, 1.0).1, [(-0.25, 0.0), (0.75, 0.0)]);
+    assert_eq!(at(Direction::Down, 1.0).1, [(0.0, 0.25), (0.0, -0.75)]);
+    assert_eq!(at(Direction::Up, 1.0).1, [(0.0, -0.25), (0.0, 0.75)]);
+    // Twice as large, its middle has to be half a canvas further away.
+    assert_eq!(at(Direction::Left, 2.0).0, [(0.0, 0.0), (1.5, 0.0)]);
+}
+
+#[test]
+fn a_fade_through_a_colour_shows_one_picture_at_a_time() {
+    for (kind, full) in [(TransitionKind::Black, -1.0), (TransitionKind::White, 1.0)] {
+        let (mut p, _) = cut_with(kind);
+        let seen = |p: &Project, t| p.layers(t).iter().map(|l| (l.opacity, l.veil)).collect::<Vec<_>>();
+        assert_eq!(seen(&p, 4 * S)[0], (1.0, 0.0));
+        assert_eq!(seen(&p, 4 * S + S / 2)[0], (1.0, full / 2.0));
+        assert_eq!(seen(&p, 4 * S + S / 2)[1].0, 0.0);
+        assert_eq!(seen(&p, 5 * S), [(0.0, full), (1.0, full)]);
+        assert_eq!(seen(&p, 5 * S + S / 2)[0].0, 0.0);
+        assert_eq!(seen(&p, 5 * S + S / 2)[1], (1.0, full / 2.0));
+        assert_eq!(seen(&p, 6 * S), [(1.0, 0.0)]);
+        // With nothing before it, the picture comes out of the colour all the way.
+        let first = clip(&p, 0).group;
+        p.delete(&[first], false);
+        assert_eq!(seen(&p, 4 * S + S / 2), [(1.0, full * 0.75)]);
+    }
 }
 
 #[test]
@@ -235,7 +290,7 @@ fn version_4_round_trips_and_bad_values_are_rejected() {
     p.set_transition(
         id,
         Some(Transition {
-            kind: TransitionKind::Wipe,
+            kind: TransitionKind::Wipe(Direction::Right),
             duration: S,
         }),
     );
@@ -298,6 +353,7 @@ fn speeding_up_keeps_the_subtitles_and_markers_inside_the_clip() {
         duration: S,
         text: "a".into(),
         words: Vec::new(),
+        style: Default::default(),
     };
     p.set_cues(vec![cue(6 * S), cue(12 * S)]);
     p.set_speed(g, 200);
@@ -325,6 +381,7 @@ fn heard_word_times_follow_the_speed_of_the_clip() {
         duration: 4 * S,
         text: "a b".into(),
         words: vec![0, 3 * S],
+        style: Default::default(),
     }]);
     p.set_speed(g, 200);
     let c = &p.subtitles[0];

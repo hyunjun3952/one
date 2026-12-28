@@ -1,8 +1,8 @@
 //! Random edits must never break what every edit relies on: clips sorted, not overlapping, positive length,
 //! and a project that saves and loads back.
 use one_core::{
-    Edge, History, Keyframe, Project, Rate, SECOND, Time, Transform, Transition, TransitionKind, VideoInfo, Zoom, load,
-    save,
+    Direction, Edge, History, Keyframe, Project, Rate, SECOND, Time, Transform, Transition, TransitionKind, VideoInfo,
+    Zoom, load, save,
 };
 
 struct Rng(u64);
@@ -222,6 +222,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 let length = rng.time(4);
                 if let Some(i) = p.add_cue(t, length, "하나 둘") {
                     p.subtitles[i].words = vec![0, length / 2];
+                    p.subtitles[i].style.size = Some(0.1);
                 }
                 p.toggle_marker(t);
                 format!("cue and marker {t} {length}")
@@ -311,7 +312,12 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             30 => match pick(&mut rng) {
                 Some((c, _)) => {
                     let duration = rng.time(3);
-                    let kind = TransitionKind::Dissolve;
+                    let kind = [
+                        TransitionKind::Dissolve,
+                        TransitionKind::Wipe(Direction::Up),
+                        TransitionKind::Push(Direction::Left),
+                        TransitionKind::White,
+                    ][rng.below(4) as usize];
                     p.set_transition(c, Some(Transition { kind, duration }));
                     p.set_sound(c, 1.0, rng.time(2), rng.time(2));
                     format!("transition {c} {duration}")

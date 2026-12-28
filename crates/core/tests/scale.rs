@@ -90,6 +90,7 @@ fn talk(p: &mut Project) {
         duration: SECOND / 2,
         text: format!("자막 {n}번, 문장 하나 길이의 말"),
         words: Vec::new(),
+        style: Default::default(),
     };
     p.subtitles = (0..10_000).map(cue).collect();
 }

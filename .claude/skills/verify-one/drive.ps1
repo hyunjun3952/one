@@ -9,6 +9,7 @@ the PC. The window sits past the right edge of the last screen.
   drive.ps1 doctor  -Run DIR                                    is the instance of this run worth driving?
   drive.ps1 tree    -Run DIR                                    every control: type, state, name
   drive.ps1 click   -Run DIR -Name NAME [-Type T] [-Nth 0]      press the control of this name; "저장*" for a start
+  drive.ps1 set     -Run DIR -Name NAME -Value 1.5 [-Nth 0]     give a slider or number field a value
   drive.ps1 wait    -Run DIR -Name PATTERN [-Seconds 20]        until a control's name matches (-like)
   drive.ps1 key     -Run DIR -Keys "End Left S"                 keys one after another, without Ctrl, Shift or Alt
   drive.ps1 pointer -Run DIR -Path "0.5,0.8 0.6,0.8"            press, move and release; parts of the window, 0 to 1
@@ -22,11 +23,11 @@ Every command ends with exit code 0, or prints why not and ends with 1.
 #>
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('launch', 'open', 'doctor', 'tree', 'click', 'wait', 'key', 'pointer', 'dialog', 'shot', 'stop')]
+    [ValidateSet('launch', 'open', 'doctor', 'tree', 'click', 'set', 'wait', 'key', 'pointer', 'dialog', 'shot', 'stop')]
     [string]$Command,
     [Parameter(Mandatory)][string]$Run,
     [string]$Exe, [string]$Media, [string]$Name, [string]$Type, [int]$Nth = 0, [int]$Seconds = 20,
-    [string]$Keys, [string]$Path, [string]$File, [string]$Out
+    [string]$Keys, [string]$Path, [string]$File, [string]$Out, [double]$Value
 )
 $ErrorActionPreference = 'Stop'
 # The names are Korean, and a pipe would get them in the code page of Windows.
@@ -194,6 +195,8 @@ switch ($Command) {
             $on = ''
             $toggle = $null
             if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) { $on = $toggle.Current.ToggleState }
+            $range = $null
+            if ($e.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$range)) { $on = $range.Current.Value }
             '{0,-12} {1,-8} {2,-4} {3}' -f $c.ControlType.ProgrammaticName.Split('.')[1], ($c.IsEnabled ? 'enabled' : 'disabled'), $on, $c.Name
         }
     }
@@ -221,6 +224,20 @@ switch ($Command) {
         [void][Verify.Win]::ClientToScreen($p.MainWindowHandle, [ref]$o)
         Send-Drag $p @(, @([int]($r.X + $r.Width / 2 - $o.X), [int]($r.Y + $r.Height / 2 - $o.Y)))
         "pressed '$Name$Type' (pointer)"
+    }
+    'set' {
+        $p = Get-Instance
+        $range = $null
+        $e = Find-Control $p {
+            ($Type ? $args[0].ControlType.ProgrammaticName -eq "ControlType.$Type" : $true) -and
+            ($Name ? $args[0].Name -like $Name : $true) -and $args[0].IsEnabled -and
+            $args[0].ControlType.ProgrammaticName -in 'ControlType.Slider', 'ControlType.Spinner'
+        } $Seconds
+        if (-not $e) { throw "no slider or number field '$Name$Type'" }
+        if (-not $e.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$range)) { throw "'$Name$Type' takes no value" }
+        $range.SetValue($Value)
+        Start-Sleep -Milliseconds 200
+        "set '$Name$Type' $Nth to $Value"
     }
     'wait' {
         # The name as it was found: the control may be gone by now.

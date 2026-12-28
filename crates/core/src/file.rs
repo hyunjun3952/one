@@ -12,9 +12,10 @@ use std::{fs, path::Path};
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
 /// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera, 9 media tags,
-/// 10 transitions of sounds and kept pitch, 11 speeds finer than whole percents.
+/// 10 transitions of sounds and kept pitch, 11 speeds finer than whole percents, 12 directions of wipes, more
+/// transitions, strengths of the sound effects and styles of single subtitles.
 /// Older files still open; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 
 /// The sides a canvas may have.
 pub(crate) const SIDES: std::ops::RangeInclusive<u32> = 2..=16384;
@@ -50,9 +51,12 @@ pub fn load(path: &Path) -> Result<Project> {
         "버전 {} 프로젝트를 열려면 앱을 업데이트하세요",
         file.version
     );
-    let read = if file.version < 11 {
+    let read = if file.version < 12 {
         serde_json::from_slice::<File<Value>>(&bytes).and_then(|mut old| {
-            refine_speeds(&mut old.project);
+            if file.version < 11 {
+                refine_speeds(&mut old.project);
+            }
+            give_strengths(&mut old.project);
             serde_json::from_value(old.project)
         })
     } else {
@@ -89,11 +93,37 @@ pub fn beside(p: &mut Project, dir: &Path) {
     });
 }
 
+fn list<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+    v.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
+}
+
+/// Before version 12 the sound effects were on or off, and a wipe only went to the right.
+fn give_strengths(project: &mut Value) {
+    for track in list(project, "tracks") {
+        for key in ["compress", "denoise", "duck"] {
+            if let Some(effect) = track.get_mut("mix").and_then(|mix| mix.get_mut(key))
+                && let Some(on) = effect.as_bool()
+            {
+                *effect = f32::from(on).into();
+            }
+        }
+        for clip in list(track, "clips") {
+            if let Some(kind) = clip.pointer_mut("/transition/kind")
+                && kind == "Wipe"
+            {
+                *kind = serde_json::json!({ "Wipe": "Right" });
+            }
+        }
+    }
+    for media in list(project, "media") {
+        if let Some(inner) = media.pointer_mut("/generated/Sequence") {
+            give_strengths(inner);
+        }
+    }
+}
+
 /// Before version 11 speeds were whole percents.
 fn refine_speeds(project: &mut Value) {
-    fn list<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
-        v.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
-    }
     for track in list(project, "tracks") {
         for clip in list(track, "clips") {
             for key in ["speed", "ramp"] {
@@ -192,6 +222,10 @@ fn check(p: &Project) -> Result<()> {
                 && c.start < CUE_LIMIT
                 && c.words.iter().all(|w| (-CUE_LIMIT..CUE_LIMIT).contains(w)),
             "잘못된 자막"
+        );
+        ensure!(
+            crate::usual(&c.style) || c.styled(&p.style) == c.styled(&p.style).clamped(),
+            "잘못된 자막 모양"
         );
         end = c.end();
     }

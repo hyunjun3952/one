@@ -156,6 +156,7 @@ fn recognised_speech_does_not_land_on_a_changed_timeline() {
         duration: SECOND,
         text: "말".into(),
         words: Vec::new(),
+        style: Default::default(),
     }];
     app.editor.edit(|p| p.style.size = 0.1);
     app.recognised(&heard, cues.clone());

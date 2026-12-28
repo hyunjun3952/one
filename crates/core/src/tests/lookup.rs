@@ -146,6 +146,7 @@ fn the_gap_at_a_time_is_found_from_its_neighbours_alone() {
         duration: SECOND / 2,
         text: "a".into(),
         words: Vec::new(),
+        style: Default::default(),
     };
     p.subtitles = vec![cue].into();
     let walked = |p: &Project, t: Time| {

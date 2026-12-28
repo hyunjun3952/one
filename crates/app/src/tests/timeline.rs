@@ -783,9 +783,9 @@ fn the_menu_of_a_sound_track_head_ducks_it() {
     let hovered = probe.hover("덕킹 켜기", |ui| timeline.context_menu(ui, &mut editor));
     assert!(hovered.iter().any(|w| w.0.contains("말하는 동안")), "{hovered:?}");
     probe.click("덕킹 켜기", |ui| timeline.context_menu(ui, &mut editor));
-    assert!(editor.project.tracks[1].mix.duck);
+    assert_eq!(editor.project.tracks[1].mix.duck, 1.0);
     probe.click("덕킹 끄기", |ui| timeline.context_menu(ui, &mut editor));
-    assert!(!editor.project.tracks[1].mix.duck);
+    assert_eq!(editor.project.tracks[1].mix.duck, 0.0);
     // A picture track has nothing to duck.
     timeline.menu = Menu::Header(0);
     assert!(!probe.shows("덕킹", |ui| timeline.context_menu(ui, &mut editor)));

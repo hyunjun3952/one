@@ -2,7 +2,7 @@
 use crate::App;
 use eframe::egui;
 use one_core::{
-    Anim, Blend, Ease, Generated, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time, TrackKind, Transition,
+    Anim, Blend, Direction, Ease, Generated, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time, TrackKind, Transition,
     TransitionKind, from_seconds,
 };
 use one_media::Lut;
@@ -567,22 +567,46 @@ impl App {
         let longest = seconds(c.duration);
         let (mut fade_in, mut fade_out) = (seconds(c.fade_in), seconds(c.fade_out));
         self.section(ui, "전환", "전환", |app, ui| {
-            let mut kind = current.map(|t| t.kind);
+            use TransitionKind::{Black, Dissolve, Push, White, Wipe};
+            // A sound crosses over in one way, whatever the picture it came with does.
+            let was = current.map(|t| if picture.is_some() { t.kind } else { Dissolve });
+            let mut kind = was;
             let mut length = current.map_or(1.0f32.min(longest), |t| seconds(t.duration));
-            ui.horizontal(|ui| {
+            let toward = match kind {
+                Some(Wipe(toward) | Push(toward)) => toward,
+                Some(Dissolve | Black | White) | None => Direction::default(),
+            };
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut kind, None, "없음");
                 if picture.is_some() {
-                    ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "디졸브");
-                    ui.selectable_value(&mut kind, Some(TransitionKind::Wipe), "와이프");
+                    for (value, name) in [
+                        (Dissolve, "디졸브"),
+                        (Wipe(toward), "와이프"),
+                        (Push(toward), "밀어내기"),
+                        (Black, "검은색 페이드"),
+                        (White, "흰색 페이드"),
+                    ] {
+                        ui.selectable_value(&mut kind, Some(value), name);
+                    }
                 } else {
-                    ui.selectable_value(&mut kind, Some(TransitionKind::Dissolve), "크로스페이드");
+                    ui.selectable_value(&mut kind, Some(Dissolve), "크로스페이드");
                 }
             });
+            if let Some(Wipe(now) | Push(now)) = &mut kind {
+                let ways = [Direction::Right, Direction::Left, Direction::Down, Direction::Up];
+                // Not beside the name column, which leaves too little room: the panel would grow.
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("방향");
+                    for (way, name) in ways.into_iter().zip(["오른쪽", "왼쪽", "아래", "위"]) {
+                        ui.selectable_value(now, way, name);
+                    }
+                });
+            }
             let transition = |kind, length: f32| Transition {
                 kind,
                 duration: ticks(length),
             };
-            if kind != current.map(|t| t.kind) {
+            if kind != was {
                 app.editor
                     .edit(|p| p.set_transition(id, kind.map(|k| transition(k, length))));
             }
@@ -769,25 +793,32 @@ pub(crate) fn slider(
 
 /// The label in a column of its own, so that every control starts on one line.
 pub(crate) fn row<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    row_named(ui, name, |ui, _| add(ui))
+}
+
+/// `row` for a single control, which `add` gives the name with `labelled_by`: a screen reader says it.
+fn row_named<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui, egui::Id) -> R) -> R {
     ui.horizontal(|ui| {
         let column = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(104.0, 28.0), column, |ui| {
+        let label = ui.allocate_ui_with_layout(egui::vec2(104.0, 28.0), column, |ui| {
             ui.set_min_width(104.0);
-            ui.label(name);
+            ui.label(name).id
         });
-        add(ui)
+        add(ui, label.inner)
     })
     .inner
 }
 
 pub(crate) fn labelled(ui: &mut egui::Ui, name: &str, widget: impl egui::Widget) -> egui::Response {
-    row(ui, name, |ui| ui.add(widget))
+    row_named(ui, name, |ui, label| ui.add(widget).labelled_by(label))
 }
 
-/// The room kept beside a slider for its number, "-12.0 dB" the longest.
+/// The room kept beside a slider for its number.
 const NUMBER: f32 = 64.0;
+/// The room for one with a unit, "-12.0 dB" the longest.
+const NUMBER_WITH_UNIT: f32 = 76.0;
 /// The shortest slider worth drawing: below it the number alone, dragged or typed.
-const SLIDER_LEAST: f32 = 56.0;
+const SLIDER_LEAST: f32 = 44.0;
 
 /// A named number in `range` with `decimals` places: a slider beside its number where the panel has room for
 /// one, the number alone in a narrow panel.
@@ -799,8 +830,9 @@ pub(crate) fn number_slider(
     decimals: usize,
     suffix: &str,
 ) -> egui::Response {
-    row(ui, name, |ui| {
-        let room = ui.available_width() - NUMBER - ui.spacing().item_spacing.x;
+    row_named(ui, name, |ui, label| {
+        let number = if suffix.is_empty() { NUMBER } else { NUMBER_WITH_UNIT };
+        let room = ui.available_width() - number - ui.spacing().item_spacing.x;
         if room >= SLIDER_LEAST {
             // Only what is left beside its number, so that it never pushes the panel wider.
             ui.spacing_mut().slider_width = room.min(96.0);
@@ -810,17 +842,18 @@ pub(crate) fn number_slider(
                 .fixed_decimals(decimals)
                 .suffix(suffix)
                 .clamping(egui::SliderClamping::Edits);
-            ui.add(slider)
+            ui.add(slider).labelled_by(label)
         } else {
             // A drag across the box covers the range in about 200 points, as a slider's rail would.
             let speed = (range.end() - range.start()) / 200.0;
-            let number = egui::DragValue::new(value)
+            let value = egui::DragValue::new(value)
                 .range(range)
                 .clamp_existing_to_range(false)
                 .fixed_decimals(decimals)
                 .suffix(suffix)
                 .speed(speed);
-            ui.add_sized(egui::vec2(NUMBER, ui.spacing().interact_size.y), number)
+            ui.add_sized(egui::vec2(number, ui.spacing().interact_size.y), value)
+                .labelled_by(label)
         }
     })
 }

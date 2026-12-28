@@ -58,7 +58,8 @@ impl Picture {
         let words = match project.subtitle_at(now) {
             Some(cue) => {
                 let word = cue.word_at(now - cue.start);
-                self.subtitles.bitmap_at(&cue.text, &project.style, size, Some(word))?
+                self.subtitles
+                    .bitmap_at(&cue.text, &cue.styled(&project.style), size, Some(word))?
             }
             None => None,
         };

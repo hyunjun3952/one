@@ -323,7 +323,7 @@ impl Project {
                 .tracks_of(TrackKind::Audio)
                 .into_iter()
                 // Not under the music: a track that ducks would turn the new sound down.
-                .find(|i| !used.contains(i) && !self.tracks[*i].mix.duck && self.open_for(*i, start, end, group))
+                .find(|i| !used.contains(i) && self.tracks[*i].mix.duck == 0.0 && self.open_for(*i, start, end, group))
                 .unwrap_or_else(|| self.add_track(TrackKind::Audio));
             used.push(track);
             self.insert(track, c);

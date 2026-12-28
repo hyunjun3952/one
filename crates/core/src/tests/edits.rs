@@ -414,6 +414,7 @@ fn a_ripple_delete_moves_a_sound_that_begins_before_its_picture() {
         duration: S,
         text: "words".into(),
         words: Vec::new(),
+        style: Default::default(),
     }]);
     assert!(p.delete(&[a], true));
     assert_eq!((spans(&p, 0), spans(&p, 1)), (vec![(2, 22)], vec![(0, 22)]));
@@ -764,6 +765,7 @@ fn a_faster_group_waits_for_the_clip_before_its_picture() {
         duration: S,
         text: "words".into(),
         words: Vec::new(),
+        style: Default::default(),
     }]);
     assert!(p.set_speed(b, 200));
     assert_eq!(spans(&p, 0), [(0, 10), (10, 20), (20, 30)]);
@@ -985,6 +987,7 @@ fn two_subtitles_of_one_moment_are_both_kept() {
         duration: S,
         text: text.to_owned(),
         words: Vec::new(),
+        style: Default::default(),
     };
     p.set_cues(vec![cue("안녕"), cue("Hello")]);
     assert_eq!(p.subtitles.len(), 1);

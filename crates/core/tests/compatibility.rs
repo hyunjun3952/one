@@ -1,9 +1,9 @@
 #![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
-use one_core::{Generated, MarkerColor, Project, SECOND, TransitionKind, load, percent, save};
+use one_core::{Direction, Generated, MarkerColor, Project, SECOND, TrackMix, TransitionKind, load, percent, save};
 
 /// Written by the builds of their time. v0.19.0 is version 8 of the format, v0.23.0 version 9. No tagged
-/// release wrote the formats 2 to 6 and 10: those come from commits of their time.
-const FIXTURES: [(u32, &[u8]); 8] = [
+/// release wrote the formats 2 to 6, 10 and 11: those come from commits of their time.
+const FIXTURES: [(u32, &[u8]); 9] = [
     (2, include_bytes!("fixtures/version2.json")),
     (3, include_bytes!("fixtures/version3.json")),
     (4, include_bytes!("fixtures/version4.json")),
@@ -12,6 +12,7 @@ const FIXTURES: [(u32, &[u8]); 8] = [
     (8, include_bytes!("fixtures/v0.19.0.json")),
     (9, include_bytes!("fixtures/v0.23.0.json")),
     (10, include_bytes!("fixtures/version10.json")),
+    (11, include_bytes!("fixtures/version11.json")),
 ];
 
 /// The project in a file, after a save and a load by this build, with the file untouched.
@@ -96,6 +97,21 @@ fn a_project_of_every_version_keeps_what_that_version_could_hold() {
             assert!(v1[1].keep_pitch);
             let inner = p.sequence(v1[0].media).unwrap();
             assert_eq!(percent(inner.tracks[0].clips[0].speed), 50, "{version}");
+        }
+        if version >= 11 {
+            // On is the usual strength, off none, and a wipe went to the right.
+            let usual = TrackMix {
+                compress: 1.0,
+                denoise: 1.0,
+                duck: 1.0,
+                ..Default::default()
+            };
+            assert_eq!((p.tracks[1].mix, p.tracks[0].mix), (usual, TrackMix::default()));
+            let wipe = TransitionKind::Wipe(Direction::Right);
+            assert_eq!(v1[2].transition.unwrap().kind, wipe);
+            let inner = p.sequence(v1[0].media).unwrap();
+            assert_eq!(inner.tracks[0].clips[0].transition.unwrap().kind, wipe);
+            assert_eq!(inner.tracks[1].mix.duck, 1.0);
         }
         if version >= 9 {
             assert_eq!(p.media[0].tags, ["보스", "하이라이트"]);
