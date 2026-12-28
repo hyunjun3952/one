@@ -211,3 +211,47 @@ fn a_gif_has_the_colours_of_the_project() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Matroska rounds times to milliseconds: a file without a rate in its header read back as 63 fps.
+#[test]
+fn a_matroska_export_has_the_frame_rate_of_the_project() {
+    one_media::init().unwrap();
+    let dir = common::dir("rate");
+    let mut p = project_of(&common::grey_clip(&dir, &[])).0;
+    for (num, den) in [(24000, 1001), (60000, 1001), (60, 1)] {
+        let rate = one_core::Rate { num, den };
+        p.set_format((640, 360), rate);
+        let out = dir.join("a.mkv");
+        export(&p, &Export::youtube(&p, out.clone()), |_, _| true).unwrap();
+        assert_eq!(one_media::probe(&out).unwrap().video.unwrap().rate, rate);
+        let read = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v", "-show_entries"])
+            .args(["stream=avg_frame_rate", "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let read = String::from_utf8(read.stdout).unwrap();
+        let (n, d) = read.trim().split_once('/').unwrap();
+        let read = n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap();
+        let wanted = f64::from(num) / f64::from(den);
+        assert!((read - wanted).abs() < 0.01, "other programs read {read}, not {wanted}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// NVENC refuses a group of pictures no longer than its B-frames.
+#[test]
+#[cfg_attr(not(feature = "gpu-tests"), ignore = "requires gpu-tests")]
+fn one_frame_a_second_is_encoded_on_the_card() {
+    one_media::init().unwrap();
+    let dir = common::dir("slow");
+    let mut p = project_of(&common::grey_clip(&dir, &[])).0;
+    p.set_format((640, 360), one_core::Rate { num: 1, den: 1 });
+    let log = dir.join("log");
+    one_media::log_to(Some(log.clone()));
+    export(&p, &Export::youtube(&p, dir.join("a.mp4")), |_, _| true).unwrap();
+    one_media::log_to(None);
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(!log.contains("h264_nvenc did not start"), "{log}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

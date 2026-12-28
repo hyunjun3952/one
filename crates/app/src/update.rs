@@ -8,6 +8,8 @@ const LATEST: &str = "https://api.github.com/repos/hyunjun3952/one/releases/late
 
 #[derive(Default)]
 pub(crate) struct Update {
+    /// Turned off in the menu: nothing is asked for, downloaded or installed.
+    pub off: bool,
     job: Job<(String, PathBuf)>,
     installer: Option<PathBuf>,
 }
@@ -63,11 +65,14 @@ fn fetch(release: &str, folder: &Path, cancelled: impl Fn() -> bool) -> Result<O
     Ok(Some((version, setup)))
 }
 
+/// Only the installed copy: the installer's uninstaller lies beside it. A zip or a build stays as it is.
+pub(crate) fn installed() -> bool {
+    cfg!(windows) && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file())
+}
+
 impl App {
-    /// Only the installed copy: the installer's uninstaller lies beside it. A zip or a build stays as it is.
     pub(crate) fn check_update(&self) {
-        let installed = std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file());
-        if !cfg!(windows) || !installed {
+        if self.update.off || !installed() {
             return;
         }
         let (worker, ctx, folder) = (self.update.job.worker(), self.ctx.clone(), self.data.join("update"));
@@ -79,9 +84,18 @@ impl App {
                 }
                 Ok(None) => {}
                 // Offline is usual and says nothing to the person: the next start asks again.
-                Err(e) => eprintln!("update: {e:#}"),
+                Err(e) => one_media::note(format_args!("update: {e:#}")),
             }
         });
+    }
+
+    /// Off also gives up the download under way and what was found; on looks for a release again.
+    pub(crate) fn switch_updates(&mut self, on: bool) {
+        self.update = Update {
+            off: !on,
+            ..Default::default()
+        };
+        self.check_update();
     }
 
     pub(crate) fn update_found(&mut self) {
@@ -98,7 +112,7 @@ impl App {
                 .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
                 .spawn()
         {
-            eprintln!("update: {e}");
+            one_media::note(format_args!("update: {e}"));
         }
     }
 }

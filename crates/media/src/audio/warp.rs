@@ -30,6 +30,9 @@ pub(super) const FEED: usize = 1024;
 /// Samples kept when reading backwards, and those decoded ahead of them so that a decoder starts cleanly.
 pub(super) const BLOCK: i64 = 1 << 16;
 pub(super) const LEAD: i64 = 4800;
+/// Samples over which one block read backwards fades into the next. Each is decoded and resampled on its own, so they
+/// can be a fraction of a sample apart, or half a millisecond where the file rounds its times.
+const FADE: i64 = 480;
 
 impl Warp {
     /// The two samples around source position `at` (in samples), mixed.
@@ -37,7 +40,14 @@ impl Warp {
         let low = at as i64;
         // Reading backwards: fetch the block that ends here.
         let reread = matches!(self.feed, Feed::Reread(..)) || matches!(self.feed, Feed::Nest(_)) && self.backwards;
-        if reread && (low < self.first || self.first + (self.held.len() / CHANNELS) as i64 <= low + 1) {
+        let last = self.first + (self.held.len() / CHANNELS) as i64;
+        if reread && (low < self.first || self.first > 0 && low < self.first + FADE || last <= low + 1) {
+            let shared = if last > low + 1 {
+                (low + 2 - self.first).max(0)
+            } else {
+                0
+            };
+            let before: Vec<f32> = self.held.drain(..shared as usize * CHANNELS).collect();
             self.first = (low + 2 - BLOCK).max(0);
             self.held.clear();
             let lead = self.first.min(LEAD);
@@ -54,6 +64,10 @@ impl Warp {
                     self.held.extend(&mixed[lead as usize * CHANNELS..]);
                 }
                 Feed::File(_) => unreachable!("a file read forwards keeps its place"),
+            }
+            let from = (low + 2 - shared - self.first) as usize * CHANNELS;
+            for (i, (new, old)) in self.held.range_mut(from..).zip(before).enumerate() {
+                *new += (old - *new) * (i / CHANNELS + 1) as f32 / shared as f32;
             }
         }
         while self.first + (self.held.len() / CHANNELS) as i64 <= low + 1 {

@@ -43,6 +43,22 @@ fn a_speed_ramp_uses_the_same_source_over_the_average_speed() {
 }
 
 #[test]
+fn subtitles_and_markers_keep_their_place_in_a_picture_that_gets_or_loses_a_ramp() {
+    let (mut p, g, v) = one_recording();
+    let at = 6 * S;
+    p.toggle_marker(at);
+    p.add_cue(at, S, "a");
+    for (from, to) in [(100, 300), (400, 50), (100, 100), (50, 800), (200, 200)] {
+        assert!(p.set_ramp(g, from, to));
+        let c = p.clip(v).unwrap();
+        let cue = &p.subtitles[0];
+        for (t, source) in [(p.markers[0].at, at), (cue.start, at), (cue.end(), at + S)] {
+            assert!((c.source_at(t - c.start) - source).abs() < 100, "{from} to {to}");
+        }
+    }
+}
+
+#[test]
 fn silences_of_a_ramped_clip_follow_its_changing_speed() {
     let (mut p, g, v) = one_recording();
     assert!(p.set_ramp(g, 100, 300));

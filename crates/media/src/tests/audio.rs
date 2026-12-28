@@ -359,3 +359,31 @@ fn a_cut_in_a_clip_that_keeps_its_pitch_is_not_heard() {
     assert!(left(&p, 0, frames) == whole);
     std::fs::remove_file(path).unwrap();
 }
+
+/// Each block read backwards is resampled on its own, up to half a sample from the one before.
+#[test]
+fn a_reversed_clip_of_another_rate_does_not_click_between_blocks() {
+    crate::init().unwrap();
+    let path = std::env::temp_dir().join(format!("one-audio-blocks-{}.wav", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let turn = std::f32::consts::TAU * 3000.0;
+    let samples: Vec<f32> = (0..8 * 44_100)
+        .map(|i| (turn * (i % 44_100) as f32 / 44_100.0).sin() * 0.5)
+        .collect();
+    let mut wav = Wav::create(&path, 44_100, 1).unwrap();
+    wav.push(&samples).unwrap();
+    wav.finish().unwrap();
+    let mut p = Project::default();
+    let id = p.add_media(path.clone(), 8 * SECOND, None, 1);
+    let group = p.append(id).unwrap();
+    p.set_speed(group, -100);
+    let heard = left(&p, 0, 7 * 48_000);
+    // In a pure tone each sample follows from the two before it.
+    let next = 2.0 * (turn / 48_000.0).cos();
+    let worst = heard[4_800..]
+        .windows(3)
+        .map(|w| (w[2] + w[0] - next * w[1]).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 0.005, "{worst}");
+    std::fs::remove_file(path).unwrap();
+}

@@ -155,6 +155,8 @@ pub struct Prefs {
     /// The format of the last export, and its Mbps if the user chose it.
     pub codec: Codec,
     pub mbps: Option<f32>,
+    /// Whether an installed copy updates itself.
+    pub updates: bool,
 }
 
 impl Default for Prefs {
@@ -180,6 +182,7 @@ impl Default for Prefs {
             microphone: None,
             codec: Codec::default(),
             mbps: None,
+            updates: true,
         }
     }
 }
@@ -190,7 +193,7 @@ impl SettingsFile for Prefs {
     fn text(&self) -> String {
         let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
         format!(
-            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\nlanguage={}\nproxies={}\nmicrophone={}\ncodec={:?}\nmbps={}\n",
+            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\nlanguage={}\nproxies={}\nmicrophone={}\ncodec={:?}\nmbps={}\nupdates={}\n",
             self.snap,
             self.guides,
             self.looping,
@@ -202,7 +205,8 @@ impl SettingsFile for Prefs {
             self.proxies,
             self.microphone.as_ref().map_or_else(String::new, ToString::to_string),
             self.codec,
-            self.mbps.map_or_else(String::new, |m| m.to_string())
+            self.mbps.map_or_else(String::new, |m| m.to_string()),
+            self.updates
         )
     }
 
@@ -222,6 +226,7 @@ impl SettingsFile for Prefs {
                 // An action that no longer exists is left out.
                 "recent" => prefs.recent = value.split(',').filter_map(Action::from_name).collect(),
                 "proxies" => prefs.proxies = on,
+                "updates" => prefs.updates = on,
                 "codec" => {
                     let known = Codec::ALL.into_iter().find(|c| format!("{c:?}") == value);
                     prefs.codec = known.unwrap_or_default();
@@ -250,6 +255,7 @@ impl App {
             microphone: self.recording_input.clone(),
             codec: self.exporting.codec,
             mbps: self.exporting.mbps,
+            updates: !self.update.off,
         }
     }
 
@@ -263,6 +269,7 @@ impl App {
         self.palette_recent = prefs.recent.clone();
         self.view.closed = prefs.closed.clone();
         self.proxy.on = prefs.proxies;
+        self.update.off = !prefs.updates;
         self.recording_input = prefs.microphone.clone();
         (self.exporting.codec, self.exporting.mbps) = (prefs.codec, prefs.mbps);
         self.view.saved_prefs = prefs;

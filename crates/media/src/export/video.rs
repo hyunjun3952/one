@@ -244,7 +244,8 @@ pub(super) fn open_video(
     if codec.has_bit_rate() {
         v.set_bit_rate(settings.bit_rate);
         v.set_max_bit_rate(settings.bit_rate * 3 / 2);
-        v.set_gop((fps * 2.0).round() as u32);
+        // NVENC wants more than its two B-frames and one: a timelapse of one frame a second would not start.
+        v.set_gop((fps * 2.0).round().max(4.0) as u32);
     }
     // A GIF is RGB: nothing to tag.
     if codec != Codec::Gif {
@@ -273,6 +274,8 @@ pub(super) fn open_video(
     };
     let mut stream = octx.add_stream(found)?;
     stream.set_parameters(&encoder);
+    // Matroska rounds times to milliseconds: without this a reader takes 60 fps for 62.5.
+    stream.set_avg_frame_rate(frame_rate);
     // The muxer's own choice, hev1, is one Apple's players do not open. Matroska has no such name.
     if codec == Codec::Hevc && matches!(settings.codec.muxer(&settings.path), "mp4" | "mov") {
         // SAFETY: the parameters belong to the new stream, which `stream` borrows; one integer is written.

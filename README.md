@@ -6,6 +6,8 @@ Windows 11·Linux(x86_64)용 긴 녹화 영상 편집기. 멀티트랙 컷 편�
 
 [릴리스](https://github.com/hyunjun3952/one/releases)에서 `one-x.y.z-setup.exe`를 받아 실행한다(관리자 권한 없이 사용자 계정에 설치). 설치 없이 쓰려면 ZIP을 풀고 `one.exe`를 실행한다. Linux(x86_64)는 `one-x.y.z-linux.tar.gz`를 풀고 `one`을 실행한다.
 
+설치본은 새 버전을 자동으로 받아 종료할 때 설치한다. 원하지 않으면 보기 메뉴의 "자동 업데이트"를 끈다.
+
 ## 주요 기능
 
 - 멀티트랙 컷 편집, 중첩 시퀀스, 멀티캠

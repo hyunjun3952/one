@@ -558,6 +558,73 @@ fn a_ramp_is_one_line_over_a_camera_and_a_longer_microphone() {
 }
 
 #[test]
+fn a_second_ramp_leaves_no_gap_or_jump_in_a_cut_sound_and_stays_in_the_file() {
+    let speeds = [100, 200, 50, 300, 20, 400, 800, 133];
+    // How many frames later the picture begins, or earlier it ends, than its sound.
+    for (edge, by) in [(Edge::Start, 1), (Edge::Start, 30), (Edge::End, 1), (Edge::End, 95)] {
+        let mut p = Project::default();
+        let film = p.add_media("a.mkv".into(), 20 * S, Some(video_info(1920, 1080)), 1);
+        let group = p.append(film).unwrap();
+        p.append(film).unwrap();
+        let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
+        assert!(p.unlink(group));
+        let by = p.rate.frame_time(by);
+        let to = if edge == Edge::Start { by } else { 20 * S - by };
+        assert!(p.trim(picture, edge, to) && p.link(&[picture, sound]));
+        let group = p.clip(picture).unwrap().group;
+        for (n, &from) in speeds.iter().enumerate() {
+            for (m, &again) in speeds.iter().enumerate() {
+                let mut p = p.clone();
+                p.set_ramp(group, from, speeds[(n + 3) % 8]);
+                p.set_ramp(group, again, speeds[(m + 5) % 8]);
+                p.set_speed(group, speeds[(n + m) % 8]);
+                let what = format!("{edge:?} {from} {again}");
+                for track in &p.tracks {
+                    let clips: Vec<&Clip> = track.clips.iter().filter(|c| c.group == group).collect();
+                    for [a, b] in clips.array_windows() {
+                        assert_eq!(a.end(), b.start, "{what}");
+                        assert!((a.source_at(a.duration) - b.source_at(0)).abs() <= 2, "{what}");
+                    }
+                    for c in clips {
+                        let spare = p.rate.frame_time(1) * Time::from(c.speed.max(c.ramp.unwrap_or(0))) / 100;
+                        assert!(c.source_in + c.source_len() <= 20 * S + spare, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_faster_clip_with_a_longer_sound_leaves_no_gap_after_it() {
+    let mut p = Project::default();
+    let film = p.add_media("a.mkv".into(), 10 * S, Some(video_info(1920, 1080)), 1);
+    let group = p.append(film).unwrap();
+    p.append(film).unwrap();
+    let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
+    assert!(p.unlink(group) && p.trim(picture, Edge::End, 6 * S) && p.link(&[picture, sound]));
+    p.toggle_marker(5 * S);
+    p.toggle_marker(8 * S);
+    assert!(p.set_speed(p.clip(picture).unwrap().group, 200));
+    assert_eq!(spans(&p, 0), [(0, 3), (5, 15)]);
+    assert_eq!(spans(&p, 1), [(0, 5), (5, 15)]);
+    assert_eq!(marker_times(&p), [5 * S / 2, 4 * S]);
+}
+
+#[test]
+fn a_short_steep_ramp_is_one_line_over_clips_that_end_apart() {
+    let mut p = Project::default();
+    let film = p.add_media("a.mkv".into(), 10 * S, Some(video_info(1920, 1080)), 1);
+    let group = p.append(film).unwrap();
+    p.set_format(p.size, Rate { num: 24, den: 1 });
+    let [picture, sound] = [0, 1].map(|n| p.tracks[n].clips[0].id);
+    assert!(p.unlink(group) && p.trim(sound, Edge::End, 39 * S / 4) && p.link(&[picture, sound]));
+    let group = p.clip(picture).unwrap().group;
+    assert!(p.set_ramp(group, 800, 400));
+    assert!(p.open_group(group).all(|c| p.group_speed(c) == (800, Some(400))));
+}
+
+#[test]
 fn a_clip_between_two_linked_ones_moves_with_the_later_one() {
     // The sound from 5 s to 12 s is cut out, and an effect of 2 s is there from 9 s.
     for (speed, between, second) in [(50, (21, 23), 24), (200, (3, 5), 6)] {

@@ -39,3 +39,22 @@ fn an_installer_that_is_there_already_is_not_downloaded_again() {
         assert!(fetch(release, &folder, || false).is_err());
     }
 }
+
+#[test]
+fn updates_turned_off_install_nothing_that_was_found() {
+    let dir = crate::tests::support::data_dir("no-updates");
+    let mut app = App::new(&eframe::egui::Context::default(), dir.clone());
+    assert!(!app.update.off, "on until the user turns it off");
+    let worker = app.update.job.worker();
+    app.update.job.worker().finish(("9.9.9".into(), "setup.exe".into()));
+    app.update_found();
+    assert!(app.update.installer.is_some());
+    app.switch_updates(false);
+    // A download that ends after all finds nobody waiting.
+    assert!(worker.cancelled());
+    worker.finish(("9.9.9".into(), "setup.exe".into()));
+    app.update_found();
+    assert!(app.update.installer.is_none());
+    app.keep_prefs();
+    assert!(App::new(&eframe::egui::Context::default(), dir).update.off);
+}
