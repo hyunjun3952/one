@@ -12,6 +12,10 @@ the feature.
 - `doctor` says `healthy`.
 - Never drive an instance that this run did not start.
 
+## Not covered
+
+- Automatic subtitles: they need the Whisper model, which the app downloads. Nothing here does that.
+
 ## Driving conventions
 
 - `D`, `R` and the shell are those of `../SKILL.md`. Take every command literally, the Korean names included.
@@ -38,4 +42,9 @@ implementation details.
 - [Subtitles](./subtitles.md): put a subtitle in and see it in the picture.
 - [Export](./export.md): the window, the save dialog, the finished file.
 - [Projects](./project.md): saved without asking, and there again after a restart.
+- [Multicam](./multicam.md): line two cameras up and switch between them.
+- [Nested sequences](./nesting.md): make one clip of several, edit inside it, take it apart.
+- [Colour correction](./colour.md): sliders, scopes, undo.
+- [Sound settings](./sound.md): the mixer, clip volume and fades, heard in the finished file.
+- [Timeline for other editors](./otio.md): the OpenTimelineIO file.
 - [Windows and menus](./windows.md): how every panel, window and menu looks.

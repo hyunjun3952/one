@@ -9,8 +9,8 @@ use one_core::{Project, Shared, Time, TrackKind};
 fn an_edit_copies_only_the_tracks_it_changes() {
     type Edit = fn(&mut Project);
     let edits: [(&str, Edit); 4] = [
-        ("delete", |p| _ = p.delete(p.tracks[3].clips[0].group, false)),
-        ("ripple delete", |p| _ = p.delete(p.tracks[3].clips[0].group, true)),
+        ("delete", |p| _ = p.delete(&[p.tracks[3].clips[0].group], false)),
+        ("ripple delete", |p| _ = p.delete(&[p.tracks[3].clips[0].group], true)),
         ("move", |p| _ = p.move_group(p.tracks[3].clips[0].group, 40 * S)),
         ("cut past the others", |p| _ = p.remove_ranges(&[(35 * S, 36 * S)])),
     ];

@@ -463,7 +463,7 @@ fn the_quick_vignette_gives_the_bytes_of_the_slow_one() {
             slow.data_mut(0).copy_from_slice(&noise(luma_len, width * 31 + height));
             slow.data_mut(1)
                 .copy_from_slice(&noise(chroma_len, width * 17 + height));
-            let mut quick = copy(&slow);
+            let mut quick = Pool::copy(&mut None, &slow).unwrap();
             slow_vignette(&mut slow, full, strength);
             vignette(&mut quick, full, strength);
             // The picture only: what lies past the end of a row is padding.
@@ -561,7 +561,7 @@ fn the_quick_colour_pass_gives_the_bytes_of_the_slow_one() {
                 slow.data_mut(0).copy_from_slice(&luma);
                 slow.data_mut(1).copy_from_slice(&chroma);
                 let mut quick = frame::Video::new(Pixel::NV12, width, height);
-                colour(&slow, &mut quick, &table);
+                colour(&slow, &mut quick, &table, &mut Vec::new());
                 slow_colour(&mut slow, &table);
                 for (plane, step, across, down) in [
                     (0, 1, width as usize, height as usize),

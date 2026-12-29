@@ -1,7 +1,7 @@
 //! Several cameras filming one moment: lined up by sound once, then cut between with number keys.
 //! The timeline holds ordinary clips of the files, so preview and export treat a multicam like any cut.
 use crate::sync::offset;
-use crate::{Clip, Look, Media, Project, Time, TrackKind, Transform};
+use crate::{Clip, Look, Media, Project, Shared, Time, TrackKind, Transform};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -18,7 +18,7 @@ pub struct Angle {
 /// What belongs to a camera and not to a moment: colour, effects and framing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
-    pub look: Look,
+    pub look: Shared<Look>,
     pub transform: Transform,
 }
 
@@ -177,7 +177,7 @@ impl Project {
         if [Some(&sound), picture.as_ref()]
             .into_iter()
             .flatten()
-            .any(|c| c.speed != 100 || c.ramp.is_some())
+            .any(|c| c.speed != crate::NORMAL || c.ramp.is_some())
         {
             return Err("속도가 100%인 녹화만 쓸 수 있습니다");
         }

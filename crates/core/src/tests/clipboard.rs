@@ -91,6 +91,6 @@ fn a_dissolve_between_two_copied_clips_is_pasted_and_one_from_a_clip_left_out_is
     let alone = p.copy_clips(&[second]);
     assert_eq!(pasted(&p, &alone, 2 * SECOND), [None]);
     // Only the second finds room on the track: its neighbour is on another.
-    p.delete(p.clip(second).unwrap().group, false);
+    p.delete(&[p.clip(second).unwrap().group], false);
     assert_eq!(pasted(&p, &both, 0), [None]);
 }

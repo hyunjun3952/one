@@ -72,25 +72,38 @@ fn each_equalizer_band_changes_its_own_pitches() {
 #[test]
 fn the_compressor_narrows_the_range_between_loud_and_quiet() {
     let mix = TrackMix {
-        compress: true,
+        compress: 1.0,
         ..Default::default()
     };
     let loud = peak(&through(mix, sine(440.0, 1.0, 1.0)));
     let quiet = peak(&through(mix, sine(440.0, 0.05, 1.0)));
     assert!((0.2..0.5).contains(&loud), "{loud}");
     assert!((quiet - 0.05 * amplitude(4.0)).abs() < 0.005, "{quiet}");
+    let range = |compress| {
+        let mix = TrackMix {
+            compress,
+            ..Default::default()
+        };
+        peak(&through(mix, sine(440.0, 1.0, 1.0))) / peak(&through(mix, sine(440.0, 0.05, 1.0)))
+    };
+    assert!(range(0.5) > range(1.0) && range(1.0) > range(2.0) && range(2.0) > 1.0);
 }
 
 #[test]
 fn the_background_ducks_only_while_the_voice_is_heard() {
-    let mut duck = Ducker::new(RATE);
-    let mut music = sine(200.0, 0.5, 1.0);
-    duck.run(&sine(440.0, 0.3, 1.0), &mut music);
-    assert!((peak(&music) - 0.5 * amplitude(-12.0)).abs() < 0.01, "{}", peak(&music));
-    let silence = vec![0.0; RATE as usize * 8];
-    let mut music = sine(200.0, 0.5, 4.0);
-    duck.run(&silence, &mut music);
-    assert!(peak(&music) > 0.49);
+    let part = |music: &[f32], strength| music.iter().map(|s| s * ducked(strength)).collect::<Vec<f32>>();
+    for (strength, db) in [(0.5, -6.0), (1.0, -12.0), (2.0, -24.0)] {
+        let mut duck = Ducker::new(RATE);
+        let mut music = sine(200.0, 0.5, 1.0);
+        let cut = part(&music, strength);
+        duck.run(&sine(440.0, 0.3, 1.0), &mut music, &cut);
+        assert!((peak(&music) - 0.5 * amplitude(db)).abs() < 0.01, "{}", peak(&music));
+        let silence = vec![0.0; RATE as usize * 8];
+        let mut music = sine(200.0, 0.5, 4.0);
+        let cut = part(&music, strength);
+        duck.run(&silence, &mut music, &cut);
+        assert!(peak(&music) > 0.49);
+    }
 }
 
 #[test]

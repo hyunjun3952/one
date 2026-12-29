@@ -35,7 +35,7 @@ impl App {
     /// The selection again, right after it.
     pub(crate) fn duplicate(&mut self) {
         let p = &self.editor.project;
-        let groups = self.timeline.selected_groups(p);
+        let groups: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
         let Some(end) = p.clips().filter(|c| groups.contains(&c.group)).map(|c| c.end()).max() else {
             return;
         };
@@ -139,20 +139,14 @@ impl App {
             return self.delete_cue();
         }
         let p = &self.editor.project;
-        let mut groups = self.timeline.selected_groups(p);
-        groups.sort_unstable();
-        groups.dedup();
-        // A group wholly on locked tracks is not deleted, and does not keep the others from being.
-        groups.retain(|&g| p.open_group(g).next().is_some());
-        // Latest first, so that closing one gap does not move the ones still to go.
-        groups.sort_by_cached_key(|&g| std::cmp::Reverse(p.open_group(g).map(|c| c.start).min()));
-        let Some(start) = groups.last().and_then(|&g| p.open_group(g).map(|c| c.start).min()) else {
+        let groups = self.timeline.selected_groups(p);
+        let selected: HashSet<u32> = groups.iter().copied().collect();
+        let open = p.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
+        let Some(start) = open.filter(|c| selected.contains(&c.group)).map(|c| c.start).min() else {
             return;
         };
         self.editor.edit(|p| {
-            for group in groups {
-                p.delete(group, ripple);
-            }
+            p.delete(&groups, ripple);
         });
         self.timeline.selected.clear();
         if ripple {

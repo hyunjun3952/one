@@ -64,7 +64,7 @@ pub(crate) fn byte(v: f32) -> u8 {
 }
 
 /// The same picture expressed in another matrix and range.
-pub(super) fn recolour(f: &frame::Video, from: Colour, to: Colour) -> frame::Video {
+pub(super) fn recolour(pool: &mut Option<Pool>, f: &frame::Video, from: Colour, to: Colour) -> Result<frame::Video> {
     // The conversion is affine: find it once from four points.
     let convert = |p| from_rgb(to_rgb(p, from), to);
     let zero = convert([0.0; 3]);
@@ -76,7 +76,7 @@ pub(super) fn recolour(f: &frame::Video, from: Colour, to: Colour) -> frame::Vid
         byte(zero[row] + columns[0][row] * y + columns[1][row] * cb + columns[2][row] * cr)
     };
     let (w, h) = (f.width() as usize, f.height() as usize);
-    let mut out = frame::Video::new(Pixel::NV12, f.width(), f.height());
+    let mut out = Pool::picture(pool, Pixel::NV12, (f.width(), f.height()))?;
     let (ys, uvs) = (f.stride(0), f.stride(1));
     let (out_ys, out_uvs) = (out.stride(0), out.stride(1));
     let (luma, chroma) = (f.data(0), f.data(1));
@@ -100,7 +100,7 @@ pub(super) fn recolour(f: &frame::Video, from: Colour, to: Colour) -> frame::Vid
             }
         }
     });
-    out
+    Ok(out)
 }
 
 /// Interleaved RGB of an NV12 picture.

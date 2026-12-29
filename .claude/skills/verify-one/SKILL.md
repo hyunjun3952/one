@@ -48,6 +48,7 @@ pwsh -File $D click   -Run $R -Name "타임라인에 추가"      # waits up to 
 pwsh -File $D click   -Run $R -Name "재생"                 # opens the menu; then its entry, which ends with a shortcut:
 pwsh -File $D click   -Run $R -Name "1초 앞으로*"
 pwsh -File $D click   -Run $R -Type ComboBox -Nth 2       # a list has no name of its own
+pwsh -File $D set     -Run $R -Name "채도" -Value -100    # a slider or number field
 pwsh -File $D key     -Run $R -Keys "Home S"              # one after another
 pwsh -File $D pointer -Run $R -Path "0.19,0.78"           # a press; several points are a drag
 pwsh -File $D wait    -Run $R -Name "*저장됨"              # until a text matches
@@ -84,7 +85,7 @@ by its name: the user may have the app open. `$R` can be deleted afterwards. The
 
 `drive.ps1` is the driver above. `Get-Help` is not needed: its first lines list every command.
 
-`sweep.ps1` runs every journey of `features/` and then takes a picture of every window, in about two minutes. It ends
+`sweep.ps1` runs every journey of `features/` and then takes a picture of every window, in about three minutes. It ends
 with `0 steps failed` and exit code 0, or names each step that failed.
 
 ```sh

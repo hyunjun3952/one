@@ -4,7 +4,7 @@
 mod common;
 
 use common::{dir, ffmpeg, level, project_of};
-use one_core::{Project, SECOND, Time};
+use one_core::{Project, Rate, SECOND, Time};
 use one_media::{Cursor, Mixer, probe};
 use std::path::Path;
 use std::process::Command;
@@ -283,7 +283,7 @@ fn sound_after_a_gap_in_its_time_stamps_stays_in_time() {
         ]);
         let mut p = project_of(&src).0;
         let frames = (want as usize + 1) * 48_000;
-        for denoise in [false, true] {
+        for denoise in [0.0, 1.0] {
             let audio = p
                 .tracks
                 .iter()
@@ -561,5 +561,123 @@ fn a_damaged_middle_leaves_the_thumbnails_after_it() {
         seen[0].abs_diff(want(30)) <= 6 && seen[2].abs_diff(want(240)) <= 6,
         "{seen:?}"
     );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Matroska rounds 1/60 s to whole milliseconds: at every second picture some of the times are a little late.
+#[test]
+fn every_second_picture_of_a_matroska_file_is_taken_evenly() {
+    one_media::init().unwrap();
+    let d = dir("halves");
+    let src = d.join("a.mkv");
+    let sixty = COUNTING.replace("r=30:d=10", "r=60:d=2");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        &sixty,
+        "-c:v",
+        "libx264",
+        "-qp",
+        "5",
+        src.to_str().unwrap(),
+    ]);
+    let mut p = project_of(&src).0;
+    p.set_format((320, 180), Rate { num: 30, den: 1 });
+    let mut cursor = Cursor::open(&src).unwrap();
+    let clip = &p.tracks[0].clips[0];
+    for n in 0..60 {
+        let luma = center(&mut cursor, clip.picture_at(p.rate.frame_time(n), p.rate)).0 as i64;
+        assert!((luma - level(2 * n + 1)).abs() <= 3, "picture {n}: {luma}");
+    }
+    drop(cursor);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// AVI has no times for the last pictures of a stream with B-frames.
+#[test]
+fn an_avi_with_b_frames_plays_to_its_end() {
+    one_media::init().unwrap();
+    let d = dir("avi");
+    for codec in ["mpeg4", "libx264"] {
+        let src = d.join(format!("{codec}.avi"));
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            COUNTING,
+            "-c:v",
+            codec,
+            "-bf",
+            "2",
+            "-b:v",
+            "4M",
+            src.to_str().unwrap(),
+        ]);
+        let mut cursor = Cursor::open(&src).unwrap();
+        let shown: Vec<i64> = (0..300)
+            .chain([299, 150, 298])
+            .map(|n| center(&mut cursor, n * SECOND / 30 + SECOND / 60).0 as i64)
+            .collect();
+        let wrong: Vec<_> = (0..300)
+            .chain([299, 150, 298])
+            .zip(shown)
+            .filter(|&(n, luma)| (luma - level(n)).abs() > 6)
+            .collect();
+        assert_eq!(wrong, [], "{codec}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A recording cut without encoding it again: the sound begins at the cut, the picture at the next keyframe.
+#[test]
+fn sound_before_the_first_keyframe_is_heard() {
+    one_media::init().unwrap();
+    let d = dir("sound-first");
+    let whole = d.join("whole.mp4");
+    let video = COUNTING.replace("d=10", "d=8");
+    let tone = "sine=f=440:r=48000:d=8,volume=4";
+    let made = ["-c:v", "libx264", "-g", "120", "-c:a", "aac", whole.to_str().unwrap()];
+    ffmpeg(&[&["-f", "lavfi", "-i", &video, "-f", "lavfi", "-i", tone][..], &made].concat());
+    for name in ["a.mkv", "a.mp4", "a.ts"] {
+        let src = d.join(name);
+        ffmpeg(&[
+            "-i",
+            whole.to_str().unwrap(),
+            "-ss",
+            "1.5",
+            "-c",
+            "copy",
+            src.to_str().unwrap(),
+        ]);
+        let p = project_of(&src).0;
+        for from in [0, 48_000, 4 * 48_000] {
+            let mix = Mixer::new(48_000).mix(&p, from, 9_600).unwrap();
+            let peak = mix[4_800..].iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.2, "{name} from {} s: {peak}", from / 48_000);
+        }
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A piece of a longer recording may keep the times it had there.
+#[test]
+fn a_matroska_file_that_starts_late_is_as_long_as_what_it_holds() {
+    one_media::init().unwrap();
+    let d = dir("late");
+    let src = d.join("a.mkv");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=320x180:r=30:d=3",
+        "-c:v",
+        "libx264",
+        "-output_ts_offset",
+        "5",
+        src.to_str().unwrap(),
+    ]);
+    let length = probe(&src).unwrap().duration as f64 / SECOND as f64;
+    assert!((length - 3.0).abs() < 0.1, "{length}");
     std::fs::remove_dir_all(d).unwrap();
 }

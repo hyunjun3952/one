@@ -16,12 +16,13 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
             duration: 1,
             text: String::new(),
             words: Vec::new(),
+            style: Default::default(),
         };
-        2000
+        5000
     ]);
     // Media, keyframes and title words take memory too.
     let mut heavy = small.clone();
-    heavy.media = vec![heavy.media[0].clone(); 2000].into();
+    heavy.media = vec![heavy.media[0].clone(); 5000].into();
     let mut keyed = small.clone();
     let key = crate::Keyframe {
         at: 0,
@@ -32,9 +33,9 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
         .tracks
         .iter_mut()
         .flat_map(|t| &mut t.clips)
-        .for_each(|c| c.keys = vec![key; 16_000]);
+        .for_each(|c| c.keys = vec![key; 20_000]);
     let mut wordy = small.clone();
-    let text = "a".repeat(500 * 2000);
+    let text = "a".repeat(200 * 5000);
     wordy.add_title(
         crate::SECOND,
         crate::SECOND,
@@ -95,9 +96,10 @@ fn undone_steps_free_their_room_for_new_ones() {
         duration: 1,
         text: String::new(),
         words: Vec::new(),
+        style: Default::default(),
     };
     let mut p = Project {
-        subtitles: vec![cue; 2000].into(),
+        subtitles: vec![cue; 5000].into(),
         ..Default::default()
     };
     let mut history = History::default();
@@ -190,7 +192,7 @@ fn random_edits_keep_every_invariant() {
                 2 => _ = p.insert_range(media, t.min(u), t.max(u), t),
                 3 => _ = p.split(t, None),
                 4 => _ = p.split(t, Some(group)),
-                5 => _ = p.delete(group, next().is_multiple_of(2)),
+                5 => _ = p.delete(&[group], next().is_multiple_of(2)),
                 6 => _ = p.move_group(group, t - u),
                 7 => _ = p.trim(clip, edge, t),
                 8 => _ = p.roll(clip, edge, t),
@@ -200,8 +202,8 @@ fn random_edits_keep_every_invariant() {
                 12 => _ = p.set_speed(group, (next() % 1200) as i32 - 100),
                 13 => _ = p.set_ramp(group, (next() % 900) as i32, (next() % 900) as i32),
                 14 => _ = p.overlay(media, t),
-                15 => _ = p.shift_track(group, (next() % 5) as i32 - 2),
-                16 => _ = p.unlink(group),
+                15 => _ = p.shift_track(&[group], (next() % 5) as i32 - 2),
+                16 => _ = p.unlink(&[group]),
                 17 => {
                     let ids: Vec<u32> = clips.iter().map(|c| c.0).filter(|_| next().is_multiple_of(2)).collect();
                     _ = p.link(&ids);

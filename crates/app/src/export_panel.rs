@@ -336,6 +336,20 @@ impl App {
         }
     }
 
+    /// The whole timeline for another editor.
+    pub(crate) fn export_otio(&mut self) {
+        let name = crate::bundle::stem(&self.editor.path);
+        let file = format!("{name}.otio");
+        let text = self.exported().0.otio(&name);
+        self.ask_file(
+            move |dialog| {
+                let dialog = dialog.add_filter("OpenTimelineIO", &["otio"]);
+                dialog.set_file_name(file).save_file()
+            },
+            move |app, path| app.save_text(&path, &text),
+        );
+    }
+
     fn save_chapters(&mut self, text: String) {
         let name = format!("{}-챕터.txt", crate::bundle::stem(&self.editor.path));
         self.ask_file(

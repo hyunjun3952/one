@@ -99,6 +99,7 @@ fn absurd_ramps_and_word_times_in_a_file_are_refused() {
             duration: S,
             text: "a".into(),
             words: vec![word],
+            style: Default::default(),
         });
         assert!(dir.round_trip(&words).is_err(), "{word}");
     }
@@ -239,6 +240,7 @@ fn every_subtitle_format_comes_back_as_it_was_written() {
         duration: (end - start) * S / 1000,
         text: text.to_owned(),
         words: Vec::new(),
+        style: Default::default(),
     };
     let cues = [
         cue(0, 1500, "첫 줄\n둘째 줄"),

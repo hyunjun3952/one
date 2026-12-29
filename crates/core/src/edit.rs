@@ -1,12 +1,12 @@
-use crate::effects::SPEEDS;
 use crate::file::SIDES;
+use crate::ripple::Ripple;
 use crate::subtitle::CUE_LIMIT;
 use crate::{
     Clip, ClipEdits, Cue, Generated, MAX_CLIP_VOLUME, Marker, Media, Project, Rate, Time, Track, TrackKind, Transform,
     VideoInfo, same_path,
 };
 use anyhow::{Result, ensure};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,7 +113,7 @@ impl Project {
         let at = self.on_timeline(at);
         let start = if at >= self.duration() { self.end_frame() } else { at };
         self.split_at(start, None);
-        self.open_gap(start, self.rate.whole_frames(length), &[]);
+        self.open_gap(start, self.rate.whole_frames(length));
         self.lay(&m, start, from, length)
     }
 
@@ -231,20 +231,13 @@ impl Project {
             next_id - 1
         };
         for track in self.tracks.iter_mut().filter(|t| !t.locked) {
-            let Some(i) = track
-                .clips
-                .iter()
-                .position(|c| c.start < t && t < c.end() && only.is_none_or(|g| c.group == g))
-            else {
+            let Some(i) = track.index_at(t) else { continue };
+            let c = &track.clips[i];
+            if c.start == t || only.is_some_and(|g| c.group != g) {
                 continue;
-            };
+            }
             let left = &mut track.clips[i];
-            let mut right = left.clone();
-            let length = t - left.start;
-            right.fade_in = 0;
-            right.transition = None;
-            right.enter = Default::default();
-            right.cut_start(length);
+            let mut right = left.cut_at(t);
             right.id = take();
             right.group = match new_groups.iter().find(|(old, _)| *old == left.group) {
                 Some(&(_, new)) => new,
@@ -254,8 +247,6 @@ impl Project {
                     new
                 }
             };
-            left.fade_out = 0;
-            left.cut_end(left.duration - length);
             track.clips.insert(i + 1, right);
         }
         self.next_id = next_id;
@@ -269,83 +260,41 @@ impl Project {
         !new_groups.is_empty()
     }
 
-    /// Removes a group. With `ripple`, later clips close the gap, all tracks by the same amount so they stay in sync.
-    pub fn delete(&mut self, group: u32, ripple: bool) -> bool {
-        let Some(from) = self.open_group(group).map(|c| c.start).min() else {
-            return false;
-        };
-        let to = self.open_group(group).map(Clip::end).max().unwrap();
-        let lowest = self.lowest_picture(|c| c.group == group);
-        self.remove_open(|c| c.group == group);
-        self.drop_unused();
-        if ripple {
-            let along = self.carried(to, None);
-            self.close_gap(from, to, lowest, &along);
+    /// Removes groups. With `ripple`, later clips close each gap, all tracks by the same amount so they stay in sync.
+    pub fn delete(&mut self, groups: &[u32], ripple: bool) -> bool {
+        let gone: HashSet<u32> = groups.iter().copied().collect();
+        let mut spans = HashMap::<u32, (Time, Time)>::new();
+        for c in self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips) {
+            if gone.contains(&c.group) {
+                let span = spans.entry(c.group).or_insert((c.start, c.end()));
+                *span = (span.0.min(c.start), span.1.max(c.end()));
+            }
         }
+        if spans.is_empty() {
+            return false;
+        }
+        let mut spans: Vec<(Time, Time, u32)> = spans.into_iter().map(|(g, (from, to))| (from, to, g)).collect();
+        spans.sort_unstable();
+        if ripple {
+            // Latest first, so that closing one gap does not move the ones still to go.
+            self.ripple_delete(spans.into_iter().rev().map(|s| s.2));
+        } else {
+            self.remove_open(|c| gone.contains(&c.group));
+        }
+        self.drop_unused();
         true
     }
 
-    /// The clips across `at` that are linked to one starting there or later, which an edit that moves the later one
-    /// must move too: the sound of a film may begin before its picture. Those of the group `but` stay all the same.
-    pub(crate) fn carried(&self, at: Time, but: Option<u32>) -> Vec<u32> {
-        let open = || self.tracks.iter().filter(|t| !t.locked);
-        let across = open()
-            .filter_map(|t| t.clip_at(at))
-            .filter(|c| c.start < at && Some(c.group) != but);
-        let later = |group| open().any(|t| t.clips.iter().any(|c| c.group == group && c.start >= at));
-        across.filter(|c| later(c.group)).map(|c| c.id).collect()
-    }
-
-    /// Moves everything from `to` on up by `to - from`, or by as much as every track has room for, and the clips
-    /// `along` with it, see [`Self::carried`].
-    /// Nothing moves when no clip comes after `to`. Subtitles and markers stay with the pictures under `lowest`, the
-    /// track the gap was made on (a title deleted over a longer recording leaves the words on that recording as
-    /// they were), see [`Self::staying`].
-    pub(crate) fn close_gap(&mut self, from: Time, to: Time, lowest: Option<usize>, along: &[u32]) -> Time {
-        let moves = |c: &Clip| c.start >= to || along.contains(&c.id);
-        let mut shift = to - from;
-        let mut later_any = false;
-        // Where what moves begins: words said in a clip that comes along are not those of the gap.
-        let mut edge = to;
-        for track in self.tracks.iter().filter(|t| !t.locked) {
-            let Some(n) = track.clips.iter().position(moves) else {
-                continue;
-            };
-            later_any = true;
-            let later = &track.clips[n];
-            let before = n.checked_sub(1).map_or(0, |n| track.clips[n].end());
-            let floor = if later.start < to { before } else { before.max(from) };
-            shift = shift.min(later.start - floor);
-            edge = edge.min(later.start);
-        }
-        let (until, next) = self.staying(lowest, from, to, along);
-        if let Some(next) = next {
-            shift = shift.min(next - until);
-        }
-        let shift = if later_any { shift.max(0) } else { 0 };
-        let edge = edge.max(from + shift);
-        let said = |_: &str| true;
-        if until <= edge - shift {
-            self.cut_time(edge - shift, edge, said);
-        } else if next.is_some() {
-            self.cut_time(until, until + shift, said);
-        } else if until < to {
-            self.cut_time(until, to, said);
-        }
-        for clip in self.open_clips_where(moves) {
-            clip.start -= shift;
-        }
-        shift
-    }
-
-    /// Moves everything from `at` on, and the clips `along`, later by `by`. Subtitles and markers stay with the
-    /// pictures that do, and so do later ones when no other picture follows, see [`Self::staying`].
-    pub(crate) fn open_gap(&mut self, at: Time, by: Time, along: &[u32]) {
+    /// Moves everything from `at` on later by `by`. Subtitles and markers stay with the pictures that do, and so do
+    /// later ones when no other picture follows, see [`Ripple::staying`].
+    fn open_gap(&mut self, at: Time, by: Time) {
         let lowest = self.lowest_picture(|c| c.start >= at);
-        let (until, next) = self.staying(lowest, at, at, along);
+        let mut ripple = Ripple::new(self);
+        ripple.part_at(at);
+        let (until, next) = ripple.staying(lowest, at, &[]);
         let mut open = self.tracks.iter().filter(|t| !t.locked);
         let goes_on = open.any(|t| t.clips.iter().any(|c| c.start == at));
-        for clip in self.open_clips_where(|c| c.start >= at || along.contains(&c.id)) {
+        for clip in self.open_clips_where(|c| c.start >= at) {
             clip.start += by;
         }
         if until > at && next.is_none() {
@@ -390,18 +339,33 @@ impl Project {
 
     /// The first free place for `clips` (each with its track) at `delta` or further `later` or earlier. Each step
     /// goes past what is in the way, so a track without a gap is walked once.
-    fn free_place(clips: &[(&Track, &Clip)], groups: &HashSet<u32>, delta: Time, later: bool) -> Option<Time> {
+    fn free_place(clips: &[(&Track, &Clip)], groups: &BTreeSet<u32>, delta: Time, later: bool) -> Option<Time> {
         let (start, end) = extent(clips)?;
         let (low, high) = (-start, crate::TIMELINE_LIMIT - 1 - end);
+        // Where each clip has got to on its track: the clips before go by one after the other, with no search for each.
+        let mut at: Vec<usize> = Vec::new();
+        for (track, c) in clips {
+            at.push(if later {
+                track.clips.partition_point(|o| o.end() <= c.start + delta)
+            } else {
+                track.clips.partition_point(|o| o.start < c.end() + delta)
+            });
+        }
         let mut delta = delta;
         while (low..=high).contains(&delta) {
-            let past = clips.iter().filter_map(|(track, c)| {
-                let mut there = track.between(c.start + delta, c.end() + delta).iter();
+            let past = clips.iter().zip(&mut at).filter_map(|((track, c), at)| {
+                let (from, to) = (c.start + delta, c.end() + delta);
                 // What is between two clips in the way is too short, so the furthest of them counts.
                 if later {
-                    there.rfind(|o| !groups.contains(&o.group)).map(|o| o.end() - c.start)
+                    *at += track.clips[*at..].iter().take_while(|o| o.end() <= from).count();
+                    let there = track.clips[*at..].iter().take_while(|o| o.start < to);
+                    let there = there.filter(|o| !groups.contains(&o.group));
+                    there.last().map(|o| o.end() - c.start)
                 } else {
-                    there.find(|o| !groups.contains(&o.group)).map(|o| o.start - c.end())
+                    *at -= track.clips[..*at].iter().rev().take_while(|o| o.start >= to).count();
+                    let there = track.clips[..*at].iter().rev().take_while(|o| o.end() > from);
+                    let there = there.filter(|o| !groups.contains(&o.group));
+                    there.last().map(|o| o.start - c.end())
                 }
             });
             match if later { past.max() } else { past.min() } {
@@ -416,7 +380,8 @@ impl Project {
     /// or from an earlier state of the same drag. True when that changed anything.
     pub fn place(&mut self, edits: ClipEdits) -> bool {
         let mut changed = false;
-        let mut unordered = Vec::new();
+        // The clips that start elsewhere: only beside them can a track be out of order.
+        let (mut started, mut crossed) = (Vec::new(), false);
         for (track, hint, clip) in edits {
             let clips = &self.tracks[track].clips;
             // An earlier frame of a move may have taken the clip past others.
@@ -428,23 +393,31 @@ impl Project {
                 let Some(from) = self.track_index(clip.id) else {
                     continue;
                 };
+                // It leaves the numbers of those after it one off.
+                crossed = true;
                 self.tracks[from].clips.retain(|c| c.id != clip.id);
                 self.tracks[track].clips.push(clip);
-                unordered.push(track);
+                started.push((track, self.tracks[track].clips.len() - 1));
                 changed = true;
                 continue;
             };
             if clips[i] != clip {
-                if clips[i].start != clip.start && !unordered.contains(&track) {
-                    unordered.push(track);
+                if clips[i].start != clip.start {
+                    started.push((track, i));
                 }
                 self.tracks[track].clips[i] = clip;
                 changed = true;
             }
         }
-        for track in unordered {
+        for (track, i) in started {
             let clips = &mut self.tracks[track].clips;
-            if !clips.is_sorted_by_key(|c| c.start) {
+            let beside = if crossed {
+                0..clips.len()
+            } else {
+                i.saturating_sub(1)..clips.len().min(i + 2)
+            };
+            let beside = &clips[beside];
+            if !beside.is_sorted_by_key(|c| c.start) {
                 clips.sort_by_key(|c| c.start);
             }
         }
@@ -460,7 +433,7 @@ impl Project {
 
     /// Where the clips of each track go when `clip` goes on `track`: the members of `groups` on tracks of that kind go
     /// up or down by as many. None when one would get to a locked track or past the last one.
-    fn lanes(&self, groups: &HashSet<u32>, clip: u32, track: usize) -> Option<Vec<usize>> {
+    fn lanes(&self, groups: &BTreeSet<u32>, clip: u32, track: usize) -> Option<Vec<usize>> {
         let from = self.track_index(clip)?;
         let same = self.tracks_of(self.tracks[from].kind);
         let place = |track| same.iter().position(|&i| i == track);
@@ -483,15 +456,17 @@ impl Project {
     /// `onto` is a clip and the track it is to go on, see [`Self::lanes`]: what is linked to it of the other kind stays
     /// on its own track, and so does everything where they cannot all go.
     pub fn moved(&self, groups: &[u32], delta: Time, onto: Option<(u32, usize)>) -> (Time, ClipEdits) {
-        let groups: HashSet<u32> = groups.iter().copied().collect();
+        // Asked for every clip on every frame of a drag, mostly about one group: hashing took longer than the rest.
+        let groups: BTreeSet<u32> = groups.iter().copied().collect();
         let lanes = onto
             .and_then(|(clip, track)| self.lanes(&groups, clip, track))
             .unwrap_or_else(|| (0..self.tracks.len()).collect());
         let open = self.tracks.iter().zip(&lanes).filter(|(t, _)| !t.locked);
-        let clips: Vec<(&Track, &Clip)> = open
-            .flat_map(|(t, &to)| t.clips.iter().map(move |c| (&self.tracks[to], c)))
-            .filter(|(_, c)| groups.contains(&c.group))
+        let members: Vec<(usize, usize, &Clip)> = open
+            .flat_map(|(t, &to)| t.clips.iter().enumerate().map(move |(i, c)| (to, i, c)))
+            .filter(|(.., c)| groups.contains(&c.group))
             .collect();
+        let clips: Vec<(&Track, &Clip)> = members.iter().map(|&(to, _, c)| (&self.tracks[to], c)).collect();
         let Some((start, end)) = extent(&clips) else {
             return (0, Vec::new());
         };
@@ -507,14 +482,11 @@ impl Project {
             .flatten()
             .min_by_key(|d| (d - delta).abs())
             .unwrap_or(0);
-        let mut edits = Vec::new();
-        for (track, t) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
-            for (i, c) in t.clips.iter().enumerate().filter(|(_, c)| groups.contains(&c.group)) {
-                let start = c.start + best;
-                edits.push((lanes[track], i, Clip { start, ..c.clone() }));
-            }
-        }
-        (best, edits)
+        let moved = |c: &Clip| Clip {
+            start: c.start + best,
+            ..c.clone()
+        };
+        (best, members.into_iter().map(|(to, i, c)| (to, i, moved(c))).collect())
     }
 
     /// Drags one edge of a clip to `to`. Group members sharing that edge follow.
@@ -732,7 +704,6 @@ fn extent(clips: &[(&Track, &Clip)]) -> Option<(Time, Time)> {
     Some((start, clips.iter().map(|(_, c)| c.end()).max()?))
 }
 
-/// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
 /// Moves the cuts of the clips of one track to the nearest frames of `rate`. What plays at a moment stays: a clip shows
 /// a little more or less of its source at its ends. One shorter than a frame gets a whole one, at the cost of the next.
 pub(crate) fn cut_on_frames(clips: &mut [Clip], rate: Rate) {
@@ -743,14 +714,11 @@ pub(crate) fn cut_on_frames(clips: &mut [Clip], rate: Rate) {
         // The end first: the start may move past where it was.
         c.cut_end(c.end() - free);
         c.cut_start(start - c.start);
-        if let Some(end) = &mut c.ramp {
-            // A line made longer may leave the speeds there are.
-            *end = (*end).clamp(*SPEEDS.start(), *SPEEDS.end());
-            c.speed = c.speed.clamp(*SPEEDS.start(), *SPEEDS.end());
-        }
+        c.fit_speeds();
     }
 }
 
+/// Where `from..to` starts in the source and how long it is, kept inside the file. None when nothing is left.
 /// A still has no source time: any length of it will do.
 fn inside(m: &Media, from: Time, to: Time) -> Option<(Time, Time)> {
     let from = from.max(0);

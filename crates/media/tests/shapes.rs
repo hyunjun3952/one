@@ -1,14 +1,12 @@
 //! Pixels that are not square, and pictures made of two fields. Needs the ffmpeg command.
 mod common;
 
-use common::ffmpeg;
+use common::{dir, ffmpeg};
 use one_media::{Cursor, probe};
 use std::path::{Path, PathBuf};
 
 fn video(name: &str, filter: &str, options: &[&str]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("one-shapes-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join(name);
+    let out = dir(name).join(name);
     let input = ["-f", "lavfi", "-i", filter, "-frames:v", "5", "-pix_fmt", "yuv420p"];
     ffmpeg(&[&input[..], options, &[out.to_str().unwrap()]].concat());
     out
@@ -30,6 +28,7 @@ fn a_picture_with_wide_pixels_is_as_wide_as_it_is_shown() {
     assert_eq!(size(&path), (854, 480));
     let frame = Cursor::open(&path).unwrap().frame_at(0).unwrap();
     assert_eq!((frame.nv12.width(), frame.nv12.height()), (854, 480));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 /// The middle column of the first picture of `filter`, filmed in two fields.
@@ -40,6 +39,7 @@ fn column_of(name: &str, filter: &str) -> Vec<u8> {
         &["-c:v", "mpeg2video", "-q:v", "1", "-flags", "+ildct+ilme"],
     );
     let frame = Cursor::open(&path).unwrap().frame_at(0).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     (0..64)
         .map(|y| frame.nv12.data(0)[y * frame.nv12.stride(0) + 32])
         .collect()

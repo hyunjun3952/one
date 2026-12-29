@@ -36,7 +36,7 @@ impl Timeline {
                     return ui.close();
                 };
                 let (muted, solo, locked, sound) = (t.muted, t.solo, t.locked, t.kind == TrackKind::Audio);
-                let duck = t.mix.duck;
+                let duck = t.mix.duck > 0.0;
                 if ui.button(if muted { "트랙 켜기" } else { "트랙 끄기" }).clicked() {
                     editor.edit(|p| p.tracks[track].muted ^= true);
                     ui.close();
@@ -50,11 +50,11 @@ impl Timeline {
                         editor.edit(|p| p.tracks[track].solo ^= true);
                         ui.close();
                     }
-                    let duck = ui.button(if duck { "덕킹 끄기" } else { "덕킹 켜기" });
-                    if duck.on_hover_text(crate::sound::DUCKING_HELP).clicked() {
+                    let toggle = ui.button(if duck { "덕킹 끄기" } else { "덕킹 켜기" });
+                    if toggle.on_hover_text(crate::sound::DUCKING_HELP).clicked() {
                         editor.edit(|p| {
                             let mut mix = p.tracks[track].mix;
-                            mix.duck ^= true;
+                            mix.duck = if duck { 0.0 } else { 1.0 };
                             p.set_mix(track, mix);
                         });
                         ui.close();

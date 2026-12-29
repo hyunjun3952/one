@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "files in a scratch folder")]
 mod common;
 
-use common::{dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};
+use common::{cost, dir, exported, ffmpeg, grey_clip, hd_pattern, project_of};
 use one_core::{Look, Project, SECOND, Transition, TransitionKind};
 use one_media::{Cursor, Export, Grader, Mixer, export, probe, still};
 use std::path::Path;
@@ -201,10 +201,7 @@ fn the_cost_of_a_full_grade_at_1080p() {
             "{name}: first frame (bakes the colour table) {:.1} ms",
             first.elapsed().as_secs_f64() * 1000.0
         );
-        const RUNS: u32 = 100;
-        let start = std::time::Instant::now();
-        let mut worst = std::time::Duration::ZERO;
-        for _ in 0..RUNS {
+        cost(&format!("grade 1080p, {name}"), || {
             // A new frame every time, as in playback.
             let copy = Arc::new(one_media::Frame {
                 alpha: None,
@@ -213,15 +210,10 @@ fn the_cost_of_a_full_grade_at_1080p() {
                 colour: frame.colour,
                 turn: 0,
             });
-            let one = std::time::Instant::now();
+            let start = std::time::Instant::now();
             std::hint::black_box(grader.apply(0, &copy, &look).unwrap());
-            worst = worst.max(one.elapsed());
-        }
-        println!(
-            "{name}: {:.1} ms a frame, worst {:.1} ms",
-            start.elapsed().as_secs_f64() * 1000.0 / RUNS as f64,
-            worst.as_secs_f64() * 1000.0
-        );
+            start.elapsed().as_secs_f64() * 1000.0
+        });
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -246,8 +238,9 @@ fn reading_backwards_does_not_seek_for_every_frame() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn jumps_skip_unreferenced_pictures(tag: &str, codec_args: &[&str]) {
+fn skipped_by_jumps(tag: &str, codec_args: &[&str]) -> u32 {
     let d = dir(tag);
+    let mut skipped = u32::MAX;
     // Fixed and variable frame rate: the second has gaps of half a second after bursts of five.
     for (name, filter) in [("fixed", "null"), ("variable", "select='lt(mod(n,20),5)'")] {
         let src = d.join(format!("{name}.mp4"));
@@ -274,9 +267,10 @@ fn jumps_skip_unreferenced_pictures(tag: &str, codec_args: &[&str]) {
             })
             .collect();
         assert!(wrong.is_empty(), "{name} (frame, want, got): {wrong:?}");
-        assert!(cursor.skipped() > 0, "{name}: nothing was skipped");
+        skipped = skipped.min(cursor.skipped());
     }
     std::fs::remove_dir_all(d).unwrap();
+    skipped
 }
 
 #[test]
@@ -294,7 +288,7 @@ fn a_jump_leaves_unreferenced_pictures_undecoded_and_still_lands_on_the_right_on
         "-b_ref_mode",
         "disabled",
     ];
-    jumps_skip_unreferenced_pictures("skip", &args);
+    assert!(skipped_by_jumps("skip", &args) > 0);
 }
 
 #[test]
@@ -311,5 +305,21 @@ fn a_jump_in_hevc_skips_pictures_too() {
         "-x265-params",
         "log-level=none",
     ];
-    jumps_skip_unreferenced_pictures("skip-hevc", &args);
+    assert!(skipped_by_jumps("skip-hevc", &args) > 0);
+}
+
+/// Its packets do not say which pictures nothing is built from: all are decoded, most without being handed out.
+#[test]
+fn a_jump_in_vp9_lands_on_the_right_picture() {
+    let args = [
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-g",
+        "250",
+    ];
+    assert_eq!(skipped_by_jumps("jump-vp9", &args), 0);
 }

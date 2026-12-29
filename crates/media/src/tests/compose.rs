@@ -471,3 +471,102 @@ fn a_turned_area_still_obeys_the_mask_of_the_adjustment() {
     assert!(luma_at(&out, 10, 10) > 95, "inside the mask: {}", luma_at(&out, 10, 10));
     assert_eq!(luma_at(&out, 50, 10), 80, "outside the mask");
 }
+
+#[test]
+fn a_nested_picture_is_fitted_like_one_that_is_not() {
+    // Larger, smaller and of another shape than the canvas.
+    for size in [(128, 64), (32, 16), (48, 48)] {
+        let item = || [picture(noise(size, 5, false), 1.0, Blend::Normal)];
+        let ((plain, _), (nested, cover)) = (composed(&item(), false), composed(&item(), true));
+        assert_eq!(fingerprint(&plain), fingerprint(&nested), "{size:?}");
+        let (x, y, w, h) = crate::fit(size, (64, 32));
+        for (i, a) in cover.unwrap().into_iter().enumerate() {
+            let (px, py) = (i as u32 % 64, i as u32 / 64);
+            let inside = (x..x + w).contains(&px) && (y..y + h).contains(&py);
+            assert_eq!(a, if inside { 255 } else { 0 }, "{size:?} at {px}, {py}");
+        }
+    }
+}
+
+#[test]
+fn drawing_on_a_composed_picture_leaves_the_layer_it_came_from_alone() {
+    let source = Arc::new(noise((64, 32), 3, false));
+    let before = fingerprint(&source.nv12);
+    let mut canvas = Canvas::new((64, 32), BT709);
+    let mut out = canvas.compose(&[(&source, Transform::default(), 1.0)]).unwrap();
+    assert_eq!(fingerprint(&out), before);
+    let white = Bitmap {
+        x: 0,
+        y: 0,
+        width: 64,
+        height: 32,
+        rgba: vec![255; 64 * 32 * 4],
+    };
+    canvas.overlay(&mut out, &white).unwrap();
+    assert_eq!(luma_at(&out, 9, 9), 235);
+    let over = flat((64, 32), 90, true);
+    let t = Transform::default();
+    canvas.compose(&[(&source, t, 1.0), (&over, t, 0.5)]).unwrap();
+    assert_eq!(fingerprint(&source.nv12), before);
+}
+
+/// A picture moved without a turn reads the same columns in every row. It must draw what working out the place of every
+/// pixel does.
+#[test]
+fn a_moved_or_turned_picture_is_what_sampling_every_pixel_gives() {
+    let source = noise((70, 38), 7, false);
+    let clear = noise((70, 38), 8, false);
+    for (scale, x, crop, opacity, rotate, turn, see_through) in [
+        (0.6, 0.13, [0.0; 4], 1.0, 0.0, 0, false),
+        (1.7, -0.2, [0.1, 0.6, 0.0, 0.05], 0.4, 0.0, 0, false),
+        // Past the edges on both sides, and off the canvas altogether.
+        (3.0, 0.9, [0.0; 4], 1.0, 0.0, 0, false),
+        (0.5, 2.0, [0.0; 4], 1.0, 0.0, 0, false),
+        // At an angle, stored on its side, and with clear parts.
+        (0.8, 0.1, [0.0; 4], 1.0, 17.0, 0, false),
+        (2.5, 0.0, [0.1, 0.0, 0.2, 0.0], 0.3, -140.0, 1, false),
+        (1.0, 0.0, [0.0; 4], 1.0, 0.0, 3, false),
+        (0.9, 0.05, [0.0; 4], 0.7, 45.0, 2, true),
+    ] {
+        let t = Transform {
+            x,
+            y: x / 3.0,
+            scale,
+            crop,
+            rotate,
+        };
+        let p = place((70, 38), turn, (64, 32), &t);
+        let sines = p.angle.sin_cos();
+        let alpha = see_through.then(|| Plane {
+            data: clear.nv12.data(0),
+            stride: clear.nv12.stride(0),
+            width: 70,
+            height: 38,
+            step: 1,
+        });
+        for (index, step) in [(0, 1), (1, 2)] {
+            let plane = Plane {
+                data: source.nv12.data(index),
+                stride: source.nv12.stride(index),
+                width: 70 / step,
+                height: 38 / step,
+                step,
+            };
+            let (w, h) = (64 / step, 32 / step);
+            let mut quick = vec![50; 64 * h];
+            let mut want = quick.clone();
+            draw_plane(&mut quick, 64, (w, h), step, &plane, &p, opacity, alpha.as_ref());
+            for (i, out) in want.iter_mut().enumerate() {
+                let at = |i: usize| (i as f32 + 0.5) * step as f32;
+                if let Some(uv) = p.sample(at(i % 64 / step), at(i / 64), sines) {
+                    let shown = alpha
+                        .as_ref()
+                        .map_or(opacity, |a| opacity * a.sample(uv, 0) as f32 / 255.0);
+                    let new = plane.sample(uv, i % step) as f32;
+                    *out = byte(50.0 + (new - 50.0) * shown);
+                }
+            }
+            assert!(quick == want, "plane {index}, scale {scale}, rotated {rotate}");
+        }
+    }
+}

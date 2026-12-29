@@ -3,11 +3,10 @@
 //! real recording: compare runs of this with each other, not with other editors.
 mod common;
 
-use common::project_of;
+use common::{ffmpeg, metric, project_of};
 use one_core::{Blend, Look, Project, SECOND, Time};
 use one_media::{Codec, Cursor, Export, Mixer, export};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 const SECONDS: i64 = 20;
@@ -21,17 +20,12 @@ fn source(dir: &Path) -> PathBuf {
 /// The same picture in another pixel format, which the decoder hands over in a form that needs converting.
 fn encoded(dir: &Path, name: &str, encoder: &str, pix_fmt: &str) -> PathBuf {
     let out = dir.join(name);
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("testsrc2=s=1920x1080:r={FPS}:d={SECONDS}"))
-        .args(["-f", "lavfi", "-i"])
-        .arg(format!("sine=r=48000:d={SECONDS}"))
-        .args(["-c:v", encoder, "-g", "250", "-b:v", "12M", "-pix_fmt", pix_fmt])
-        .args(["-c:a", "aac", "-shortest"])
-        .arg(&out)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success());
+    let video = format!("testsrc2=s=1920x1080:r={FPS}:d={SECONDS}");
+    let sound = format!("sine=r=48000:d={SECONDS}");
+    let inputs = ["-f", "lavfi", "-i", &video, "-f", "lavfi", "-i", &sound];
+    let picture = ["-c:v", encoder, "-g", "250", "-b:v", "12M", "-pix_fmt", pix_fmt];
+    let end = ["-c:a", "aac", "-shortest", out.to_str().unwrap()];
+    ffmpeg(&[&inputs[..], &picture, &end].concat());
     out
 }
 
@@ -59,9 +53,10 @@ fn glimpse(cursor: &mut Cursor, t: Time) {
 }
 
 fn seek_metrics(name: &str, sorted_ms: &[f64]) {
-    for percentile in [50, 95, 99] {
+    // Of so few jumps, p99 is one or two of them: chance, not a measure.
+    for percentile in [50, 95] {
         let index = (sorted_ms.len() * percentile).div_ceil(100) - 1;
-        println!("ONE_METRIC|{name} p{percentile} ms|{}", sorted_ms[index]);
+        metric(&format!("{name} p{percentile} ms"), sorted_ms[index]);
     }
 }
 
@@ -98,21 +93,16 @@ fn decoding() {
     let (dir, src) = set_up("decode");
     let frames = SECONDS * FPS;
 
-    println!("decode forwards: {:.0} fps (needs {FPS})", reading(&src, 0..frames));
+    metric("decode 1080p forwards fps", reading(&src, 0..frames));
+    metric("decode 1080p backwards fps", reading(&src, (0..frames).rev()));
     for (name, encoder, pix_fmt) in [
         ("10 bit", "hevc_nvenc", "yuv420p10le"),
+        // No NVIDIA decoder before the RTX 50 series takes it: the processor's decoding.
         ("4:4:4", "h264_nvenc", "yuv444p"),
     ] {
         let other = encoded(&dir, "other.mp4", encoder, pix_fmt);
-        println!(
-            "decode forwards, {name}: {:.0} fps (needs {FPS})",
-            reading(&other, 0..frames)
-        );
+        metric(&format!("decode 1080p {name} forwards fps"), reading(&other, 0..frames));
     }
-    println!(
-        "decode backwards: {:.0} fps (needs {FPS})",
-        reading(&src, (0..frames).rev())
-    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -176,14 +166,9 @@ fn seeking_4k() {
     let frames = SECONDS * FPS;
     let jumps = |i| time(i * 487 % frames);
     let uhd = dir.join("uhd.mp4");
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("testsrc2=s=3840x2160:r={FPS}:d={SECONDS}"))
-        .args(["-c:v", "hevc_nvenc", "-g", "250", "-b:v", "40M", "-pix_fmt", "yuv420p"])
-        .arg(&uhd)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success());
+    let video = format!("testsrc2=s=3840x2160:r={FPS}:d={SECONDS}");
+    let encode = ["-c:v", "hevc_nvenc", "-g", "250", "-b:v", "40M", "-pix_fmt", "yuv420p"];
+    ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &encode, &[uhd.to_str().unwrap()]].concat());
     seeks("4K HEVC seek", Cursor::open(&uhd).unwrap(), exact, jumps);
     seeks("4K HEVC glimpse", Cursor::open(&uhd).unwrap(), glimpse, jumps);
     scrubs("4K HEVC", &uhd);
@@ -201,7 +186,7 @@ fn export_and_sound() {
     let start = Instant::now();
     export(&p, &Export::youtube(&p, dir.join("out.mp4")), |_, _| true).unwrap();
     let took = start.elapsed().as_secs_f64();
-    println!("ONE_METRIC|export 1080p60 H.264 fps|{}", (SECONDS * FPS) as f64 / took);
+    metric("export 1080p60 H.264 fps", (SECONDS * FPS) as f64 / took);
     println!(
         "export 1080p60 H.264: {:.1}x real time (target 2)",
         SECONDS as f64 / took
@@ -212,9 +197,9 @@ fn export_and_sound() {
     for block in 0..SECONDS * 100 {
         mixer.mix(&p, block * 480, 480).unwrap();
     }
-    println!(
-        "sound mix: {:.0}x real time",
-        SECONDS as f64 / start.elapsed().as_secs_f64()
+    metric(
+        "sound mix, a second of one clip ms",
+        start.elapsed().as_secs_f64() * 1000.0 / SECONDS as f64,
     );
     assert_eq!(mixer.take_failure(), None);
     // Windows does not delete a file that is still open.
@@ -233,23 +218,9 @@ fn exports_dir(tag: &str) -> PathBuf {
 /// Generates a grainy test clip at `size` and the benchmark frame rate for `seconds`.
 fn made(dir: &Path, name: &str, size: &str, seconds: u32) -> PathBuf {
     let out = dir.join(name);
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("testsrc2=s={size}:r={FPS}:d={seconds}"))
-        .args([
-            "-vf",
-            "noise=alls=12:allf=t",
-            "-c:v",
-            "h264_nvenc",
-            "-b:v",
-            "40M",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&out)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success());
+    let video = format!("testsrc2=s={size}:r={FPS}:d={seconds},noise=alls=12:allf=t");
+    let encode = ["-c:v", "h264_nvenc", "-b:v", "40M", "-pix_fmt", "yuv420p"];
+    ffmpeg(&[&["-f", "lavfi", "-i", &video][..], &encode, &[out.to_str().unwrap()]].concat());
     out
 }
 
@@ -261,9 +232,9 @@ fn run(dir: &Path, name: &str, p: &Project, codec: Codec) {
     let start = Instant::now();
     export(p, &settings, |_, _| true).unwrap();
     let took = start.elapsed().as_secs_f64();
-    println!(
-        "ONE_METRIC|export {name} fps|{}",
-        p.rate.frame_at(p.duration()) as f64 / took
+    metric(
+        &format!("export {name} fps"),
+        p.rate.frame_at(p.duration()) as f64 / took,
     );
     println!(
         "export {name}: {:.2}x real time",
@@ -341,12 +312,8 @@ fn slow_export_4k_to_1080p() {
 fn mixing_many_clips() {
     let dir = exports_dir("mix-many");
     let sound = dir.join("tone.wav");
-    let status = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=12"])
-        .arg(&sound)
-        .status()
-        .expect("ffmpeg command");
-    assert!(status.success());
+    let tone = "sine=f=440:r=48000:d=12";
+    ffmpeg(&["-f", "lavfi", "-i", tone, sound.to_str().unwrap()]);
     for clips in [1_000, 10_000, 100_000] {
         let p = one_core::sample::cut_up(&sound, clips, 1);
         let mut mixer = Mixer::new(48_000);
@@ -359,12 +326,9 @@ fn mixing_many_clips() {
             .collect();
         took.sort_by(f64::total_cmp);
         let at = |q: f64| took[((took.len() - 1) as f64 * q) as usize];
-        println!(
-            "mix, {clips} clips: median {:.3} ms, p95 {:.3} ms, p99 {:.3} ms a 10 ms block",
-            at(0.5),
-            at(0.95),
-            at(0.99)
-        );
+        // In microseconds, as milliseconds would lose all but one digit to the report's rounding.
+        metric(&format!("mix 10 ms, {clips} clips p50 us"), at(0.5) * 1000.0);
+        metric(&format!("mix 10 ms, {clips} clips p95 us"), at(0.95) * 1000.0);
         assert_eq!(mixer.take_failure(), None);
     }
     std::fs::remove_dir_all(dir).unwrap();

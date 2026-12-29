@@ -44,6 +44,29 @@ fn a_dissolve_below_does_not_reopen_the_layer_above() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A cue with a style of its own is burned in as all would be with that style.
+#[test]
+fn a_cue_is_burned_in_with_its_own_style() {
+    crate::init().unwrap();
+    let mut p = Project::default();
+    p.size = (640, 360);
+    p.add_cue(0, SECOND, "자막").unwrap();
+    let drawn = |p: &Project| {
+        let mut canvas = crate::Canvas::new(p.size, Colour::usual(360));
+        let out = Picture::default().at(p, 0, &mut canvas).unwrap();
+        [out.data(0).to_vec(), out.data(1).to_vec()]
+    };
+    let usual = drawn(&p);
+    let mut all = p.clone();
+    (all.style.color, all.style.size, all.style.bottom) = ([255, 0, 0], 0.12, 0.4);
+    p.subtitles[0].style = one_core::CueStyle {
+        color: Some([255, 0, 0]),
+        size: Some(0.12),
+        bottom: Some(0.4),
+    };
+    assert!(drawn(&p) != usual && drawn(&p) == drawn(&all));
+}
+
 /// A quiet fall back to the processor's encoder hides a GPU one that does not work: this opens each by itself.
 /// A GPU with no memory to give at the time (`GpuShort`: another program took the shared memory) is the PC's
 /// state, not a broken encoder, and the export falls back for it: that half is then skipped and said so.

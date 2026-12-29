@@ -222,6 +222,9 @@ impl App {
             self.thumbnail.get_or_insert_with(Default::default);
         }
         self.actions(ui, EXPORT);
+        if item(ui, "타임라인 내보내기 (OTIO)", blocked(&[empty])) {
+            self.export_otio();
+        }
     }
 
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
@@ -337,6 +340,10 @@ impl App {
             .changed()
         {
             self.switch_proxies(ui.ctx());
+        }
+        let mut updates = !self.update.off;
+        if crate::update::installed() && switch(ui, &mut updates, "자동 업데이트").changed() {
+            self.switch_updates(updates);
         }
         ui.separator();
         self.workspace_menu(ui);

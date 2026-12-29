@@ -82,7 +82,8 @@ pub(crate) fn tune(name: &str, v: &mut encoder::video::Video, use_for: EncoderUs
     match (name, vendor) {
         (_, "nvenc") => {
             v.set_max_b_frames(if quick { 0 } else { 2 });
-            options.set("preset", if quick { "p4" } else { "p5" });
+            // p5 is 0.1 dB better, 0.3 with pictures that are hard to encode, and H.264 takes nearly twice as long.
+            options.set("preset", "p4");
             options.set("rc", "vbr");
         }
         (_, "mf") => options.set("hw_encoding", "1"),
