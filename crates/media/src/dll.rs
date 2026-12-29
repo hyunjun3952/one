@@ -81,5 +81,10 @@ pub(crate) fn only_from_system() -> Result<()> {
         }
     }
     restrict();
+    // The program is linked to load it late, and cpal keeps one object of it for good. Without this COM unloads it under
+    // that object when the last thread that uses COM ends.
+    let sound: Vec<u16> = "mmdevapi.dll\0".encode_utf16().collect();
+    // SAFETY: the name ends in a zero, and the library is never freed.
+    unsafe { LoadLibraryExW(sound.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
     Ok(())
 }
