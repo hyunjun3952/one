@@ -1,15 +1,33 @@
 //! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
 use crate::compound::offset_of;
-use crate::{Clip, Cue, Generated, Marker, Project, Rate, Time, Track, TrackKind, Transform, within};
+use crate::ripple::Ripple;
+use crate::{Clip, Cue, Generated, Marker, Project, Rate, Shared, Time, Track, TrackKind, Transform, within};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
+/// Where something moves to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Direction {
+    #[default]
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+/// Sounds cross over in the same way under all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TransitionKind {
     Dissolve,
-    /// The new picture is uncovered from the left.
-    Wipe,
+    /// The new picture is uncovered by an edge that moves this way.
+    Wipe(Direction),
+    /// The new picture moves in this way and takes the one before along.
+    Push(Direction),
+    /// The picture before turns black, and the new one comes out of it.
+    Black,
+    White,
 }
 
 /// Sits at the start of a clip, over the clip before it if that one touches.
@@ -229,6 +247,12 @@ pub fn percent(speed: i32) -> i32 {
     (speed + speed.signum() * PERCENT / 2) / PERCENT
 }
 
+/// The look of a clip without one, the same for all.
+pub(crate) fn plain_look() -> Shared<Look> {
+    static PLAIN: LazyLock<Shared<Look>> = LazyLock::new(Shared::default);
+    PLAIN.clone()
+}
+
 pub(crate) fn normal_speed() -> i32 {
     NORMAL
 }
@@ -323,7 +347,7 @@ impl Clip {
             transition: None,
             keys: Vec::new(),
             stabilized: false,
-            look: Look::default(),
+            look: plain_look(),
         }
     }
 
@@ -582,6 +606,8 @@ pub struct Layer<'a> {
     pub source: Time,
     pub transform: Transform,
     pub opacity: f32,
+    /// How far its colours have gone to black (-1) or white (1).
+    pub veil: f32,
     pub look: &'a Look,
     pub blend: Blend,
 }
@@ -682,16 +708,34 @@ fn enter(anim: Anim, offset: Time, mut transform: Transform, mut opacity: f32) -
         Anim::Fade => opacity *= u,
         Anim::Rise => (transform.y, opacity) = (transform.y + 0.08 * (1.0 - eased), opacity * u),
         Anim::Pop => (transform.scale, opacity) = (transform.scale * (0.6 + 0.4 * eased), opacity * u),
-        Anim::Reveal => transform = transform.uncovered(u),
+        Anim::Reveal => transform = transform.uncovered(u, Direction::Right),
     }
     (transform, opacity)
 }
 
 impl Transform {
-    /// The first `part` of the picture, from the left: a wipe under way.
-    fn uncovered(mut self, part: f32) -> Self {
-        let [left, _, right, _] = self.crop;
-        self.crop[2] = 1.0 - (left + (1.0 - left - right) * part);
+    /// The first `part` of the picture that an edge moving `toward` uncovers.
+    fn uncovered(mut self, part: f32, toward: Direction) -> Self {
+        let (from, to) = match toward {
+            Direction::Right => (0, 2),
+            Direction::Left => (2, 0),
+            Direction::Down => (1, 3),
+            Direction::Up => (3, 1),
+        };
+        let (near, far) = (self.crop[from], self.crop[to]);
+        self.crop[to] = 1.0 - (near + (1.0 - near - far) * part);
+        self
+    }
+
+    /// The picture moved along `step`, one of the four directions, `part` of the way to where a canvas of this size
+    /// shows nothing of it: a canvas length, or more for a picture that reaches further.
+    fn aside(mut self, step: [f32; 2], part: f32, (w, h): (u32, u32)) -> Self {
+        let (sin, cos) = self.rotate.to_radians().sin_cos();
+        let (sin, cos, shape) = (sin.abs(), cos.abs(), w as f32 / h as f32);
+        // Half of what a picture as large as the canvas takes when turned: no picture is larger.
+        let half = [cos + sin / shape, cos + sin * shape].map(|side| side * self.scale / 2.0);
+        self.x += step[0] * part * (0.5 + half[0] - step[0] * self.x).max(1.0);
+        self.y += step[1] * part * (0.5 + half[1] - step[1] * self.y).max(1.0);
         self
     }
 }
@@ -712,13 +756,14 @@ impl Project {
             (source, transform, opacity)
         };
         let mut layers = Vec::new();
-        let mut push = |clip, (source, transform, opacity)| {
+        let mut push = |clip, (source, transform, opacity), veil| {
             let clip: &Clip = clip;
             layers.push(Layer {
                 clip,
                 source,
                 transform,
                 opacity,
+                veil,
                 look: &clip.look,
                 blend: clip.blend,
             });
@@ -746,25 +791,52 @@ impl Project {
                 (progress < 1.0).then_some((tr.kind, progress))
             });
             let Some((kind, progress)) = running else {
-                push(clip, layer(clip, opacity));
+                push(clip, layer(clip, opacity), 0.0);
                 continue;
             };
-            if let Some(p) = previous {
-                push(p, layer(p, 1.0));
-            }
+            let mut before = previous.map(|p| layer(p, 1.0));
             let (source, mut transform, mut opacity) = layer(clip, opacity);
+            // Of the picture before and of this one.
+            let mut veils = [0.0; 2];
             match kind {
                 TransitionKind::Dissolve => opacity *= progress,
-                TransitionKind::Wipe => transform = transform.uncovered(progress),
+                TransitionKind::Wipe(toward) => transform = transform.uncovered(progress, toward),
+                TransitionKind::Push(toward) => {
+                    let [x, y] = match toward {
+                        Direction::Right => [1.0, 0.0],
+                        Direction::Left => [-1.0, 0.0],
+                        Direction::Down => [0.0, 1.0],
+                        Direction::Up => [0.0, -1.0],
+                    };
+                    if let Some((_, transform, _)) = &mut before {
+                        *transform = transform.aside([x, y], progress, self.size);
+                    }
+                    transform = transform.aside([-x, -y], 1.0 - progress, self.size);
+                }
+                TransitionKind::Black | TransitionKind::White => {
+                    let full = if kind == TransitionKind::White { 1.0 } else { -1.0 };
+                    veils = match &mut before {
+                        // One at a time, but both are there, so that the decoder of the new one is ready in the middle.
+                        Some((_, _, shown)) => {
+                            *(if progress < 0.5 { &mut opacity } else { shown }) = 0.0;
+                            [2.0 * progress, 2.0 - 2.0 * progress]
+                        }
+                        None => [0.0, 1.0 - progress],
+                    }
+                    .map(|veil: f32| full * veil.min(1.0));
+                }
             }
-            push(clip, (source, transform, opacity));
+            if let Some((p, before)) = previous.zip(before) {
+                push(p, before, veils[0]);
+            }
+            push(clip, (source, transform, opacity), veils[1]);
         }
         layers
     }
 
     pub fn set_look(&mut self, clip: u32, look: Look) {
         if let Some(c) = self.clip_mut(clip) {
-            c.look = look.clamped();
+            c.look = look.clamped().into();
         }
     }
 
@@ -835,7 +907,7 @@ impl Project {
     /// Gives `clip` the colour that `from` has. What hides or cuts out a part of its own picture stays: a blur over a
     /// face must not go because another clip has none.
     pub fn copy_look(&mut self, from: u32, clip: u32) {
-        let Some(from) = self.clip(from).map(|c| c.look.clone()) else {
+        let Some(from) = self.clip(from).map(|c| Look::clone(&c.look)) else {
             return;
         };
         let Some(c) = self.clip_mut(clip) else { return };
@@ -845,7 +917,8 @@ impl Project {
             area: c.look.area,
             matte: c.look.matte,
             ..from
-        };
+        }
+        .into();
     }
 
     /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
@@ -904,6 +977,7 @@ impl Project {
         let shift = [(l - r) / 2.0, (top - b) / 2.0];
         for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.transform)) {
             (t.x, t.y) = (t.x + shift[0], t.y + shift[1]);
+            *t = t.clamped();
         }
         let mut now = c.transform_at(t - c.start);
         let [x, y] = size.map(|s| ((1.0 - s / now.scale) / 2.0).clamp(0.0, 0.475));
@@ -947,7 +1021,7 @@ impl Project {
         let Some(c) = self.clip_mut(clip) else { return };
         let key = c.keys.remove(i);
         if c.keys.is_empty() {
-            c.transform = key.transform;
+            (c.transform, c.stabilized) = (key.transform, false);
         }
     }
 
@@ -1130,8 +1204,11 @@ impl Project {
             std::mem::take(&mut self.markers).into_inner(),
         );
         let edge = if grow > 0 { first_end } else { to };
-        let along = self.carried(edge, grow.max(0), ids);
-        let (until, next) = self.staying(lowest, from, edge, &along);
+        let mut ripple = Ripple::new(self);
+        ripple.part_at(edge);
+        let along = ripple.carried(edge, grow.max(0), ids);
+        let (until, next) = ripple.staying(lowest, from, &along);
+        let along = ripple.ids(&along);
         // Nothing else is there that the words could be about: they go with a sound too.
         let alone = lowest.is_none()
             && !self
@@ -1139,11 +1216,17 @@ impl Project {
                 .any(|c| c.start < to && c.end() > from && !ids.contains(&c.id));
         let mut moved = grow;
         if grow > 0 {
-            self.open_gap(first_end, grow, &along);
+            for c in self.open_clips_where(|c| c.start >= edge || along.contains(&c.id)) {
+                c.start += grow;
+            }
         }
         put(self);
         if grow < 0 {
-            moved = -self.close_gap(to + grow, to, lowest, &along);
+            // Again, for the clips have been laid anew.
+            let mut ripple = Ripple::new(self);
+            ripple.part_at(to);
+            moved = -ripple.close((to + grow, to), lowest, &ripple.numbers(&along)).0;
+            ripple.write(self);
         }
         let place = |t: Time| {
             if t >= to {

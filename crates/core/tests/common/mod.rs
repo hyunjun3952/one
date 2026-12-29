@@ -45,6 +45,7 @@ pub fn say(p: &mut Project, starts: &[i64]) {
             duration: S,
             text: start.to_string(),
             words: Vec::new(),
+            style: Default::default(),
         });
         p.toggle_marker(start * S);
     }

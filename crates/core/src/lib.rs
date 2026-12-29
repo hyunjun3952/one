@@ -14,8 +14,10 @@ mod file;
 mod marker;
 mod matte;
 mod multicam;
+mod otio;
 mod paths;
 mod ranges;
+mod ripple;
 pub mod sample;
 mod shared;
 mod subtitle;
@@ -29,8 +31,8 @@ pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{
-    Anim, Blend, Ease, Heard, Key, Keyframe, Layer, Look, Mask, NORMAL, SPEEDS, Transition, TransitionKind, percent,
-    sped,
+    Anim, Blend, Direction, Ease, Heard, Key, Keyframe, Layer, Look, Mask, NORMAL, SPEEDS, Transition, TransitionKind,
+    percent, sped,
 };
 pub use file::{History, beside, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
@@ -38,7 +40,7 @@ pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
 pub use ranges::{after_cut, is_filler};
 pub use shared::Shared;
-pub use subtitle::{Cue, SubtitleFormat, SubtitleStyle, read_cues, srt, whisper};
+pub use subtitle::{Cue, CueStyle, SubtitleFormat, SubtitleStyle, read_cues, srt, whisper};
 pub use zoom::Zoom;
 
 use serde::{Deserialize, Serialize};
@@ -247,6 +249,16 @@ pub enum TrackKind {
     Audio,
 }
 
+/// Whether `v` is what a project file has when it leaves it out. Most clips have no effects, and written out those
+/// were nine tenths of a file.
+fn usual<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+fn plain(look: &Shared<Look>) -> bool {
+    *look == effects::plain_look()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u32,
@@ -262,32 +274,33 @@ pub struct Clip {
     pub fade_in: Time,
     pub fade_out: Time,
     /// The picture without keyframes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub transform: Transform,
     /// `NORMAL` as recorded, 0 freeze frame, negative backwards, see `percent`. `source_in` stays the lowest source time used.
     #[serde(default = "effects::normal_speed")]
     pub speed: i32,
     /// The speed at the end, when it changes evenly from `speed`. Only between forward speeds.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp: Option<i32>,
     /// The sound keeps its pitch at another `speed`. A `ramp` still bends it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_pitch: bool,
     /// How the picture comes in.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub enter: Anim,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "usual")]
     pub blend: Blend,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
     /// Sorted by `at`. Empty means `transform`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Keyframe>,
     /// The keys undo the shake of the footage shown, so they do not go with the clip to another camera.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stabilized: bool,
-    #[serde(default)]
-    pub look: Look,
+    /// Shared, for it is most of a clip and few have one of their own: a drag copies every clip of a track.
+    #[serde(default = "effects::plain_look", skip_serializing_if = "plain")]
+    pub look: Shared<Look>,
 }
 
 /// How a picture sits on the canvas. The default fills it, keeping the shape.
@@ -357,10 +370,11 @@ pub struct TrackMix {
     pub low: f32,
     pub mid: f32,
     pub high: f32,
-    pub compress: bool,
-    pub denoise: bool,
+    /// How strong these three are: 0 is off, 1 as usual, at most `STRONGEST`.
+    pub compress: f32,
+    pub denoise: f32,
     /// Gets quieter while the other tracks (the voice) are loud.
-    pub duck: bool,
+    pub duck: f32,
 }
 
 impl Default for TrackMix {
@@ -371,14 +385,16 @@ impl Default for TrackMix {
             low: 0.0,
             mid: 0.0,
             high: 0.0,
-            compress: false,
-            denoise: false,
-            duck: false,
+            compress: 0.0,
+            denoise: 0.0,
+            duck: 0.0,
         }
     }
 }
 
 impl TrackMix {
+    pub const STRONGEST: f32 = 2.0;
+
     /// One setting for a track heard with this one and then with `after`.
     pub(crate) fn through(self, after: Self) -> Self {
         Self {
@@ -387,9 +403,9 @@ impl TrackMix {
             low: self.low + after.low,
             mid: self.mid + after.mid,
             high: self.high + after.high,
-            compress: self.compress || after.compress,
-            denoise: self.denoise || after.denoise,
-            duck: self.duck || after.duck,
+            compress: self.compress.max(after.compress),
+            denoise: self.denoise.max(after.denoise),
+            duck: self.duck.max(after.duck),
         }
         .clamped()
     }
@@ -402,7 +418,9 @@ impl TrackMix {
             low: within(self.low, 0.0, -12.0, 12.0),
             mid: within(self.mid, 0.0, -12.0, 12.0),
             high: within(self.high, 0.0, -12.0, 12.0),
-            ..self
+            compress: within(self.compress, 0.0, 0.0, Self::STRONGEST),
+            denoise: within(self.denoise, 0.0, 0.0, Self::STRONGEST),
+            duck: within(self.duck, 0.0, 0.0, Self::STRONGEST),
         }
     }
 }

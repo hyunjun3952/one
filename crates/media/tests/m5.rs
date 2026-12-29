@@ -1,8 +1,8 @@
 //! Needs the ffmpeg command.
 mod common;
 
-use common::{dir, exported, ffmpeg, hd_pattern, project_of};
-use one_core::{Blend, Look, Project, SECOND, Title};
+use common::{cost, dir, exported, ffmpeg, hd_pattern, project_of};
+use one_core::{Blend, Look, Project, SECOND, Title, Transform};
 use one_media::{Canvas, Colour, Cursor, Frame, Mixer, Renderer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -211,17 +211,16 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
     let src = hd_pattern(&dir, 60, 2);
     let (base, _) = project_of(&src);
     let frame = Cursor::open(&src).unwrap().frame_at(SECOND).unwrap();
-    let run = |name: &str, p: &Project| {
+    let run = |name: &str, p: &Project, size: (u32, u32)| {
         let mut renderer = Renderer::default();
         let mut canvas = Canvas::new(
-            (1920, 1080),
+            size,
             Colour {
                 bt709: true,
                 full_range: false,
             },
         );
-        let start = std::time::Instant::now();
-        for _ in 0..60 {
+        cost(&format!("compose {}p, {name}", size.1), || {
             // A new picture each time, as in playback, so that no look is remembered.
             let copy = Arc::new(Frame {
                 pts: frame.pts,
@@ -230,42 +229,42 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
                 turn: 0,
                 alpha: None,
             });
+            let start = std::time::Instant::now();
             let items = renderer
                 .items(p, SECOND, &mut |_, _, _| Ok(Some(copy.clone())))
                 .unwrap();
-            renderer.compose(&mut canvas, &items).unwrap();
-        }
-        println!(
-            "{name}: {:.1} ms a frame",
-            start.elapsed().as_secs_f64() * 1000.0 / 60.0
-        );
+            std::hint::black_box(renderer.compose(&mut canvas, &items).unwrap());
+            start.elapsed().as_secs_f64() * 1000.0
+        });
     };
+    let (full, playing) = ((1920, 1080), (960, 540));
     let mut p = base.clone();
     p.add_title(0, 2 * SECOND, Title::default());
-    run("title", &p);
+    run("title", &p, full);
     let mut p = base.clone();
     let id = p.tracks[0].clips[0].id;
     p.set_blend(id, Blend::Screen);
-    run("blend", &p);
-    let mut canvas = Canvas::new(
-        (960, 540),
-        Colour {
-            bt709: true,
-            full_range: false,
+    run("blend", &p, full);
+    run("blend", &p, playing);
+    let mut p = base.clone();
+    p.set_transform(
+        id,
+        Transform {
+            x: 0.1,
+            scale: 0.8,
+            ..Default::default()
         },
     );
-    let mut renderer = Renderer::default();
-    let start = std::time::Instant::now();
-    for _ in 0..60 {
-        let items = renderer
-            .items(&p, SECOND, &mut |_, _, _| Ok(Some(frame.clone())))
-            .unwrap();
-        renderer.compose(&mut canvas, &items).unwrap();
-    }
-    println!(
-        "blend while playing: {:.1} ms a frame",
-        start.elapsed().as_secs_f64() * 1000.0 / 60.0
+    run("moved", &p, full);
+    let mut p = base.clone();
+    p.set_transform(
+        id,
+        Transform {
+            rotate: 5.0,
+            ..Default::default()
+        },
     );
+    run("turned", &p, full);
     let mut p = base.clone();
     let adjust = p.add_adjustment(0, 2 * SECOND);
     p.set_look(
@@ -275,7 +274,7 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
             ..Look::default()
         },
     );
-    run("adjustment", &p);
+    run("adjustment", &p, full);
     let mut p = base;
     p.set_look(
         id,
@@ -284,6 +283,6 @@ fn the_cost_of_composing_1080p_on_the_cpu() {
             ..Look::default()
         },
     );
-    run("chroma key", &p);
+    run("chroma key", &p, full);
     std::fs::remove_dir_all(dir).unwrap();
 }

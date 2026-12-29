@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 impl Project {
-    /// Every file the project reads: footage, LUTs and picked fonts, nested sequences included.
+    /// Every file the project reads, each once: footage, LUTs and picked fonts, nested sequences included.
     pub fn files_read(&self) -> Vec<PathBuf> {
         let mut files = Vec::new();
         self.clone().map_files(&mut |p| {
@@ -14,8 +14,21 @@ impl Project {
         files
     }
 
-    /// Calls `change` for the path of every file of [`Self::files_read`] and puts what it returns in its place.
+    /// Calls `change` once for the path of every file of [`Self::files_read`] and puts what it returns in its place
+    /// everywhere: one LUT may be on thousands of clips, and `change` may ask the disk.
     pub(crate) fn map_files(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
+        let mut changed = HashMap::<PathBuf, PathBuf>::new();
+        self.map_paths(&mut |from| {
+            if let Some(to) = changed.get(from) {
+                return to.clone();
+            }
+            let to = change(from);
+            changed.insert(from.to_owned(), to.clone());
+            to
+        });
+    }
+
+    fn map_paths(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
         for m in &mut self.media {
             match &mut m.generated {
                 None => {
@@ -24,7 +37,7 @@ impl Project {
                         matte.path = change(&matte.path);
                     }
                 }
-                Some(Generated::Sequence(inner)) => inner.map_files(change),
+                Some(Generated::Sequence(inner)) => inner.map_paths(change),
                 Some(Generated::Title(title)) => map_font(&mut title.style.font, change),
                 Some(Generated::Adjustment) => {}
             }
@@ -47,12 +60,8 @@ impl Project {
     /// share gets a number, and a file used twice is listed once.
     pub fn bundle(&self, dir: &Path) -> (Project, Vec<(PathBuf, PathBuf)>) {
         let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut placed: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut moved = self.clone();
         moved.map_files(&mut |from| {
-            if let Some(to) = placed.get(from) {
-                return to.clone();
-            }
             let name = from.file_name().map_or_else(|| "file".into(), |n| n.to_owned());
             let (stem, extension) = (
                 Path::new(&name)
@@ -76,7 +85,6 @@ impl Project {
                 });
             }
             copies.push((from.to_owned(), to.clone()));
-            placed.insert(from.to_owned(), to.clone());
             to
         });
         (moved, copies)

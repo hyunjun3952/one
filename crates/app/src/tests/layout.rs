@@ -79,3 +79,27 @@ fn the_seldom_used_inspector_parts_start_folded() {
     assert!(Prefs::parse("closed=").closed.is_empty());
     assert_eq!(Prefs::parse("snap=true").closed, fresh);
 }
+
+/// The panel grows with what does not fit it: its number must not push a slider's row past the default width.
+#[test]
+fn the_longest_volume_fits_the_inspector_at_its_default_width() {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    crate::startup::korean_font(&ctx);
+    crate::chrome::theme(&ctx);
+    // What an inspector of 276 points leaves a row inside a section.
+    let room = 243.0;
+    for mut db in [0.0, -6.0, -60.0] {
+        let mut used = 0.0;
+        for _ in 0..3 {
+            crate::tests::support::frame(&ctx, Default::default(), |ui| {
+                ui.set_max_width(room);
+                let row = |ui: &mut egui::Ui| {
+                    crate::inspector::number_slider(ui, "클립 볼륨", &mut db, -60.0..=20.0, 1, " dB")
+                };
+                used = ui.scope(row).response.rect.width();
+            });
+        }
+        assert!(used <= room, "{db} dB takes {used}");
+    }
+}

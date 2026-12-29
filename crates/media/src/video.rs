@@ -3,18 +3,19 @@ mod gpu;
 mod still;
 
 use crate::compose::Scaler;
+use crate::pool::Pool;
 use crate::{Demux, hdr, is_picture, open, picture_stream, shrunk, square_width, squared, upright};
 use anyhow::{Context as _, Result, bail, ensure};
 use deinterlace::{keep_one_field, own};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
-use gpu::{Pool, cuda, download};
+use gpu::{cuda, download};
 use one_core::{SECOND, Time, to_seconds};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 pub use still::set_picture_max;
 use still::still_frame;
@@ -59,19 +60,11 @@ pub fn fit(src: (u32, u32), dst: (u32, u32)) -> (u32, u32, u32, u32) {
 /// Decodes one video file and answers "which picture shows at time t".
 /// Preview and export both read through this, so they pick the same frames.
 pub struct Cursor {
-    demux: Demux,
-    decoder: decoder::Video,
+    source: Source,
+    maker: Maker,
     pub hardware: bool,
-    turn: u8,
-    /// The stored picture is mirrored left to right before it is turned.
-    mirrored: bool,
-    scaler: Option<Scaler>,
-    /// Reads the opacity out of footage that has one.
-    alpha_scaler: Option<Scaler>,
-    downloads: Option<Pool>,
-    picture: bool,
-    /// The width the file says it stores, and that width with square pixels.
-    wide: (u32, u32),
+    /// What comes after `next`, if it was decoded while a picture was made ready.
+    early: Option<Result<Option<Picture>>>,
     current: Option<Picture>,
     next: Option<Picture>,
     /// `current` is the right answer from here up to `next`.
@@ -86,9 +79,47 @@ pub struct Cursor {
     pub seeks: u32,
     /// Nothing was read yet: the file is at its start.
     fresh: bool,
+}
+
+/// The half of a `Cursor` that decodes.
+struct Source {
+    demux: Demux,
+    decoder: decoder::Video,
+    hardware: bool,
+    picture: bool,
+    turn: u8,
     /// The packet time of the next picture since the last seek, in a file that says only when pictures are decoded.
     due: Option<Time>,
 }
+
+/// The half of a `Cursor` that makes a `Frame` of what was decoded.
+struct Maker {
+    hardware: bool,
+    turn: u8,
+    /// The stored picture is mirrored left to right before it is turned.
+    mirrored: bool,
+    scaler: Option<Scaler>,
+    /// Reads the opacity out of footage that has one.
+    alpha_scaler: Option<Scaler>,
+    downloads: Option<Pool>,
+    /// The width the file says it stores, and that width with square pixels.
+    wide: (u32, u32),
+}
+
+/// Threads that never end, for NVDEC: apart from those that change pixels, as these mostly wait for the GPU.
+/// They make every decoder, since NVIDIA's driver (610.88) keeps two handles of each thread that made one, even after
+/// the thread ends. FFmpeg's own threads would end with the decoder, so it gets none.
+static WAITING: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .thread_name(|i| format!("nvdec {i}"))
+        .build()
+        .expect("threads")
+});
+
+/// How many H.264 pictures are held back besides those that their order asks for. With more each jump takes longer,
+/// with fewer reading on is slower.
+const LATE: i32 = 2;
 
 /// Matroska, WebM and FLV round a picture's time to a millisecond: a time this close before a picture means it.
 const ROUNDING: Time = SECOND / 1000;
@@ -146,14 +177,14 @@ impl Drop for Backwards {
     }
 }
 
-// SAFETY: the scaler is a raw pointer that this struct alone owns.
-unsafe impl Send for Cursor {}
+// SAFETY: the scalers are raw pointers that this struct alone owns.
+unsafe impl Send for Maker {}
 
 impl Cursor {
     /// A proxy keeps the source's frame times, so its container start must not count as zero.
     pub fn open_proxy(path: &Path) -> Result<Self> {
         let mut cursor = Self::open(path)?;
-        cursor.demux.origin = 0;
+        cursor.source.demux.origin = 0;
         cursor.restart(0)?;
         Ok(cursor)
     }
@@ -162,7 +193,11 @@ impl Cursor {
         // NVDEC rejects some formats (10-bit H.264) only once it sees data: try, then fall back.
         let started = |hardware| {
             let mut cursor = Self::with(path, hardware)?;
-            cursor.restart(0)?;
+            if cursor.hardware {
+                WAITING.install(|| cursor.restart(0))?;
+            } else {
+                cursor.restart(0)?;
+            }
             Ok(cursor)
         };
         started(true).or_else(|_: anyhow::Error| started(false))
@@ -185,13 +220,19 @@ impl Cursor {
             let mut context = demux.decoder()?;
             // SAFETY: `device` is a live buffer that is never freed; the decoder takes a reference of its own.
             unsafe { (*context.as_mut_ptr()).hw_device_ctx = ff::ffi::av_buffer_ref(device.0) };
-            // Pictures in flight on the GPU while the last is used. More threads make each jump wait longer.
-            context.set_threading(codec::threading::Config {
-                kind: codec::threading::Type::Frame,
-                count: 3,
-            });
-            // The first AV1 decoder in the list, the one a codec's number gives, runs on the processor only.
             let decoder = match id {
+                // Its pictures wait to be handed out in order. Waiting longer, more of them are in flight on the GPU,
+                // which needs room for them.
+                codec::Id::H264 => {
+                    // SAFETY: changes two integers of a context that is not open yet.
+                    unsafe {
+                        let context = context.as_mut_ptr();
+                        (*context).has_b_frames += LATE;
+                        (*context).extra_hw_frames = LATE;
+                    }
+                    context.video()?
+                }
+                // The first AV1 decoder in the list, the one a codec's number gives, runs on the processor only.
                 codec::Id::AV1 => context.open_as("av1")?.video()?,
                 _ => context.video()?,
             };
@@ -215,16 +256,25 @@ impl Cursor {
         wide: (u32, u32),
     ) -> Self {
         Self {
-            demux,
-            decoder,
+            source: Source {
+                demux,
+                decoder,
+                hardware,
+                picture,
+                turn,
+                due: None,
+            },
+            maker: Maker {
+                hardware,
+                turn,
+                mirrored,
+                scaler: None,
+                alpha_scaler: None,
+                downloads: None,
+                wide,
+            },
             hardware,
-            turn,
-            mirrored,
-            scaler: None,
-            alpha_scaler: None,
-            downloads: None,
-            picture,
-            wide,
+            early: None,
             current: None,
             next: None,
             from: 0,
@@ -233,7 +283,6 @@ impl Cursor {
             landed: None,
             seeks: 0,
             fresh: true,
-            due: None,
         }
     }
 
@@ -241,7 +290,11 @@ impl Cursor {
     /// the pictures around it are let go, so that the next call seeks. A last picture without a next one would
     /// stand for the rest of the file.
     fn decode(&mut self) -> Result<Option<Picture>> {
-        let picture = self.next_picture();
+        let picture = self.early.take().unwrap_or_else(|| self.source.next_picture());
+        self.checked(picture)
+    }
+
+    fn checked(&mut self, picture: Result<Option<Picture>>) -> Result<Option<Picture>> {
         if picture.is_err() {
             (self.current, self.next) = (None, None);
             self.behind.clear();
@@ -249,6 +302,258 @@ impl Cursor {
         picture
     }
 
+    /// Whether the next picture is worth asking for while one is made ready: in H.264 it is mostly decoded already.
+    fn overlaps(&self) -> bool {
+        self.hardware && self.source.decoder.id() != codec::Id::H264
+    }
+
+    /// `picture` as a `Frame`, and what the file has next, which the GPU decodes while it hands `picture` over.
+    fn finish_and_decode(&mut self, picture: Picture) -> (Result<Arc<Frame>>, Result<Option<Picture>>) {
+        let overlaps = self.overlaps();
+        let (source, maker) = (&mut self.source, &mut self.maker);
+        match self.early.take() {
+            Some(early) => (maker.finish(picture), early),
+            None if overlaps => {
+                let mut next = Ok(None);
+                let frame = WAITING.in_place_scope(|scope| {
+                    scope.spawn(|_| next = source.next_picture());
+                    maker.finish(picture)
+                });
+                (frame, next)
+            }
+            None => (maker.finish(picture), source.next_picture()),
+        }
+    }
+
+    /// The current picture, ready to show.
+    fn shown(&mut self) -> Result<Arc<Frame>> {
+        let current = self.current.take().expect("restart leaves a frame");
+        // Only when reading on from where the last seek led: after a jump the next is seldom asked for.
+        let reads_on = self.landed.is_none_or(|(_, to)| current.pts() > to);
+        let ahead = self.overlaps() && reads_on && self.next.is_some() && matches!(current, Picture::Decoded { .. });
+        let frame = if ahead {
+            let (frame, early) = self.finish_and_decode(current);
+            self.early = Some(early);
+            frame?
+        } else {
+            self.maker.finish(current)?
+        };
+        self.current = Some(Picture::Ready(frame.clone()));
+        Ok(frame)
+    }
+
+    fn restart(&mut self, t: Time) -> Result<()> {
+        // A fresh file is already at its start, and some containers cannot seek to before their first packet.
+        self.behind.clear();
+        (self.current, self.next, self.early, self.source.due) = (None, None, None, None);
+        // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
+        // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier, each
+        // time twice as far back: how far apart the keyframes are is not known.
+        let mut back = 0;
+        loop {
+            if !std::mem::take(&mut self.fresh) || t > 0 {
+                self.seeks += 1;
+                self.source.demux.seek((t - back).max(0))?;
+                self.source.decoder.flush();
+            }
+            self.current = self.decode()?;
+            let late = self.current.as_ref().is_none_or(|first| first.pts() > t);
+            if !late || t - back <= 0 {
+                break;
+            }
+            back = (back * 2).max(SECOND);
+        }
+        let Some(first) = &self.current else {
+            bail!("no frame at {:.2}s", to_seconds(t))
+        };
+        // Where reading for `t` starts, even when that took seeks further back: the next seek for it goes the same way.
+        self.landed = (first.pts() <= t).then(|| (first.pts(), t));
+        self.from = first.pts().min(t);
+        self.next = self.decode()?;
+        Ok(())
+    }
+
+    /// Whether the file can have clear parts, though the pictures read so far may have none.
+    pub(crate) fn see_through(&self) -> bool {
+        see_through(self.source.decoder.format())
+    }
+
+    /// Pictures left undecoded because a jump passed them.
+    pub fn skipped(&self) -> u32 {
+        self.source.demux.skipped
+    }
+
+    /// The picture after the current one, for reading a file from start to end.
+    pub fn advance(&mut self) -> Result<Option<Arc<Frame>>> {
+        let Some(next) = self.next.take() else {
+            return Ok(None);
+        };
+        self.behind.clear();
+        // Left out while the next is made ready: were that to fail, this one would stand for the rest of the file.
+        self.current = None;
+        let (next, after) = self.finish_and_decode(next);
+        let next = next?;
+        (self.from, self.current) = (next.pts, Some(Picture::Ready(next.clone())));
+        self.next = self.checked(after)?;
+        Ok(Some(next))
+    }
+
+    /// The earliest time answered without seeking.
+    fn oldest(&self) -> Time {
+        self.behind.front().map_or(self.from, |f| f.pts)
+    }
+
+    /// True when reading on reaches `t` sooner than a seek: it is not before what is kept, and either close
+    /// ahead or no further than the keyframe a seek would land on, which reading on has already passed.
+    pub fn is_near(&self, t: Time) -> bool {
+        self.current.is_some()
+            && t >= self.oldest()
+            && (self.next.as_ref().is_none_or(|n| t < n.pts() + 2 * SECOND)
+                || self.key_before(t).is_some_and(|key| key <= self.position()))
+    }
+
+    /// The keyframe a seek to `t` lands on, where known: from the file's index, else from the last seek.
+    fn key_before(&self, t: Time) -> Option<Time> {
+        self.source.demux.indexed_key(t).or_else(|| {
+            self.landed
+                .filter(|&(key, to)| (key..=to).contains(&t))
+                .map(|(key, _)| key)
+        })
+    }
+
+    /// Time of the current picture.
+    pub fn position(&self) -> Time {
+        self.current.as_ref().map_or(0, Picture::pts)
+    }
+
+    /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
+    pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
+        let frame = self.frame_until(t, &|| false)?;
+        Ok(frame.expect("never given up"))
+    }
+
+    /// `frame_at(t)`, unless `give_up` says so before one of the pictures on the way: then None, and the cursor
+    /// stays where it got to, so that the next call for a time near `t` goes on from there.
+    pub fn frame_until(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<Option<Arc<Frame>>> {
+        let t = t.saturating_add(ROUNDING);
+        // Its share is smaller once other files are read backwards too.
+        let kept = self.current.as_ref().map_or(0, Picture::kept);
+        self.behind.drain(..self.behind.len().saturating_sub(kept));
+        // A forward jump can skip most of a GOP even inside the usual read-ahead window.
+        let crosses_key = self.next.as_ref().is_some_and(|next| {
+            let worthwhile = next.pts() + SECOND / 4;
+            t > worthwhile && self.source.demux.indexed_key(t).is_some_and(|key| key > worthwhile)
+        });
+        if crosses_key || !self.is_near(t) {
+            // A step back, not a jump to somewhere earlier: only then are the pictures before `t` wanted.
+            let oldest = self.oldest();
+            let back = self.current.is_some() && t < oldest && oldest - t < SECOND;
+            self.backwards = back.then(|| self.backwards.take().unwrap_or_else(Backwards::begin));
+            self.restart(t)?;
+        } else if t < self.from {
+            let before = self.behind.partition_point(|f| f.pts <= t);
+            return Ok(Some(self.behind[before - 1].clone()));
+        } else if self.landed.is_some_and(|(_, to)| t > to + SECOND) {
+            // Played on, not one step back and one on: the memory is needed for other files.
+            self.backwards = None;
+            self.behind.clear();
+        }
+        // Pictures before the one for `t` are never shown. Reading backwards, those that fit in `behind` are.
+        let kept = match (&self.current, &self.next) {
+            (Some(c), Some(n)) if self.backwards.is_some() => (n.pts() - c.pts()) * c.kept() as Time,
+            _ => 0,
+        };
+        self.source.demux.skip_before = t - kept;
+        if !self.read_to(t, give_up)? {
+            return Ok(None);
+        }
+        // The picture for `t` may be one that was left out: before a gap longer than those around it, or on the way to
+        // a later time that was given up.
+        let current = self.position();
+        if self.source.demux.dropped.is_some_and(|d| d > current) {
+            self.restart(t)?;
+            if !self.read_to(t, give_up)? {
+                return Ok(None);
+            }
+        }
+        self.shown().map(Some)
+    }
+
+    /// A picture for `t` at little cost, for dragging through a file. Exact if reading on gets there within a
+    /// moment; else as far as that moment got, never before what shows now; else, if a seek is the shorter
+    /// way, the keyframe it lands on. `frame_at(t)` afterwards reads on from what this read.
+    pub fn glimpse(&mut self, t: Time) -> Result<Arc<Frame>> {
+        let past_a_key = self.key_before(t).is_some_and(|key| key > self.position());
+        if !self.is_near(t) || past_a_key {
+            self.backwards = None;
+            self.restart(t.saturating_add(ROUNDING))?;
+            return self.shown();
+        }
+        let (began, pictures) = (Instant::now(), Cell::new(0));
+        // At least one picture, so that each glimpse gets further.
+        let give_up = || {
+            pictures.set(pictures.get() + 1);
+            pictures.get() > 1 && began.elapsed() >= GLIMPSE
+        };
+        self.source.demux.all_come_out = true;
+        let frame = self.frame_until(t, &give_up);
+        self.source.demux.all_come_out = false;
+        match frame? {
+            Some(frame) => Ok(frame),
+            None => self.shown(),
+        }
+    }
+
+    /// `frame_at(t)`, and the time from which the picture after it shows: until then it is the answer for any
+    /// time after its own.
+    pub(crate) fn frame_span(&mut self, t: Time) -> Result<(Arc<Frame>, Time)> {
+        let frame = self.frame_at(t)?;
+        let end = if frame.pts >= self.from {
+            self.next.as_ref().map_or(Time::MAX, |n| n.pts() - ROUNDING)
+        } else {
+            // One of those kept for reading backwards: the one after it is in `behind` or is the current.
+            self.behind
+                .iter()
+                .map(|f| f.pts)
+                .find(|&p| p > frame.pts)
+                .unwrap_or(self.from)
+                - ROUNDING
+        };
+        Ok((frame, end))
+    }
+
+    /// False when `give_up` stopped it before `t`.
+    fn read_to(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<bool> {
+        while self.next.as_ref().is_some_and(|n| n.pts() <= t) {
+            if give_up() {
+                return Ok(false);
+            }
+            let passed = self.current.take().filter(|_| self.backwards.is_some());
+            self.current = self.next.take();
+            self.from = self.current.as_ref().unwrap().pts();
+            self.next = match passed {
+                // Pictures kept must follow each other with none left out.
+                Some(passed) if passed.pts() >= self.source.demux.skip_before => {
+                    if self.behind.len() >= passed.kept() {
+                        self.behind.pop_front();
+                    }
+                    let (passed, next) = self.finish_and_decode(passed);
+                    // Without the next one, the current would stand for the rest of the file.
+                    self.behind.push_back(passed.inspect_err(|_| self.current = None)?);
+                    self.checked(next)?
+                }
+                _ => {
+                    self.behind.clear();
+                    self.decode()?
+                }
+            };
+        }
+        Ok(true)
+    }
+}
+
+impl Source {
+    /// The next picture in the file, None after the last.
     fn next_picture(&mut self) -> Result<Option<Picture>> {
         let mut raw = frame::Video::empty();
         if !self.demux.decode(&mut self.decoder, &mut raw)? {
@@ -276,7 +581,9 @@ impl Cursor {
         }
         Ok(Some(Picture::Decoded { pts, raw }))
     }
+}
 
+impl Maker {
     /// The `Frame` of a picture, converting it if this is the first time it is handed out.
     fn finish(&mut self, picture: Picture) -> Result<Arc<Frame>> {
         let (pts, mut raw) = match picture {
@@ -337,217 +644,6 @@ impl Cursor {
             // An opaque picture can go straight to the screen.
             alpha: alpha.filter(|alpha| alpha.iter().any(|&a| a < 255)),
         }))
-    }
-
-    /// The current picture, ready to show.
-    fn shown(&mut self) -> Result<Arc<Frame>> {
-        let current = self.current.take().expect("restart leaves a frame");
-        let frame = self.finish(current)?;
-        self.current = Some(Picture::Ready(frame.clone()));
-        Ok(frame)
-    }
-
-    fn restart(&mut self, t: Time) -> Result<()> {
-        // A fresh file is already at its start, and some containers cannot seek to before their first packet.
-        self.behind.clear();
-        (self.current, self.next, self.due) = (None, None, None);
-        // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
-        // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier, each
-        // time twice as far back: how far apart the keyframes are is not known.
-        let mut back = 0;
-        loop {
-            if !std::mem::take(&mut self.fresh) || t > 0 {
-                self.seeks += 1;
-                self.demux.seek((t - back).max(0))?;
-                self.decoder.flush();
-            }
-            self.current = self.decode()?;
-            let late = self.current.as_ref().is_none_or(|first| first.pts() > t);
-            if !late || t - back <= 0 {
-                break;
-            }
-            back = (back * 2).max(SECOND);
-        }
-        let Some(first) = &self.current else {
-            bail!("no frame at {:.2}s", to_seconds(t))
-        };
-        // Where reading for `t` starts, even when that took seeks further back: the next seek for it goes the same way.
-        self.landed = (first.pts() <= t).then(|| (first.pts(), t));
-        self.from = first.pts().min(t);
-        self.next = self.decode()?;
-        Ok(())
-    }
-
-    /// Whether the file can have clear parts, though the pictures read so far may have none.
-    pub(crate) fn see_through(&self) -> bool {
-        see_through(self.decoder.format())
-    }
-
-    /// Pictures left undecoded because a jump passed them.
-    pub fn skipped(&self) -> u32 {
-        self.demux.skipped
-    }
-
-    /// The picture after the current one, for reading a file from start to end.
-    pub fn advance(&mut self) -> Result<Option<Arc<Frame>>> {
-        let Some(next) = self.next.take() else {
-            return Ok(None);
-        };
-        self.behind.clear();
-        // Left out while the next is made ready: were that to fail, this one would stand for the rest of the file.
-        self.current = None;
-        let next = self.finish(next)?;
-        (self.from, self.current) = (next.pts, Some(Picture::Ready(next.clone())));
-        self.next = self.decode()?;
-        Ok(Some(next))
-    }
-
-    /// The earliest time answered without seeking.
-    fn oldest(&self) -> Time {
-        self.behind.front().map_or(self.from, |f| f.pts)
-    }
-
-    /// True when reading on reaches `t` sooner than a seek: it is not before what is kept, and either close
-    /// ahead or no further than the keyframe a seek would land on, which reading on has already passed.
-    pub fn is_near(&self, t: Time) -> bool {
-        self.current.is_some()
-            && t >= self.oldest()
-            && (self.next.as_ref().is_none_or(|n| t < n.pts() + 2 * SECOND)
-                || self.key_before(t).is_some_and(|key| key <= self.position()))
-    }
-
-    /// The keyframe a seek to `t` lands on, where known: from the file's index, else from the last seek.
-    fn key_before(&self, t: Time) -> Option<Time> {
-        self.demux.indexed_key(t).or_else(|| {
-            self.landed
-                .filter(|&(key, to)| (key..=to).contains(&t))
-                .map(|(key, _)| key)
-        })
-    }
-
-    /// Time of the current picture.
-    pub fn position(&self) -> Time {
-        self.current.as_ref().map_or(0, Picture::pts)
-    }
-
-    /// The last frame whose time is not after `t`. Variable frame rate needs no special case.
-    pub fn frame_at(&mut self, t: Time) -> Result<Arc<Frame>> {
-        let frame = self.frame_until(t, &|| false)?;
-        Ok(frame.expect("never given up"))
-    }
-
-    /// `frame_at(t)`, unless `give_up` says so before one of the pictures on the way: then None, and the cursor
-    /// stays where it got to, so that the next call for a time near `t` goes on from there.
-    pub fn frame_until(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<Option<Arc<Frame>>> {
-        let t = t.saturating_add(ROUNDING);
-        // Its share is smaller once other files are read backwards too.
-        let kept = self.current.as_ref().map_or(0, Picture::kept);
-        self.behind.drain(..self.behind.len().saturating_sub(kept));
-        // A forward jump can skip most of a GOP even inside the usual read-ahead window.
-        let crosses_key = self.next.as_ref().is_some_and(|next| {
-            let worthwhile = next.pts() + SECOND / 4;
-            t > worthwhile && self.demux.indexed_key(t).is_some_and(|key| key > worthwhile)
-        });
-        if crosses_key || !self.is_near(t) {
-            // A step back, not a jump to somewhere earlier: only then are the pictures before `t` wanted.
-            let oldest = self.oldest();
-            let back = self.current.is_some() && t < oldest && oldest - t < SECOND;
-            self.backwards = back.then(|| self.backwards.take().unwrap_or_else(Backwards::begin));
-            self.restart(t)?;
-        } else if t < self.from {
-            let before = self.behind.partition_point(|f| f.pts <= t);
-            return Ok(Some(self.behind[before - 1].clone()));
-        } else if self.landed.is_some_and(|(_, to)| t > to + SECOND) {
-            // Played on, not one step back and one on: the memory is needed for other files.
-            self.backwards = None;
-            self.behind.clear();
-        }
-        // Pictures well before `t` are never shown. Reading backwards, those that fit in `behind` are.
-        let margin = match (&self.current, &self.next) {
-            (Some(c), Some(n)) if self.backwards.is_some() => (n.pts() - c.pts()) * c.kept() as Time,
-            _ => SECOND / 10,
-        };
-        self.demux.skip_before = t - margin;
-        if !self.read_to(t, give_up)? {
-            return Ok(None);
-        }
-        // The picture for `t` may be one that was left out: before a gap longer than the margin, or on the way to
-        // a later time that was given up.
-        let current = self.position();
-        if self.demux.dropped.is_some_and(|d| d > current) {
-            self.restart(t)?;
-            if !self.read_to(t, give_up)? {
-                return Ok(None);
-            }
-        }
-        self.shown().map(Some)
-    }
-
-    /// A picture for `t` at little cost, for dragging through a file. Exact if reading on gets there within a
-    /// moment; else as far as that moment got, never before what shows now; else, if a seek is the shorter
-    /// way, the keyframe it lands on. `frame_at(t)` afterwards reads on from what this read.
-    pub fn glimpse(&mut self, t: Time) -> Result<Arc<Frame>> {
-        let past_a_key = self.key_before(t).is_some_and(|key| key > self.position());
-        if !self.is_near(t) || past_a_key {
-            self.backwards = None;
-            self.restart(t.saturating_add(ROUNDING))?;
-            return self.shown();
-        }
-        let (began, pictures) = (Instant::now(), Cell::new(0));
-        // At least one picture, so that each glimpse gets further.
-        let give_up = || {
-            pictures.set(pictures.get() + 1);
-            pictures.get() > 1 && began.elapsed() >= GLIMPSE
-        };
-        match self.frame_until(t, &give_up)? {
-            Some(frame) => Ok(frame),
-            None => self.shown(),
-        }
-    }
-
-    /// `frame_at(t)`, and the time from which the picture after it shows: until then it is the answer for any
-    /// time after its own.
-    pub(crate) fn frame_span(&mut self, t: Time) -> Result<(Arc<Frame>, Time)> {
-        let frame = self.frame_at(t)?;
-        let end = if frame.pts >= self.from {
-            self.next.as_ref().map_or(Time::MAX, |n| n.pts() - ROUNDING)
-        } else {
-            // One of those kept for reading backwards: the one after it is in `behind` or is the current.
-            self.behind
-                .iter()
-                .map(|f| f.pts)
-                .find(|&p| p > frame.pts)
-                .unwrap_or(self.from)
-                - ROUNDING
-        };
-        Ok((frame, end))
-    }
-
-    /// False when `give_up` stopped it before `t`.
-    fn read_to(&mut self, t: Time, give_up: &dyn Fn() -> bool) -> Result<bool> {
-        while self.next.as_ref().is_some_and(|n| n.pts() <= t) {
-            if give_up() {
-                return Ok(false);
-            }
-            if self.backwards.is_some()
-                && let Some(passed) = self.current.take()
-            {
-                // Pictures kept must follow each other with none left out.
-                if passed.pts() < self.demux.skip_before {
-                    self.behind.clear();
-                } else {
-                    if self.behind.len() >= passed.kept() {
-                        self.behind.pop_front();
-                    }
-                    let passed = self.finish(passed)?;
-                    self.behind.push_back(passed);
-                }
-            }
-            self.current = self.next.take();
-            self.from = self.current.as_ref().unwrap().pts();
-            self.next = self.decode()?;
-        }
-        Ok(true)
     }
 }
 

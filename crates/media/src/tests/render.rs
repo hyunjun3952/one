@@ -1,5 +1,5 @@
 use super::*;
-use one_core::{Look, SECOND};
+use one_core::{Direction, Look, Rate, SECOND, Transition, TransitionKind, VideoInfo};
 
 fn nothing() -> impl FnMut(usize, &Media, Time) -> Result<Option<Arc<Frame>>> {
     |_, _, _| panic!("no file to decode")
@@ -161,4 +161,66 @@ fn an_adjustment_without_its_lut_keeps_the_rest_of_its_look() {
         },
     );
     assert!(brightness(&p, &mut Renderer::default()).0 < 120);
+}
+
+/// A dark clip and a bright one side by side in time, with a transition of a second between them: the brightness a
+/// quarter in from the left and from the right, at three and at eight tenths of the way.
+#[test]
+fn every_transition_looks_the_same_in_a_nested_sequence() {
+    crate::init().unwrap();
+    let mut p = Project::default();
+    p.size = (320, 180);
+    let info = VideoInfo {
+        width: 320,
+        height: 180,
+        rate: Rate { num: 60, den: 1 },
+    };
+    let [dark, bright] = ["dark", "bright"].map(|name| {
+        let media = p.add_media(name.into(), 2 * SECOND, Some(info.clone()), 0);
+        p.append(media);
+        media
+    });
+    let levels = [(dark, 60), (bright, 180)];
+    let second = p.tracks[0].clips[1].id;
+    let look = |p: &Project, t: Time| {
+        let mut fetch = |_: usize, media: &Media, _: Time| {
+            let mut nv12 = compose::blank(320, 180, false);
+            let level = levels.iter().find(|l| l.0 == media.id).unwrap().1;
+            nv12.data_mut(0).fill(level);
+            Ok(Some(Arc::new(Frame {
+                pts: 0,
+                nv12,
+                colour: Colour::usual(180),
+                turn: 0,
+                alpha: None,
+            })))
+        };
+        let mut r = Renderer::default();
+        let items = r.items(p, t, &mut fetch).unwrap();
+        let out = r.compose(&mut Canvas::new(p.size, Colour::usual(180)), &items).unwrap();
+        [80, 240].map(|x| out.data(0)[90 * out.stride(0) + x])
+    };
+    for (kind, early, late) in [
+        (TransitionKind::Dissolve, [96, 96], [156, 156]),
+        (TransitionKind::Wipe(Direction::Right), [180, 60], [180, 180]),
+        (TransitionKind::Wipe(Direction::Left), [60, 180], [180, 180]),
+        (TransitionKind::Push(Direction::Right), [180, 60], [180, 180]),
+        (TransitionKind::Push(Direction::Left), [60, 180], [180, 180]),
+        (TransitionKind::Black, [34, 34], [114, 114]),
+        (TransitionKind::White, [165, 165], [202, 202]),
+    ] {
+        let duration = SECOND;
+        p.set_transition(second, Some(Transition { kind, duration }));
+        let mut nested = p.clone();
+        let all: Vec<u32> = p.clips().map(|c| c.id).collect();
+        nested.nest(&all).unwrap();
+        for (part, want) in [(3, early), (8, late)] {
+            let t = 2 * SECOND + part * SECOND / 10;
+            for p in [&p, &nested] {
+                let got = look(p, t);
+                let near = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
+                assert!(near, "{kind:?} at {part}: {got:?} not {want:?}");
+            }
+        }
+    }
 }

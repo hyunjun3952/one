@@ -19,6 +19,7 @@ fn busy() -> Project {
         duration: crate::SECOND,
         text: "cue".into(),
         words: Vec::new(),
+        style: Default::default(),
     });
     p
 }

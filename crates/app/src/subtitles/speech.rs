@@ -154,7 +154,6 @@ impl App {
                 if fillers {
                     self.pause();
                 }
-                self.close_source();
                 self.seek(t);
                 if fillers {
                     self.play(1);
@@ -178,7 +177,7 @@ impl App {
             return self.fail("타임라인이 바뀌어 자르지 않았으니 대본을 다시 여세요".to_owned());
         }
         // The tracks that were listened to: a word cut from the script only would still be heard.
-        let voice = |t: &one_core::Track| t.kind == one_core::TrackKind::Audio && !t.muted && !t.mix.duck;
+        let voice = |t: &one_core::Track| t.kind == one_core::TrackKind::Audio && !t.muted && t.mix.duck == 0.0;
         if self.editor.project.tracks.iter().any(|t| voice(t) && t.locked) {
             self.speech.script = Some(script);
             return self.fail("소리 트랙의 잠금을 푸세요".to_owned());

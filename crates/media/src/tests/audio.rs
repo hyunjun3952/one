@@ -194,7 +194,7 @@ fn a_reversed_nest_is_mixed_once_for_each_block_not_once_for_each_sample() {
 #[test]
 fn a_clock_that_jumps_back_does_not_silence_what_follows() {
     let (_, _, path) = project("jump-back", &vec![0.5; 4800]);
-    let mut source = Source::open(&path, (0, 1), (48_000, 100), 0, false).unwrap();
+    let mut source = Source::open(&path, (0, 1), (48_000, 100), 0, 0.0).unwrap();
     let block = || {
         let mut b = frame::Audio::new(sample::Sample::F32(sample::Type::Packed), 1024, ChannelLayout::STEREO);
         b.set_rate(48_000);
@@ -430,4 +430,57 @@ fn a_reversed_clip_of_another_rate_does_not_click_between_blocks() {
         .fold(0.0, f32::max);
     assert!(worst < 0.005, "{worst}");
     std::fs::remove_file(path).unwrap();
+}
+
+/// A compressed packet is only right after those before it: a clip that begins in the middle of its file, or playing
+/// from there, must not start with a hole.
+#[test]
+fn playing_from_the_middle_of_compressed_sound_is_whole_from_its_first_sample() {
+    crate::init().unwrap();
+    for name in ["mp3", "m4a", "opus"] {
+        let path = std::env::temp_dir().join(format!("one-audio-middle-{}.{name}", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("aevalsrc='0.4*sin(2*PI*t*(300+t*50))':s=48000:d=4")
+            .arg(&path)
+            .status()
+            .expect("ffmpeg command");
+        assert!(made.success());
+        let mut p = Project::default();
+        let id = p.add_media(path.clone(), 4 * SECOND, None, 1);
+        p.append(id);
+        let whole = left(&p, 0, 4 * 48_000);
+        for from in [96_000, 100_000, 150_000] {
+            let jumped = left(&p, from, 9600);
+            let apart = whole[from as usize..]
+                .iter()
+                .zip(&jumped)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(apart < 0.01, "{name} from sample {from}: {apart}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+/// The resampler holds the last sound back until it is told that no more comes: a file played twice in a row had a
+/// short hole, a click, in between.
+#[test]
+fn a_file_of_another_rate_is_heard_to_its_very_end() {
+    for (rate, speed) in [(8_000, 100), (44_100, 100), (44_100, 700), (44_100, -100)] {
+        crate::init().unwrap();
+        let path = std::env::temp_dir().join(format!("one-audio-end-{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut wav = Wav::create(&path, rate, 2).unwrap();
+        wav.push(&vec![0.5; rate as usize * 14 * CHANNELS]).unwrap();
+        wav.finish().unwrap();
+        let mut p = Project::default();
+        let id = p.add_media(path.clone(), 14 * SECOND, None, 1);
+        let group = p.append(id).unwrap();
+        p.set_speed(group, speed);
+        let heard = left(&p, 0, ticks_in(p.duration(), 48_000) as usize);
+        let holes = heard.iter().filter(|s| (*s - 0.5).abs() > 0.1).count();
+        assert_eq!(holes, 0, "{rate} Hz at {speed} %");
+        std::fs::remove_file(path).unwrap();
+    }
 }

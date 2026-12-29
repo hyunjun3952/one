@@ -48,20 +48,13 @@ impl Timeline {
             .input(|i| i.pointer.hover_pos())
             .filter(|&p| self.drag.is_none() && ui.rect_contains_pointer(area) && body.clip_rect().contains(p))
             .and_then(|p| self.hit(area, rows, editor, p));
-        // Looked up once: all of a long video may be selected, thousands of clips.
-        let picked: HashSet<u32> = self.selected.iter().copied().collect();
         let scene = Scene {
             editor,
             thumbnails,
             peaks,
-            selected: match picked.is_empty() {
-                true => HashSet::new(),
-                false => editor
-                    .project
-                    .clips()
-                    .filter(|c| picked.contains(&c.id))
-                    .map(|c| c.group)
-                    .collect(),
+            selected: match self.drag {
+                Some(Drag::Move { .. }) => self.carried.iter().copied().collect(),
+                _ => self.selected_groups(&editor.project).into_iter().collect(),
             },
             hovered,
         };

@@ -56,7 +56,7 @@ fn an_overlay_goes_over_every_picture_that_is_there() {
         p.add_track(TrackKind::Video);
     }
     let up = p.overlay(media, 0).unwrap();
-    assert!(p.shift_track(up, 1), "to V3, with V2 free");
+    assert!(p.shift_track(&[up], 1), "to V3, with V2 free");
     let top = p.overlay(media, 0).unwrap();
     assert_eq!(p.layers(S).last().unwrap().clip.group, top);
 }
@@ -164,7 +164,7 @@ fn placing_a_tracked_area_keeps_its_path() {
     let id = p.add_adjustment(0, 10 * SECOND);
     let mut look = p.clip(id).unwrap().look.clone();
     look.area = [0.1, 0.2, 0.5, 0.4];
-    p.set_look(id, look);
+    p.set_look(id, look.into_inner());
     for (t, x) in [(0, 0.0), (8 * SECOND, 0.2)] {
         p.set_key(
             id,
@@ -189,4 +189,46 @@ fn placing_a_tracked_area_keeps_its_path() {
     near(shown(&p, 4 * SECOND), [0.7, 0.3]);
     near(shown(&p, 0), ends[0]);
     near(shown(&p, 8 * SECOND), ends[1]);
+}
+
+/// A position past what a file may hold would leave a project that does not open again.
+#[test]
+fn an_area_placed_near_the_limits_of_the_canvas_can_be_saved() {
+    let dir = Folder::new("area");
+    let mut p = Project::default();
+    let id = p.add_adjustment(0, 4 * S);
+    let mut look = p.clip(id).unwrap().look.clone();
+    look.area = [0.9, 0.0, 0.0, 0.0];
+    p.set_look(id, look.into_inner());
+    for t in [0, 2 * S] {
+        let x = 1.9;
+        p.set_key(
+            id,
+            t,
+            Transform {
+                x,
+                ..Default::default()
+            },
+        );
+    }
+    p.place_area(id, 2 * S, [0.5, 0.5], [0.2, 0.2]);
+    assert_eq!(dir.round_trip(&p).unwrap(), p);
+}
+
+/// With the last key that steadied the picture gone, a key set after is the user's own.
+#[test]
+fn a_key_set_after_the_steadying_ones_were_removed_survives_a_slip() {
+    let (mut p, _) = film(10);
+    let clip = p.tracks[0].clips[0].id;
+    assert!(p.trim(clip, Edge::End, 6 * S));
+    let key = |at| Keyframe {
+        at,
+        transform: Default::default(),
+        ease: Default::default(),
+    };
+    p.set_stabilized(clip, vec![key(0)]);
+    p.remove_key(clip, 0);
+    p.set_key(clip, S, Transform::default());
+    assert!(p.slip(clip, S));
+    assert_eq!(p.clip(clip).unwrap().keys.len(), 1);
 }

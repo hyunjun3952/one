@@ -56,18 +56,18 @@ mv "$base.json.tmp" "$base.json"
 
 jq -r --argjson old "$baseline" '
     def round2: . * 100 | round / 100;
-    def row($name; $value; $previous):
+    def row($name; $value; $previous; $noise):
         if $previous == null then "| \($name) | \($value) | | | |"
         else (($value - $previous) | round2) as $delta
-        | (if ($name | endswith(" fps")) then $delta < 0 else $delta > 0 end) as $worse
+        | (if ($name | endswith(" fps")) then -$delta else $delta end > $noise * ($previous | fabs)) as $worse
         | "| \($name) | \($value) | \($previous) | \($delta) | \(if $worse then "이전 측정보다 저하" else "" end) |"
         end;
     "# 성능 측정", "", "커밋 \(.commit) (작업 트리 변경 \(.dirty))", "",
     (if $old then "이전 커밋 \($old.commit)" else "같은 장비와 도구 버전의 이전 결과가 없습니다." end),
     "", "| 지표 | 현재 | 이전 | 변화 | 경고 |", "| --- | ---: | ---: | ---: | --- |",
-    (.metrics | to_entries[] | row(.key; .value | round2; $old.metrics[.key])),
+    (.metrics | to_entries[] | row(.key; .value | round2; $old.metrics[.key]; 0.05)),
     (.session[] as $s | (first($old.session[]? | select(.round == $s.round)) // null) as $p
-        | ("ram_mb", "handles", "vram_mb") as $k | row("세션 \($s.round) \($k)"; $s[$k]; $p[$k]?)),
-    "", "변동 폭을 파악하는 동안 차이는 참고용으로 표시합니다."' "$base.json" >"$base.md"
+        | ("ram_mb", "handles", "vram_mb") as $k | row("세션 \($s.round) \($k)"; $s[$k]; $p[$k]?; if $k == "handles" then 0 else 0.05 end)),
+    "", "5%를 넘게 나빠진 지표와 늘어난 핸들 수에 경고를 표시합니다."' "$base.json" >"$base.md"
 echo "$base.json"
 echo "$base.md"

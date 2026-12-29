@@ -217,7 +217,7 @@ fn progress(tail: &str) -> Option<u8> {
 fn write_wav(project: &Project, path: &Path, cancelled: &impl Fn() -> bool) -> Result<()> {
     let mut voice = project.clone();
     for track in &mut voice.tracks {
-        track.muted |= track.mix.duck || track.mix.volume == 0.0;
+        track.muted |= track.mix.duck > 0.0 || track.mix.volume == 0.0;
         track.mix = TrackMix {
             denoise: track.mix.denoise,
             ..Default::default()

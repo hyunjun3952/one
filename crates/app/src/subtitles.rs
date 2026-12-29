@@ -10,7 +10,7 @@ use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, vec2};
 pub(crate) use files::Replace;
 pub(crate) use fonts::font_picker;
-use one_core::{Cue, Project, SubtitleFormat, SubtitleStyle, Time, srt};
+use one_core::{Cue, CueStyle, Project, SubtitleFormat, SubtitleStyle, Time, srt};
 use one_media::{Bitmap, Whisper};
 pub(crate) use speech::{Fetching, Listening, Purpose, Script};
 use std::sync::atomic::Ordering::Relaxed;
@@ -49,7 +49,8 @@ impl App {
         let Some(cue) = self.editor.project.subtitles.iter().find(|c| c.start == start) else {
             return;
         };
-        let text = cue.text.clone();
+        let (text, own) = (cue.text.clone(), cue.style);
+        let looks = cue.styled(&self.editor.project.style);
         // Folded away, there would be no box to type in.
         if self.timeline.type_cue {
             self.view.closed.retain(|c| c != "자막");
@@ -77,6 +78,9 @@ impl App {
             if ui.button("자막 삭제").clicked() {
                 app.delete_cue();
             }
+        });
+        self.section(ui, "이 자막 모양", "이 자막 모양", |app, ui| {
+            app.cue_style_controls(ui, start, own, looks);
         });
         self.section(ui, "자막 모양", "모든 자막 모양", |app, ui| {
             app.style_presets(ui);
@@ -127,7 +131,8 @@ impl App {
                 }
             });
             let held = ui.input(|i| i.pointer.any_down());
-            app.pick(coloured.then(|| style.clone()), held);
+            let picked = style.clone();
+            app.pick(coloured, held, |p| p.style = picked);
             if responses.iter().any(|r| r.changed()) {
                 let style = style.clamped();
                 app.adjust(egui::Id::unique("subtitle-style"), |p| p.style = style);
@@ -139,6 +144,46 @@ impl App {
         // Under the look: a long list would push it down.
         if self.selected_group().is_none() {
             self.subtitle_list(ui);
+        }
+    }
+
+    /// What the cue at `start` has different from all others: `own`, with which it `looks` so. Only what is changed
+    /// here stops following the style of all subtitles.
+    fn cue_style_controls(&mut self, ui: &mut egui::Ui, start: Time, mut own: CueStyle, mut looks: SubtitleStyle) {
+        let put = move |style: CueStyle| {
+            move |p: &mut Project| {
+                if let Some(c) = p.subtitles.iter_mut().find(|c| c.start == start) {
+                    c.style = style;
+                }
+            }
+        };
+        let mut responses = Vec::new();
+        for (value, own, range, name) in [
+            (&mut looks.size, &mut own.size, 0.03..=0.15, "크기 %"),
+            (&mut looks.bottom, &mut own.bottom, 0.1..=1.0, "높이 %"),
+        ] {
+            crate::inspector::slider(ui, &mut responses, value, range, name, 100.0);
+            if responses.last().is_some_and(|r| r.changed()) {
+                *own = Some(*value);
+            }
+        }
+        if responses.iter().any(|r| r.changed()) {
+            self.adjust(egui::Id::unique(("cue-style", start)), put(own));
+        }
+        self.settle(&responses);
+        let coloured = ui.horizontal(|ui| {
+            let changed = ui.color_edit_button_srgb(&mut looks.color).changed();
+            ui.label("글자색");
+            changed
+        });
+        if coloured.inner {
+            own.color = Some(looks.color);
+        }
+        let held = ui.input(|i| i.pointer.any_down());
+        self.pick(coloured.inner, held, put(own));
+        let reset = ui.add_enabled(own != CueStyle::default(), egui::Button::new("기본값으로"));
+        if reset.on_disabled_hover_text("모든 자막 모양과 같습니다").clicked() {
+            self.editor.edit(put(CueStyle::default()));
         }
     }
 
@@ -225,10 +270,10 @@ impl App {
     }
 
     /// The colour picker reports changes but no end of a drag: the step ends when the button is up.
-    pub(crate) fn pick(&mut self, style: Option<SubtitleStyle>, held: bool) {
-        if let Some(style) = style {
+    pub(crate) fn pick(&mut self, picked: bool, held: bool, change: impl FnOnce(&mut Project)) {
+        if picked {
             self.view.picking = true;
-            self.adjust(egui::Id::unique("subtitle-picker"), |p| p.style = style);
+            self.adjust(egui::Id::unique("subtitle-picker"), change);
         }
         if self.view.picking && !held {
             self.view.picking = false;
@@ -260,7 +305,11 @@ impl App {
         let size = p.size;
         let cue = p.subtitle_at(self.playhead)?;
         let word = Some(cue.word_at(self.playhead - cue.start));
-        let bitmap = match self.overlay.renderer.bitmap_at(&cue.text, &p.style, size, word) {
+        let bitmap = match self
+            .overlay
+            .renderer
+            .bitmap_at(&cue.text, &cue.styled(&p.style), size, word)
+        {
             Ok(Some(b)) => b,
             Ok(None) => return None,
             Err(e) => {

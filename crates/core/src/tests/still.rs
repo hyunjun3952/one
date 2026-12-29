@@ -56,7 +56,7 @@ fn media_leaves_the_list_only_when_no_clip_uses_it() {
     p.append(id);
     assert!(!p.remove_media(id));
     let clip = p.clips().next().unwrap().id;
-    p.delete(p.clip(clip).unwrap().group, true);
+    p.delete(&[p.clip(clip).unwrap().group], true);
     assert!(p.remove_media(id) && p.media.is_empty());
     assert!(!p.remove_media(id));
 }

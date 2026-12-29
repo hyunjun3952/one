@@ -181,7 +181,7 @@ fn a_found_background_is_turned_off_and_on_again_and_kept() {
         let mut probe = crate::tests::probe::Probe::default();
         probe.click(label, |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip));
         assert_eq!(look.matte, on);
-        app.editor.edit(|p| p.set_look(clip, look));
+        app.editor.edit(|p| p.set_look(clip, look.into_inner()));
         app.editor.save_now(&app.data).unwrap();
         let saved = one_core::load(&app.editor.path).unwrap();
         let c = saved.clips().find(|c| c.id == clip).unwrap();

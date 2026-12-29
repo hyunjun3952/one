@@ -117,7 +117,7 @@ fn a_result_for_a_sequence_that_was_deleted_is_dropped_with_a_message() {
     worker.finish(Ok(Some(keys)));
     // The nested clip, and with it the sequence, is deleted while the analysis runs.
     app.editor.edit(|p| {
-        p.delete(sequence, false);
+        p.delete(&[sequence], false);
     });
     app.motion_done();
     assert!(app.motion.is_none(), "it waits for a sequence that is gone");

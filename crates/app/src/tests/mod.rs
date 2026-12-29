@@ -155,6 +155,51 @@ fn a_sound_alone_is_offered_a_crossfade_and_no_picture_transition() {
     assert!(offered("크로스페이드") && !offered("와이프"), "{drawn:?}");
 }
 
+#[test]
+fn a_transition_is_picked_with_its_direction() {
+    use one_core::{Direction, TransitionKind};
+    let mut app = with_a_clip("transitions");
+    app.view.closed.clear();
+    let mut probe = crate::tests::probe::Probe::tall();
+    let kind = |app: &App| app.editor.project.tracks[0].clips[0].transition.map(|t| t.kind);
+    probe.click("와이프", |ui| app.inspector(ui));
+    assert_eq!(kind(&app), Some(TransitionKind::Wipe(Direction::Right)));
+    assert!(probe.shows("방향", |ui| app.inspector(ui)));
+    app.editor.edit(|p| {
+        let id = p.tracks[0].clips[0].id;
+        let mut transition = p.tracks[0].clips[0].transition.unwrap();
+        transition.kind = TransitionKind::Wipe(Direction::Up);
+        p.set_transition(id, Some(transition));
+    });
+    probe.click("밀어내기", |ui| app.inspector(ui));
+    assert_eq!(
+        kind(&app),
+        Some(TransitionKind::Push(Direction::Up)),
+        "the direction stays"
+    );
+    probe.click("검은색 페이드", |ui| app.inspector(ui));
+    assert_eq!(kind(&app), Some(TransitionKind::Black));
+    assert!(!probe.shows("방향", |ui| app.inspector(ui)));
+    app.editor.undo();
+    assert_eq!(kind(&app), Some(TransitionKind::Push(Direction::Up)));
+}
+
+#[test]
+fn a_sound_effect_of_the_mixer_is_dragged_to_a_strength_in_one_undo_step() {
+    let mut app = with_a_clip("strength");
+    app.view.mixer = true;
+    let mut probe = crate::tests::probe::Probe::tall();
+    let duck = |app: &App| app.editor.project.tracks[1].mix.duck;
+    // Of the track under the heading.
+    let words = probe.words(|ui| app.mixer_ui(&ui.ctx().clone()));
+    let find = |name: &str| words.iter().find(|w| w.0 == name).unwrap().1;
+    let down = find("A1 · v.mp4").y - find("덕킹 %").y;
+    probe.drag("덕킹 %", vec2(0.0, down), |ui| app.mixer_ui(&ui.ctx().clone()));
+    assert!(duck(&app) > 0.0 && duck(&app) <= 2.0, "{}", duck(&app));
+    app.editor.undo();
+    assert_eq!(duck(&app), 0.0);
+}
+
 /// The fold under a file lists what is in it on hover, including how to remove the file.
 #[test]
 fn the_fold_under_a_file_names_what_it_holds() {
@@ -194,7 +239,7 @@ fn the_two_volumes_and_the_two_cuts_are_told_apart() {
     app.view.mixer = true;
     let mut probe = crate::tests::probe::Probe::tall();
     assert!(probe.shows("트랙 볼륨 %", |ui| app.mixer_ui(&ui.ctx().clone())));
-    for (name, says) in [("압축", "큰 소리"), ("노이즈 제거", "잡음")] {
+    for (name, says) in [("압축 %", "큰 소리"), ("노이즈 제거 %", "잡음")] {
         let hovered = probe.hover(name, |ui| app.mixer_ui(&ui.ctx().clone()));
         assert!(hovered.iter().any(|w| w.0.contains(says)), "{name}: {hovered:?}");
     }
@@ -328,6 +373,7 @@ fn typing_in_a_subtitle_that_is_off_the_frame_grid_keeps_it_selected() {
             duration: SECOND,
             text: "a".into(),
             words: Vec::new(),
+            style: Default::default(),
         }]);
     });
     app.timeline.cue = Some(start);
@@ -344,9 +390,9 @@ fn a_colour_dragged_in_the_picker_is_one_undo_step() {
             color: [red, 0, 0],
             ..Default::default()
         };
-        app.pick(Some(style), true);
+        app.pick(true, true, |p| p.style = style);
     }
-    app.pick(None, false);
+    app.pick(false, false, |_| ());
     assert!(!app.editor.dragging());
     app.editor.undo();
     assert_eq!(app.editor.project.style, Default::default());
@@ -635,7 +681,7 @@ fn the_font_is_chosen_before_the_sliders() {
     app.run(Action::AddSubtitle);
     let found = texts(&egui::Context::default(), |ui| app.inspector(ui));
     let height = |name: &str| found.iter().find(|(t, _)| t == name).unwrap().1.y;
-    assert!(height("글꼴") < height("크기 %"));
+    assert!(height("글꼴") < height("외곽선 %"));
 }
 
 #[test]

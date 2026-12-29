@@ -9,6 +9,7 @@ use Action::*;
 use eframe::egui::{self, Color32, CornerRadius, Stroke, vec2};
 pub use menu::{in_source, watches};
 use one_core::{MAX_TRACKS, Rate, SECOND, Time, Zoom};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -321,13 +322,19 @@ impl App {
         if !p.tracks.iter().any(|t| t.locked) {
             return false;
         }
-        let selected = &self.timeline.selected;
+        // Asked every frame: each action looks at every clip at most once or twice.
+        let mut open = p.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
         match action {
             RippleDelete | Delete | Cut | Unlink | LayerUp | LayerDown | Nest | Unnest => {
-                let groups = self.timeline.selected_groups(p);
-                !groups.is_empty() && groups.iter().all(|&g| p.open_group(g).next().is_none())
+                let groups: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
+                !groups.is_empty() && !open.any(|c| groups.contains(&c.group))
             }
-            Link => selected.len() > 1 && selected.iter().filter(|&&id| !p.locked(id)).nth(1).is_none(),
+            Link => {
+                let selected: HashSet<u32> = self.timeline.selected.iter().copied().collect();
+                let locked = p.tracks.iter().filter(|t| t.locked).flat_map(|t| &t.clips);
+                let fixed = locked.filter(|c| selected.contains(&c.id)).count();
+                selected.len() > 1 && selected.len() < fixed + 2
+            }
             Split => {
                 let t = self.playhead;
                 let mut cut = p

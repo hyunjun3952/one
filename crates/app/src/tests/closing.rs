@@ -139,6 +139,7 @@ fn a_finished_job_is_taken_in_by_a_hidden_window() {
         duration: SECOND,
         text: "a".into(),
         words: Vec::new(),
+        style: Default::default(),
     }]);
     app.speech.listening = Some(job);
     hidden(&mut app, &egui::Context::default());

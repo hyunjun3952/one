@@ -520,6 +520,7 @@ impl Timeline {
             Some((clip, None)) if modifiers.alt => Some(Drag::Slip { clip, from }),
             Some((clip, None)) if modifiers.command => Some(Drag::Slide { clip, from }),
             Some((clip, None)) => {
+                self.carried = self.selected_groups(&editor.project);
                 let c = editor.project.clip(clip).unwrap();
                 Some(Drag::Move {
                     start: c.start,
@@ -570,15 +571,19 @@ impl Timeline {
                 let held = self.grabbed.map(|g| g.0);
                 let row = self.row_at(area, p.y);
                 editor.drag_clips(response.id, |project| {
-                    let groups = self.selected_groups(project);
+                    let groups = &self.carried;
+                    let held = held.and_then(|id| {
+                        let on = |t: &one_core::Track| t.clip_at(start).filter(|c| c.id == id).map(|c| c.duration);
+                        project.tracks.iter().find_map(|t| Some((id, t.kind, on(t)?)))
+                    });
                     // Snap whichever edge of the grabbed clip is closer to something.
-                    let length = held.and_then(|id| project.clip(id)).map_or(0, |c| c.duration);
+                    let length = held.map_or(0, |h| h.2);
                     let wanted = (t - offset).max(0);
-                    let by_start = project.snap(wanted, near, &groups, &[head]) - wanted;
+                    let by_start = project.snap(wanted, near, groups, &[head]) - wanted;
                     // Dragged to the very start it stays there: the end must not pull it back off 0.
                     let by_end = match wanted {
                         0 => 0,
-                        _ => project.snap(wanted + length, near, &groups, &[head]) - wanted - length,
+                        _ => project.snap(wanted + length, near, groups, &[head]) - wanted - length,
                     };
                     let nudge = if by_start != 0 && (by_end == 0 || by_start.abs() <= by_end.abs()) {
                         by_start
@@ -587,15 +592,14 @@ impl Timeline {
                     };
                     let to = project.rate.snap(wanted + nudge);
                     // The nearest track that can take it: sound does not go on a picture track.
-                    let onto = held.and_then(|id| {
-                        let own = project.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == id))?;
+                    let onto = held.and_then(|(id, kind, _)| {
                         let alike = rows
                             .iter()
                             .enumerate()
-                            .filter(|(_, r)| project.tracks[r.0].kind == own.kind);
+                            .filter(|(_, r)| project.tracks[r.0].kind == kind);
                         Some((id, alike.min_by_key(|(i, _)| i.abs_diff(row))?.1.0))
                     });
-                    project.moved(&groups, to - start, onto).1
+                    project.moved(groups, to - start, onto).1
                 });
             }
             Drag::Marquee { from } => {
@@ -673,7 +677,8 @@ impl Timeline {
     pub(crate) fn selected_groups(&self, project: &one_core::Project) -> Vec<u32> {
         let selected: HashSet<u32> = self.selected.iter().copied().collect();
         let clips = project.clips().filter(|c| selected.contains(&c.id));
-        clips.map(|c| c.group).collect()
+        // No further than the last of them: a long film has many thousands of clips.
+        clips.take(selected.len()).map(|c| c.group).collect()
     }
 
     /// The clips that the box touches.
