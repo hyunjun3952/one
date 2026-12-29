@@ -212,6 +212,28 @@ fn a_clock_that_jumps_back_does_not_silence_what_follows() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// A few bytes make a stamp jump by most of a day: 4 KB of them became months of silence, and a waveform of 265 MB.
+#[test]
+fn jumps_of_the_clock_are_not_filled_without_end() {
+    let (_, _, path) = project("jumps", &vec![0.5; 4800]);
+    let mut source = Source::open(&path, (0, 1), (8000, 100), 0, 0.0).unwrap();
+    const DAY: i64 = 86_400;
+    let mut fill = |filled: i64| {
+        (source.clock, source.filled) = (None, filled * 8000);
+        // The recorder pauses for 23 hours: two blocks in a row say so.
+        for at in [0, 23 * 3600, 23 * 3600 + 1] {
+            let mut b = frame::Audio::new(sample::Sample::F32(sample::Type::Packed), 8000, ChannelLayout::STEREO);
+            b.set_rate(8000);
+            source.realign(b, Some(at * SECOND));
+        }
+        source.filled > filled * 8000
+    };
+    assert!(fill(0), "a pause is filled");
+    assert!(!fill(7 * DAY - 3600), "but not for more than a week in all");
+    drop(source);
+    std::fs::remove_file(path).unwrap();
+}
+
 /// The left channel in blocks as playback asks for them, from sample `from`.
 fn left(p: &Project, from: i64, frames: usize) -> Vec<f32> {
     let mut mixer = Mixer::new(48_000);
@@ -483,4 +505,33 @@ fn a_file_of_another_rate_is_heard_to_its_very_end() {
         assert_eq!(holes, 0, "{rate} Hz at {speed} %");
         std::fs::remove_file(path).unwrap();
     }
+}
+
+/// Sound that begins an hour into the file, in a clip at a tenth of the speed: the silence before it was 14 GB.
+#[test]
+fn sound_that_begins_late_waits_without_memory_for_the_silence() {
+    crate::init().unwrap();
+    let path = std::env::temp_dir().join(format!("one-audio-late-{}.mkv", std::process::id()));
+    let (picture, tone) = ("color=s=16x16:r=1:d=1", "sine=f=440:r=48000:d=1,volume=4");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", picture])
+        .args(["-itsoffset", "3600", "-f", "lavfi", "-i", tone])
+        .args(["-c:v", "ffv1", "-c:a", "pcm_s16le"])
+        .arg(&path)
+        .status();
+    assert!(made.unwrap().success());
+    let mut source = Source::open(&path, (0, 1), (48_000, 10), 0, 0.0).unwrap();
+    assert!(source.read(480).unwrap().all(|v| v == 0.0));
+    assert!(source.fifo.len() < 1 << 20, "{}", source.fifo.len());
+    drop(source);
+    let peaks = peaks(&path, (0, 1)).unwrap();
+    assert_eq!(peaks.iter().position(|&v| v > 50), Some(360_000));
+    assert!((360_099..360_103).contains(&peaks.len()), "{}", peaks.len());
+    // Across the end of the silence.
+    let mut source = Source::open(&path, (0, 1), (48_000, 100), 3599 * SECOND, 0.0).unwrap();
+    let both: Vec<f32> = source.read(96_000).unwrap().collect();
+    assert!(both[..95_900].iter().all(|&v| v == 0.0));
+    assert!(both[96_000..97_000].iter().any(|v| v.abs() > 0.3));
+    drop(source);
+    std::fs::remove_file(path).unwrap();
 }

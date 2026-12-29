@@ -1,6 +1,6 @@
 //! Gathering every file a project reads into one folder, to move the project to another computer.
 use crate::{Generated, Project};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 impl Project {
@@ -60,28 +60,22 @@ impl Project {
     /// share gets a number, and a file used twice is listed once.
     pub fn bundle(&self, dir: &Path) -> (Project, Vec<(PathBuf, PathBuf)>) {
         let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let (mut taken, mut numbers) = (HashSet::new(), HashMap::new());
         let mut moved = self.clone();
         moved.map_files(&mut |from| {
-            let name = from.file_name().map_or_else(|| "file".into(), |n| n.to_owned());
-            let (stem, extension) = (
-                Path::new(&name)
-                    .file_stem()
-                    .unwrap_or(&name)
-                    .to_string_lossy()
-                    .into_owned(),
-                Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()),
-            );
+            let name = Path::new(crate::plain_name(from).unwrap_or("file".as_ref()));
+            let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+            let extension = name.extension().map(|e| e.to_string_lossy());
             // Ignoring case, as Windows does.
             let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-            let taken = |p: &PathBuf| copies.iter().any(|c| lower(&c.1) == lower(p));
-            let mut to = dir.join(&name);
-            for n in 2.. {
-                if !taken(&to) {
-                    break;
-                }
+            let mut to = dir.join(name);
+            // Goes on from the last number this name was given.
+            let last = numbers.entry(lower(name)).or_insert(1);
+            while !taken.insert(lower(&to)) {
+                *last += 1;
                 to = dir.join(match &extension {
-                    Some(e) => format!("{stem}-{n}.{e}"),
-                    None => format!("{stem}-{n}"),
+                    Some(e) => format!("{stem}-{last}.{e}"),
+                    None => format!("{stem}-{last}"),
                 });
             }
             copies.push((from.to_owned(), to.clone()));

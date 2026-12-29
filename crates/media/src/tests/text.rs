@@ -201,7 +201,7 @@ fn a_font_with_impossible_measures_draws_nothing_larger_than_the_picture() {
         if Face::new(&font, 1.0).is_none() {
             continue; // `font_bytes` gives the program's own instead.
         }
-        if let Some(b) = draw([&font, fallback], "가나 ab\n다", &style, (640, 360), None) {
+        if let Some(b) = draw([&font, fallback], "가나 ab\n다", &style, (640, 360), None).unwrap() {
             assert!(b.width <= 1280 && b.height <= 720, "{} x {}", b.width, b.height);
         }
     }

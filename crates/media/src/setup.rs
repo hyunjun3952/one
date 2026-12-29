@@ -184,11 +184,16 @@ pub fn unzip_flat(zip: &Path, dir: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(zip)?)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        // Only the last part of the name: a name with `..` cannot leave `dir`.
+        // Only the last part of the name: one with `..` or `C:` cannot leave `dir`.
         if !entry.is_file() {
             continue;
         }
-        let name = entry.name()?.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+        let name = entry
+            .name()?
+            .rsplit(['/', '\\', ':'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         if name.is_empty() || name == ".." {
             bail!("zip 안의 파일 이름이 이상합니다");
         }

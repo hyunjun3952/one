@@ -65,12 +65,14 @@ impl Picture {
         };
         if self.transparent {
             // One more picture on top: its opacity counts too.
-            items.extend(words.map(|bitmap| Item::Picture {
-                frame: Arc::new(lettering(Some(&bitmap), size)),
-                transform: Transform::default(),
-                opacity: 1.0,
-                blend: Blend::Normal,
-            }));
+            if let Some(bitmap) = words {
+                items.push(Item::Picture {
+                    frame: Arc::new(lettering(Some(&bitmap), size)?),
+                    transform: Transform::default(),
+                    opacity: 1.0,
+                    blend: Blend::Normal,
+                });
+            }
             return self.renderer.compose_clear(canvas, &items);
         }
         let mut out = self.renderer.compose(canvas, &items)?;

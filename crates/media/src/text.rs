@@ -1,5 +1,6 @@
 //! Subtitles as pictures. The export and the preview draw the same bitmap.
 use crate::fontinfo::drawn_by_file;
+use crate::pool::leave_some;
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use anyhow::Result;
 use one_core::SubtitleStyle;
@@ -550,11 +551,14 @@ fn draw(
     style: &SubtitleStyle,
     canvas: (u32, u32),
     word: Option<usize>,
-) -> Option<Bitmap> {
+) -> Result<Option<Bitmap>> {
     let size = style.size * canvas.1 as f32;
     let seen = text.chars().map(|c| if c == '\t' { ' ' } else { c });
     let text = &seen.filter(|&c| c == '\n' || !unseen(c)).collect::<String>();
-    let own = [Face::new(fonts[0], size)?, Face::new(fonts[1], size)?];
+    let [Some(first), Some(second)] = fonts.map(|bytes| Face::new(bytes, size)) else {
+        return Ok(None);
+    };
+    let own = [first, second];
     let lacking = |c: &char| !c.is_whitespace() && own.iter().all(|f| f.glyph(*c) == GlyphId::NOTDEF);
     let others = others(text.chars().filter(lacking));
     let others = others.iter().filter_map(|bytes| Face::new(bytes, size));
@@ -581,7 +585,7 @@ fn draw(
     let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(&advance).sum()).collect();
     let widest = widths.iter().fold(0.0f32, |m, &w| m.max(w));
     if widest <= 0.0 {
-        return None;
+        return Ok(None);
     }
     let outline = (style.outline * size).round() as isize;
     let shadow = (style.shadow * size).round() as isize;
@@ -589,6 +593,8 @@ fn draw(
     let width = widest.ceil() as usize + 2 * pad as usize;
     let height = (line_height * lines.len() as f32).ceil() as usize + 2 * pad as usize;
 
+    // Three times a number for every pixel, and its colour.
+    leave_some(width * height * 16)?;
     let lines: Vec<(&str, f32)> = lines.iter().map(String::as_str).zip(widths).collect();
     let at = Layout {
         widest,
@@ -600,13 +606,13 @@ fn draw(
     let (fill, lit) = cover(&fonts, &lines, &at, word, &numbers[skipped.min(numbers.len())..]);
     let edge = grow(&fill, width, outline);
     let rgba = paint(style, width, height, &fill, &lit, &edge, (outline, shadow));
-    Some(Bitmap {
+    Ok(Some(Bitmap {
         x: (canvas.0 as i32 - width as i32) / 2,
         y: (style.bottom * canvas.1 as f32) as i32 - height as i32 + pad as i32,
         width,
         height,
         rgba,
-    })
+    }))
 }
 
 type Key = (String, SubtitleStyle, (u32, u32), Option<usize>);
@@ -645,7 +651,7 @@ impl Subtitles {
         let key = (text.to_owned(), style.clone(), canvas, word);
         if self.last.as_ref().is_none_or(|l| l.0 != key) {
             let font = self.font(&style.font);
-            let bitmap = draw([&font, default_font()], text, style, canvas, word).map(Arc::new);
+            let bitmap = draw([&font, default_font()], text, style, canvas, word)?.map(Arc::new);
             self.last = Some((key, bitmap));
         }
         Ok(self.last.as_ref().unwrap().1.clone())

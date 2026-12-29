@@ -92,3 +92,37 @@ fn a_lut_kept_for_a_multicam_camera_goes_too() {
         Some(Path::new("/out").join("camera.cube").as_path())
     );
 }
+
+/// The alternate stream `C:warm.cube` is the last part of a path on Windows, and a place of its own when joined.
+#[test]
+#[cfg(windows)]
+fn no_copy_lands_outside_the_folder() {
+    let mut p = Project::default();
+    for path in [
+        r"X:\film\C:warm.cube",
+        r"X:\film\C:D:warm.cube",
+        r"\\?\C:\film\a/../../warm.cube",
+        r"\\?\C:\film\..",
+        r"\\?\C:\film\C:",
+    ] {
+        p.add_media(path.into(), SECOND, None, 1);
+    }
+    let (_, copies) = p.bundle(Path::new(r"C:\out"));
+    let to: Vec<_> = copies.iter().map(|c| c.1.to_str().unwrap()).collect();
+    let expected = ["warm.cube", "warm-2.cube", "warm-3.cube", "file", "file-2"].map(|n| format!(r"C:\out\{n}"));
+    assert_eq!(to, expected);
+}
+
+/// The window waits for the names. Comparing every name with all the others took minutes.
+#[test]
+fn timing_thousands_of_equal_names_are_numbered_at_once() {
+    let mut p = Project::default();
+    for n in 0..5_000 {
+        p.add_media(format!("/{n}/clip.mp4").into(), SECOND, None, 1);
+    }
+    let begun = std::time::Instant::now();
+    let (_, copies) = p.bundle(Path::new("/out"));
+    let took = begun.elapsed();
+    assert_eq!(copies[4_999].1, Path::new("/out/clip-5000.mp4"));
+    assert!(took.as_secs() < 2, "{took:?}");
+}

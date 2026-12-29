@@ -1,6 +1,7 @@
 //! Turns a moment of the timeline into things to draw. Export, preview and the saved frame all go
 //! through here; they differ only in how a file's pictures are decoded.
 use crate::matte::Mattes;
+use crate::pool::filled;
 use crate::{Bitmap, Canvas, Colour, Frame, Grader, Item, Subtitles, compose};
 use anyhow::{Context as _, Result};
 use one_core::{Generated, Look, Media, Project, Time, Title, Transform};
@@ -76,7 +77,7 @@ impl Renderer {
     /// Draws the items over nothing, with the opacity of what comes out, in YUVA420P.
     pub(crate) fn compose_clear(&mut self, canvas: &mut Canvas, items: &[Item]) -> Result<ffmpeg_next::frame::Video> {
         let (nv12, cover) = canvas.compose_items(items, &mut self.grader, true)?;
-        Ok(compose::with_alpha(&nv12, &cover.context("no opacity")?))
+        compose::with_alpha(&nv12, &cover.context("no opacity")?)
     }
 
     fn collect(&mut self, project: &Project, t: Time, fetch: &mut Fetch, slot: &mut usize) -> Result<Vec<Item>> {
@@ -185,18 +186,18 @@ impl Renderer {
             return Ok(frame.clone());
         }
         let text = self.text.bitmap(&title.text, &title.style, size)?;
-        let frame = Arc::new(lettering(text.as_deref(), size));
+        let frame = Arc::new(lettering(text.as_deref(), size)?);
         self.titles.insert(slot, (title.clone(), size, frame.clone()));
         Ok(frame)
     }
 }
 
 /// Drawn text on an otherwise see-through picture of the canvas size.
-pub(crate) fn lettering(text: Option<&Bitmap>, size: (u32, u32)) -> Frame {
+pub(crate) fn lettering(text: Option<&Bitmap>, size: (u32, u32)) -> Result<Frame> {
     let (w, h) = (size.0 as usize, size.1 as usize);
     let colour = Colour::usual(size.1);
-    let mut nv12 = compose::blank(size.0, size.1, colour.full_range);
-    let mut alpha = vec![0; w * h];
+    let mut nv12 = compose::blank(size.0, size.1, colour.full_range)?;
+    let mut alpha = filled(w * h)?;
     if let Some(b) = text {
         // Colour everywhere under the bitmap, so that the edges of letters do not fade to black.
         Canvas::new(size, colour).stamp(&mut nv12, b);
@@ -208,13 +209,13 @@ pub(crate) fn lettering(text: Option<&Bitmap>, size: (u32, u32)) -> Frame {
             }
         }
     }
-    Frame {
+    Ok(Frame {
         pts: 0,
         nv12,
         colour,
         turn: 0,
         alpha: Some(Arc::new(alpha)),
-    }
+    })
 }
 
 #[cfg(test)]

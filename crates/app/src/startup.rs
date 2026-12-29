@@ -14,7 +14,11 @@ pub(crate) fn data_dir() -> PathBuf {
 /// Keeps a second copy of the app off the same data: both would autosave one project. Err when another
 /// has it. Where files cannot be locked the app runs without.
 pub(crate) fn lock_data(data: &std::path::Path) -> Result<Option<std::fs::File>, ()> {
-    let _ = std::fs::create_dir_all(data);
+    let mut folder = std::fs::DirBuilder::new();
+    // Recordings, autosaves and logs: on Windows nobody else can read them where they are.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    let _ = folder.recursive(true).create(data);
     let Ok(file) = std::fs::File::options()
         .create(true)
         .truncate(false)

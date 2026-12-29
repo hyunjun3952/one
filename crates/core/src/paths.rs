@@ -1,8 +1,21 @@
 //! Paths in the project file. One that is valid Unicode is written as text, as it always was. File systems allow
 //! others, and one of those must not stop the whole project from saving: it is written as its raw units.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+
+/// The name of the file at `path`, which stays in any folder it is joined to. On Windows the last part of a path can be
+/// `C:name`, a place of its own when it stands alone, and in a path that begins with `\\?\` it can hold a `/`.
+pub fn plain_name(path: &Path) -> Option<&OsStr> {
+    let mut name = path.file_name()?;
+    loop {
+        let alone = Path::new(name).file_name()?;
+        if alone == name {
+            return Some(name);
+        }
+        name = alone;
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 enum Raw {

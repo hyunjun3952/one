@@ -139,6 +139,8 @@ fn the_deepest_project_that_saves_opens_again() {
         saved += 1;
     }
     assert!(saved > 20, "{saved}");
+    // Every level has a picture and a sound: looked at in both, each would double the work of the one inside.
+    assert!(p.cuts().len() < 200);
 }
 
 /// Two linked copies of one sequence clip come out as two sets of clips. A title in the sequence must not

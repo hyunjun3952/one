@@ -55,6 +55,9 @@ impl Title {
 /// 128, and each sequence takes four.
 const NEST_DEPTH: usize = 16;
 pub(crate) const FILE_DEPTH: usize = 28;
+/// The clips of a kind that a file may have, see [`Project::unfolded`]. A long film nested many times over is some hundred
+/// thousand; sequences that each use the next many times are more than any memory holds, in a file of some kilobytes.
+pub(crate) const FILE_CLIPS: usize = 1_000_000;
 
 impl Project {
     /// How many sequences are inside each other.
@@ -64,6 +67,21 @@ impl Project {
             _ => None,
         });
         inside.max().unwrap_or(0)
+    }
+
+    /// How many clips of a kind there are, those in a sequence counted wherever it is used: a picture shows the pictures
+    /// in it, a sound plays the sounds.
+    pub(crate) fn unfolded(&self, kind: TrackKind) -> usize {
+        let inside = self.media.iter().filter_map(|m| match &m.generated {
+            Some(Generated::Sequence(inner)) => Some((m.id, inner.unfolded(kind))),
+            _ => None,
+        });
+        let inside: HashMap<u32, usize> = inside.collect();
+        let clips = self.tracks.iter().filter(|t| t.kind == kind).flat_map(|t| &t.clips);
+        clips.fold(0, |sum, c| {
+            sum.saturating_add(1)
+                .saturating_add(inside.get(&c.media).copied().unwrap_or(0))
+        })
     }
 
     /// Forgets the titles, adjustment layers and sequences that no clip uses: nothing lists them, and what is in
@@ -567,16 +585,24 @@ impl Project {
     /// The `cuts` after `from` and up to `to`, in no order and maybe more than once. Looks only at the clips
     /// there, so it costs as much in a long film as in a short one.
     pub fn cuts_between(&self, from: Time, to: Time) -> Vec<Time> {
+        self.cuts_of(&[TrackKind::Video, TrackKind::Audio], from, to)
+    }
+
+    /// The same for the tracks of these `kinds`. A picture shows only the pictures of its sequence, and a sound plays only
+    /// the sounds: with both looked at in both, every level of nesting would double the work.
+    fn cuts_of(&self, kinds: &[TrackKind], from: Time, to: Time) -> Vec<Time> {
         let within = |c: &Time| *c > from && *c <= to;
         let mut cuts = Vec::new();
-        for clip in self.tracks.iter().flat_map(|t| t.between(from, to.saturating_add(1))) {
-            cuts.extend([clip.start, clip.end()].into_iter().filter(within));
-            let Some(inner) = self.sequence(clip.media).filter(|_| clip.speed != 0) else {
-                continue;
-            };
-            let used = clip.source_in..clip.source_in + clip.source_len();
-            let inside = inner.cuts_between(used.start, used.end - 1).into_iter();
-            cuts.extend(inside.map(|c| clip.start + offset_of(clip, c)).filter(within));
+        for track in self.tracks.iter().filter(|t| kinds.contains(&t.kind)) {
+            for clip in track.between(from, to.saturating_add(1)) {
+                cuts.extend([clip.start, clip.end()].into_iter().filter(within));
+                let Some(inner) = self.sequence(clip.media).filter(|_| clip.speed != 0) else {
+                    continue;
+                };
+                let used = clip.source_in..clip.source_in + clip.source_len();
+                let inside = inner.cuts_of(&[track.kind], used.start, used.end - 1).into_iter();
+                cuts.extend(inside.map(|c| clip.start + offset_of(clip, c)).filter(within));
+            }
         }
         cuts
     }

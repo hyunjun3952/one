@@ -3,7 +3,8 @@
 mod common;
 
 use common::{dir, ffmpeg};
-use one_media::{Cursor, probe};
+use one_core::{Project, SECOND, Title};
+use one_media::{Cursor, probe, still};
 use std::ffi::c_void;
 
 #[link(name = "kernel32")]
@@ -42,7 +43,25 @@ fn a_large_picture_that_does_not_fit_in_memory_is_an_error() {
         assert_eq!(error, "메모리가 부족합니다", "{megabytes} MB");
         assert!(probe(&path).is_err(), "{megabytes} MB");
     }
+    // Titles on a canvas as large take a file of some kilobytes. The one inside is drawn on a canvas of its own.
+    let mut project = Project::default();
+    project.size = (8000, 6000);
+    let nested = project.add_title(0, SECOND, Title::default());
+    project.nest(&[nested]).unwrap();
+    for (_, title) in Title::templates() {
+        project.add_title(0, SECOND, title);
+    }
+    let out = d.join("titles.png");
+    for megabytes in (100..=1500).step_by(50) {
+        allow(megabytes);
+        if let Err(error) = still(&project, 0, &out) {
+            assert_eq!(error.root_cause().to_string(), "메모리가 부족합니다", "{megabytes} MB");
+        } else {
+            assert!(megabytes > 600, "{megabytes} MB");
+        }
+    }
     allow(4000);
+    still(&project, 0, &out).unwrap();
     let frame = Cursor::open(&path).unwrap().frame_at(0).unwrap();
     assert_eq!((frame.nv12.width(), frame.alpha.is_some()), (8000, true));
     std::fs::remove_dir_all(d).unwrap();

@@ -1,8 +1,9 @@
 //! One timeline frame as a PNG, for thumbnails of the finished video.
 use crate::export::Picture;
+use crate::pool::{Pool, leave_some};
 use crate::{Bitmap, Canvas, Subtitles, rgb};
 use anyhow::{Context as _, Result};
-use ff::{Packet, Rational, codec, encoder, frame, util::format::Pixel};
+use ff::{Packet, Rational, codec, encoder, util::format::Pixel};
 use ffmpeg_next as ff;
 use one_core::{Project, SubtitleStyle, Time};
 use std::path::Path;
@@ -41,7 +42,7 @@ fn still_with_text(project: &Project, t: Time, path: &Path, title: Option<(&str,
     crate::export::refuse_source(project, path)?;
     let pixels = render(project, t, title)?;
     let (w, h) = project.size;
-    let mut image = frame::Video::new(Pixel::RGB24, w, h);
+    let mut image = Pool::picture(&mut None, Pixel::RGB24, (w, h))?;
     let stride = image.stride(0);
     for (row, line) in pixels.chunks(w as usize * 3).enumerate() {
         image.data_mut(0)[row * stride..row * stride + line.len()].copy_from_slice(line);
@@ -72,8 +73,9 @@ fn render(project: &Project, t: Time, title: Option<(&str, &SubtitleStyle)>) -> 
     let colour = picture.colour(project, n)?;
     let mut canvas = Canvas::new(project.size, colour);
     let nv12 = picture.at(project, n, &mut canvas)?;
-    let mut pixels = rgb(&nv12, colour);
     let (w, h) = project.size;
+    leave_some(w as usize * h as usize * 3)?;
+    let mut pixels = rgb(&nv12, colour);
     if let Some((text, style)) = title
         && let Some(b) = Subtitles::default().bitmap(text, style, (w, h))?
     {

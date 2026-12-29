@@ -6,7 +6,7 @@ use one_core::{Key, Mask};
 
 /// A BT.709 limited grey with this luma code.
 fn grey(size: (u32, u32), y: u8) -> Arc<Frame> {
-    let mut nv12 = blank(size.0, size.1, false);
+    let mut nv12 = blank(size.0, size.1, false).unwrap();
     nv12.data_mut(0).fill(y);
     Arc::new(Frame {
         pts: 0,
@@ -458,7 +458,7 @@ fn the_quick_vignette_gives_the_bytes_of_the_slow_one() {
     // Odd sizes, a plane one sample wide, both ranges, and strengths from a hint to all.
     for (width, height) in [(64, 32), (37, 23), (2, 2), (1, 9), (130, 7)] {
         for (full, strength) in [(false, 1.0), (true, 0.4), (false, 0.05)] {
-            let mut slow = blank(width, height, full);
+            let mut slow = blank(width, height, full).unwrap();
             let (luma_len, chroma_len) = (slow.data(0).len(), slow.data(1).len());
             slow.data_mut(0).copy_from_slice(&noise(luma_len, width * 31 + height));
             slow.data_mut(1)
@@ -546,7 +546,7 @@ fn the_quick_colour_pass_gives_the_bytes_of_the_slow_one() {
         // Odd sizes, a width of one pair, and one row; smooth pictures as well as noise.
         for (width, height) in [(64, 32), (37, 23), (2, 2), (1, 9), (130, 7), (5, 1)] {
             for smooth in [false, true] {
-                let mut slow = blank(width, height, false);
+                let mut slow = blank(width, height, false).unwrap();
                 let (luma_len, chroma_len) = (slow.data(0).len(), slow.data(1).len());
                 let (mut luma, mut chroma) = (noise(luma_len, width * 31 + height), noise(chroma_len, width + 5));
                 if smooth {
