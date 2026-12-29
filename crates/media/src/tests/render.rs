@@ -184,7 +184,7 @@ fn every_transition_looks_the_same_in_a_nested_sequence() {
     let second = p.tracks[0].clips[1].id;
     let look = |p: &Project, t: Time| {
         let mut fetch = |_: usize, media: &Media, _: Time| {
-            let mut nv12 = compose::blank(320, 180, false);
+            let mut nv12 = compose::blank(320, 180, false).unwrap();
             let level = levels.iter().find(|l| l.0 == media.id).unwrap().1;
             nv12.data_mut(0).fill(level);
             Ok(Some(Arc::new(Frame {

@@ -293,7 +293,7 @@ impl App {
         taken.push(picked.to_owned());
         let mut found = Vec::new();
         for m in media.iter().filter(|m| self.library.gone.has(m)) {
-            let Some(path) = m.path.file_name().map(|name| dir.join(name)) else {
+            let Some(path) = one_core::plain_name(&m.path).map(|name| dir.join(name)) else {
                 continue;
             };
             if !taken.contains(&path)

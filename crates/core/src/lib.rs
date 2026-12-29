@@ -38,6 +38,7 @@ pub use file::{History, beside, is_project, load, save};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
+pub use paths::plain_name;
 pub use ranges::{after_cut, is_filler};
 pub use shared::Shared;
 pub use subtitle::{Cue, CueStyle, SubtitleFormat, SubtitleStyle, read_cues, srt, whisper};

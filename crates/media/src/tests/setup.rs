@@ -178,11 +178,11 @@ fn unzip_puts_files_flat_and_cannot_leave_the_folder() {
     std::fs::create_dir_all(&out).unwrap();
     zip_of(
         &dir.join("z.zip"),
-        &["Release/whisper-cli.exe", "ggml.dll", "../../evil.dll"],
+        &["Release/whisper-cli.exe", "ggml.dll", "../../evil.dll", "C:drive.dll"],
     );
     unzip_flat(&dir.join("z.zip"), &out).unwrap();
     assert!(out.join("whisper-cli.exe").is_file() && out.join("ggml.dll").is_file());
-    assert!(out.join("evil.dll").is_file());
+    assert!(out.join("evil.dll").is_file() && out.join("drive.dll").is_file());
     assert!(!dir.join("evil.dll").exists());
 }
 

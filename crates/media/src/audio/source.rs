@@ -37,6 +37,10 @@ pub(super) struct Source {
     expected: Option<Time>,
     /// A block and its stamp, kept back until the long silence before it has been handed on.
     waiting: Option<(frame::Audio, Option<Time>)>,
+    /// Samples of silence before those in the queue. Only counted: an hour of them takes gigabytes at a low speed.
+    pub(super) silence: usize,
+    /// Samples of silence put in where stamps jumped forward.
+    pub(super) filled: i64,
     pub(super) fifo: VecDeque<f32>,
 }
 
@@ -77,6 +81,8 @@ impl Source {
             clock: None,
             expected: None,
             waiting: None,
+            silence: 0,
+            filled: 0,
             fifo: VecDeque::new(),
         })
     }
@@ -190,6 +196,8 @@ impl Source {
         let rate = self.rate as i64;
         let due = first + tick_time(count, rate);
         let off = stamp.map_or(0, |pts| ticks_in(pts - due, rate));
+        // Each jump costs a file a few bytes: with no end to them, 4 KB became months of silence.
+        let off = if self.filled + off > rate * 86_400 * 7 { 0 } else { off };
         // Two blocks in a row that agree on a long jump: the recorder paused. More than a day is no pause.
         let paused = (rate * 60..rate * 86_400).contains(&off)
             && stamp.zip(expected).is_some_and(|(a, b)| (a - b).abs() <= SECOND / 50);
@@ -198,6 +206,7 @@ impl Source {
             let mut silence = frame::Audio::new(block.format(), rate as usize, ChannelLayout::STEREO);
             silence.set_rate(block.rate());
             silence.data_mut(0).fill(0);
+            self.filled += rate;
             self.expected = stamp;
             self.waiting = Some((block, stamp));
             silence
@@ -213,6 +222,7 @@ impl Source {
                 &mut out.data_mut(0)[..samples * width],
             );
             if off > 0 {
+                self.filled += off;
                 let (silence, rest) = to.split_at_mut(off as usize * width);
                 silence.fill(0);
                 rest.copy_from_slice(from);
@@ -251,10 +261,7 @@ impl Source {
                 }
                 samples.nth(skip - 1);
             } else {
-                self.fifo.extend(std::iter::repeat_n(
-                    0.0,
-                    (offset as usize).min(self.rate as usize * 3600) * CHANNELS,
-                ));
+                self.silence = (offset as usize).min(self.rate as usize * 3600) * CHANNELS;
             }
             self.start = None;
         }
@@ -264,7 +271,10 @@ impl Source {
     /// Exactly `frames` stereo frames, silence after the end.
     pub(super) fn read(&mut self, frames: usize) -> Result<std::collections::vec_deque::Drain<'_, f32>> {
         let wanted = frames * CHANNELS;
-        while self.fifo.len() < wanted && self.decode()? {}
+        while self.silence + self.fifo.len() < wanted && self.decode()? {}
+        let silent = self.silence.min(wanted);
+        self.silence -= silent;
+        (0..silent).for_each(|_| self.fifo.push_front(0.0));
         if self.fifo.len() < wanted {
             self.fifo.resize(wanted, 0.0);
         }

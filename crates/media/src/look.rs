@@ -4,7 +4,7 @@ mod filters;
 mod lut;
 
 use crate::compose::{byte, cores, from_rgb, parallel_rows, to_rgb, turned, upright_size, weights};
-use crate::pool::{Pool, make_room};
+use crate::pool::{Pool, filled, make_room};
 use crate::{Colour, Frame};
 use anyhow::Result;
 use ff::{frame, util::format::Pixel};
@@ -82,9 +82,7 @@ fn wheel(look: &Look, i: usize, v: f32) -> f32 {
 /// Opacity of every luma pixel after keying and masking.
 fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Result<Vec<u8>> {
     let (w, h) = (source.nv12.width() as usize, source.nv12.height() as usize);
-    let mut alpha = Vec::new();
-    make_room(&mut alpha, w * h)?;
-    alpha.resize(w * h, 0);
+    let mut alpha = filled(w * h)?;
     let key = key.map(|k| {
         let rgb = k.color.map(|v| v as f32 / 255.0);
         let [_, cb, cr] = from_rgb(rgb, source.colour);

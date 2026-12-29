@@ -64,4 +64,4 @@ The lints in `Cargo.toml` and `clippy.toml` catch what they can. They cannot see
 - CI needs no dedicated hardware, so run `check` and `gpu` yourself before a release.
 - pre-push runs `check` on the tests the pushed files need (`sh scripts/dev.sh scope`).
 - Release builds use a dependency cache saved only on main. If it looks wrong, change `shared-key` in `release.yml`.
-- Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, `cargo-deny` in `.github/workflows/ci.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.
+- Update Rust in `rust-toolchain.toml`, FFmpeg and its checksums in `scripts/dev.sh`, `cargo-deny` in `.github/workflows/ci.yml`, Inno Setup in `.github/workflows/release.yml`. Then run `ci`, `check`, `package` and the ZIP smoke test.

@@ -334,6 +334,9 @@ pub fn peaks(path: &Path, stream: (u32, u32)) -> Result<Vec<u8>> {
     let mut more = true;
     while more {
         more = source.decode()?;
+        let silent = std::mem::take(&mut source.silence);
+        peaks.resize(peaks.len() + silent / step, 0);
+        (0..silent % step).for_each(|_| source.fifo.push_front(0.0));
         while source.fifo.len() >= step || (!more && !source.fifo.is_empty()) {
             let n = step.min(source.fifo.len());
             let loudest = source.fifo.drain(..n).fold(0.0f32, |m, s| m.max(s.abs()));

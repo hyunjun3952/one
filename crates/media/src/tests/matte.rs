@@ -82,7 +82,7 @@ fn a_matte_file_of_impossible_size_or_length_is_refused() {
 fn frame() -> Arc<Frame> {
     Arc::new(Frame {
         pts: 0,
-        nv12: blank(2, 2, false),
+        nv12: blank(2, 2, false).unwrap(),
         colour: Colour {
             bt709: true,
             full_range: false,

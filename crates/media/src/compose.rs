@@ -4,7 +4,7 @@ mod blend;
 mod colour;
 mod scale;
 
-use crate::pool::{Pool, is_own, share};
+use crate::pool::{Pool, filled, is_own, share};
 use crate::{Bitmap, Colour, Frame, Grader};
 use anyhow::{Result, ensure};
 use blend::*;
@@ -128,10 +128,10 @@ pub(crate) fn each_pixel(plane: &mut [u8], width: usize, change: impl Fn(usize, 
     });
 }
 
-pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
-    let mut f = frame::Video::new(Pixel::NV12, width, height);
+pub fn blank(width: u32, height: u32, full_range: bool) -> Result<frame::Video> {
+    let mut f = Pool::picture(&mut None, Pixel::NV12, (width, height))?;
     blacken(&mut f, full_range);
-    f
+    Ok(f)
 }
 
 fn blacken(f: &mut frame::Video, full_range: bool) {
@@ -140,9 +140,9 @@ fn blacken(f: &mut frame::Video, full_range: bool) {
 }
 
 /// An NV12 picture with the opacity of every pixel, as YUVA420P.
-pub(crate) fn with_alpha(nv12: &frame::Video, alpha: &[u8]) -> frame::Video {
+pub(crate) fn with_alpha(nv12: &frame::Video, alpha: &[u8]) -> Result<frame::Video> {
     let (w, h) = (nv12.width() as usize, nv12.height() as usize);
-    let mut out = frame::Video::new(Pixel::YUVA420P, nv12.width(), nv12.height());
+    let mut out = Pool::picture(&mut None, Pixel::YUVA420P, (nv12.width(), nv12.height()))?;
     // Blue and red take turns in the second plane of NV12.
     for (plane, from, stride, step, (w, h)) in [
         (0, nv12.data(0), nv12.stride(0), 1, (w, h)),
@@ -157,7 +157,7 @@ pub(crate) fn with_alpha(nv12: &frame::Video, alpha: &[u8]) -> frame::Video {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// One thing to put on the canvas, bottom first.
@@ -261,7 +261,7 @@ impl Canvas {
     ) -> Result<(frame::Video, Option<Vec<u8>>)> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let mut out = self.black()?;
-        let mut cover = transparent.then(|| vec![0u8; w * h]);
+        let mut cover = transparent.then(|| filled(w * h)).transpose()?;
         for item in items {
             match item {
                 Item::Picture {

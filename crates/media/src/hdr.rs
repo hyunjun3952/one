@@ -1,6 +1,6 @@
 //! HDR pictures (PQ or HLG, BT.2020) shown as BT.709 SDR. Each colour is looked up in a table built once, and
 //! highlights brighter than paper white are rolled off into the room left above it instead of clipping.
-use crate::pool::{Pool, is_top_down, make_room};
+use crate::pool::{Pool, filled, is_top_down};
 use anyhow::Result;
 use ffmpeg_next::{color, format::Pixel, frame};
 use rayon::prelude::*;
@@ -172,9 +172,7 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     let mut out = Pool::picture(&mut None, Pixel::NV12, (width as u32, height as u32))?;
     let (luma_stride, chroma_stride) = (out.stride(0), out.stride(1));
     // One plane of a frame can be borrowed at a time: the chroma is made apart and copied in after.
-    let mut chroma = Vec::new();
-    make_room(&mut chroma, chroma_stride * height.div_ceil(2))?;
-    chroma.resize(chroma_stride * height.div_ceil(2), 0);
+    let mut chroma = filled(chroma_stride * height.div_ceil(2))?;
     let luma = &mut out.data_mut(0)[..luma_stride * height];
     let half = from.div_ceil(2);
     luma.par_chunks_mut(luma_stride * 2)

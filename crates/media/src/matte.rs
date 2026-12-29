@@ -133,7 +133,9 @@ pub fn find_person(
         .map_or(SECOND / 30, |v| v.rate.frame_time(1).max(1));
     let expected = ((range.1 - range.0) / step + 1) as f32;
     std::fs::create_dir_all(dir)?;
-    let stem = media.path.file_stem().map_or("matte".into(), |s| s.to_string_lossy());
+    let stem = one_core::plain_name(&media.path)
+        .and_then(|name| Path::new(name).file_stem())
+        .map_or("matte".into(), |s| s.to_string_lossy());
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

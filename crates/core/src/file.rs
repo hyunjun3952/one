@@ -1,7 +1,7 @@
-use crate::compound::TITLE_LENGTH;
+use crate::compound::{FILE_CLIPS, FILE_DEPTH, TITLE_LENGTH};
 use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Look, Project, Shared};
+use crate::{Generated, Look, Project, Shared, TrackKind};
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -26,11 +26,22 @@ struct File<P> {
     project: P,
 }
 
+/// Whether the clips in all its sequences are few enough to work with.
+fn unfolds(p: &Project) -> bool {
+    [TrackKind::Video, TrackKind::Audio]
+        .iter()
+        .all(|&kind| p.unfolded(kind) <= FILE_CLIPS)
+}
+
 /// Writes a temporary file first, so a crash leaves either the old project or the new one.
 pub fn save(project: &Project, path: &Path) -> Result<()> {
     ensure!(
-        project.depth() <= crate::compound::FILE_DEPTH,
+        project.depth() <= FILE_DEPTH,
         "중첩이 너무 깊어 저장할 수 없으니 중첩을 풀고 다시 시도하세요"
+    );
+    ensure!(
+        unfolds(project),
+        "중첩 안의 클립이 너무 많아 저장할 수 없으니 중첩을 풀고 다시 시도하세요"
     );
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
@@ -68,6 +79,7 @@ pub fn load(path: &Path) -> Result<Project> {
         repair_overlaps(&mut p);
     }
     check(&p).context("손상된 프로젝트 파일")?;
+    ensure!(unfolds(&p), "중첩 안의 클립이 너무 많은 프로젝트입니다");
     tidy(&mut p);
     Ok(p)
 }
@@ -83,7 +95,7 @@ pub fn is_project(path: &Path) -> bool {
 /// holds the paths of the folder it was made in, and the folder is often copied somewhere else.
 pub fn beside(p: &mut Project, dir: &Path) {
     p.map_files(&mut |from| {
-        let moved = from.file_name().map(|name| dir.join(name));
+        let moved = crate::plain_name(from).map(|name| dir.join(name));
         match moved {
             Some(moved) if !from.is_file() && moved.is_file() => moved,
             _ => from.to_owned(),
@@ -174,11 +186,8 @@ fn repair_overlaps(p: &mut Project) {
 fn check(p: &Project) -> Result<()> {
     const LIMIT: i64 = crate::TIMELINE_LIMIT;
     // 1 to 1000 fps, both parts small enough for FFmpeg's i32 fractions.
-    let (num, den) = (p.rate.num, p.rate.den);
-    ensure!(
-        den > 0 && num >= den && num / den <= 1000 && num <= i32::MAX as u32,
-        "잘못된 프레임 속도"
-    );
+    let rate = |r: crate::Rate| r.den > 0 && r.num >= r.den && r.num / r.den <= 1000 && r.num <= i32::MAX as u32;
+    ensure!(rate(p.rate), "잘못된 프레임 속도");
     ensure!(p.next_id < u32::MAX / 2, "잘못된 번호");
     ensure!(
         SIDES.contains(&p.size.0) && SIDES.contains(&p.size.1),
@@ -193,7 +202,8 @@ fn check(p: &Project) -> Result<()> {
         ensure!(
             m.video
                 .as_ref()
-                .is_none_or(|v| v.rate.den > 0 && v.rate.num >= v.rate.den && v.width > 0 && v.height > 0),
+                // The first film gives the project its rate.
+                .is_none_or(|v| rate(v.rate) && v.width > 0 && v.height > 0),
             "잘못된 영상 정보"
         );
         match &m.generated {

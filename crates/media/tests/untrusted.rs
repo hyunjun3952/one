@@ -131,3 +131,38 @@ fn sound_of_a_few_samples_a_second_is_refused() {
     assert!(peaks(&slow, (0, 1)).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// A file may give its colours any number. An unknown one was taken for a kind there is, by a jump that could lead
+/// anywhere.
+#[test]
+fn colours_of_an_unknown_kind_are_left_out() {
+    one_media::init().unwrap();
+    let d = dir("colours");
+    let film = d.join("v.mkv");
+    let tags = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+    let source = format!("testsrc=s=64x36:r=10:d=1,format=yuv420p,{tags}");
+    ffmpeg(&["-f", "lavfi", "-i", &source, "-c:v", "ffv1", film.to_str().unwrap()]);
+    let plain = std::fs::read(&film).unwrap();
+    // Matroska's matrix, range, transfer and primaries, each one byte long.
+    let mut at = [0xb1, 0xb9, 0xba, 0xbb].map(|id| {
+        let element = [0x55, id, 0x81];
+        plain.windows(3).position(|w| w == element).unwrap()
+    });
+    at.sort();
+    assert_eq!(at[3] - at[0], 12, "the four follow each other");
+    for number in [19, 65, 255, 0x1000, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+        for id in [0xb1, 0xba] {
+            // One of the four with a number four bytes long, and an empty space for the rest.
+            let mut colours = vec![0x55, id, 0x84];
+            colours.extend(u32::to_be_bytes(number));
+            colours.extend([0xec, 0x87, 0, 0, 0, 0, 0, 0, 0]);
+            let mut crafted = plain.clone();
+            crafted[at[0]..at[0] + 16].copy_from_slice(&colours);
+            one_core::write_whole(&film, crafted).unwrap();
+            let info = probe(&film).unwrap();
+            let frame = Cursor::open(&film).unwrap().frame_at(info.duration / 2).unwrap();
+            assert_eq!(frame.colour, one_media::Colour::usual(36), "{id:x} {number:x}");
+        }
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}

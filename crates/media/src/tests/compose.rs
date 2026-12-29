@@ -10,7 +10,7 @@ const BT709: Colour = Colour {
 };
 
 fn flat(size: (u32, u32), y: u8, bt709: bool) -> Frame {
-    let mut nv12 = blank(size.0, size.1, false);
+    let mut nv12 = blank(size.0, size.1, false).unwrap();
     nv12.data_mut(0).fill(y);
     Frame {
         pts: 0,
@@ -287,7 +287,8 @@ fn a_see_through_picture_over_the_whole_canvas_is_drawn_like_a_moved_one() {
 
 /// Every value differs from its neighbours, so that a sample read from the wrong place shows.
 fn noise(size: (u32, u32), seed: u32, full_range: bool) -> Frame {
-    let mut nv12 = blank(size.0, size.1, full_range);
+    // Rows as far apart as when the fingerprints were taken: the bytes between them take from the noise too.
+    let mut nv12 = frame::Video::new(Pixel::NV12, size.0, size.1);
     let mut state = seed;
     for plane in 0..2 {
         for byte in nv12.data_mut(plane) {

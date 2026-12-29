@@ -565,6 +565,7 @@ impl Source {
         if !self.demux.decode(&mut self.decoder, &mut raw)? {
             return Ok(None);
         }
+        forget_unknown_colours(&mut raw);
         if self.hardware {
             // FFmpeg falls back to the CPU on its own for a format NVDEC lacks, without threads: refuse it.
             ensure!(raw.format() == Pixel::CUDA, "not decoded on the GPU");
@@ -586,6 +587,25 @@ impl Source {
             return Ok(Some(Picture::Ready(Arc::new(still_frame(&raw, pts, self.turn)?))));
         }
         Ok(Some(Picture::Decoded { pts, raw }))
+    }
+}
+
+/// A file gives its colours in numbers of its own choice, and FFmpeg passes on those that stand for nothing. An enum
+/// must never hold one, so they are taken out before anything asks for the colours.
+fn forget_unknown_colours(picture: &mut frame::Video) {
+    use ff::ffi::{AVColorRange::*, AVColorSpace::*, AVColorTransferCharacteristic::*};
+    // SAFETY: the fields of a frame of our own, each an enum of the size of an `i32`, and read as that.
+    unsafe {
+        let picture = picture.as_mut_ptr();
+        if !(0..AVCOL_SPC_NB as i32).contains(&(&raw const (*picture).colorspace).cast::<i32>().read()) {
+            (*picture).colorspace = AVCOL_SPC_UNSPECIFIED;
+        }
+        if !(0..AVCOL_RANGE_NB as i32).contains(&(&raw const (*picture).color_range).cast::<i32>().read()) {
+            (*picture).color_range = AVCOL_RANGE_UNSPECIFIED;
+        }
+        if !(0..AVCOL_TRC_NB as i32).contains(&(&raw const (*picture).color_trc).cast::<i32>().read()) {
+            (*picture).color_trc = AVCOL_TRC_UNSPECIFIED;
+        }
     }
 }
 

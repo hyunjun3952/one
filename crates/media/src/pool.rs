@@ -31,6 +31,14 @@ pub(crate) fn make_room(bytes: &mut Vec<u8>, size: usize) -> Result<()> {
     bytes.try_reserve_exact(more).ok().context(FULL)
 }
 
+/// `size` zeros, for one value of every pixel.
+pub(crate) fn filled(size: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    make_room(&mut bytes, size)?;
+    bytes.resize(size, 0);
+    Ok(bytes)
+}
+
 /// Buffers of one size, which come back when the last picture in them is let go. All who ask for the same size share
 /// them, so that what one is done with serves the next; they are freed once nobody holds the pool.
 pub(crate) struct Pool(Arc<Buffers>);

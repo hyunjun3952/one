@@ -89,7 +89,13 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and (Pos('|avcodec', Kept) > 0) then
   begin
-    DeleteOld('av*.dll');
-    DeleteOld('sw*.dll');
+    // By their whole names: the user may have picked a folder that holds other programs too.
+    DeleteOld('avcodec-*.dll');
+    DeleteOld('avdevice-*.dll');
+    DeleteOld('avfilter-*.dll');
+    DeleteOld('avformat-*.dll');
+    DeleteOld('avutil-*.dll');
+    DeleteOld('swresample-*.dll');
+    DeleteOld('swscale-*.dll');
   end;
 end;
