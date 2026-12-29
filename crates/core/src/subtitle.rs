@@ -434,7 +434,8 @@ impl Project {
         cues.dedup_by(|next, first| {
             let same = next.start == first.start;
             if same {
-                first.text = format!("{}\n{}", first.text, next.text);
+                first.text += "\n";
+                first.text += &next.text;
                 first.duration = first.duration.max(next.duration);
             }
             same
@@ -452,9 +453,12 @@ impl Project {
 /// The cues of a SubRip, WebVTT or SAMI file, told apart by what is in it, and how many entries had to be left out
 /// because their times cannot be read.
 pub fn read_cues(text: &str) -> anyhow::Result<(Vec<Cue>, usize)> {
+    // The words of a SubRip file may say `<sync ` too, but only after a time.
+    let sync = text.to_ascii_lowercase().find("<sync ");
+    let smi = sync.is_some_and(|at| !text[..at].lines().any(srt::timed));
     if text.trim_start_matches('\u{feff}').starts_with("WEBVTT") {
         web::vtt::read(text)
-    } else if text.to_ascii_lowercase().contains("<sync ") {
+    } else if smi {
         web::smi::read(text)
     } else {
         srt::read(text)
@@ -498,6 +502,14 @@ impl SubtitleFormat {
     }
 }
 
+/// What stands between the `open` at the start of `text` and the `close` after it. None when another `open` comes first,
+/// which also keeps a file of nothing but opening brackets from being read to its end for each.
+fn enclosed(text: &str, open: char, close: char) -> Option<&str> {
+    let text = text.strip_prefix(open)?;
+    let end = text.find([open, close])?;
+    text[end..].starts_with(close).then(|| &text[..end])
+}
+
 /// SubRip text.
 pub mod srt {
     use super::Cue;
@@ -523,12 +535,18 @@ pub mod srt {
         Some((h * 3600 + m * 60 + s) * SECOND + millis * SECOND / 1000)
     }
 
+    /// Whether the line says when an entry is shown.
+    pub(super) fn timed(line: &str) -> bool {
+        let sides = line.split_once("-->");
+        sides.is_some_and(|(from, to)| time(from).and(time(to)).is_some())
+    }
+
     /// How long the styling at the start of `text` is, if there is any: `<i>`, `</font>`, `{\an8}` and the like.
     fn markup(text: &str) -> Option<usize> {
         if text.starts_with("{\\") {
-            return Some(text.find('}')? + 1);
+            return Some(super::enclosed(text, '{', '}')?.len() + 2);
         }
-        let (inside, _) = text.strip_prefix('<')?.split_once('>')?;
+        let inside = super::enclosed(text, '<', '>')?;
         let name = inside
             .strip_prefix('/')
             .unwrap_or(inside)
@@ -569,10 +587,6 @@ pub mod srt {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
         // A line of only spaces separates entries too, but not in WebVTT: YouTube's cues begin or end with one.
         let blank = |l: &str| loose && l.trim().is_empty();
-        let timed = |l: &str| {
-            let sides = l.split_once("-->");
-            sides.is_some_and(|(from, to)| time(from).and(time(to)).is_some())
-        };
         let mut lines: Vec<&str> = Vec::new();
         for l in text.lines() {
             // Some files leave out the blank line: a number with a time under it begins an entry all the same.
@@ -597,7 +611,11 @@ pub mod srt {
                 let more = block.trim();
                 let number = more.chars().all(|c| c.is_ascii_digit());
                 if let Some(cue) = cues.last_mut().filter(|_| open && !number) {
-                    cue.text = format!("{}\n{}", cue.text, plain(more, markup)).trim().to_owned();
+                    let more = plain(more, markup);
+                    if !cue.text.is_empty() && !more.is_empty() {
+                        cue.text.push('\n');
+                    }
+                    cue.text += &more;
                 }
                 continue;
             };
@@ -636,9 +654,18 @@ pub mod srt {
                 ms % 1000
             )
         };
-        // A blank line would end the entry early.
-        let text: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-        format!("{} --> {}\n{}\n\n", clock(cue.start), clock(cue.end()), text.join("\n"))
+        // A blank line would end the entry early, and a time in the text begin another.
+        let text = text.replace('\r', "\n");
+        let lines = text.lines().filter(|l| !l.trim().is_empty());
+        let lines = lines.map(|l| {
+            if timed(l) {
+                l.replace("-->", "→")
+            } else {
+                l.to_owned()
+            }
+        });
+        let text = lines.collect::<Vec<_>>().join("\n");
+        format!("{} --> {}\n{}\n\n", clock(cue.start), clock(cue.end()), text)
     }
 }
 

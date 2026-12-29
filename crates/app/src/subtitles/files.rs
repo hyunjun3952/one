@@ -49,6 +49,8 @@ impl App {
     }
 
     pub(crate) fn read_subtitles(path: &std::path::Path) -> anyhow::Result<(Vec<Cue>, usize)> {
+        // A film's subtitles are under 1 MB, and the window waits while they are read.
+        anyhow::ensure!(std::fs::metadata(path)?.len() <= 16 << 20, "16MB보다 큰 자막 파일");
         let bytes = std::fs::read(path)?;
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
@@ -128,13 +130,16 @@ impl App {
         self.save_text(path, &text);
     }
 
+    /// Whether the project uses the file: by name for one that is gone, by what it is for one spelled another way.
+    pub(crate) fn is_source(&self, path: &std::path::Path) -> bool {
+        let root = self.editor.root();
+        root.files_read().iter().any(|f| f == path) || one_media::refuse_source(&root, path).is_err()
+    }
+
     /// Writes a text export, never over a media file or a project.
     pub(crate) fn save_text(&mut self, path: &std::path::Path, text: &str) {
-        // By name for a file that is gone, by what it is for one spelled another way.
-        let root = self.editor.root();
-        let is_source = root.files_read().iter().any(|f| f == path) || one_media::refuse_source(&root, path).is_err();
         // Any project file, not only one this build opens: a newer or damaged one is still the user's work.
-        let result = if is_source || one_core::is_project(path) {
+        let result = if self.is_source(path) || one_core::is_project(path) {
             Err(std::io::Error::other("원본이나 프로젝트 파일에는 저장할 수 없습니다"))
         } else {
             one_core::write_whole(path, text)

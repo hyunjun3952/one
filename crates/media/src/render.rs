@@ -135,7 +135,7 @@ impl Renderer {
                         nv12,
                         colour,
                         turn: 0,
-                        alpha,
+                        alpha: alpha.map(Arc::new),
                     }))
                 }
             };
@@ -213,7 +213,7 @@ pub(crate) fn lettering(text: Option<&Bitmap>, size: (u32, u32)) -> Frame {
         nv12,
         colour,
         turn: 0,
-        alpha: Some(alpha),
+        alpha: Some(Arc::new(alpha)),
     }
 }
 

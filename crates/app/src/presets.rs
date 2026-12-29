@@ -129,7 +129,10 @@ impl App {
         match choice {
             Some(Choice::Apply(i)) => {
                 let look = self.presets.looks[i].1.clone();
-                self.editor.edit(|p| p.set_look(clip, look));
+                let (files, project) = (Vec::from_iter(look.lut.clone()), self.editor.path.clone());
+                self.reach(&files, &project, move |app| {
+                    app.editor.edit(|p| p.set_look(clip, look));
+                });
             }
             Some(Choice::Delete(i)) => {
                 self.presets.looks.remove(i);
@@ -153,7 +156,10 @@ impl App {
         match choice {
             Some(Choice::Apply(i)) => {
                 let style = self.presets.styles[i].1.clone();
-                self.editor.edit(|p| p.style = style.clamped());
+                let (files, project) = ([style.font.clone().into()], self.editor.path.clone());
+                self.reach(&files, &project, move |app| {
+                    app.editor.edit(|p| p.style = style.clamped());
+                });
             }
             Some(Choice::Delete(i)) => {
                 self.presets.styles.remove(i);

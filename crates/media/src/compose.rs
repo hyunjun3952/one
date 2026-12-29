@@ -324,7 +324,7 @@ impl Canvas {
             height: from.1.div_ceil(step as u32) as usize,
             step,
         });
-        let alpha = source.alpha.as_deref().map(|data| Plane {
+        let alpha = source.alpha.as_ref().map(|data| Plane {
             data,
             stride: from.0 as usize,
             width: from.0 as usize,
@@ -503,7 +503,7 @@ impl Canvas {
             nv12: share(&filtered.nv12)?,
             colour: self.colour,
             turn: 0,
-            alpha: Some(inside),
+            alpha: Some(Arc::new(inside)),
         };
         let mut result = share(&colour.nv12)?;
         self.draw(&mut result, None, &over, Transform::default(), 1.0, Blend::Normal)?;

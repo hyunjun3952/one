@@ -68,19 +68,27 @@ impl App {
         }
     }
 
-    fn restore_version(&mut self, path: &Path) {
-        self.pause();
-        // The version replaces the whole project: out of any sequence first, as its way out would have it.
-        self.leave_sequences();
-        match self.editor.restore_version(path) {
-            Ok(()) => {
-                self.timeline.selected.clear();
-                self.timeline.cue = None;
-                self.playhead = self.editor.clamp(self.playhead);
-                self.message = "버전으로 되돌림".into();
+    pub(crate) fn restore_version(&mut self, path: &Path) {
+        match one_core::load(path) {
+            Ok(version) => {
+                let project = self.editor.path.clone();
+                self.reach(&crate::network::paths(&version), &project, |app| {
+                    app.replace_with(version);
+                });
             }
             Err(e) => self.fail(format!("버전 열기 실패: {e:#}")),
         }
+    }
+
+    fn replace_with(&mut self, version: one_core::Project) {
+        self.pause();
+        // The version replaces the whole project: out of any sequence first, as its way out would have it.
+        self.leave_sequences();
+        self.editor.restore_version(version);
+        self.timeline.selected.clear();
+        self.timeline.cue = None;
+        self.playhead = self.editor.clamp(self.playhead);
+        self.message = "버전으로 되돌림".into();
     }
 }
 

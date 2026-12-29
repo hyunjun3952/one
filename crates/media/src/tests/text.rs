@@ -164,3 +164,46 @@ fn a_word_cut_in_two_is_still_one_word() {
     let (long, last) = (lit(0), lit(1));
     assert!(last > 0 && long > last * 20, "{long} {last}");
 }
+
+/// Letters are scaled by the height of a line that the font names: of almost none, one took 700 GB and ended the program.
+#[test]
+fn a_font_with_impossible_measures_draws_nothing_larger_than_the_picture() {
+    let make = |[ascent, descent, gap]: [i16; 3], advance: Option<u16>| {
+        let mut font = default_font().to_vec();
+        let table = |font: &[u8], tag: &[u8]| {
+            let entry = font[12..].chunks(16).find(|r| r.starts_with(tag)).unwrap();
+            let word = |at: usize| u32::from_be_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+            word(8)..word(8) + word(12)
+        };
+        let measures = [ascent, descent, gap].map(i16::to_be_bytes).concat();
+        for (tag, at) in [(b"hhea", 4), (b"OS/2", 68)] {
+            let start = table(&font, tag).start + at;
+            font[start..start + 6].copy_from_slice(&measures);
+        }
+        let widths = table(&font, b"hmtx");
+        if let Some(advance) = advance {
+            for width in font[widths].chunks_mut(4) {
+                width[..2].copy_from_slice(&advance.to_be_bytes());
+            }
+        }
+        font
+    };
+    let style = SubtitleStyle::default();
+    for font in [
+        make([1, 0, 0], None),
+        make([1, 0, i16::MAX], None),
+        make([1900, -500, i16::MAX], None),
+        make([1900, -500, i16::MIN], None),
+        make([1900, -500, 0], Some(u16::MAX)),
+        make([1, 0, i16::MAX], Some(u16::MAX)),
+    ] {
+        let fallback = default_font();
+        if Face::new(&font, 1.0).is_none() {
+            continue; // `font_bytes` gives the program's own instead.
+        }
+        if let Some(b) = draw([&font, fallback], "가나 ab\n다", &style, (640, 360), None) {
+            assert!(b.width <= 1280 && b.height <= 720, "{} x {}", b.width, b.height);
+        }
+    }
+    assert!(Face::new(&make([1, 0, i16::MAX], None), 1.0).is_none());
+}

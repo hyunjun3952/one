@@ -1,8 +1,11 @@
 //! Draws decoded NV12 frames: upload two planes each, convert to RGB in the shader, mix, then show.
-use crate::playback::Layers;
+use crate::playback::{Errors, Layers};
+use crate::sync::Locked;
 use eframe::{egui, egui_wgpu, wgpu};
 use one_media::{Frame, Placement, place};
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 const SHADER: &str = r#"
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
@@ -85,6 +88,53 @@ fn pipeline(
     })
 }
 
+/// What `make` makes of `bytes` bytes, or None when there is no memory for it, which would end the program otherwise.
+fn if_room<T>(device: &wgpu::Device, bytes: usize, make: impl FnOnce() -> T) -> Option<T> {
+    one_media::leave_some(bytes).ok()?;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let made = make();
+    // Ready at once on a native device.
+    let error = pin!(scope.pop()).poll(&mut Context::from_waker(Waker::noop()));
+    matches!(error, Poll::Ready(None)).then_some(made)
+}
+
+/// Copies a plane of `f` to the `width` x `height` texture made for it. Not by `Queue::write_texture`: a large picture
+/// that it has no memory for is the end of the device.
+fn send(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    f: &Frame,
+    plane: usize,
+    texture: &wgpu::Texture,
+) -> Option<()> {
+    let (width, height) = (texture.width() as usize * (plane + 1), texture.height() as usize);
+    let row = width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+    let buffer = if_room(device, row * height, || {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * height) as u64,
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        })
+    })?;
+    let mut to = buffer.get_mapped_range_mut(..).expect("mapped when it was made");
+    for (y, line) in f.nv12.data(plane).chunks(f.nv12.stride(plane)).take(height).enumerate() {
+        to.slice(y * row..y * row + width).copy_from_slice(&line[..width]);
+    }
+    drop(to);
+    buffer.unmap();
+    let from = wgpu::TexelCopyBufferInfo {
+        buffer: &buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row as u32),
+            rows_per_image: None,
+        },
+    };
+    encoder.copy_buffer_to_texture(from, texture.as_image_copy(), texture.size());
+    Some(())
+}
+
 /// The textures and values of one layer.
 struct Planes {
     size: (u32, u32),
@@ -129,7 +179,7 @@ impl Nv12 {
         }
     }
 
-    fn planes(&self, device: &wgpu::Device, size: (u32, u32)) -> Planes {
+    fn planes(&self, device: &wgpu::Device, size: (u32, u32)) -> Option<Planes> {
         let texture = |(width, height): (u32, u32), format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -146,8 +196,10 @@ impl Nv12 {
                 view_formats: &[],
             })
         };
-        let y = texture(size, wgpu::TextureFormat::R8Unorm);
-        let uv = texture((size.0.div_ceil(2), size.1.div_ceil(2)), wgpu::TextureFormat::Rg8Unorm);
+        let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+        let pixels = size.0 as usize * size.1 as usize;
+        let y = if_room(device, pixels, || texture(size, wgpu::TextureFormat::R8Unorm))?;
+        let uv = if_room(device, pixels / 2, || texture(half, wgpu::TextureFormat::Rg8Unorm))?;
         let (y_view, uv_view) = (y.create_view(&Default::default()), uv.create_view(&Default::default()));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -177,23 +229,31 @@ impl Nv12 {
                 },
             ],
         });
-        Planes {
+        Some(Planes {
             size,
             y,
             uv,
             uniform,
             bind,
             uploaded: None,
-        }
+        })
     }
 
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layers: &[Layer], canvas: [f32; 2]) {
+    /// None when there is no memory for them.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        layers: &[Layer],
+        canvas: [f32; 2],
+    ) -> Option<()> {
         // The textures and the last frame of a layer that is gone go with it.
         self.layers.truncate(layers.len());
         for (i, (f, placement, opacity)) in layers.iter().enumerate() {
             let size = (f.nv12.width(), f.nv12.height());
             if self.layers.get(i).is_none_or(|p| p.size != size) {
-                let planes = self.planes(device, size);
+                let planes = self.planes(device, size)?;
                 if i < self.layers.len() {
                     self.layers[i] = planes;
                 } else {
@@ -202,23 +262,8 @@ impl Nv12 {
             }
             let p = &mut self.layers[i];
             if p.uploaded.as_ref().is_none_or(|u| !Arc::ptr_eq(u, f)) {
-                let chroma = (size.0.div_ceil(2), size.1.div_ceil(2));
-                for (plane, texture, (width, height)) in [(0, &p.y, size), (1, &p.uv, chroma)] {
-                    queue.write_texture(
-                        texture.as_image_copy(),
-                        f.nv12.data(plane),
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(f.nv12.stride(plane) as u32),
-                            rows_per_image: None,
-                        },
-                        wgpu::Extent3d {
-                            width,
-                            height,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                }
+                send(device, encoder, f, 0, &p.y)?;
+                send(device, encoder, f, 1, &p.uv)?;
                 p.uploaded = Some(f.clone());
             }
             let mut values = [0.0f32; UNIFORM];
@@ -229,6 +274,7 @@ impl Nv12 {
             }
             queue.write_buffer(&p.uniform, 0, &values.map(f32::to_ne_bytes).concat());
         }
+        Some(())
     }
 
     fn mixed(&self, device: &wgpu::Device, size: (u32, u32)) -> Mixed {
@@ -264,7 +310,8 @@ impl Nv12 {
         Mixed { size, view, bind }
     }
 
-    /// Uploads the layers and mixes them, `pixels` large. `draw` then shows the result.
+    /// Uploads the layers and mixes them, `pixels` large. `draw` then shows the result, which is black when this is
+    /// false: there is no memory for them.
     fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -273,8 +320,11 @@ impl Nv12 {
         layers: &[Layer],
         canvas: [f32; 2],
         pixels: (u32, u32),
-    ) {
-        self.upload(device, queue, layers, canvas);
+    ) -> bool {
+        let fits = self.upload(device, queue, encoder, layers, canvas).is_some();
+        if !fits {
+            self.layers.clear();
+        }
         if self.mixed.as_ref().is_none_or(|m| m.size != pixels) {
             self.mixed = Some(self.mixed(device, pixels));
         }
@@ -295,6 +345,7 @@ impl Nv12 {
             pass.set_bind_group(0, &p.bind, &[]);
             pass.draw(0..4, 0..1);
         }
+        fits
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -312,6 +363,7 @@ struct Paint {
     rect: egui::Rect,
     layers: Vec<Layer>,
     canvas: [f32; 2],
+    errors: Errors,
 }
 
 impl egui_wgpu::CallbackTrait for Paint {
@@ -332,9 +384,10 @@ impl egui_wgpu::CallbackTrait for Paint {
         }
         .viewport_in_pixels();
         let pixels = (viewport.width_px.max(1) as u32, viewport.height_px.max(1) as u32);
-        res.get_mut::<Nv12>()
-            .unwrap()
-            .prepare(device, queue, encoder, &self.layers, self.canvas, pixels);
+        let nv12 = res.get_mut::<Nv12>().unwrap();
+        if !nv12.prepare(device, queue, encoder, &self.layers, self.canvas, pixels) {
+            *self.errors.locked() = Some("화면 표시 실패: 메모리가 부족합니다".to_owned());
+        }
         Vec::new()
     }
 
@@ -349,7 +402,7 @@ impl egui_wgpu::CallbackTrait for Paint {
 }
 
 /// Draws the layers into `rect`, which shows a canvas of `size` pixels. Placement matches the export.
-pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers: Layers) {
+pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers: Layers, errors: Errors) {
     let layers = layers
         .into_iter()
         .map(|(f, t, opacity)| {
@@ -361,6 +414,7 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers
         rect,
         layers,
         canvas: [size.0 as f32, size.1 as f32],
+        errors,
     };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, paint));
 }

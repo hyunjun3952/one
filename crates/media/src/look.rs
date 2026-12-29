@@ -4,7 +4,7 @@ mod filters;
 mod lut;
 
 use crate::compose::{byte, cores, from_rgb, parallel_rows, to_rgb, turned, upright_size, weights};
-use crate::pool::Pool;
+use crate::pool::{Pool, make_room};
 use crate::{Colour, Frame};
 use anyhow::Result;
 use ff::{frame, util::format::Pixel};
@@ -80,9 +80,11 @@ fn wheel(look: &Look, i: usize, v: f32) -> f32 {
 }
 
 /// Opacity of every luma pixel after keying and masking.
-fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
+fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Result<Vec<u8>> {
     let (w, h) = (source.nv12.width() as usize, source.nv12.height() as usize);
-    let mut alpha = vec![0; w * h];
+    let mut alpha = Vec::new();
+    make_room(&mut alpha, w * h)?;
+    alpha.resize(w * h, 0);
     let key = key.map(|k| {
         let rgb = k.color.map(|v| v as f32 / 255.0);
         let [_, cb, cr] = from_rgb(rgb, source.colour);
@@ -129,13 +131,13 @@ fn cut_out(source: &Frame, key: Option<Key>, mask: Option<Mask>) -> Vec<u8> {
                     *keep = ((far / 112.0 - tolerance) / softness).clamp(0.0, 1.0);
                 }
             }
-            let before = source.alpha.as_deref().map(|alpha| &alpha[y * w..][..w]);
+            let before = source.alpha.as_ref().map(|alpha| &alpha[y * w..][..w]);
             for (x, a) in line.iter_mut().enumerate() {
                 *a = byte(before.map_or(255.0, |b| b[x] as f32) * shape(x, y, keeps[x / 2]));
             }
         }
     });
-    alpha
+    Ok(alpha)
 }
 
 /// `hypot` takes many times as long, to be right for numbers far from any here.
@@ -287,6 +289,8 @@ fn colour(from: &frame::Video, to: &mut frame::Video, table: &Baked, chroma_to: 
 fn grade(source: &Frame, look: &Look, table: Option<&Baked>, room: &mut Room) -> Result<Frame> {
     let Room { pool, bytes } = room;
     let (w, h) = (source.nv12.width(), source.nv12.height());
+    // The luma of a picture from the pool: no step works on more at once.
+    make_room(bytes, (w as usize).next_multiple_of(64) * h as usize)?;
     let mut despilled = None;
     if let Some(key) = look.key {
         let picture = despilled.insert(Pool::copy(pool, &source.nv12)?);
@@ -309,7 +313,7 @@ fn grade(source: &Frame, look: &Look, table: Option<&Baked>, room: &mut Room) ->
         vignette(&mut nv12, source.colour.full_range, look.vignette);
     }
     let alpha = if look.key.is_some() || look.mask.is_some() {
-        Some(cut_out(source, look.key, look.mask))
+        Some(Arc::new(cut_out(source, look.key, look.mask)?))
     } else {
         source.alpha.clone()
     };

@@ -1,5 +1,5 @@
 //! What a file is: its length, the size and rate of its picture, its sound streams.
-use crate::demux::{Demux, container_start, open, read_packet};
+use crate::demux::{Demux, alone, container_start, open, open_by, read_packet};
 use anyhow::{Context, Result, bail, ensure};
 use ff::{codec, format, media::Type, util::mathematics::rescale::Rescale as _};
 use ffmpeg_next as ff;
@@ -38,13 +38,14 @@ pub fn probe(path: &Path) -> Result<Info> {
     let audio_streams = audio_streams(&input, false).len() as u32;
     let video = match shown {
         Some(((width, height), rate, sideways)) => {
-            // A camera says it in a photo's EXIF.
-            let sideways = sideways
-                || picture
-                    && first_picture(input)?
-                        .as_ref()
-                        .and_then(orientation)
-                        .is_some_and(|m| m[0] == 0);
+            // Of a picture file only the decoder knows the size, and how it is turned a camera says in its EXIF.
+            let ((width, height), sideways) = if picture {
+                let raw = first_picture(input)?.context("사진을 읽을 수 없습니다")?;
+                let sideways = orientation(&raw).is_some_and(|m| m[0] == 0);
+                ((raw.width(), raw.height()), sideways)
+            } else {
+                ((width, height), sideways)
+            };
             let (width, height) = if sideways { (height, width) } else { (width, height) };
             (width >= 2 && height >= 2).then_some(VideoInfo { width, height, rate })
         }
@@ -92,7 +93,7 @@ fn measure(path: &Path, input: &mut format::context::Input) -> Result<i64> {
     let start = container_start(input);
     let matroska = input.format().name().starts_with("matroska");
     let tail = if matroska { header_and_tail(path) } else { None };
-    let end = tail.and_then(|url| last_packet_end(&mut format::input(&url).ok()?).ok()?);
+    let end = tail.and_then(|url| last_packet_end(&mut open_by("concat,subfile,file", url.as_ref()).ok()?).ok()?);
     let end = match end {
         Some(end) => Some(end),
         None => last_packet_end(input)?,
@@ -255,6 +256,7 @@ fn first_picture(input: format::context::Input) -> Result<Option<ff::frame::Vide
     let index = picture_stream(&input).context("no video stream")?.index();
     let mut demux = Demux::new(input, index);
     let mut decoder = demux.decoder()?.video()?;
+    let _alone = alone();
     let mut raw = ff::frame::Video::empty();
     Ok(demux.decode(&mut decoder, &mut raw)?.then_some(raw))
 }
