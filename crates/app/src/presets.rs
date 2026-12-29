@@ -173,7 +173,7 @@ impl App {
                 self.save_presets();
             }
             Some(Choice::Save(name)) => {
-                put(&mut self.presets.styles, &name, self.editor.project.style.clone());
+                put(&mut self.presets.styles, &name, self.editor.project().style.clone());
                 if self.save_presets() {
                     self.message = format!("\"{name}\" 프리셋 저장");
                 }

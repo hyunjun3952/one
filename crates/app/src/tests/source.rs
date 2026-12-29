@@ -30,7 +30,7 @@ fn mark(app: &mut App, from: Time, to: Time) {
 
 /// Start, length and source start of the picture clips, in seconds.
 fn picture(app: &App) -> Vec<(Time, Time, Time)> {
-    let clips = &app.editor.project.tracks[0].clips;
+    let clips = &app.editor.project().tracks[0].clips;
     clips
         .iter()
         .map(|c| (c.start / SECOND, c.duration / SECOND, c.source_in / SECOND))
@@ -161,10 +161,10 @@ fn dragging_the_bar_under_a_source_scrubs_it() {
 fn no_title_or_adjustment_is_added_while_a_source_is_open() {
     let (mut app, media) = app("title");
     app.open_source(media);
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     app.add_title(0);
     app.add_adjustment();
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
 }
 
 #[test]

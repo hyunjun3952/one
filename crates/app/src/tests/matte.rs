@@ -35,7 +35,7 @@ fn a_search_ends_with_its_project_and_its_result_stays_with_its_file() {
         p.add_media("b.mp4".into(), 4 * SECOND, None, 1);
     });
     app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(found(Matte::default()))));
-    assert!(app.editor.project.media[0].matte.is_none());
+    assert!(app.editor.project().media[0].matte.is_none());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -69,7 +69,7 @@ fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
     app.editor.edit(|p| {
         p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
     });
-    let media = app.editor.project.media[0].id;
+    let media = app.editor.project().media[0].id;
     let running = || Removing {
         media,
         path: "a.mp4".into(),
@@ -91,7 +91,7 @@ fn the_search_window_shows_its_stage_and_can_be_cancelled_or_finish() {
     app.matting = Some(job);
     probe.words(|ui| app.matting_ui(ui.ctx()));
     assert!(app.matting.is_none());
-    assert_eq!(app.editor.project.media[0].matte, Some(Matte::default()));
+    assert_eq!(app.editor.project().media[0].matte, Some(Matte::default()));
     assert_eq!(app.message, "배경 제거 완료");
 }
 
@@ -108,7 +108,7 @@ fn the_background_switch_is_offered_for_video_and_says_what_is_not_searched_yet(
         let m = p.add_media("a.mp4".into(), 4 * SECOND, Some(video), 0);
         p.append(m);
     });
-    let clip = app.editor.project.clips().next().unwrap().id;
+    let clip = app.editor.project().clips().next().unwrap().id;
     let mut look = Look::default();
     let mut probe = crate::tests::probe::Probe::default();
     if !one_media::MATTING {
@@ -135,16 +135,16 @@ fn found_mattes_are_one_undo_step_and_a_failure_changes_nothing() {
     let data = crate::tests::support::data_dir("matte-app");
     let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
     app.finish_matte(media, "a.mp4".as_ref(), Err("모델 없음".to_owned()));
-    assert!(app.editor.project.media[0].matte.is_none());
+    assert!(app.editor.project().media[0].matte.is_none());
     let matte = Matte {
         path: "m.zip".into(),
         ..Matte::default()
     }
     .with((0, 4 * SECOND));
     app.finish_matte(media, "a.mp4".as_ref(), Ok(Some(found(matte.clone()))));
-    assert_eq!(app.editor.project.media[0].matte, Some(matte));
+    assert_eq!(app.editor.project().media[0].matte, Some(matte));
     app.editor.undo();
-    assert!(app.editor.project.media[0].matte.is_none());
+    assert!(app.editor.project().media[0].matte.is_none());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -177,7 +177,7 @@ fn a_found_background_is_turned_off_and_on_again_and_kept() {
     });
     let label = "배경 제거";
     for on in [false, true] {
-        let mut look = app.editor.project.clip(clip).unwrap().look.clone();
+        let mut look = app.editor.project().clip(clip).unwrap().look.clone();
         let mut probe = crate::tests::probe::Probe::default();
         probe.click(label, |ui| app.matte_controls(ui, &mut Vec::new(), &mut look, clip));
         assert_eq!(look.matte, on);
@@ -204,7 +204,7 @@ fn a_matte_waits_while_another_sequence_is_open() {
         let clip = p.group(added).next().unwrap().id;
         sequence = p.nest(&[clip]).unwrap();
     });
-    let sequence = app.editor.project.group(sequence).next().unwrap().media;
+    let sequence = app.editor.project().group(sequence).next().unwrap().media;
     let job = Removing {
         media,
         path: "a.mp4".into(),
@@ -224,6 +224,6 @@ fn a_matte_waits_while_another_sequence_is_open() {
     assert!(app.editor.close_sequence());
     app.matting_done();
     assert!(app.matting.is_none());
-    assert!(app.editor.project.media(media).unwrap().matte.is_some());
+    assert!(app.editor.project().media(media).unwrap().matte.is_some());
     let _ = std::fs::remove_dir_all(data);
 }

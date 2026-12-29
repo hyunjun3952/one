@@ -45,7 +45,7 @@ fn shows_the_same(a: &Clip, b: &Clip) -> bool {
 impl App {
     /// "Movement" in the properties: stabilizing a video clip, or making an adjustment follow what is below it.
     pub(crate) fn motion_controls(&mut self, ui: &mut egui::Ui) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let (id, kind) = if self.selected_adjustment() {
             (self.selected_clip(), Kind::Track)
         } else {
@@ -82,7 +82,7 @@ impl App {
     }
 
     fn analyze_motion(&mut self, clip: u32, kind: Kind) {
-        let project = self.editor.snapshot.clone();
+        let project = self.editor.snapshot().clone();
         let Some(before) = project.clip(clip).cloned() else {
             return;
         };
@@ -166,12 +166,12 @@ impl App {
         let id = job.before.id;
         // By what is in it, not which copy it is: opening a sequence and closing it again makes a new copy
         // of the same project, and the result still fits it.
-        if job.kind == Kind::Track && job.project != self.editor.snapshot {
+        if job.kind == Kind::Track && job.project != *self.editor.snapshot() {
             return self.fail("분석 중 프로젝트가 바뀌어 대상 따라가기를 적용하지 않았습니다".to_owned());
         }
         if !self
             .editor
-            .project
+            .project()
             .clip(id)
             .is_some_and(|c| shows_the_same(c, &job.before))
         {

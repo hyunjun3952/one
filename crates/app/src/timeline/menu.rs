@@ -32,7 +32,7 @@ impl Timeline {
             }
             Menu::Ruler => self.actions_items(ui, &[Marker, MarkIn, MarkOut, ClearMarks, RippleMarks, ZoomFit]),
             Menu::Header(track) => {
-                let Some(t) = editor.project.tracks.get(track) else {
+                let Some(t) = editor.project().tracks.get(track) else {
                     return ui.close();
                 };
                 let (muted, solo, locked, sound) = (t.muted, t.solo, t.locked, t.kind == TrackKind::Audio);
@@ -72,7 +72,7 @@ impl Timeline {
                 self.actions_items(ui, &TRACKS);
             }
             Menu::Empty => {
-                if editor.project.gap_at(self.clicked).is_some() {
+                if editor.project().gap_at(self.clicked).is_some() {
                     self.item(ui, "이 빈자리 당기기", Pick::CloseGap(self.clicked));
                     ui.separator();
                 }

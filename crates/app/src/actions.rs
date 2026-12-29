@@ -75,7 +75,7 @@ impl App {
                 });
             }
             Action::Unlink => {
-                let groups = self.timeline.selected_groups(&self.editor.project);
+                let groups = self.timeline.selected_groups(self.editor.project());
                 self.editor.edit(|p| {
                     p.unlink(&groups);
                 });
@@ -92,7 +92,7 @@ impl App {
             Action::Loop => self.toggle_loop(),
             Action::Guides => self.view.guides ^= true,
             Action::Snap => self.toggle_snapping(),
-            Action::ZoomFit => self.timeline.fit(self.editor.project.duration()),
+            Action::ZoomFit => self.timeline.fit(self.editor.project().duration()),
             Action::Undo => {
                 self.pause();
                 self.editor.undo();
@@ -137,7 +137,7 @@ impl App {
             Action::Shortcuts => self.shortcuts.window ^= true,
             Action::Palette => self.palette = self.palette.is_none().then(String::new),
             Action::OpenSource => {
-                if let Some(media) = target.and_then(|id| self.editor.project.clip(id)).map(|c| c.media) {
+                if let Some(media) = target.and_then(|id| self.editor.project().clip(id)).map(|c| c.media) {
                     self.open_source(media);
                 }
             }

@@ -192,7 +192,7 @@ impl Bench {
     }
 
     fn video(&self) -> (f64, f64) {
-        let c = &self.editor.project.tracks[0].clips[0];
+        let c = &self.editor.project().tracks[0].clips[0];
         (c.start as f64 / SECOND as f64, c.end() as f64 / SECOND as f64)
     }
 }
@@ -315,7 +315,7 @@ fn dragging_a_clip_moves_picture_and_sound_as_one_undo_step() {
     let mut b = Bench::new();
     b.drag(at(5.0), at(8.0));
     assert_eq!(b.video(), (3.0, 13.0));
-    assert_eq!(b.editor.project.tracks[1].clips[0].start, 3 * SECOND);
+    assert_eq!(b.editor.project().tracks[1].clips[0].start, 3 * SECOND);
     b.editor.undo();
     assert_eq!(b.video(), (0.0, 10.0));
 }
@@ -338,7 +338,7 @@ fn a_subtitle_is_selected_moved_and_stretched_with_the_mouse() {
     assert_eq!(b.timeline.cue, Some(SECOND));
     b.drag(on(2.0), on(5.0));
     let cue = |b: &Bench| {
-        let c = &b.editor.project.subtitles[0];
+        let c = &b.editor.project().subtitles[0];
         (c.start / SECOND, c.end() / SECOND)
     };
     assert_eq!((cue(&b), b.timeline.cue), ((4, 6), Some(4 * SECOND)));
@@ -383,21 +383,21 @@ fn a_trim_released_on_the_subtitle_row_ends_there() {
 #[test]
 fn dragging_back_restores_the_original_trim_without_changing_playback_snapshots() {
     let mut b = Bench::new();
-    let id = b.editor.project.tracks[0].clips[0].id;
-    let original = b.editor.project.clone();
+    let id = b.editor.project().tracks[0].clips[0].id;
+    let original = b.editor.project().clone();
     let held = egui::Id::unique("trim");
     b.editor.start_gesture(held);
     b.editor.drag_trim(held, id, Edge::End, 7 * SECOND, 0, 0);
-    let playing = b.editor.snapshot.clone();
+    let playing = b.editor.snapshot().clone();
     b.editor.drag_trim(held, id, Edge::End, 5 * SECOND, 0, 0);
     assert_eq!(b.video(), (0.0, 5.0));
     assert_eq!(playing.tracks[0].clips[0].end(), 7 * SECOND);
     b.editor.drag_trim(held, id, Edge::End, 10 * SECOND, 0, 0);
     b.editor.finish_gesture();
-    assert_eq!(b.editor.project, original);
+    assert_eq!(*b.editor.project(), original);
     b.editor.undo();
     assert!(
-        b.editor.project.clips().next().is_none(),
+        b.editor.project().clips().next().is_none(),
         "only the original append was recorded"
     );
 }
@@ -476,7 +476,7 @@ fn fitting_an_empty_project_goes_back_to_the_normal_zoom() {
 fn fitting_shows_the_whole_project_with_a_margin_at_the_right() {
     let mut b = Bench::new();
     b.timeline.scroll = 3 * SECOND;
-    b.timeline.fit(b.editor.project.duration());
+    b.timeline.fit(b.editor.project().duration());
     assert_eq!(b.timeline.scroll, 0);
     let shown = 880.0 / b.timeline.zoom;
     assert!((10.0..11.0).contains(&shown), "{shown}");
@@ -502,7 +502,7 @@ fn files_dropped_on_the_timeline_are_laid_over_from_the_pointer_on_as_one_undo_s
             .map(|n| p.add_media(n.into(), 2 * SECOND, None, 1))
             .to_vec();
     });
-    let steps = b.editor.revision;
+    let steps = b.editor.revision();
     let to = at(5.0);
     let button = |pressed| crate::tests::support::pointer(to, PointerButton::Primary, pressed, Modifiers::NONE);
     b.frame(vec![Event::PointerMoved(to)]);
@@ -510,13 +510,13 @@ fn files_dropped_on_the_timeline_are_laid_over_from_the_pointer_on_as_one_undo_s
     b.frame(vec![button(true)]);
     b.frame(vec![button(false)]);
     b.frame(vec![]);
-    let sound = b.editor.project.clips().filter(|c| ids.contains(&c.media));
+    let sound = b.editor.project().clips().filter(|c| ids.contains(&c.media));
     let placed: Vec<_> = sound.map(|c| (c.media, c.start / SECOND)).collect();
     assert_eq!(placed, [(ids[0], 5), (ids[1], 7)]);
-    assert!(b.editor.revision > steps);
+    assert!(b.editor.revision() > steps);
     b.editor.undo();
     assert!(
-        b.editor.project.clips().all(|c| !ids.contains(&c.media)),
+        b.editor.project().clips().all(|c| !ids.contains(&c.media)),
         "one undo takes it all back"
     );
 }
@@ -524,12 +524,12 @@ fn files_dropped_on_the_timeline_are_laid_over_from_the_pointer_on_as_one_undo_s
 #[test]
 fn a_drag_keeps_an_unfinished_volume_change() {
     let mut b = Bench::new();
-    let sound = b.editor.project.tracks[1].clips[0].id;
+    let sound = b.editor.project().tracks[1].clips[0].id;
     b.editor
         .gesture(egui::Id::unique("sound"), |p| p.set_sound(sound, 0.5, 0, 0));
     b.drag(at(5.0), at(8.0));
     assert_eq!(b.video(), (3.0, 13.0));
-    assert_eq!(b.editor.project.clip(sound).unwrap().volume, 0.5);
+    assert_eq!(b.editor.project().clip(sound).unwrap().volume, 0.5);
 }
 
 /// The 10 s clip cut at 2 s and 6 s.
@@ -543,7 +543,7 @@ fn three() -> Bench {
 }
 
 fn picture(b: &Bench, i: usize) -> (i64, i64, i64) {
-    let c = &b.editor.project.tracks[0].clips[i];
+    let c = &b.editor.project().tracks[0].clips[i];
     (c.start / SECOND, c.end() / SECOND, c.source_in / SECOND)
 }
 
@@ -554,7 +554,7 @@ fn a_slip_moves_the_source_by_what_the_clip_shows_over_that_stretch() {
     // The drag is one second of the timeline, within the clip at each speed.
     for (speed, from, to, want) in [(100, 4.0, 3.0, 1), (200, 3.5, 2.5, 2), (-100, 4.0, 3.0, -1)] {
         let mut b = three();
-        let group = b.editor.project.tracks[0].clips[1].group;
+        let group = b.editor.project().tracks[0].clips[1].group;
         b.editor.edit(|p| {
             p.set_speed(group, speed);
         });
@@ -570,7 +570,7 @@ fn a_slip_moves_the_source_by_what_the_clip_shows_over_that_stretch() {
 #[test]
 fn a_clip_dragged_to_the_start_lands_on_zero() {
     let mut b = three();
-    let first = b.editor.project.tracks[0].clips[0].group;
+    let first = b.editor.project().tracks[0].clips[0].group;
     b.editor.edit(|p| {
         p.delete(&[first], false);
     });
@@ -578,7 +578,7 @@ fn a_clip_dragged_to_the_start_lands_on_zero() {
     assert_eq!(picture(&b, 0), (2, 6, 2));
     b.playhead = 4 * SECOND + SECOND / 10;
     b.drag(at(2.5), at(0.5));
-    assert_eq!(b.editor.project.tracks[0].clips[0].start, 0);
+    assert_eq!(b.editor.project().tracks[0].clips[0].start, 0);
 }
 
 #[test]
@@ -596,7 +596,7 @@ fn ctrl_drag_slides_the_middle_and_rolls_an_edge() {
 #[test]
 fn only_the_switch_in_a_track_header_turns_the_track_off() {
     let mut b = Bench::new();
-    let muted = |b: &Bench| b.editor.project.tracks[0].muted;
+    let muted = |b: &Bench| b.editor.project().tracks[0].muted;
     let name = pos2(10.0, RULER + ROW / 2.0);
     b.drag(name, name);
     assert!(!muted(&b), "the name is not a button");
@@ -614,19 +614,19 @@ fn the_lock_in_a_track_header_locks_the_track_as_one_undo_step() {
     for row in [0, 1] {
         let lock = Timeline::default().lock(area, row).center();
         b.drag(lock, lock);
-        assert!(b.editor.project.tracks[row].locked);
+        assert!(b.editor.project().tracks[row].locked);
         b.drag(lock, lock);
-        assert!(!b.editor.project.tracks[row].locked);
+        assert!(!b.editor.project().tracks[row].locked);
     }
     b.editor.undo();
-    assert!(b.editor.project.tracks[1].locked);
+    assert!(b.editor.project().tracks[1].locked);
 }
 
 #[test]
 fn a_clip_on_a_locked_track_is_selected_but_not_dragged() {
     let mut b = Bench::new();
     b.editor.edit(|p| p.tracks[0].locked = true);
-    let before = b.editor.project.clone();
+    let before = b.editor.project().clone();
     // Its middle, its end, and with the slip and slide keys: the linked sound stays too.
     for (from, modifiers) in [
         (at(5.0), Modifiers::NONE),
@@ -635,7 +635,7 @@ fn a_clip_on_a_locked_track_is_selected_but_not_dragged() {
         (at(5.0), Modifiers::COMMAND),
     ] {
         b.drag_with(modifiers, from, from + vec2(120.0, 0.0));
-        assert_eq!(b.editor.project, before);
+        assert_eq!(*b.editor.project(), before);
     }
     assert_eq!(b.timeline.selected, [before.tracks[0].clips[0].id]);
 }
@@ -644,7 +644,7 @@ fn a_clip_on_a_locked_track_is_selected_but_not_dragged() {
 fn solo_and_volume_in_a_sound_track_header() {
     let mut b = Bench::new();
     let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 300.0));
-    let sound = |b: &Bench| b.editor.project.tracks[1].clone();
+    let sound = |b: &Bench| b.editor.project().tracks[1].clone();
     let solo = Timeline::default().solo(area, 1);
     b.drag(solo.center(), solo.center());
     assert!(sound(&b).solo);
@@ -653,7 +653,7 @@ fn solo_and_volume_in_a_sound_track_header() {
     // The picture track has no solo: the same place does nothing.
     let none = Timeline::default().solo(area, 0);
     b.drag(none.center(), none.center());
-    assert!(!b.editor.project.tracks[0].solo);
+    assert!(!b.editor.project().tracks[0].solo);
     let bar = Timeline::default().volume_bar(area, 1);
     let y = bar.center().y;
     b.drag(pos2(bar.left() + 2.0, y), pos2(bar.left() + bar.width() * 0.25, y));
@@ -722,7 +722,7 @@ fn a_box_over_a_recording_ends_on_its_picture() {
     let mut b = Bench::new();
     // From empty space after the clip, over the sound and the picture.
     b.drag(at(12.0) + vec2(0.0, ROW), at(5.0));
-    let video = b.editor.project.tracks[0].clips[0].id;
+    let video = b.editor.project().tracks[0].clips[0].id;
     assert_eq!(b.timeline.selected.len(), 2);
     assert_eq!(b.timeline.selected.last(), Some(&video));
 }
@@ -740,7 +740,7 @@ fn double_clicking_a_subtitle_asks_to_type_in_it() {
         b.frame(vec![button]);
     }
     assert!(b.timeline.type_cue);
-    assert_eq!(b.editor.project.subtitles.len(), 1);
+    assert_eq!(b.editor.project().subtitles.len(), 1);
 }
 
 #[test]
@@ -781,13 +781,13 @@ fn the_menu_of_a_track_head_switches_the_track() {
     for label in ["트랙 끄기", "트랙 잠그기", "솔로", "볼륨 100%로"] {
         probe.click(label, |ui| timeline.context_menu(ui, &mut editor));
     }
-    let track = &editor.project.tracks[1];
+    let track = &editor.project().tracks[1];
     assert!(track.muted && track.locked && track.solo);
     assert_eq!(track.mix.volume, 1.0);
     for label in ["트랙 켜기", "잠금 풀기", "솔로 끄기"] {
         probe.click(label, |ui| timeline.context_menu(ui, &mut editor));
     }
-    let track = &editor.project.tracks[1];
+    let track = &editor.project().tracks[1];
     assert!(!(track.muted || track.locked || track.solo));
     // A picture track has no sound to solo.
     timeline.menu = Menu::Header(0);
@@ -809,9 +809,9 @@ fn the_menu_of_a_sound_track_head_ducks_it() {
     let hovered = probe.hover("덕킹 켜기", |ui| timeline.context_menu(ui, &mut editor));
     assert!(hovered.iter().any(|w| w.0.contains("말하는 동안")), "{hovered:?}");
     probe.click("덕킹 켜기", |ui| timeline.context_menu(ui, &mut editor));
-    assert_eq!(editor.project.tracks[1].mix.duck, 1.0);
+    assert_eq!(editor.project().tracks[1].mix.duck, 1.0);
     probe.click("덕킹 끄기", |ui| timeline.context_menu(ui, &mut editor));
-    assert_eq!(editor.project.tracks[1].mix.duck, 0.0);
+    assert_eq!(editor.project().tracks[1].mix.duck, 0.0);
     // A picture track has nothing to duck.
     timeline.menu = Menu::Header(0);
     assert!(!probe.shows("덕킹", |ui| timeline.context_menu(ui, &mut editor)));
@@ -887,14 +887,14 @@ fn timing_drawing_and_dragging_many_clips() {
             let (mut holding, mut dragging, mut dropping) = (vec![], vec![], vec![]);
             for clip in 0..5 {
                 let from = first + vec2(clip as f32 * 40.0, 0.0);
-                let before = b.editor.project.clone();
+                let before = b.editor.project().clone();
                 b.frame(vec![Event::PointerMoved(from)]);
                 b.frame(vec![button(true, from)]);
                 let to = |step| from - vec2(step as f32 * 2.0, 0.0);
                 holding.push(timed(&mut b, vec![Event::PointerMoved(to(4))]));
                 dragging.extend((5..=12).map(|step| timed(&mut b, vec![Event::PointerMoved(to(step))])));
                 dropping.push(timed(&mut b, vec![button(false, to(12))]));
-                assert!(b.editor.project != before, "{name}: nothing changed");
+                assert!(*b.editor.project() != before, "{name}: nothing changed");
             }
             for (what, times) in [("take hold", holding), ("frame", dragging), ("drop", dropping)] {
                 println!(
@@ -912,7 +912,7 @@ fn the_razor_cuts_picture_and_sound_where_clicked_and_the_hand_moves_no_clip() {
     let mut b = Bench::new();
     b.timeline.tool = Tool::Razor;
     b.drag(at(4.0), at(4.0));
-    let tracks = &b.editor.project.tracks;
+    let tracks = &b.editor.project().tracks;
     assert_eq!((tracks[0].clips.len(), tracks[1].clips.len()), (2, 2));
     assert_eq!(tracks[0].clips[1].start, 4 * SECOND);
     b.editor.undo();
@@ -932,7 +932,7 @@ fn the_razor_over_a_subtitle_neither_selects_nor_moves_it() {
     b.timeline.tool = Tool::Razor;
     let row = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
     b.drag(row(2.0), row(1.0));
-    assert_eq!(b.editor.project.subtitles[0].start, SECOND);
+    assert_eq!(b.editor.project().subtitles[0].start, SECOND);
     assert!(b.timeline.cue.is_none());
 }
 
@@ -946,7 +946,7 @@ fn the_hand_over_a_subtitle_neither_selects_nor_moves_it() {
     b.timeline.tool = Tool::Hand;
     let row = |seconds| at(seconds) + vec2(0.0, 2.0 * ROW);
     b.drag(row(2.0), row(1.0));
-    assert_eq!(b.editor.project.subtitles[0].start, SECOND);
+    assert_eq!(b.editor.project().subtitles[0].start, SECOND);
     assert!(b.timeline.cue.is_none());
 }
 
@@ -955,13 +955,13 @@ fn only_the_left_button_drags_clips() {
     for other in [PointerButton::Secondary, PointerButton::Middle] {
         let mut b = Bench::new();
         b.frame(Vec::new());
-        let before = b.editor.project.clone();
+        let before = b.editor.project().clone();
         b.frame(vec![Event::PointerMoved(at(1.0))]);
         button(&mut b, other, at(1.0), true);
         b.frame(vec![Event::PointerMoved(at(3.0))]);
         b.frame(vec![Event::PointerMoved(at(5.0))]);
         button(&mut b, other, at(5.0), false);
-        assert!(before == b.editor.project, "{other:?}");
+        assert!(before == *b.editor.project(), "{other:?}");
     }
 }
 
@@ -978,25 +978,25 @@ fn a_three_hour_recording_fits_on_screen() {
 #[test]
 fn a_drag_given_up_leaves_the_clip_where_it_was() {
     let mut b = Bench::new();
-    let before = b.editor.project.clone();
+    let before = b.editor.project().clone();
     let at = |x: f32| pos2(HEADER + x, RULER + 24.0);
     let button = |x, pressed| crate::tests::support::pointer(at(x), PointerButton::Primary, pressed, Modifiers::NONE);
     b.frame(vec![Event::PointerMoved(at(100.0))]);
     b.frame(vec![button(100.0, true)]);
     b.frame(vec![Event::PointerMoved(at(300.0))]);
-    assert!(b.editor.project != before);
+    assert!(*b.editor.project() != before);
     // What Escape does.
     assert!(b.timeline.give_up_drag());
     b.editor.cancel_gesture();
     b.frame(vec![crate::tests::support::key_event(egui::Key::Escape, true)]);
     b.frame(vec![button(300.0, false)]);
-    assert!(b.editor.project == before);
+    assert!(*b.editor.project() == before);
 }
 
 #[test]
 fn dragging_one_of_several_selected_clips_moves_them_all_and_a_click_selects_it_alone() {
     let mut b = three();
-    let id = |b: &Bench, i: usize| b.editor.project.tracks[0].clips[i].id;
+    let id = |b: &Bench, i: usize| b.editor.project().tracks[0].clips[i].id;
     let both = vec![id(&b, 1), id(&b, 2)];
     let before = [0, 1, 2].map(|i| picture(&b, i).0);
     b.timeline.selected = both.clone();
@@ -1034,7 +1034,7 @@ fn zooming_keeps_the_playhead_in_sight_where_it_is() {
 #[test]
 fn double_clicking_a_nested_clip_asks_to_open_it_and_another_clip_does_not() {
     let mut b = three();
-    let middle = b.editor.project.tracks[0].clips[1].id;
+    let middle = b.editor.project().tracks[0].clips[1].id;
     b.editor.edit(|p| _ = p.nest(&[middle]));
     for (seconds, want) in [(1.0, None), (4.0, Some(Pick::Do(Action::OpenSequence)))] {
         // Well after the last ones.
@@ -1054,7 +1054,7 @@ fn a_clip_dragged_up_goes_on_the_track_there_and_its_sound_stays_on_its_own() {
     let own = at(5.0) + vec2(0.0, ROW);
     let clips = |b: &Bench| {
         [0, 1, 2].map(|t| {
-            b.editor.project.tracks[t]
+            b.editor.project().tracks[t]
                 .clips
                 .iter()
                 .map(|c| c.start)

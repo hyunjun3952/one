@@ -14,8 +14,8 @@ const NEW: one_core::Time = 3 * SECOND;
 
 impl App {
     fn selected_media(&self) -> Option<(u32, &Generated)> {
-        let clip = self.editor.project.clip(self.selected_clip()?)?;
-        let media = self.editor.project.media(clip.media)?;
+        let clip = self.editor.project().clip(self.selected_clip()?)?;
+        let media = self.editor.project().media(clip.media)?;
         Some((media.id, media.generated.as_ref()?))
     }
 
@@ -80,7 +80,7 @@ impl App {
         // Clips that the shorter sequence took with it are not selected.
         self.timeline.selected = selected
             .into_iter()
-            .filter(|&c| self.editor.project.clip(c).is_some())
+            .filter(|&c| self.editor.project().clip(c).is_some())
             .collect();
         self.timeline.cue = None;
     }
@@ -103,7 +103,7 @@ impl App {
         let mut group = None;
         self.pause();
         self.editor.edit(|p| group = p.nest(&clips));
-        let first = group.and_then(|g| self.editor.project.group(g).next()).map(|c| c.id);
+        let first = group.and_then(|g| self.editor.project().group(g).next()).map(|c| c.id);
         self.select_new(first);
     }
 
@@ -190,7 +190,7 @@ impl App {
         let Some((id, _)) = self.linked(TrackKind::Video) else {
             return;
         };
-        let clip = self.editor.project.clip(id).unwrap();
+        let clip = self.editor.project().clip(id).unwrap();
         let (mut enter, mut blend) = (clip.enter, clip.blend);
         choose(
             ui,

@@ -303,7 +303,7 @@ impl App {
             Ok(running) => {
                 self.recording = Some(running);
                 // Playing from the end would jump back to the start.
-                if self.playhead < self.editor.project.duration() - self.editor.project.rate.frame_time(1) {
+                if self.playhead < self.editor.project().duration() - self.editor.project().rate.frame_time(1) {
                     self.play(1);
                 }
             }
@@ -324,7 +324,7 @@ impl App {
             let id = p.add_media(path, info.duration, None, info.audio_streams);
             group = p.overlay(id, start);
         });
-        if let Some(clip) = group.and_then(|g| self.editor.project.group(g).next()) {
+        if let Some(clip) = group.and_then(|g| self.editor.project().group(g).next()) {
             self.timeline.selected = vec![clip.id];
         }
     }

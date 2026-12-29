@@ -317,8 +317,8 @@ impl App {
         let selected = self.selected_group().is_some();
         match action {
             OpenSource => {
-                let clip = self.target().and_then(|id| self.editor.project.clip(id));
-                let media = clip.and_then(|c| self.editor.project.media(c.media));
+                let clip = self.target().and_then(|id| self.editor.project().clip(id));
+                let media = clip.and_then(|c| self.editor.project().media(c.media));
                 self.recording.is_none() && media.is_some_and(|m| m.is_footage())
             }
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
@@ -328,30 +328,30 @@ impl App {
             LayerUp | LayerDown => selected && !self.picture_groups().is_empty(),
             Roll | SlipBack | SlipForward | SlideBack | SlideForward => self.target().is_some(),
             Link | MakeMulticam => self.timeline.selected.len() > 1,
-            Export | SaveFrame => self.editor.project.duration() > 0,
+            Export | SaveFrame => self.editor.project().duration() > 0,
             Paste => !self.copied.is_empty(),
             Unnest | OpenSequence => self.selected_sequence(),
-            SelectAll | SelectAfter => self.editor.project.clips().next().is_some(),
+            SelectAll | SelectAfter => self.editor.project().clips().next().is_some(),
             RippleMarks => self.timeline.marks != (None, None),
-            CloseGap => self.editor.project.gap_at(self.playhead).is_some(),
-            angle if angle.angle().is_some() => self.editor.project.multicam_at(self.playhead).is_some(),
+            CloseGap => self.editor.project().gap_at(self.playhead).is_some(),
+            angle if angle.angle().is_some() => self.editor.project().multicam_at(self.playhead).is_some(),
             CloseSequence => self.editor.nested(),
             // A sequence is shown without subtitles, so none can be made in one.
             AddSubtitle => !self.editor.nested(),
             SplitSubtitle => {
-                let p = &self.editor.project;
+                let p = self.editor.project();
                 let t = p.rate.snap(self.playhead);
                 p.subtitle_at(t).is_some_and(|c| c.start < t)
             }
             MergeSubtitle => self.cue_to_merge().is_some(),
-            AddVideoTrack => self.editor.project.tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
-            AddAudioTrack => self.editor.project.tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
+            AddVideoTrack => self.editor.project().tracks_of(one_core::TrackKind::Video).len() < MAX_TRACKS,
+            AddAudioTrack => self.editor.project().tracks_of(one_core::TrackKind::Audio).len() < MAX_TRACKS,
             // Ending the take is an edit, which would be the one undone.
             Undo => !self.recording() && self.editor.can_undo(),
             Redo => !self.recording() && self.editor.can_redo(),
             Split => {
                 let t = self.playhead;
-                let tracks = &self.editor.project.tracks;
+                let tracks = &self.editor.project().tracks;
                 tracks.iter().any(|track| track.clip_at(t).is_some_and(|c| c.start < t))
             }
             _ => true,
@@ -360,7 +360,7 @@ impl App {
 
     /// Whether all the action would change is on locked tracks.
     fn locked_out(&self, action: Action) -> bool {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         if !p.tracks.iter().any(|t| t.locked) {
             return false;
         }
@@ -395,7 +395,7 @@ impl App {
     pub(crate) fn open_for_shot(&mut self, what: &str) {
         for name in what.split(',') {
             match name {
-                "select" => self.timeline.selected = self.editor.project.clips().map(|c| c.id).take(1).collect(),
+                "select" => self.timeline.selected = self.editor.project().clips().map(|c| c.id).take(1).collect(),
                 "export" => self.open_export(),
                 "export-prores" => self.open_export_as(one_media::Codec::ProRes),
                 "mixer" => self.view.mixer = true,
@@ -419,7 +419,7 @@ impl App {
                 }
                 "many" => {
                     // Cut every track at 31 points of the first clip, as the split key does at the playhead.
-                    let first = self.editor.project.clips().next().map(|c| (c.start, c.duration));
+                    let first = self.editor.project().clips().next().map(|c| (c.start, c.duration));
                     if let Some((start, len)) = first {
                         self.editor.edit(|p| {
                             for k in 1..=31 {
@@ -431,7 +431,7 @@ impl App {
                 name if name.starts_with("menu-") => self.view.open_menu = menu::shot_menu(&name[5..]),
                 "clipmenu" => self.timeline.open_clip_menu(&self.editor),
                 "source" => {
-                    if let Some(m) = self.editor.project.media.first().map(|m| m.id) {
+                    if let Some(m) = self.editor.project().media.first().map(|m| m.id) {
                         self.open_source(m);
                         if let Some(s) = &mut self.source {
                             let d = s.project.duration();

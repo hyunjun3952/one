@@ -92,7 +92,7 @@ impl App {
         if let Err(e) = std::fs::create_dir(&folder) {
             return self.fail(format!("폴더 생성 실패: {e}"));
         }
-        let (moved, copies) = self.editor.project.bundle(&folder);
+        let (moved, copies) = self.editor.project().bundle(&folder);
         let job = Bundling {
             total: copies.len(),
             done: Default::default(),

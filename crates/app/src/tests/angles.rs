@@ -36,12 +36,12 @@ fn two_cameras(name: &str) -> (App, PathBuf) {
     let noise: Vec<u8> = (0..400u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
         .collect();
-    let p = &app.editor.project;
+    let p = app.editor.project();
     let media = [p.media[0].id, p.media[1].id];
     for m in media {
         app.library.peaks.insert((m, 0), noise.clone());
     }
-    let p = &app.editor.project;
+    let p = app.editor.project();
     app.timeline.selected = media.map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();
     app.run(Action::MakeMulticam);
     (app, dir)
@@ -52,7 +52,7 @@ fn two_cameras(name: &str) -> (App, PathBuf) {
 fn every_camera_is_drawn_beside_the_others() {
     let (mut app, dir) = two_cameras("drawn");
     app.playhead = SECOND;
-    let views = app.editor.project.angle_views(app.playhead);
+    let views = app.editor.project().angle_views(app.playhead);
     let mut grid = Grid::new(egui::Context::default());
     grid.request(app.wanted(&views));
     let end = Instant::now() + Duration::from_secs(20);
@@ -189,8 +189,8 @@ fn the_look_of_a_camera_goes_to_its_other_parts_in_one_undo_step() {
         app.playhead = t;
         app.show_angle(angle, false);
     }
-    let exposure = |app: &App, t| app.editor.project.multicam_at(t).unwrap().look.exposure;
-    let part = app.editor.project.multicam_at(SECOND).unwrap().id;
+    let exposure = |app: &App, t| app.editor.project().multicam_at(t).unwrap().look.exposure;
+    let part = app.editor.project().multicam_at(SECOND).unwrap().id;
     app.editor.edit(|p| {
         p.set_look(
             part,

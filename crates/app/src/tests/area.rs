@@ -60,29 +60,29 @@ fn the_area_of_an_adjustment_is_moved_and_sized_on_the_preview() {
     let (mut app, ctx, id) = app("adjustment", true);
     // The area spans 240..720 by 135..405: moved by a tenth of the width.
     drag(&mut app, &ctx, pos2(480.0, 270.0), pos2(576.0, 270.0));
-    let clip = app.editor.project.clip(id).unwrap();
+    let clip = app.editor.project().clip(id).unwrap();
     near(clip.transform.x, 0.1);
     near(clip.transform.y, 0.0);
     near(clip.look.area[0], 0.25);
     // Its lower right corner, now at 816 by 405, pulled out: the upper left one stays.
     drag(&mut app, &ctx, pos2(816.0, 405.0), pos2(912.0, 459.0));
-    let clip = app.editor.project.clip(id).unwrap();
+    let clip = app.editor.project().clip(id).unwrap();
     near(clip.look.area[0], 0.2);
     near(clip.look.area[1], 0.2);
     near(clip.transform.x, 0.15);
     near(clip.transform.y, 0.05);
     // One undo step a drag.
     app.editor.undo();
-    near(app.editor.project.clip(id).unwrap().look.area[0], 0.25);
+    near(app.editor.project().clip(id).unwrap().look.area[0], 0.25);
     app.editor.undo();
-    near(app.editor.project.clip(id).unwrap().transform.x, 0.0);
+    near(app.editor.project().clip(id).unwrap().transform.x, 0.0);
 }
 
 #[test]
 fn the_area_of_a_clip_is_moved_on_its_picture_and_stays_on_it() {
     let (mut app, ctx, id) = app("clip", false);
     drag(&mut app, &ctx, pos2(480.0, 270.0), pos2(950.0, 270.0));
-    let clip = app.editor.project.clip(id).unwrap();
+    let clip = app.editor.project().clip(id).unwrap();
     near(clip.look.area[0], 0.5);
     near(clip.look.area[2], 0.0);
     near(clip.look.area[1], 0.25);
@@ -93,9 +93,9 @@ fn the_area_of_a_clip_is_moved_on_its_picture_and_stays_on_it() {
 #[test]
 fn a_press_beside_the_area_changes_nothing() {
     let (mut app, ctx, id) = app("beside", true);
-    let before = app.editor.project.clip(id).unwrap().clone();
+    let before = app.editor.project().clip(id).unwrap().clone();
     drag(&mut app, &ctx, pos2(100.0, 60.0), pos2(300.0, 200.0));
-    assert_eq!(app.editor.project.clip(id).unwrap(), &before);
+    assert_eq!(app.editor.project().clip(id).unwrap(), &before);
 }
 
 /// The clip of `app` without the mosaic: its picture fills the 960x540 preview.
@@ -108,7 +108,7 @@ fn plain(name: &str) -> (App, egui::Context, u32) {
 #[test]
 fn a_picture_is_moved_and_scaled_on_the_preview_in_its_shape() {
     let (mut app, ctx, id) = plain("picture");
-    let now = |app: &App| app.editor.project.clip(id).unwrap().transform;
+    let now = |app: &App| app.editor.project().clip(id).unwrap().transform;
     // Pulled at its lower right corner to half its size: the upper left one stays where it is.
     drag(&mut app, &ctx, pos2(960.0, 540.0), pos2(480.0, 270.0));
     near(now(&app).scale, 0.5);
@@ -137,12 +137,12 @@ fn a_cropped_picture_is_held_at_what_is_left_of_it() {
             },
         );
     });
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     drag(&mut app, &ctx, pos2(200.0, 270.0), pos2(300.0, 270.0));
-    assert_eq!(app.editor.project, before, "nothing is seen there");
+    assert_eq!(*app.editor.project(), before, "nothing is seen there");
     // The right half, 480..960, pulled at its lower left corner to half its size.
     drag(&mut app, &ctx, pos2(480.0, 540.0), pos2(720.0, 270.0));
-    let t = app.editor.project.clip(id).unwrap().transform;
+    let t = app.editor.project().clip(id).unwrap().transform;
     near(t.scale, 0.5);
     // Its right edge and its top are still those of the canvas.
     near(t.x + t.scale / 2.0, 0.5);
@@ -155,7 +155,7 @@ fn a_moving_picture_gets_a_keyframe_where_it_is_dragged() {
     app.editor.edit(|p| p.set_key(id, 0, Transform::default()));
     app.playhead = 2 * SECOND;
     drag(&mut app, &ctx, pos2(480.0, 270.0), pos2(576.0, 270.0));
-    let clip = app.editor.project.clip(id).unwrap();
+    let clip = app.editor.project().clip(id).unwrap();
     assert_eq!(clip.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [0, 2 * SECOND]);
     near(clip.keys[0].transform.x, 0.0);
     near(clip.keys[1].transform.x, 0.1);
@@ -172,13 +172,13 @@ fn a_title_is_held_at_its_text() {
     let (_, _, text) = app.area_on(canvas).unwrap();
     assert!(text.size.x < 900.0 && text.size.y < 270.0, "{:?}", text.size);
     drag(&mut app, &ctx, text.centre, text.centre + vec2(96.0, 0.0));
-    near(app.editor.project.clip(id).unwrap().transform.x, 0.1);
+    near(app.editor.project().clip(id).unwrap().transform.x, 0.1);
 }
 
 #[test]
 fn escape_and_a_double_click_leave_the_picture_where_it_was() {
     let (mut app, ctx, _) = plain("escape");
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     let mut time = 0.0;
     let mut show = |app: &mut App, events: Vec<Event>| {
         time += 0.05;
@@ -198,7 +198,7 @@ fn escape_and_a_double_click_leave_the_picture_where_it_was() {
     show(&mut app, vec![Event::PointerMoved(from)]);
     show(&mut app, vec![button(from, true)]);
     show(&mut app, vec![Event::PointerMoved(to)]);
-    assert_ne!(app.editor.project, before);
+    assert_ne!(*app.editor.project(), before);
     let escape = Event::Key {
         key: egui::Key::Escape,
         physical_key: None,
@@ -209,7 +209,7 @@ fn escape_and_a_double_click_leave_the_picture_where_it_was() {
     show(&mut app, vec![escape]);
     show(&mut app, vec![Event::PointerMoved(to + vec2(20.0, 0.0))]);
     show(&mut app, vec![button(to, false)]);
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
     for _ in 0..20 {
         show(&mut app, vec![]);
     }
@@ -221,5 +221,5 @@ fn escape_and_a_double_click_leave_the_picture_where_it_was() {
     show(&mut app, vec![button(near_by, true)]);
     show(&mut app, vec![button(near_by, false)]);
     assert!(app.view.fullscreen);
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
 }

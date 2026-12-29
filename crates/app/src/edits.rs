@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 impl App {
     pub(crate) fn copy(&mut self) {
-        let copied = self.editor.project.copy_clips(&self.timeline.selected);
+        let copied = self.editor.project().copy_clips(&self.timeline.selected);
         if copied.is_empty() {
             return;
         }
@@ -25,7 +25,7 @@ impl App {
 
     /// The groups of the selected clips that have a picture to move to another track, the lowest first.
     pub(crate) fn picture_groups(&self) -> Vec<u32> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let mut left: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
         let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.locked);
         let clips = video.flat_map(|t| &t.clips);
@@ -34,7 +34,7 @@ impl App {
 
     /// The selection again, right after it.
     pub(crate) fn duplicate(&mut self) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let groups: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
         let Some(end) = p.clips().filter(|c| groups.contains(&c.group)).map(|c| c.end()).max() else {
             return;
@@ -43,13 +43,13 @@ impl App {
         let copied = p.copy_clips(&self.timeline.selected);
         let kept = std::mem::replace(&mut self.copied, copied);
         // Not on the nearest frame, which may still be under the clip: the copy would go to another track.
-        self.paste_at(self.editor.project.rate.ceil(end));
+        self.paste_at(self.editor.project().rate.ceil(end));
         self.copied = kept;
     }
 
     /// The clip clicked or chosen last.
     pub(crate) fn selected_clip(&self) -> Option<u32> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         self.timeline
             .selected
             .iter()
@@ -60,19 +60,19 @@ impl App {
 
     pub(crate) fn selected_group(&self) -> Option<u32> {
         self.selected_clip()
-            .and_then(|id| self.editor.project.clip(id))
+            .and_then(|id| self.editor.project().clip(id))
             .map(|c| c.group)
     }
 
     /// What slip, slide and roll act on: the selection, else the picture under the playhead.
     pub(crate) fn target(&self) -> Option<u32> {
         self.selected_clip()
-            .or_else(|| self.editor.project.visible(self.playhead).map(|c| c.id))
+            .or_else(|| self.editor.project().visible(self.playhead).map(|c| c.id))
     }
 
     /// Selects the clips under the playhead one after another, top picture first.
     pub(crate) fn select_at_playhead(&mut self) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         // A transition also shows the clip before the cut, which is not under the playhead.
         let video = p
             .layers(self.playhead)
@@ -105,7 +105,7 @@ impl App {
 
     /// Selects every clip that reaches past `t`, but those on locked tracks.
     pub(crate) fn select_from(&mut self, t: Time) {
-        let open = self.editor.project.tracks.iter().filter(|x| !x.locked);
+        let open = self.editor.project().tracks.iter().filter(|x| !x.locked);
         let clips = open.flat_map(|x| &x.clips).filter(|c| c.end() > t);
         self.timeline.selected = clips.map(|c| c.id).collect();
         self.timeline.cue = None;
@@ -116,7 +116,7 @@ impl App {
         if self.timeline.marks == (None, None) {
             return;
         }
-        let (from, to) = export_panel::ranged(&self.editor.project, self.timeline.marks);
+        let (from, to) = export_panel::ranged(self.editor.project(), self.timeline.marks);
         if to > from {
             self.cut_ranges(&[(from, to)], |_| true);
             self.seek(from);
@@ -124,7 +124,7 @@ impl App {
     }
 
     pub(crate) fn close_gap(&mut self, t: Time) {
-        if let Some(gap) = self.editor.project.gap_at(t) {
+        if let Some(gap) = self.editor.project().gap_at(t) {
             self.editor.edit(|p| {
                 p.remove_ranges(&[gap]);
             });
@@ -138,7 +138,7 @@ impl App {
         if self.timeline.cue.is_some() && self.selected_group().is_none() {
             return self.delete_cue();
         }
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let groups = self.timeline.selected_groups(p);
         let selected: HashSet<u32> = groups.iter().copied().collect();
         let open = p.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
@@ -157,7 +157,7 @@ impl App {
     /// Moves the cut of the target clip that is nearest to the playhead onto it.
     pub(crate) fn roll_here(&mut self) {
         let t = self.playhead;
-        let Some(clip) = self.target().and_then(|id| self.editor.project.clip(id)) else {
+        let Some(clip) = self.target().and_then(|id| self.editor.project().clip(id)) else {
             return;
         };
         let (id, start, end) = (clip.id, clip.start, clip.end());

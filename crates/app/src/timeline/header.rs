@@ -5,7 +5,7 @@ impl Timeline {
     /// What the buttons of the headers do, said on hover.
     pub(super) fn header_tips(&self, ui: &mut egui::Ui, area: Rect, rows: &[(usize, String)], editor: &Editor) {
         for (row, &(track, _)) in rows.iter().enumerate() {
-            let t = &editor.project.tracks[track];
+            let t = &editor.project().tracks[track];
             let hint = match (t.kind, t.muted) {
                 (TrackKind::Video, false) => "화면 끄기",
                 (TrackKind::Video, true) => "화면 켜기",

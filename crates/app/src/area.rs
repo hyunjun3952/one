@@ -174,11 +174,11 @@ impl App {
         }
         // The picture's own clip: with the sound of a film selected, its blur is still the one to move.
         let (id, _) = self.linked(TrackKind::Video)?;
-        let look = &self.editor.project.clip(id)?.look;
+        let look = &self.editor.project().clip(id)?.look;
         if look.blur <= 0.0 && look.mosaic <= 0.0 {
             return self.picture_on(canvas);
         }
-        let project = &self.editor.project;
+        let project = self.editor.project();
         let clip = project.clip(id)?;
         if !clip.contains(self.playhead) || project.locked(id) {
             return None;
@@ -212,7 +212,7 @@ impl App {
             return None;
         }
         let (id, _) = self.linked(TrackKind::Video)?;
-        let project = &self.editor.project;
+        let project = self.editor.project();
         let (clip, at) = (project.clip(id)?, project.rate.snap(self.playhead));
         if !clip.contains(at) || project.locked(id) {
             return None;
@@ -272,7 +272,7 @@ impl App {
                 // The middle of the picture is not that of the box when only a part of it is seen.
                 let by = (to.centre - before.centre) - (before.centre - picture.centre) * (zoom - 1.0);
                 let by = by / canvas.size();
-                let at = self.editor.project.rate.snap(self.playhead);
+                let at = self.editor.project().rate.snap(self.playhead);
                 self.adjust(held, |p| {
                     let Some(t) = p.clip(id).map(|c| c.transform_at(at - c.start)) else {
                         return;

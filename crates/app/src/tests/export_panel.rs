@@ -159,9 +159,9 @@ fn the_export_window_offers_what_the_format_can_do() {
         app.exporting
             .window
             .unwrap()
-            .range(&app.editor.project, app.timeline.marks)
+            .range(app.editor.project(), app.timeline.marks)
     };
-    let end = app.editor.project.duration();
+    let end = app.editor.project().duration();
     assert_eq!(of(&app), (one_core::SECOND, end));
     let mut probe = crate::tests::probe::Probe::default();
     probe.click("표시한 구간만", |ui| show(ui, &mut app));
@@ -228,7 +228,7 @@ fn a_finished_export_closes_its_window_but_not_one_where_the_next_is_being_set_u
 fn a_marked_part_past_the_end_says_so_instead_of_failing() {
     let data = crate::tests::support::data_dir("export-outside");
     let (mut app, _) = crate::tests::support::app_with_a_file(data);
-    let end = app.editor.project.duration();
+    let end = app.editor.project().duration();
     app.timeline.marks = (Some(end + one_core::SECOND), Some(end + 2 * one_core::SECOND));
     app.open_export_as(Codec::Mp3);
     let show = |ui: &mut egui::Ui, app: &mut App| app.export_ui(&ui.ctx().clone());

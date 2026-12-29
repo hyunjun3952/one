@@ -174,7 +174,7 @@ impl App {
         }
         self.exporting.queued = None;
         self.leave_sequences();
-        let usual = Export::youtube(&self.editor.project, PathBuf::new());
+        let usual = Export::youtube(self.editor.project(), PathBuf::new());
         self.exporting.window = Some(Form {
             codec: self.exporting.codec,
             prores: usual.prores,
@@ -199,7 +199,7 @@ impl App {
         if self.editor.nested() {
             (Arc::new(self.editor.root()), marks)
         } else {
-            (self.editor.snapshot.clone(), marks)
+            (self.editor.snapshot().clone(), marks)
         }
     }
 

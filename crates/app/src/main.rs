@@ -227,8 +227,8 @@ impl App {
         let playing = self.speed() > 0;
         // The exact picture follows a scrub on its own; asking for it when the drag ends only makes sure.
         let scrubbing = self.scrubbing() && !playing;
-        if self.requested != Some((self.editor.revision, wanted, playing, scrubbing)) {
-            self.requested = Some((self.editor.revision, wanted, playing, scrubbing));
+        if self.requested != Some((self.editor.revision(), wanted, playing, scrubbing)) {
+            self.requested = Some((self.editor.revision(), wanted, playing, scrubbing));
             let (project, proxies, t) = (
                 self.watched_snapshot(),
                 self.proxy.ready.clone(),

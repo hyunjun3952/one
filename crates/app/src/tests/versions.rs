@@ -12,18 +12,18 @@ fn a_version_restored_inside_a_sequence_leaves_it_with_its_marks() {
         let id = p.add_media("a.mp4".into(), 4 * SECOND, None, 1);
         p.append(id);
     });
-    let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
+    let clips: Vec<u32> = app.editor.project().clips().map(|c| c.id).collect();
     app.editor.edit(|p| {
         p.nest(&clips);
     });
     let version = app.editor.save_version("").unwrap();
     app.editor.edit(|p| p.markers.push(Marker::new(0)));
-    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.timeline.selected = vec![app.editor.project().clips().next().unwrap().id];
     app.timeline.marks = (Some(SECOND), Some(2 * SECOND));
     app.open_sequence();
     assert!(app.editor.nested());
     app.restore_version(&version);
-    assert!(!app.editor.nested() && app.editor.project.markers.is_empty());
+    assert!(!app.editor.nested() && app.editor.project().markers.is_empty());
     assert!(app.returns.is_empty());
     assert_eq!(app.timeline.marks, (Some(SECOND), Some(2 * SECOND)));
     std::fs::remove_dir_all(data).unwrap();
@@ -44,12 +44,12 @@ fn a_version_is_saved_and_brought_back_from_the_window() {
         Some(""),
         "the field is cleared for the next one"
     );
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     app.editor.edit(|p| p.markers.push(Marker::new(0)));
     probe.click("first · 방금", |ui| app.versions_ui(&ui.ctx().clone()));
-    assert_eq!(app.editor.project.markers, before.markers);
+    assert_eq!(app.editor.project().markers, before.markers);
     app.editor.undo();
-    assert_eq!(app.editor.project.markers.len(), 1);
+    assert_eq!(app.editor.project().markers.len(), 1);
     std::fs::remove_dir_all(data).unwrap();
 }
 

@@ -36,7 +36,7 @@ impl App {
         look: &mut Look,
         clip: u32,
     ) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let Some(media) = p.clip(clip).and_then(|c| p.media(c.media)) else {
             return;
         };
@@ -74,7 +74,7 @@ impl App {
     }
 
     fn remove_background(&mut self, clip: u32) {
-        let project = self.editor.project.clone();
+        let project = self.editor.project().clone();
         let Some(media) = project.clip(clip).and_then(|c| project.media(c.media)) else {
             return;
         };
@@ -174,7 +174,7 @@ impl App {
     fn finish_matte(&mut self, media: u32, path: &Path, outcome: Outcome) {
         match outcome {
             // Nested sequences too: nesting the clip while it was analysed moved its file in there.
-            Ok(Some(_)) if self.editor.project.media_nested(media).is_none_or(|m| m.path != path) => {
+            Ok(Some(_)) if self.editor.project().media_nested(media).is_none_or(|m| m.path != path) => {
                 self.fail("분석 중 파일이 바뀌어 배경 제거를 적용하지 않았습니다".to_owned());
             }
             Ok(Some(found)) => {

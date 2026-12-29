@@ -21,7 +21,7 @@ impl App {
 
     /// Brings new subtitles, asking first when there are some that would go.
     pub(crate) fn request_subtitles(&mut self, what: Replace, ctx: &egui::Context) {
-        if self.editor.project.subtitles.is_empty() {
+        if self.editor.project().subtitles.is_empty() {
             self.bring_subtitles(what, ctx);
         } else {
             self.speech.ask_replace = Some(what);
@@ -74,7 +74,7 @@ impl App {
                 }
                 self.timeline.cue = None;
                 self.editor.edit(|p| p.set_cues(cues));
-                self.message = format!("자막 {}개 가져옴", self.editor.project.subtitles.len());
+                self.message = format!("자막 {}개 가져옴", self.editor.project().subtitles.len());
                 if skipped > 0 {
                     self.message += &format!(", 시간을 읽지 못한 {skipped}개 제외");
                 }
@@ -102,7 +102,7 @@ impl App {
             Err(e) => return self.fail(format!("번역 가져오기 실패: {e:#}")),
         };
         // Checked on a copy first, so a wrong count leaves no undo step.
-        if let Err(e) = self.editor.project.clone().add_translation(&lines) {
+        if let Err(e) = self.editor.project().clone().add_translation(&lines) {
             return self.fail(format!("번역 붙이기 실패: {e:#}"));
         }
         self.editor.edit(|p| {
@@ -126,7 +126,7 @@ impl App {
     }
 
     pub(crate) fn write_subtitles(&mut self, path: &std::path::Path, format: SubtitleFormat) {
-        let text = format.write(&self.editor.project.subtitles);
+        let text = format.write(&self.editor.project().subtitles);
         self.save_text(path, &text);
     }
 

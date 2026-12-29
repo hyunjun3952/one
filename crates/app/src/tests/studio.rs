@@ -134,10 +134,10 @@ fn a_title_on_a_locked_track_takes_no_typing() {
     let data = crate::tests::support::data_dir("locked-title");
     let mut app = App::new(&egui::Context::default(), data);
     app.add_title(0);
-    let media = app.editor.project.media[0].id;
+    let media = app.editor.project().media[0].id;
     let title = Title {
         text: "여름 여행".to_owned(),
-        ..app.editor.project.title(media).unwrap().clone()
+        ..app.editor.project().title(media).unwrap().clone()
     };
     app.editor.edit(|p| p.set_title(media, title));
     let mut probe = crate::tests::probe::Probe::tall();
@@ -161,7 +161,7 @@ fn the_playhead_goes_from_key_to_key_of_the_selected_picture() {
     app.editor.edit(|p| {
         p.add_title(2 * SECOND, 4 * SECOND, Title::templates()[0].1.clone());
     });
-    let id = app.editor.project.clips().next().unwrap().id;
+    let id = app.editor.project().clips().next().unwrap().id;
     let mut probe = crate::tests::probe::Probe::tall();
     app.timeline.selected = vec![id];
     assert!(!probe.shows("이전", |ui| app.inspector(ui)), "no key, nowhere to go");

@@ -147,7 +147,7 @@ impl App {
             });
         });
         if let Some(t) = seek {
-            if !same_timing(&script.heard, &self.editor.project) {
+            if !same_timing(&script.heard, self.editor.project()) {
                 self.fail("타임라인이 바뀌었으니 음성 인식을 다시 실행하세요".to_owned());
             } else {
                 self.close_source();
@@ -173,12 +173,12 @@ impl App {
         let Some(script) = self.speech.script.take() else {
             return;
         };
-        if !same_timing(&script.heard, &self.editor.project) {
+        if !same_timing(&script.heard, self.editor.project()) {
             return self.fail("타임라인이 바뀌어 자르지 않았으니 대본을 다시 여세요".to_owned());
         }
         // The tracks that were listened to: a word cut from the script only would still be heard.
         let voice = |t: &one_core::Track| t.kind == one_core::TrackKind::Audio && !t.muted && t.mix.duck == 0.0;
-        if self.editor.project.tracks.iter().any(|t| voice(t) && t.locked) {
+        if self.editor.project().tracks.iter().any(|t| voice(t) && t.locked) {
             self.speech.script = Some(script);
             return self.fail("소리 트랙의 잠금을 푸세요".to_owned());
         }
@@ -206,7 +206,7 @@ impl App {
         self.message = format!("{:.1}초 삭제", one_core::to_seconds(total));
         if !words.is_empty() {
             self.speech.script = Some(Script {
-                heard: self.editor.snapshot.clone(),
+                heard: self.editor.snapshot().clone(),
                 marked: vec![false; words.len()],
                 last: 0,
                 words,
@@ -218,7 +218,7 @@ impl App {
     pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, purpose: Purpose) {
         whisper.language = self.speech.language.clone();
         let job = Listening {
-            heard: self.editor.snapshot.clone(),
+            heard: self.editor.snapshot().clone(),
             work: Default::default(),
             purpose,
             progress: Default::default(),
@@ -247,7 +247,7 @@ impl App {
     /// Puts the recognised cues on the timeline, unless its cuts or places changed meanwhile:
     /// then they are kept in a file, because they would be out of sync.
     pub(crate) fn recognised(&mut self, heard: &Project, cues: Vec<Cue>) {
-        if same_timing(heard, &self.editor.project) {
+        if same_timing(heard, self.editor.project()) {
             self.message = format!("자막 {}개 생성", cues.len());
             self.timeline.cue = None;
             self.editor.edit(|p| p.set_cues(cues));
@@ -268,7 +268,7 @@ impl App {
 
     /// Opens the detected hesitations for review before they change the timeline.
     pub(crate) fn review_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
-        if !same_timing(heard, &self.editor.project) {
+        if !same_timing(heard, self.editor.project()) {
             return self.fail("타임라인이 바뀌어 자르지 않았으니 다시 찾으세요".to_owned());
         }
         let found = heard.fillers(&words);
@@ -278,7 +278,7 @@ impl App {
         }
         self.message = format!("군말 {}곳 발견", found.len());
         self.speech.script = Some(Script {
-            heard: self.editor.snapshot.clone(),
+            heard: self.editor.snapshot().clone(),
             marked: vec![true; found.len()],
             last: 0,
             words: found

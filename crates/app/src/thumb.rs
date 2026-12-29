@@ -36,9 +36,9 @@ impl App {
         let Some(mut thumbnail) = self.thumbnail.take() else {
             return;
         };
-        let duration = self.editor.project.duration();
+        let duration = self.editor.project().duration();
         let at = self.playhead.min(duration.saturating_sub(1));
-        let revision = self.editor.revision;
+        let revision = self.editor.revision();
         if thumbnail
             .preview
             .as_ref()
@@ -108,7 +108,7 @@ impl App {
                 let worker = job.worker();
                 let alive = std::sync::Arc::new(());
                 thumbnail.making = std::sync::Arc::downgrade(&alive);
-                let (project, ctx, title) = (self.editor.snapshot.clone(), ctx.clone(), thumbnail.title.clone());
+                let (project, ctx, title) = (self.editor.snapshot().clone(), ctx.clone(), thumbnail.title.clone());
                 self.workers.keep(std::thread::spawn(move || {
                     worker.run(|| {
                         let pixels = one_media::thumbnail_rgb(&project, at, &title, &style())

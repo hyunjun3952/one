@@ -26,7 +26,7 @@ impl App {
         let mut done = false;
         self.editor.edit(|p| done = p.zoom(id, kind, t));
         if !done {
-            let why = if self.editor.project.locked(id) {
+            let why = if self.editor.project().locked(id) {
                 "영상 클립의 트랙 잠금을 푸세요"
             } else {
                 "영상 클립을 선택하세요"
@@ -37,7 +37,7 @@ impl App {
 
     /// Of two selected sound clips, moves the one picked last to line up with the one picked first.
     pub(crate) fn sync_sound(&mut self) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let sound = |id: u32| {
             p.tracks
                 .iter()
@@ -80,7 +80,7 @@ impl App {
             .edit(|p| made = p.make_multicam(&picked, |m, s| peaks.get(&(m, s)).map(Vec::as_slice)));
         match made {
             Ok(id) => {
-                let angles = self.editor.project.multicams.last().map_or(0, Vec::len);
+                let angles = self.editor.project().multicams.last().map_or(0, Vec::len);
                 self.timeline.selected = vec![id];
                 self.message = format!("멀티캠 생성: 각도 {angles}개");
             }
@@ -97,7 +97,7 @@ impl App {
 
     pub(crate) fn show_angle(&mut self, angle: usize, whole: bool) {
         let t = self.playhead;
-        if self.editor.project.multicam_at(t).is_none() {
+        if self.editor.project().multicam_at(t).is_none() {
             self.message = "재생 위치에 멀티캠 클립이 없습니다".to_owned();
             return;
         }

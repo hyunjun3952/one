@@ -61,11 +61,11 @@ fn audio_a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
         let id = p.add_media("a.mp4".into(), 4 * one_core::SECOND, None, 1);
         p.append(id);
     });
-    let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
+    let clips: Vec<u32> = app.editor.project().clips().map(|c| c.id).collect();
     app.editor.edit(|p| {
         p.nest(&clips);
     });
-    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.timeline.selected = vec![app.editor.project().clips().next().unwrap().id];
     let second = || std::thread::sleep(std::time::Duration::from_millis(500));
     let takes = |p: &one_core::Project| {
         // On the timeline: the list of media is shared with the sequences inside.
@@ -80,12 +80,12 @@ fn audio_a_microphone_take_ends_where_it_began_when_the_sequence_changes() {
     second();
     app.open_sequence();
     assert!(app.editor.nested() && !app.recording());
-    assert_eq!((takes(&app.editor.project), takes(&app.editor.root())), (0, 1));
+    assert_eq!((takes(app.editor.project()), takes(&app.editor.root())), (0, 1));
     app.toggle_recording();
     second();
     app.close_sequence();
     assert!(!app.editor.nested() && !app.recording());
-    assert_eq!(takes(&app.editor.project), 1, "the second take stayed inside");
+    assert_eq!(takes(app.editor.project()), 1, "the second take stayed inside");
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -132,12 +132,12 @@ fn a_finished_take_is_laid_where_it_was_spoken() {
     wav.finish().unwrap();
     app.place_recording(take, 2 * one_core::SECOND);
     let id = app.timeline.selected[0];
-    let clip = app.editor.project.clip(id).unwrap();
+    let clip = app.editor.project().clip(id).unwrap();
     assert_eq!((clip.start, clip.duration), (2 * one_core::SECOND, one_core::SECOND));
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     app.place_recording(data.join("nothing.wav"), 0);
     assert!(crate::tests::probe::failure(&app).contains("녹음한 소리가 없습니다"));
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -176,7 +176,7 @@ fn a_take_is_written_while_the_window_does_nothing() {
     }
     drop(tx);
     app.toggle_recording();
-    assert_eq!(takes(&app.editor.project), [14_400]);
+    assert_eq!(takes(app.editor.project()), [14_400]);
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn a_lost_microphone_ends_the_take_and_places_it() {
     drop(tx);
     app.recording_tick();
     assert!(!app.recording());
-    assert_eq!(takes(&app.editor.project), [4800]);
+    assert_eq!(takes(app.editor.project()), [4800]);
 }
 
 /// Opening the project that is open again reads its file: the take has to be in it by then.
@@ -223,7 +223,7 @@ fn opening_the_open_project_during_a_take_keeps_the_take() {
     drop(tx);
     app.open_project_at(app.editor.path.clone());
     assert!(!app.recording());
-    assert_eq!(takes(&app.editor.project), [4800]);
+    assert_eq!(takes(app.editor.project()), [4800]);
 }
 
 /// A take that went on would no longer be lined up with the film.
@@ -236,7 +236,7 @@ fn a_pause_or_a_jump_ends_the_take_and_playback_that_stops_by_itself_does_not() 
         drop(tx);
         app.run(action);
         assert!(!app.recording(), "{action:?}");
-        assert_eq!(takes(&app.editor.project), [4800], "{action:?}");
+        assert_eq!(takes(app.editor.project()), [4800], "{action:?}");
         let plays_on = matches!(action, Action::Home | Action::Forward);
         assert_eq!(app.speed() > 0, plays_on, "{action:?}");
     }

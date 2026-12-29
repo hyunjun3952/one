@@ -12,15 +12,15 @@ fn highlights_wait_for_the_waveform_and_come_off_in_one_undo() {
         p.append(id);
     });
     app.suggest_highlights();
-    assert!(app.editor.project.markers.is_empty(), "no waveform yet");
+    assert!(app.editor.project().markers.is_empty(), "no waveform yet");
     let mut wave = vec![60u8; 60_000];
     wave[20_000..21_000].fill(230);
-    app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
+    app.library.peaks.insert((app.editor.project().media[0].id, 0), wave);
     app.suggest_highlights();
-    let marked: Vec<_> = app.editor.project.markers.iter().map(|m| m.note.as_str()).collect();
+    let marked: Vec<_> = app.editor.project().markers.iter().map(|m| m.note.as_str()).collect();
     assert_eq!(marked, ["하이라이트 1", "하이라이트 1 끝"]);
     app.editor.undo();
-    assert!(app.editor.project.markers.is_empty());
+    assert!(app.editor.project().markers.is_empty());
 }
 
 /// A minute-long file that exists, so that its waveform is waited for, with `wave` as that waveform.
@@ -31,7 +31,7 @@ fn with_wave(name: &str, seconds: i64, wave: Vec<u8>) -> App {
         let id = p.add_media(env!("CARGO_MANIFEST_DIR").into(), seconds * SECOND, None, 1);
         p.append(id);
     });
-    app.library.peaks.insert((app.editor.project.media[0].id, 0), wave);
+    app.library.peaks.insert((app.editor.project().media[0].id, 0), wave);
     app
 }
 
@@ -46,27 +46,27 @@ fn the_silence_window_cuts_the_quiet_part_out() {
     probe.click("모든 트랙에서 잘라내고 당기기", |ui| {
         app.silence_ui(&ui.ctx().clone());
     });
-    let left = app.editor.project.duration();
+    let left = app.editor.project().duration();
     assert!((left - (7 * SECOND + 3 * SECOND / 10)).abs() <= SECOND / 30, "{left}");
     assert!(app.message.starts_with("무음 1곳 삭제, 2.7초"), "{}", app.message);
     app.editor.undo();
-    assert_eq!(app.editor.project.duration(), 10 * SECOND);
+    assert_eq!(app.editor.project().duration(), 10 * SECOND);
 }
 
 #[test]
 fn chapters_are_suggested_after_long_pauses_only() {
     let mut app = with_wave("chapters", 300, vec![200u8; 30_000]);
     app.suggest_chapters();
-    assert!(app.editor.project.markers.is_empty());
+    assert!(app.editor.project().markers.is_empty());
     assert!(app.message.contains("쉼이 없습니다"), "{}", app.message);
     let mut wave = vec![200u8; 30_000];
     wave[10_000..10_300].fill(0);
-    let id = app.editor.project.media[0].id;
+    let id = app.editor.project().media[0].id;
     app.library.peaks.insert((id, 0), wave);
     // What was found before was for the old waveform.
     app.silences = None;
     app.suggest_chapters();
-    assert!(!app.editor.project.markers.is_empty(), "{}", app.message);
+    assert!(!app.editor.project().markers.is_empty(), "{}", app.message);
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn cutting_no_silence_says_none_was_found() {
     let mut app = with_wave("silence-none", 10, vec![200u8; 1000]);
     app.cut_silences(&[]);
     assert_eq!(app.message, "무음 구간 없음");
-    assert_eq!(app.editor.project.duration(), 10 * SECOND);
+    assert_eq!(app.editor.project().duration(), 10 * SECOND);
 }
 
 /// A sound stream that cannot be read never gets a waveform: waiting for it would never end.
