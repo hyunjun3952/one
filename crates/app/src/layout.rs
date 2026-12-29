@@ -142,6 +142,7 @@ pub struct Prefs {
     pub row: u16,
     /// Size of the whole interface, in percent.
     pub zoom: u16,
+    pub theme: egui::ThemePreference,
     /// What speech recognition is told is spoken.
     pub language: String,
     /// Inspector sections that were folded away.
@@ -168,6 +169,8 @@ impl Default for Prefs {
             row: crate::timeline::ROW as u16,
             language: "ko".to_owned(),
             zoom: 100,
+            // What the interface was before there was a choice, and what pictures are judged on.
+            theme: egui::ThemePreference::Dark,
             // The parts that are seldom needed, so that the ones that are need no scrolling to.
             closed: ["속도", "전환", "화질·색", "움직임"].map(str::to_owned).to_vec(),
             // Until the user has used some, the ones that are easy to miss.
@@ -193,12 +196,13 @@ impl SettingsFile for Prefs {
     fn text(&self) -> String {
         let recent: Vec<String> = self.recent.iter().map(|a| format!("{a:?}")).collect();
         format!(
-            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\nclosed={}\nrecent={}\nlanguage={}\nproxies={}\nmicrophone={}\ncodec={:?}\nmbps={}\nupdates={}\n",
+            "snap={}\nguides={}\nloop={}\nrow={}\nzoom={}\ntheme={:?}\nclosed={}\nrecent={}\nlanguage={}\nproxies={}\nmicrophone={}\ncodec={:?}\nmbps={}\nupdates={}\n",
             self.snap,
             self.guides,
             self.looping,
             self.row,
             self.zoom,
+            self.theme,
             self.closed.join(","),
             recent.join(","),
             self.language,
@@ -221,6 +225,11 @@ impl SettingsFile for Prefs {
                 "loop" => prefs.looping = on,
                 "row" => prefs.row = value.parse().unwrap_or(prefs.row),
                 "zoom" => prefs.zoom = value.parse().unwrap_or(prefs.zoom),
+                "theme" => {
+                    use egui::ThemePreference::*;
+                    let known = [System, Dark, Light].into_iter().find(|t| format!("{t:?}") == value);
+                    prefs.theme = known.unwrap_or(prefs.theme);
+                }
                 "language" if LANGUAGES.iter().any(|l| l.0 == value) => prefs.language = value.to_owned(),
                 "closed" => prefs.closed = value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 // An action that no longer exists is left out.
@@ -248,6 +257,7 @@ impl App {
             looping: self.looping,
             row: self.timeline.row.round() as u16,
             zoom: self.view.zoom,
+            theme: self.theme(),
             language: self.speech.language.clone(),
             closed: self.view.closed.clone(),
             recent: self.palette_recent.clone(),
@@ -261,6 +271,7 @@ impl App {
 
     pub(crate) fn apply_prefs(&mut self, prefs: Prefs) {
         self.view.zoom = prefs.zoom.clamp(*UI_ZOOM.start(), *UI_ZOOM.end());
+        self.ctx.set_theme(prefs.theme);
         self.timeline.snapping = prefs.snap;
         self.view.guides = prefs.guides;
         self.speech.language = prefs.language.clone();
@@ -280,6 +291,36 @@ impl App {
         if ctx.zoom_factor() != zoom {
             ctx.set_zoom_factor(zoom);
         }
+    }
+
+    /// The theme chosen. egui holds it.
+    fn theme(&self) -> egui::ThemePreference {
+        self.ctx.options(|o| o.theme_preference)
+    }
+
+    /// Whether `action` is the one that chooses the theme in use.
+    pub(crate) fn shows_theme(&self, action: Action) -> bool {
+        action
+            == match self.theme() {
+                egui::ThemePreference::System => Action::ThemeSystem,
+                egui::ThemePreference::Dark => Action::ThemeDark,
+                egui::ThemePreference::Light => Action::ThemeLight,
+            }
+    }
+
+    /// When the system changes its theme, winit turns the title bar with it, also when the app has a theme of its
+    /// own, and egui does not say again what it should be.
+    pub(crate) fn keep_title_bar(&mut self, ctx: &egui::Context) {
+        let system = ctx.system_theme();
+        if std::mem::replace(&mut self.view.system_theme, system) == system {
+            return;
+        }
+        let own = match self.theme() {
+            egui::ThemePreference::System => egui::SystemTheme::SystemDefault,
+            egui::ThemePreference::Dark => egui::SystemTheme::Dark,
+            egui::ThemePreference::Light => egui::SystemTheme::Light,
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(own));
     }
 
     /// Writes the preferences when they changed.

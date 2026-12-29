@@ -137,6 +137,8 @@ pub(crate) struct View {
     pub mixer: bool,
     /// Size of the whole interface, in percent.
     pub zoom: u16,
+    /// The theme of the system when the title bar was last told its own.
+    pub system_theme: Option<egui::Theme>,
     /// Panel sizes as last measured (timeline height, media width, properties width).
     pub sizes: [u16; 3],
     /// Only the picture and the transport, over the whole screen.
@@ -174,6 +176,7 @@ impl View {
             inspector: true,
             mixer: false,
             zoom: 100,
+            system_theme: None,
             sizes: layout.sizes,
             fullscreen: false,
             fullscreen_sent: false,

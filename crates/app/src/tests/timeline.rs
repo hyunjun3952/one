@@ -14,7 +14,7 @@ fn the_ruler_has_small_ticks_between_the_labels() {
 fn a_clip_lights_up_under_the_pointer_and_shows_the_edge_that_can_be_trimmed() {
     let mut b = Bench::new();
     let outlines = |b: &Bench| {
-        let lit = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.stroke.color == HOVER);
+        let lit = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.stroke.color == HOVER.dark);
         b.shapes.iter().filter(lit).count()
     };
     let handle = |b: &Bench| {
@@ -29,6 +29,32 @@ fn a_clip_lights_up_under_the_pointer_and_shows_the_edge_that_can_be_trimmed() {
     b.frame(vec![Event::PointerMoved(pos2(HEADER + 398.0, RULER + 24.0))]);
     b.frame(vec![]);
     assert!((handle(&b).unwrap().right() - (HEADER + 400.0)).abs() < 1.0);
+}
+
+/// Names of tracks and clips, the ruler and the notes of markers, in both themes.
+#[test]
+fn the_words_of_the_timeline_read_in_both_themes() {
+    use super::paint::{MASTER_INK, NAME, NAME_STRIP, RULER_INK, clip_fill};
+    use crate::tests::contrast;
+    let reads = |what: &str, ink, ground| {
+        let ratio = contrast(ink, ground);
+        assert!(ratio >= 4.5, "{what}: {ratio:.2}");
+    };
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let pick = |c: Themed| if theme == egui::Theme::Dark { c.dark } else { c.light };
+        for (what, ink) in [("name", NAME), ("ruler", RULER_INK), ("master", MASTER_INK)] {
+            reads(what, pick(ink), pick(PANEL));
+        }
+        for color in one_core::MarkerColor::ALL {
+            reads("marker", pick(marker_color(color)), pick(PANEL));
+        }
+        for kind in [TrackKind::Video, TrackKind::Audio] {
+            for off in [false, true] {
+                let clip = pick(WELL).blend(clip_fill(theme, kind, off)).blend(NAME_STRIP);
+                reads(&format!("{theme:?} {kind:?} off {off}"), Color32::WHITE, clip);
+            }
+        }
+    }
 }
 
 #[test]
@@ -212,7 +238,7 @@ fn the_playhead_at_the_start_is_drawn_whole() {
         .shapes
         .iter()
         .zip(&b.clips)
-        .find(|(s, _)| matches!(s, egui::Shape::Path(p) if p.fill == PLAYHEAD))
+        .find(|(s, _)| matches!(s, egui::Shape::Path(p) if p.fill == PLAYHEAD.dark))
         .unwrap();
     assert!(head.1.left() <= HEADER - 6.0, "{:?}", head.1);
 }
@@ -663,7 +689,7 @@ fn a_meter_rises_at_once_and_falls_back_to_nothing() {
     assert!(t.meters.is_empty(), "silence clears it");
     let (quiet, _) = Timeline::meter(0.001);
     let (loud, color) = Timeline::meter(1.0);
-    assert!(quiet < 0.4 && loud == 1.0 && color.r() > 200 && color.g() < 100);
+    assert!(quiet < 0.4 && loud == 1.0 && color.dark.r() > 200 && color.dark.g() < 100);
 }
 
 #[test]

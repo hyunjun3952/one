@@ -78,7 +78,7 @@ pub fn row(ui: &mut egui::Ui, salt: &str, names: &[&str], name: &mut String) -> 
                             choice = Some(Choice::Apply(i));
                             ui.close();
                         }
-                        let delete = egui::RichText::new("삭제").color(crate::chrome::DANGER);
+                        let delete = egui::RichText::new("삭제").color(crate::chrome::DANGER.of(ui.ctx()));
                         if ui.small_button(delete).clicked() {
                             ui.data_mut(|d| d.insert_temp(asked, (*n).to_owned()));
                             ui.close();

@@ -17,6 +17,7 @@ fn menu_names_have_room_around_them() {
 
 use super::menu::MENUS;
 use super::*;
+use crate::tests::contrast;
 
 #[test]
 fn the_timeline_toolbar_toggles_snapping() {
@@ -204,53 +205,82 @@ fn every_greyed_out_menu_entry_says_what_to_do() {
     }
 }
 
-/// The WCAG contrast of two colours.
-fn contrast(a: Color32, b: Color32) -> f64 {
-    let light = |c: Color32| {
-        let linear = |v: u8| {
-            let v = v as f64 / 255.0;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+/// What is written in each theme reads on every ground it is written on.
+#[test]
+fn text_reads_in_both_themes() {
+    use egui::Theme::{Dark, Light};
+    let selected = |theme, ground: Themed| {
+        let fill = ACCENT.pick(theme).gamma_multiply(SELECTION_ALPHA);
+        ground.pick(theme).blend(fill)
     };
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    let mut pairs = vec![("OFF_SWITCH", Color32::WHITE, OFF_SWITCH)];
+    for theme in [Dark, Light] {
+        for ground in [PANEL, WELL] {
+            for (name, ink) in [("DANGER", DANGER), ("MEMO", MEMO), ("PLAYHEAD", PLAYHEAD), ("INK", INK)] {
+                pairs.push((name, ink.pick(theme), ground.pick(theme)));
+            }
+            pairs.push(("a selection", INK.pick(theme), selected(theme, ground)));
+        }
+        for ground in [PANEL, WELL, OPEN, REST, HOVERED, PRESSED] {
+            pairs.push(("CONTROL", CONTROL.pick(theme), ground.pick(theme)));
+            pairs.push(("LABEL", LABEL.pick(theme), ground.pick(theme)));
+        }
+        pairs.push(("ACCENT", ACCENT.pick(theme), PANEL.pick(theme)));
+    }
+    // The dark theme is older than this rule: its red and its hints fall short of it on a button.
+    for ground in [OPEN, REST, HOVERED, PRESSED] {
+        pairs.push(("DANGER on a button", DANGER.light, ground.light));
+        pairs.push(("MEMO on a button", MEMO.light, ground.light));
+    }
+    for (name, ink, ground) in pairs {
+        let ratio = contrast(ink, ground);
+        assert!(ratio >= 4.5, "{name} {ink:?} on {ground:?}: {ratio:.2}");
+    }
 }
 
-/// The text colours read on their grounds, and the design document names the same values.
+/// The design document names the colours of both themes, each in the row of its name.
 #[test]
-fn red_and_dimmed_texts_are_readable_and_written_in_the_design() {
+fn the_design_names_both_values_of_every_colour() {
     let design = include_str!("../../../../DESIGN.md");
-    let rgb = |c: Color32| format!("{},{},{}", c.r(), c.g(), c.b());
-    // The "저장 실패" in the status line, a track name when the track is off, an icon on the off switch.
-    for (ink, ground, name) in [
-        (DANGER, WELL, "DANGER"),
-        (MEMO, PANEL, "MEMO"),
-        (Color32::WHITE, OFF_SWITCH, "OFF_SWITCH"),
+    let rgb = |c: Color32| format!("| {},{},{} |", c.r(), c.g(), c.b());
+    for (name, colour) in [
+        ("ACCENT", ACCENT),
+        ("INK", INK),
+        ("PLAYHEAD", PLAYHEAD),
+        ("RECORD", RECORD),
+        ("DANGER", DANGER),
+        ("MEMO", MEMO),
+        ("CONTROL", CONTROL),
+        ("LABEL", LABEL),
+        ("CHECK_EDGE", CHECK_EDGE),
+        ("PANEL", PANEL),
+        ("WELL", WELL),
+        ("LINE", LINE),
+        ("REST", REST),
+        ("HOVERED", HOVERED),
+        ("PRESSED", PRESSED),
+        ("OPEN", OPEN),
     ] {
-        let ratio = contrast(ink, ground);
-        assert!(ratio >= 4.5, "{name}: {ratio:.2}");
-        let value = if name == "OFF_SWITCH" { rgb(ground) } else { rgb(ink) };
-        assert!(design.contains(&value), "{name} {value} is not in DESIGN.md");
+        let row = design.lines().find(|l| l.starts_with(&format!("| `{name}` |")));
+        let row = row.unwrap_or_else(|| panic!("{name} is not in DESIGN.md"));
+        let values = format!("{}{}", rgb(colour.dark), &rgb(colour.light)[1..]);
+        assert!(row.contains(&values), "{name} is {values} and not {row}");
+    }
+    for (name, c) in [("PRIMARY", PRIMARY), ("OFF_SWITCH", OFF_SWITCH)] {
+        let value = format!("`{name}` {},{},{}", c.r(), c.g(), c.b());
+        assert!(design.contains(&value), "{value} is not in DESIGN.md");
     }
 }
 
 /// A disabled control is drawn over the panel at part of its strength: its words still have to read.
 #[test]
 fn a_disabled_control_still_reads() {
-    let mix =
-        |ink: u8, ground: u8| (f32::from(ink) * DISABLED_ALPHA + f32::from(ground) * (1.0 - DISABLED_ALPHA)) as u8;
-    let dimmed = Color32::from_rgb(
-        mix(LABEL.r(), PANEL.r()),
-        mix(LABEL.g(), PANEL.g()),
-        mix(LABEL.b(), PANEL.b()),
-    );
-    let ratio = contrast(dimmed, PANEL);
-    assert!(ratio >= 4.5, "{ratio:.2}");
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let panel = PANEL.pick(theme);
+        let dimmed = panel.blend(LABEL.pick(theme).gamma_multiply(DISABLED_ALPHA));
+        let ratio = contrast(dimmed, panel);
+        assert!(ratio >= 4.5, "{theme:?}: {ratio:.2}");
+    }
 }
 
 #[test]

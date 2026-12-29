@@ -44,6 +44,7 @@ fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
     let prefs = Prefs {
         row: 96,
         zoom: 130,
+        theme: eframe::egui::ThemePreference::Light,
         language: "en".to_owned(),
         closed: vec!["소리".to_owned()],
         snap: false,
@@ -61,6 +62,7 @@ fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
     assert_eq!(Prefs::parse("recent=Gone,Undo\njunk").recent, [Action::Undo]);
     assert!(Prefs::parse("recent=").recent.is_empty());
     assert_eq!(Prefs::parse("microphone=nonsense").microphone, None);
+    assert_eq!(Prefs::parse("theme=Gone").theme, Prefs::default().theme);
     assert_eq!(Prefs::parse("codec=Gone\nmbps=900").mbps, None);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -86,6 +86,9 @@ impl App {
             Action::UiLarger => self.view.zoom = (self.view.zoom + 10).min(*layout::UI_ZOOM.end()),
             Action::UiSmaller => self.view.zoom = (self.view.zoom - 10).max(*layout::UI_ZOOM.start()),
             Action::UiReset => self.view.zoom = 100,
+            Action::ThemeSystem => self.ctx.set_theme(egui::ThemePreference::System),
+            Action::ThemeDark => self.ctx.set_theme(egui::ThemePreference::Dark),
+            Action::ThemeLight => self.ctx.set_theme(egui::ThemePreference::Light),
             Action::Loop => self.toggle_loop(),
             Action::Guides => self.view.guides ^= true,
             Action::Snap => self.toggle_snapping(),
@@ -419,7 +422,7 @@ impl App {
                     }
                 });
             });
-            let reset = egui::RichText::new("초기화").color(crate::chrome::DANGER);
+            let reset = egui::RichText::new("초기화").color(crate::chrome::DANGER.of(ctx));
             self.shortcuts.resetting |= crate::chrome::footer(ui, |ui| ui.button(reset).clicked());
         });
         self.shortcuts.window = open;

@@ -580,12 +580,13 @@ impl App {
     fn media_entry(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         // No box round a file that is not picked: the pictures and the space between them part the list.
         let mut frame = egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT));
+        let accent = crate::chrome::ACCENT.of(ui.ctx());
         if self.library.selected.contains(&m.id) {
             frame = frame
-                .stroke(egui::Stroke::new(2.0, crate::chrome::ACCENT))
-                .fill(crate::chrome::ACCENT.gamma_multiply(0.12));
+                .stroke(egui::Stroke::new(2.0, accent))
+                .fill(accent.gamma_multiply(0.12));
         } else if self.source.as_ref().is_some_and(|source| source.media == m.id) {
-            frame = frame.stroke(egui::Stroke::new(1.0, crate::chrome::ACCENT));
+            frame = frame.stroke(egui::Stroke::new(1.0, accent));
         }
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -670,7 +671,7 @@ impl App {
                     egui::Rect::from_center_size(slot.center(), fit(t.resolution_vec2(), slot.size())),
                 );
             } else {
-                ui.painter().rect_filled(slot, 4.0, crate::chrome::WELL);
+                ui.painter().rect_filled(slot, 4.0, crate::chrome::WELL.of(ui.ctx()));
             }
             let name = m.path.file_name().unwrap_or_default().to_string_lossy();
             let seconds = m.duration / SECOND;
@@ -690,7 +691,7 @@ impl App {
 
     fn media_buttons(&self, ui: &mut egui::Ui, m: &Media, click: &mut Option<Click>) {
         if self.library.gone.has(m) {
-            ui.colored_label(crate::chrome::DANGER, "파일 없음");
+            ui.colored_label(crate::chrome::DANGER.of(ui.ctx()), "파일 없음");
             if ui.button("다시 연결").clicked() {
                 *click = Some(Click::Relink(m.id));
             }

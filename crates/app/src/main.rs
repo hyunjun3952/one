@@ -333,6 +333,7 @@ impl eframe::App for App {
         self.keep_layout();
         self.keep_prefs();
         self.apply_zoom(&ctx);
+        self.keep_title_bar(&ctx);
 
         self.release_gesture(&ctx);
         self.follow_edits();

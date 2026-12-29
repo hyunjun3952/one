@@ -124,7 +124,7 @@ pub(crate) fn font_picker(
         from_file = ui.button("파일…").on_hover_text("글꼴 파일 선택").clicked();
     });
     if !font.is_empty() && !one_media::font_available(font) {
-        ui.colored_label(crate::chrome::DANGER, "글꼴 파일 없음, 기본 글꼴 사용 중");
+        ui.colored_label(crate::chrome::DANGER.of(ui.ctx()), "글꼴 파일 없음, 기본 글꼴 사용 중");
     }
     if from_file {
         app.ask_file(
