@@ -12,7 +12,8 @@ fn every_name_a_settings_file_may_hold_still_finds_its_action() {
          AddAdjustment Nest Unnest OpenSequence CloseSequence Record Fullscreen Shortcuts Palette Cut Import Export ToolSelect ToolRazor ToolHand ToolZoom \
          OpenSource InsertSource AppendSource CloseSource MakeMulticam Angle1 Angle2 Angle3 Angle4 \
          Angle5 Angle6 Angle7 Angle8 Angle9 WholeAngle1 WholeAngle2 WholeAngle3 WholeAngle4 \
-         WholeAngle5 WholeAngle6 WholeAngle7 WholeAngle8 WholeAngle9 SplitSubtitle MergeSubtitle";
+         WholeAngle5 WholeAngle6 WholeAngle7 WholeAngle8 WholeAngle9 SplitSubtitle MergeSubtitle \
+         ThemeSystem ThemeDark ThemeLight";
     for name in RELEASED.split_whitespace() {
         assert!(Action::from_name(name).is_some(), "{name}");
     }
@@ -81,7 +82,9 @@ fn every_default_shortcut_is_used_once() {
     for (i, s) in all.iter().enumerate() {
         assert!(!all[i + 1..].contains(s), "{s:?}");
     }
-    assert!(Action::ALL.iter().all(|&a| !keys.of(a).is_empty()));
+    // A theme is chosen once, not while editing: no key is spent on it.
+    let bare: Vec<_> = Action::ALL.iter().filter(|&&a| keys.of(a).is_empty()).collect();
+    assert_eq!(bare, [&Action::ThemeSystem, &Action::ThemeDark, &Action::ThemeLight]);
 }
 
 #[test]

@@ -65,7 +65,8 @@ impl App {
             egui::Align2::CENTER_TOP,
             note,
             egui::FontId::proportional(13.0),
-            ui.visuals().weak_text_color(),
+            // On the black of the picture in both themes.
+            chrome::MEMO.dark,
         );
     }
 
@@ -141,7 +142,7 @@ impl App {
         let (behind, margin) = if self.view.fullscreen {
             (Color32::BLACK, 0)
         } else {
-            (chrome::WELL, 12)
+            (chrome::WELL.of(ui.ctx()), 12)
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(behind))
@@ -150,13 +151,13 @@ impl App {
                     egui::Panel::top("monitor-header")
                         .frame(
                             egui::Frame::new()
-                                .fill(chrome::PANEL)
+                                .fill(chrome::PANEL.of(ui.ctx()))
                                 .inner_margin(egui::Margin::symmetric(12, 4)),
                         )
                         .show(ui, |ui| self.monitor_header(ui));
                 }
                 egui::Panel::bottom("transport")
-                    .frame(chrome::bar(chrome::PANEL))
+                    .frame(chrome::bar(chrome::PANEL.of(ui.ctx())))
                     .show(ui, |ui| {
                         self.source_bar(ui);
                         self.transport(ui);
@@ -177,7 +178,7 @@ impl App {
             bottom: 8,
         };
         egui::Panel::top("menu")
-            .frame(chrome::bar(chrome::PANEL).inner_margin(margin))
+            .frame(chrome::bar(chrome::PANEL.of(ui.ctx())).inner_margin(margin))
             .show(ui, |ui| self.menu_bar(ui));
         self.status_bar(ui);
         self.error_bar(ui);
@@ -197,7 +198,7 @@ impl App {
         }
         let timeline = egui::Panel::bottom("timeline")
             // No margin of its own: the project panel starts on the same edge as the menus.
-            .frame(egui::Frame::new().fill(chrome::PANEL))
+            .frame(egui::Frame::new().fill(chrome::PANEL.of(ui.ctx())))
             .resizable(true)
             .default_size(size(0, (height * 0.36).clamp(220.0, 340.0)).clamp(*range.start(), *range.end()))
             .size_range(range)
@@ -249,7 +250,7 @@ impl App {
             let inspector = egui::Panel::right("inspector")
                 .default_size(shown)
                 .size_range(INSPECTOR_MIN..=most)
-                .frame(chrome::side())
+                .frame(chrome::side(ui.ctx()))
                 .show(ui, |ui| self.inspector(ui));
             if still {
                 self.view.sizes[2] = inspector.response.rect.width().round() as u16;
@@ -261,7 +262,7 @@ impl App {
             let media = egui::Panel::left("media")
                 .default_size(shown)
                 .size_range(MEDIA_MIN..=most)
-                .frame(chrome::side())
+                .frame(chrome::side(ui.ctx()))
                 .show(ui, |ui| self.media_list(ui));
             if still {
                 self.view.sizes[1] = media.response.rect.width().round() as u16;
@@ -278,7 +279,7 @@ impl App {
                     if ui.button("닫기").clicked() {
                         dismiss(&self.errors, &e);
                     }
-                    ui.colored_label(chrome::DANGER, e);
+                    ui.colored_label(chrome::DANGER.of(ui.ctx()), e);
                 });
             });
         }

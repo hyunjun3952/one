@@ -43,6 +43,9 @@ pub(super) const VIEW: Groups = &[
     &[Palette, Shortcuts],
 ];
 
+/// A submenu of 보기.
+pub(super) const THEME: Groups = &[&[ThemeSystem, ThemeDark, ThemeLight]];
+
 /// Whether an action only looks at the video, so it is safe with the timeline out of sight.
 pub fn watches(action: Action) -> bool {
     matches!(
@@ -65,6 +68,9 @@ pub fn watches(action: Action) -> bool {
             | UiLarger
             | UiSmaller
             | UiReset
+            | ThemeSystem
+            | ThemeDark
+            | ThemeLight
     )
 }
 
@@ -96,7 +102,7 @@ pub fn in_source(action: Action) -> bool {
 }
 
 #[cfg(test)]
-pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, SUBTITLE, PLAY, VIEW];
+pub(super) const MENUS: &[Groups] = &[FILE, IMPORT, EXPORT, EDIT, CLIP, MULTICAM, SUBTITLE, PLAY, VIEW, THEME];
 
 /// The bar's menu that `--open menu-<name>` shows open, for a picture of it.
 pub(super) fn shot_menu(name: &str) -> Option<&'static str> {
@@ -347,6 +353,7 @@ impl App {
         }
         ui.separator();
         self.workspace_menu(ui);
+        ui.menu_button("테마", |ui| self.actions(ui, THEME));
     }
 
     /// Export, at the right end of the menu bar.
@@ -384,8 +391,10 @@ impl App {
                     continue;
                 }
                 let can = self.can(action);
-                let keys = crate::chrome::keys_beside(self.keys_text(action), can);
-                let button = egui::Button::new(action.label()).shortcut_text(keys);
+                let keys = crate::chrome::keys_beside(ui.ctx(), self.keys_text(action), can);
+                let button = egui::Button::new(action.label())
+                    .shortcut_text(keys)
+                    .selected(self.shows_theme(action));
                 let response = ui.add_enabled(can, button);
                 if self.with_reason(response, action).clicked() {
                     self.run(action);

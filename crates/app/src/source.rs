@@ -192,17 +192,21 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::slider(true, to_seconds(head), "원본 재생 위치"));
         let x = |t: Time| rect.left() + rect.width() * (t as f64 / duration as f64) as f32;
         let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, chrome::WELL);
+        painter.rect_filled(rect, 4.0, chrome::WELL.of(ui.ctx()));
         if marks != (None, None) {
             let range =
                 egui::Rect::from_x_y_ranges(x(marks.0.unwrap_or(0))..=x(marks.1.unwrap_or(duration)), rect.y_range());
-            painter.rect_filled(range, 0.0, chrome::ACCENT.gamma_multiply(0.55));
+            painter.rect_filled(range, 0.0, chrome::ACCENT.of(ui.ctx()).gamma_multiply(0.55));
         }
-        painter.vline(x(head), rect.y_range(), egui::Stroke::new(2.0_f32, chrome::PLAYHEAD));
+        painter.vline(
+            x(head),
+            rect.y_range(),
+            egui::Stroke::new(2.0_f32, chrome::PLAYHEAD.of(ui.ctx())),
+        );
         painter.rect_stroke(
             rect,
             4.0,
-            egui::Stroke::new(1.0_f32, chrome::LINE),
+            egui::Stroke::new(1.0_f32, chrome::LINE.of(ui.ctx())),
             egui::StrokeKind::Inside,
         );
         if let Some(s) = &mut self.source {

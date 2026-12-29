@@ -298,7 +298,7 @@ impl App {
         ui.horizontal(|ui| {
             for c in one_core::MarkerColor::ALL {
                 let swatch = egui::Button::new("")
-                    .fill(crate::timeline::marker_color(c))
+                    .fill(crate::timeline::marker_color(c).of(ui.ctx()))
                     .selected(c == color);
                 if ui.add(swatch).clicked() {
                     color = c;
@@ -681,7 +681,7 @@ impl App {
                 if lut.is_file() {
                     ui.weak(name);
                 } else {
-                    ui.colored_label(crate::chrome::DANGER, format!("{name} 파일이 없습니다"));
+                    ui.colored_label(crate::chrome::DANGER.of(ui.ctx()), format!("{name} 파일이 없습니다"));
                 }
             }
             ui.collapsing("크로마키·마스크", |ui| {

@@ -54,29 +54,66 @@ fn export_note(done: i64, total: i64, left: Option<Duration>, queued: usize) -> 
     note
 }
 
-pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
+/// A colour of the interface in each theme.
+#[derive(Clone, Copy)]
+pub struct Themed {
+    pub dark: Color32,
+    pub light: Color32,
+}
+
+impl Themed {
+    pub fn of(self, ctx: &egui::Context) -> Color32 {
+        self.pick(ctx.theme())
+    }
+
+    fn pick(self, theme: egui::Theme) -> Color32 {
+        match theme {
+            egui::Theme::Dark => self.dark,
+            egui::Theme::Light => self.light,
+        }
+    }
+}
+
+pub const fn themed([r, g, b]: [u8; 3], [lr, lg, lb]: [u8; 3]) -> Themed {
+    Themed {
+        dark: Color32::from_rgb(r, g, b),
+        light: Color32::from_rgb(lr, lg, lb),
+    }
+}
+
+pub const ACCENT: Themed = themed([76, 141, 255], [40, 98, 200]);
 /// The fill of the main button: dark enough to read white words on.
 pub const PRIMARY: Color32 = Color32::from_rgb(48, 108, 210);
+/// The strongest ink: words on a selection, the border of what is selected.
+pub const INK: Themed = themed([255; 3], [16, 17, 20]);
 /// The playhead, and the time it stands at.
-pub const PLAYHEAD: Color32 = Color32::from_rgb(226, 228, 232);
+pub const PLAYHEAD: Themed = themed([226, 228, 232], [30, 31, 35]);
 /// The record button.
-const RECORD: Color32 = Color32::from_rgb(255, 92, 72);
+const RECORD: Themed = themed([255, 92, 72], [214, 48, 36]);
 /// Formats text as an error message.
-pub(crate) const DANGER: Color32 = Color32::from_rgb(235, 85, 75);
+pub(crate) const DANGER: Themed = themed([235, 85, 75], [165, 28, 22]);
 /// The hint colour of the theme: help, units, the name of an off track.
-pub const MEMO: Color32 = Color32::from_rgb(150, 152, 160);
+pub const MEMO: Themed = themed([150, 152, 160], [84, 86, 94]);
 /// Text on buttons and in input fields, and the names of fields.
-pub const CONTROL: Color32 = Color32::from_rgb(230, 231, 235);
-pub const LABEL: Color32 = Color32::from_rgb(200, 201, 206);
+pub const CONTROL: Themed = themed([230, 231, 235], [24, 25, 29]);
+pub const LABEL: Themed = themed([200, 201, 206], [38, 40, 46]);
 /// How much of itself a disabled control keeps: its words still read at 4.5:1.
 pub const DISABLED_ALPHA: f32 = 0.65;
-pub const CHECK_EDGE: Color32 = Color32::from_rgb(110, 113, 122);
+/// How opaque the fill of a selection is.
+const SELECTION_ALPHA: f32 = 0.55;
+pub const CHECK_EDGE: Themed = themed([110, 113, 122], [118, 121, 130]);
 /// The fill of the switch of an off track.
 pub const OFF_SWITCH: Color32 = Color32::from_rgb(150, 60, 55);
-pub const PANEL: Color32 = Color32::from_rgb(30, 31, 34);
+pub const PANEL: Themed = themed([30, 31, 34], [246, 247, 249]);
 /// Behind the picture and the timeline.
-pub const WELL: Color32 = Color32::from_rgb(19, 20, 22);
-pub const LINE: Color32 = Color32::from_rgb(48, 50, 55);
+pub const WELL: Themed = themed([19, 20, 22], [226, 228, 232]);
+pub const LINE: Themed = themed([48, 50, 55], [204, 207, 213]);
+/// The fill of buttons and widgets: at rest, under the mouse, pressed, and open.
+const REST: Themed = themed([46, 48, 53], [226, 228, 233]);
+const HOVERED: Themed = themed([60, 63, 70], [214, 217, 224]);
+const PRESSED: Themed = themed([72, 76, 85], [202, 206, 214]);
+/// Also the title bar of the front window, so it stays close to the panel.
+const OPEN: Themed = themed([38, 40, 44], [236, 238, 241]);
 
 /// Hours, minutes, seconds and frames.
 pub(crate) fn timecode(rate: Rate, t: Time) -> String {
@@ -193,7 +230,7 @@ pub fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// around every button too.
 pub fn check<'a>(ui: &mut egui::Ui, on: &'a mut bool, text: impl egui::IntoAtoms<'a>) -> egui::Response {
     ui.scope(|ui| {
-        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, CHECK_EDGE);
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, CHECK_EDGE.of(ui.ctx()));
         ui.checkbox(on, text)
     })
     .inner
@@ -201,19 +238,24 @@ pub fn check<'a>(ui: &mut egui::Ui, on: &'a mut bool, text: impl egui::IntoAtoms
 
 /// The keys beside a menu entry. A disabled entry writes them as brightly as its name: the hint colour, dimmed
 /// once more, could not be read.
-pub fn keys_beside(keys: String, enabled: bool) -> egui::RichText {
+pub fn keys_beside(ctx: &egui::Context, keys: String, enabled: bool) -> egui::RichText {
     let keys = egui::RichText::new(keys);
-    if enabled { keys.weak() } else { keys.color(LABEL) }
+    if enabled {
+        keys.weak()
+    } else {
+        keys.color(LABEL.of(ctx))
+    }
 }
 
 /// The frame of the side panels: the same edge as the bars.
-pub fn side() -> egui::Frame {
-    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))
+pub fn side(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL.of(ctx))
+        .inner_margin(egui::Margin::same(16))
 }
 
-/// The look of every panel and control.
+/// The look of every panel and control, in both themes. Which one shows is a preference.
 pub fn theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
     // The size of the interface has actions of its own, so that it is in the menu and kept.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.all_styles_mut(|s| {
@@ -229,37 +271,37 @@ pub fn theme(ctx: &egui::Context) {
         s.spacing.menu_margin = egui::Margin::same(8);
         s.spacing.window_margin = egui::Margin::same(16);
         let v = &mut s.visuals;
+        let theme = egui::Theme::from_dark_mode(v.dark_mode);
         // Text in three steps: controls, labels, notes.
-        v.widgets.noninteractive.fg_stroke.color = LABEL;
-        v.widgets.inactive.fg_stroke.color = CONTROL;
+        v.widgets.noninteractive.fg_stroke.color = LABEL.pick(theme);
+        v.widgets.inactive.fg_stroke.color = CONTROL.pick(theme);
         v.disabled_alpha = DISABLED_ALPHA;
-        v.weak_text_color = Some(MEMO);
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.extreme_bg_color = WELL;
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        v.hyperlink_color = ACCENT;
+        v.weak_text_color = Some(MEMO.pick(theme));
+        v.panel_fill = PANEL.pick(theme);
+        v.window_fill = PANEL.pick(theme);
+        v.extreme_bg_color = WELL.pick(theme);
+        v.selection.bg_fill = ACCENT.pick(theme).gamma_multiply(SELECTION_ALPHA);
+        v.selection.stroke = Stroke::new(1.0, INK.pick(theme));
+        v.hyperlink_color = ACCENT.pick(theme);
         v.window_corner_radius = CornerRadius::same(10);
         // Depth comes from the fill and a thin line, not from shadows (DESIGN.md).
         v.window_shadow = egui::Shadow::NONE;
         v.popup_shadow = egui::Shadow::NONE;
-        v.window_stroke = Stroke::new(1.0, LINE);
+        v.window_stroke = Stroke::new(1.0, LINE.pick(theme));
         v.menu_corner_radius = CornerRadius::same(8);
         let w = &mut v.widgets;
         for (state, fill) in [
-            (&mut w.inactive, Color32::from_rgb(46, 48, 53)),
-            (&mut w.hovered, Color32::from_rgb(60, 63, 70)),
-            (&mut w.active, Color32::from_rgb(72, 76, 85)),
-            // Also the title bar of the front window, so it stays close to the panel.
-            (&mut w.open, Color32::from_rgb(38, 40, 44)),
+            (&mut w.inactive, REST),
+            (&mut w.hovered, HOVERED),
+            (&mut w.active, PRESSED),
+            (&mut w.open, OPEN),
         ] {
-            state.weak_bg_fill = fill;
-            state.bg_fill = fill;
+            state.weak_bg_fill = fill.pick(theme);
+            state.bg_fill = fill.pick(theme);
             state.bg_stroke = Stroke::NONE;
             state.corner_radius = CornerRadius::same(8);
         }
-        w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+        w.noninteractive.bg_stroke = Stroke::new(1.0, LINE.pick(theme));
         w.noninteractive.corner_radius = CornerRadius::same(8);
     });
 }
@@ -468,7 +510,7 @@ impl App {
         egui::Panel::bottom("note")
             .frame(
                 egui::Frame::new()
-                    .fill(WELL)
+                    .fill(WELL.of(ui.ctx()))
                     .inner_margin(egui::Margin::symmetric(16, 3)),
             )
             .show_separator_line(false)
@@ -488,7 +530,11 @@ impl App {
                             SaveState::Failed => ("저장 실패", true),
                         };
                         let text = egui::RichText::new(format!("{name} · {state}"));
-                        ui.add(egui::Label::new(if failed { text.color(DANGER) } else { text.weak() }));
+                        ui.add(egui::Label::new(if failed {
+                            text.color(DANGER.of(ui.ctx()))
+                        } else {
+                            text.weak()
+                        }));
                         if self.editor.nested() && ui.button("중첩 편집 중 · 나가기").clicked() {
                             self.run(Action::CloseSequence);
                         }

@@ -51,21 +51,21 @@ impl Timeline {
 
     /// The meter of `key` (a track index or `MASTER`) in `slot`: an empty well, filled while it sounds.
     pub(super) fn paint_meter(&self, painter: &egui::Painter, slot: Rect, key: usize) {
-        painter.rect_filled(slot, 2.0, WELL);
+        painter.rect_filled(slot, 2.0, WELL.of(painter.ctx()));
         if let Some(&peak) = self.meters.get(&key) {
             let (full, color) = Self::meter(peak);
             let filled = Rect::from_min_size(slot.min, vec2(slot.width() * full, slot.height()));
-            painter.rect_filled(filled, 2.0, color);
+            painter.rect_filled(filled, 2.0, color.of(painter.ctx()));
         }
     }
 
     /// How full the meter is for a linear peak (-60 dB to 0 dB), and its colour.
-    pub(super) fn meter(peak: f32) -> (f32, Color32) {
+    pub(super) fn meter(peak: f32) -> (f32, Themed) {
         let db = 20.0 * peak.max(1e-6).log10();
         let color = match db {
-            d if d >= -1.0 => Color32::from_rgb(220, 70, 60),
-            d if d >= -9.0 => Color32::from_rgb(230, 190, 60),
-            _ => Color32::from_rgb(60, 170, 120),
+            d if d >= -1.0 => themed([220, 70, 60], [200, 45, 35]),
+            d if d >= -9.0 => themed([230, 190, 60], [160, 110, 0]),
+            _ => themed([60, 170, 120], [30, 130, 85]),
         };
         (((db + 60.0) / 60.0).clamp(0.0, 1.0), color)
     }
