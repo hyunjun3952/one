@@ -2,11 +2,27 @@ use super::*;
 use std::net::TcpListener;
 use std::time::Duration;
 
-fn temp(name: &str) -> PathBuf {
+/// A folder that goes with the test. A download given up may still hold a file in it for a moment: that one stays.
+struct Temp(PathBuf);
+
+impl std::ops::Deref for Temp {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(name: &str) -> Temp {
     let dir = std::env::temp_dir().join(format!("one-setup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Temp(dir)
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -300,7 +316,6 @@ fn a_cancelled_download_that_answers_late_leaves_the_next_try_alone() {
     new_go.send(()).unwrap();
     new.join().unwrap().unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

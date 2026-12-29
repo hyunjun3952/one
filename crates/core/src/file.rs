@@ -1,18 +1,21 @@
 use crate::compound::TITLE_LENGTH;
-use crate::effects::{SPEEDS, clamp_speed};
+use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Project, Shared};
+use crate::{Generated, Look, Project, Shared};
 use anyhow::{Context, Result, ensure};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::{fs, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
 /// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera, 9 media tags,
-/// 10 transitions of sounds and kept pitch.
+/// 10 transitions of sounds and kept pitch, 11 speeds finer than whole percents, 12 directions of wipes, more
+/// transitions, strengths of the sound effects and styles of single subtitles.
 /// Older files still open; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 10;
+const VERSION: u32 = 12;
 
 /// The sides a canvas may have.
 pub(crate) const SIDES: std::ops::RangeInclusive<u32> = 2..=16384;
@@ -41,13 +44,25 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
 
 pub fn load(path: &Path) -> Result<Project> {
     let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-    let file: File<serde_json::Value> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
+    // The version alone first: only an older file is worth reading into a tree to change it.
+    let file: File<IgnoredAny> = serde_json::from_slice(&bytes).context("one 프로젝트 파일이 아닙니다")?;
     ensure!(
         (1..=VERSION).contains(&file.version),
         "버전 {} 프로젝트를 열려면 앱을 업데이트하세요",
         file.version
     );
-    let mut p: Project = serde_json::from_value(file.project).context("손상된 프로젝트 파일")?;
+    let read = if file.version < 12 {
+        serde_json::from_slice::<File<Value>>(&bytes).and_then(|mut old| {
+            if file.version < 11 {
+                refine_speeds(&mut old.project);
+            }
+            give_strengths(&mut old.project);
+            serde_json::from_value(old.project)
+        })
+    } else {
+        serde_json::from_slice::<File<Project>>(&bytes).map(|f| f.project)
+    };
+    let mut p = read.context("손상된 프로젝트 파일")?;
     if file.version == 1 {
         repair_overlaps(&mut p);
     }
@@ -63,8 +78,7 @@ pub fn load(path: &Path) -> Result<Project> {
 /// one are projects too, and writing anything else over one would lose it.
 pub fn is_project(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else { return false };
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .is_ok_and(|v| v.get("version").is_some() && v.get("project").is_some())
+    serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.get("version").is_some() && v.get("project").is_some())
 }
 
 /// A file the project reads that is gone, but whose name sits beside the project file, is that one: a bundle
@@ -77,6 +91,55 @@ pub fn beside(p: &mut Project, dir: &Path) {
             _ => from.to_owned(),
         }
     });
+}
+
+fn list<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+    v.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
+}
+
+/// Before version 12 the sound effects were on or off, and a wipe only went to the right.
+fn give_strengths(project: &mut Value) {
+    for track in list(project, "tracks") {
+        for key in ["compress", "denoise", "duck"] {
+            if let Some(effect) = track.get_mut("mix").and_then(|mix| mix.get_mut(key))
+                && let Some(on) = effect.as_bool()
+            {
+                *effect = f32::from(on).into();
+            }
+        }
+        for clip in list(track, "clips") {
+            if let Some(kind) = clip.pointer_mut("/transition/kind")
+                && kind == "Wipe"
+            {
+                *kind = serde_json::json!({ "Wipe": "Right" });
+            }
+        }
+    }
+    for media in list(project, "media") {
+        if let Some(inner) = media.pointer_mut("/generated/Sequence") {
+            give_strengths(inner);
+        }
+    }
+}
+
+/// Before version 11 speeds were whole percents.
+fn refine_speeds(project: &mut Value) {
+    for track in list(project, "tracks") {
+        for clip in list(track, "clips") {
+            for key in ["speed", "ramp"] {
+                if let Some(speed) = clip.get_mut(key)
+                    && let Some(percent) = speed.as_i64()
+                {
+                    *speed = percent.saturating_mul(PERCENT.into()).into();
+                }
+            }
+        }
+    }
+    for media in list(project, "media") {
+        if let Some(inner) = media.pointer_mut("/generated/Sequence") {
+            refine_speeds(inner);
+        }
+    }
 }
 
 /// Older builds kept titles and sequences whose clips were deleted.
@@ -148,7 +211,7 @@ fn check(p: &Project) -> Result<()> {
     ensure!(leads.into_iter().all(|l| (-LIMIT..LIMIT).contains(&l)), "잘못된 멀티캠");
     let mut styles = p.multicams.iter().flatten().filter_map(|a| a.style.as_deref());
     ensure!(
-        styles.all(|s| s.look == s.look.clone().clamped() && s.transform == s.transform.clamped()),
+        styles.all(|s| *s.look == Look::clone(&s.look).clamped() && s.transform == s.transform.clamped()),
         "잘못된 멀티캠"
     );
     let mut end = 0;
@@ -159,6 +222,10 @@ fn check(p: &Project) -> Result<()> {
                 && c.start < CUE_LIMIT
                 && c.words.iter().all(|w| (-CUE_LIMIT..CUE_LIMIT).contains(w)),
             "잘못된 자막"
+        );
+        ensure!(
+            crate::usual(&c.style) || c.styled(&p.style) == c.styled(&p.style).clamped(),
+            "잘못된 자막 모양"
         );
         end = c.end();
     }
@@ -175,9 +242,12 @@ fn check(p: &Project) -> Result<()> {
                 "겹치거나 범위를 벗어난 클립"
             );
             // Before the source length, which is worked out from them.
-            ensure!(c.speed == clamp_speed(c.speed), "잘못된 클립 속도");
             ensure!(
-                c.ramp.is_none_or(|end| c.speed > 0 && SPEEDS.contains(&end)),
+                c.speed == 0 || FINE.contains(&c.speed.saturating_abs()),
+                "잘못된 클립 속도"
+            );
+            ensure!(
+                c.ramp.is_none_or(|end| c.speed > 0 && FINE.contains(&end)),
                 "잘못된 속도 변화"
             );
             ensure!(
@@ -201,7 +271,7 @@ fn check(p: &Project) -> Result<()> {
                     && c.keys.is_sorted_by(|a, b| a.at < b.at),
                 "잘못된 키프레임"
             );
-            ensure!(c.look == c.look.clone().clamped(), "잘못된 클립 효과");
+            ensure!(*c.look == Look::clone(&c.look).clamped(), "잘못된 클립 효과");
             end = c.end();
         }
     }
@@ -213,9 +283,9 @@ fn check(p: &Project) -> Result<()> {
 }
 
 const UNDO_STEPS: usize = 500;
-/// What is kept over all steps, counted in units of a clip, about 100 MB: a long video is some thousands of
-/// them a copy.
-const UNDO_ITEMS: usize = 200_000;
+/// What is kept over all steps, counted in units of a clip, about 200 bytes, so 100 MB: a long video is some
+/// thousands of them a copy.
+const UNDO_ITEMS: usize = 500_000;
 
 fn items(p: &Project) -> usize {
     fresh(p, None)
@@ -228,7 +298,7 @@ fn fresh(p: &Project, by: Option<&Project>) -> usize {
         .iter()
         .filter(|t| !by.is_some_and(|b| b.tracks.iter().any(|o| Shared::same(&o.clips, &t.clips))))
         .flat_map(|t| &t.clips)
-        .map(|c| 1 + c.keys.len() / 8)
+        .map(|c| 1 + c.keys.len() / 4)
         .sum();
     let media: usize = if by.is_some_and(|b| Shared::same(&b.media, &p.media)) {
         0
@@ -238,7 +308,7 @@ fn fresh(p: &Project, by: Option<&Project>) -> usize {
             .map(|m| {
                 1 + match &m.generated {
                     Some(Generated::Sequence(inner)) => items(inner),
-                    Some(Generated::Title(t)) => t.text.len() / 500,
+                    Some(Generated::Title(t)) => t.text.len() / 200,
                     Some(Generated::Adjustment) | None => 0,
                 }
             })
@@ -275,9 +345,16 @@ impl History {
     pub fn record(&mut self, before: Project) {
         self.push(before);
         // The last step stays, however large.
+        let mut forgotten = Vec::new();
         while self.undo.len() > 1 && (self.undo.len() > UNDO_STEPS || self.kept > UNDO_ITEMS) {
-            let (_, cost) = self.undo.pop_front().expect("more than one");
+            let (project, cost) = self.undo.pop_front().expect("more than one");
             self.kept -= cost;
+            forgotten.push(project);
+        }
+        // Taking apart the clips of a long film takes a good part of a frame, and nobody waits for it.
+        if !forgotten.is_empty() {
+            // With no thread to be had it happens here.
+            _ = std::thread::Builder::new().spawn(move || drop(forgotten));
         }
         self.redo.clear();
     }

@@ -86,6 +86,24 @@ impl Probe {
         }
     }
 
+    /// Presses the control that is `off` from the middle of the words that are exactly `text`, and moves on a little.
+    pub fn drag(&mut self, text: &str, off: egui::Vec2, mut draw: impl FnMut(&mut egui::Ui)) {
+        let found = self.words(&mut draw);
+        let at = found.iter().find(|w| w.0 == text);
+        let at = at.unwrap_or_else(|| panic!("no {text:?} in {found:?}")).1 + off;
+        let to = at + vec2(10.0, 0.0);
+        let button = |at, pressed| crate::tests::support::pointer(at, PointerButton::Primary, pressed, Modifiers::NONE);
+        for event in [
+            Event::PointerMoved(at),
+            button(at, true),
+            Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            self.frame(Modifiers::NONE, Some(event), &mut draw);
+        }
+        self.frame(Modifiers::NONE, None, &mut draw);
+    }
+
     /// The words on screen after the pointer rested on the words that are exactly `text`.
     pub fn hover(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Pos2)> {
         let found = self.words(&mut draw);

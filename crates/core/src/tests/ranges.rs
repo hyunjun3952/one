@@ -26,6 +26,23 @@ fn word_cuts_round_inward_at_fractional_frame_boundaries() {
     assert_eq!(p.word_ranges(&[cue]), [(next, end)]);
 }
 
+/// Speech recognition times are not on frames: cutting two words in a row must not leave the frame between them.
+#[test]
+fn words_that_touch_between_two_frames_are_cut_as_one() {
+    let p = Project::default();
+    let word = |start: Time, end: Time| crate::Cue {
+        start: start * SECOND / 1000,
+        duration: (end - start) * SECOND / 1000,
+        ..Default::default()
+    };
+    let words = [word(1000, 1310), word(1310, 1500), word(1600, 2000)];
+    let frame = |ms: Time| ms * SECOND / 1000;
+    assert_eq!(
+        p.word_ranges(&words),
+        [(frame(1000), frame(1500)), (frame(1600), frame(2000))]
+    );
+}
+
 #[test]
 fn subtitles_past_the_video_do_not_reduce_its_highlight_score() {
     let mut p = crate::tests::support::tiny_recording(4, 1);
@@ -54,8 +71,8 @@ fn sound_is_heard_where_the_clip_reaches_it() {
         (250, Some(90)),
     ] {
         let mut clip = Clip {
-            speed,
-            ramp,
+            speed: speed * (crate::NORMAL / 100),
+            ramp: ramp.map(|end: i32| end * (crate::NORMAL / 100)),
             ..middle.clone()
         };
         // A source that does not begin on a piece.
@@ -90,7 +107,7 @@ fn a_gap_is_empty_on_every_unlocked_track_and_holds_no_subtitle() {
     }
     for start in [0, 5 * SECOND] {
         let group = p.clips().find(|c| c.start == start).unwrap().group;
-        p.delete(group, false);
+        p.delete(&[group], false);
     }
     assert_eq!(p.gap_at(SECOND), Some((0, 3 * SECOND)));
     assert_eq!(p.gap_at(6 * SECOND), Some((5 * SECOND, 7 * SECOND)));
@@ -100,4 +117,30 @@ fn a_gap_is_empty_on_every_unlocked_track_and_holds_no_subtitle() {
     let cue = p.subtitles[0].clone();
     assert_eq!(p.gap_at(cue.start), None);
     assert_eq!(p.gap_at(0), Some((0, cue.start)));
+}
+
+/// All the pauses of a recording go in one pass, which must link what is left as cutting them one by one does.
+#[test]
+fn stretches_cut_together_leave_picture_and_sound_linked_and_in_step() {
+    let mut p = crate::tests::support::tiny_recording(20, 1);
+    let sound = p.tracks[1].clips[0].id;
+    // The sound begins later than the picture and is whole where the first cut is.
+    assert!(p.unlink(&[p.tracks[0].clips[0].group]));
+    assert!(p.trim(sound, crate::Edge::Start, 3 * SECOND));
+    let ids: Vec<u32> = p.clips().map(|c| c.id).collect();
+    assert!(p.link(&ids));
+    let at = |from: Time, to: Time| (from * SECOND, to * SECOND);
+    // Out of order, and two that overlap.
+    assert!(p.remove_ranges(&[at(10, 12), at(1, 2), at(11, 14)]));
+    let clips = |track: usize| {
+        let clips = p.tracks[track].clips.iter();
+        clips
+            .map(|c| (c.start / SECOND, c.end() / SECOND, c.source_in / SECOND))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(clips(0), [(0, 1, 0), (1, 9, 2), (9, 15, 14)]);
+    assert_eq!(clips(1), [(2, 9, 3), (9, 15, 14)]);
+    let groups = |track: usize| p.tracks[track].clips.iter().map(|c| c.group).collect::<Vec<_>>();
+    assert_eq!(groups(0)[1..], groups(1));
+    assert!(groups(0).is_sorted_by(|a, b| a != b));
 }

@@ -21,7 +21,7 @@ fn app(name: &str, adjustment: bool) -> (App, egui::Context, u32) {
         }
         let mut look = p.clip(id).unwrap().look.clone();
         (look.mosaic, look.area) = (0.5, [0.25; 4]);
-        p.set_look(id, look);
+        p.set_look(id, look.into_inner());
     });
     app.timeline.selected = vec![id];
     (app, egui::Context::default(), id)

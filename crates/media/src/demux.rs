@@ -1,5 +1,7 @@
 //! Reading the packets of one stream of a file.
 use anyhow::{Context, Result, ensure};
+use ff::codec::packet::Mut as _;
+use ff::util::mathematics::rescale::{Rescale as _, TIME_BASE};
 use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, tick_time, ticks_in};
@@ -59,6 +61,10 @@ pub(crate) struct Demux {
     /// The latest time among those left out since the last seek.
     pub(crate) dropped: Option<Time>,
     pub(crate) skipped: u32,
+    /// Every picture sent comes out of the decoder, also before `skip_before`: a glimpse stops at any of them.
+    pub(crate) all_come_out: bool,
+    /// How many before `skip_before` were sent.
+    passed: u32,
     /// How slices are told apart in this stream, when unreferenced pictures can be: see `slice_framing`.
     framing: Option<Framing>,
     /// A seek in a stream without an index (MPEG-TS) lands anywhere: pictures before the next keyframe
@@ -67,12 +73,18 @@ pub(crate) struct Demux {
     /// The container listed this stream's keyframes when it was opened. An index that a demuxer builds only
     /// as it reads holds what was read, and says nothing of the stretches between.
     indexed: bool,
+    /// AVI: the times are those of decoding, not of showing.
+    pub(crate) unordered: bool,
+    /// The decoding time of the last packet read.
+    pub(crate) sent: Option<Time>,
 }
 
 impl Demux {
     pub(crate) fn new(mut input: format::context::Input, index: usize) -> Self {
-        // Matroska reads its index (cues, at the end of a recording) at the first seek.
-        if input.format().name().contains("matroska") {
+        // Matroska reads its index (cues, at the end of a recording) at the first seek. That lands on the first keyframe,
+        // and sound may begin before it.
+        let video = input.stream(index).unwrap().parameters().medium() == Type::Video;
+        if video && input.format().name().contains("matroska") {
             let _ = input.seek(0, ..1);
         }
         let indexed = lists_keyframes(&input, index);
@@ -81,6 +93,8 @@ impl Demux {
         let origin = container_start(&input);
         Self {
             indexed,
+            unordered: input.format().name() == "avi",
+            sent: None,
             input,
             index,
             time_base,
@@ -89,6 +103,8 @@ impl Demux {
             skip_before: Time::MIN,
             dropped: None,
             skipped: 0,
+            all_come_out: false,
+            passed: 0,
             framing,
             wait_key: false,
         }
@@ -129,6 +145,7 @@ impl Demux {
         // FFmpeg keeps an error of the drive and gives it again at the end of the file, long after the drive is back.
         self.input.clear_eof();
         let ts = ticks_in(to, ff::ffi::AV_TIME_BASE) + self.origin;
+        let video = self.input.stream(self.index).unwrap().parameters().medium() == Type::Video;
         if to <= 0 && self.input.format().name() == "mpegts" {
             // Without an index a seek by time is a guess, which can land past the first keyframe even for 0.
             // SAFETY: the context is open and `&mut self` is the only way to it.
@@ -136,11 +153,44 @@ impl Demux {
             ensure!(done >= 0, "seek to the start failed");
         } else {
             self.input.seek(ts, ..ts + 1)?;
+            // It went by the picture's keyframes. Where none comes before, sound from here to the first is behind it.
+            if !video && !self.key_of_picture(ts) && !self.seek_own(ts) {
+                self.input.seek(ts, ..ts + 1)?;
+            }
         }
         self.eof = false;
         (self.skip_before, self.dropped) = (Time::MIN, None);
-        self.wait_key = self.input.stream(self.index).unwrap().parameters().medium() == Type::Video;
+        self.wait_key = video;
         Ok(())
+    }
+
+    /// Whether the stream that a seek goes by lists a keyframe at or before `ts`, in AV_TIME_BASE units.
+    fn key_of_picture(&mut self, ts: i64) -> bool {
+        // SAFETY: the context is open and `&mut self` is the only way to it; the stream found belongs to it, and the
+        // lookup only reads its index.
+        unsafe {
+            let context = self.input.as_mut_ptr();
+            let Ok(main) = usize::try_from(ff::ffi::av_find_default_stream_index(context)) else {
+                return false;
+            };
+            let stream = *(*context).streams.add(main);
+            let ts = ts.rescale(TIME_BASE, ff::Rational::from((*stream).time_base));
+            !ff::ffi::avformat_index_get_entry_from_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD).is_null()
+        }
+    }
+
+    /// Goes to `ts`, in AV_TIME_BASE units, by this stream's own packets. False when the file cannot.
+    fn seek_own(&mut self, ts: i64) -> bool {
+        let ts = ts.rescale(TIME_BASE, self.time_base);
+        // SAFETY: the context is open, `&mut self` is the only way to it and it has a stream of this index.
+        unsafe {
+            ff::ffi::av_seek_frame(
+                self.input.as_mut_ptr(),
+                self.index as i32,
+                ts,
+                ff::ffi::AVSEEK_FLAG_BACKWARD,
+            ) >= 0
+        }
     }
 
     /// A decoder for this stream, not yet opened, that knows the packet time base.
@@ -191,19 +241,37 @@ impl Demux {
 
     /// The next packet of this stream that is worth decoding, or None at the end.
     fn packet(&mut self) -> Result<Option<Packet>> {
-        while let Some(packet) = read_packet(&mut self.input)? {
+        while let Some(mut packet) = read_packet(&mut self.input)? {
             if packet.stream() != self.index || self.wait_key && !packet.is_key() {
                 continue;
             }
             self.wait_key = false;
+            self.sent = packet.dts().map(|ts| self.time(ts));
+            // One before a long gap may be the answer.
+            let length = match self.time(packet.duration()) - self.time(0) {
+                length @ 1.. => 2 * length,
+                _ => SECOND / 10,
+            };
             if let Some(t) = packet.pts().map(|ts| self.time(ts))
-                && t < self.skip_before
-                && let Some(framing) = self.framing
-                && packet.data().is_some_and(|data| unreferenced(data, framing))
+                && t.saturating_add(length) < self.skip_before
             {
-                self.dropped = self.dropped.max(Some(t));
-                self.skipped += 1;
-                continue;
+                let framing = self.framing;
+                if packet
+                    .data()
+                    .is_some_and(|data| framing.is_some_and(|framing| unreferenced(data, framing)))
+                {
+                    self.dropped = self.dropped.max(Some(t));
+                    self.skipped += 1;
+                    continue;
+                }
+                // Others are built from the rest. Waiting for each to come out would leave the GPU idle, but some
+                // have to: a caller may give up there.
+                self.passed += 1;
+                if !self.all_come_out && !self.passed.is_multiple_of(8) {
+                    self.dropped = self.dropped.max(Some(t));
+                    // SAFETY: sets one bit of a packet this function owns.
+                    unsafe { (*packet.as_mut_ptr()).flags |= ff::ffi::AV_PKT_FLAG_DISCARD };
+                }
             }
             return Ok(Some(packet));
         }

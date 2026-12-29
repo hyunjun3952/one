@@ -4,6 +4,7 @@ mod blend;
 mod colour;
 mod scale;
 
+use crate::pool::{Pool, is_own, share};
 use crate::{Bitmap, Colour, Frame, Grader};
 use anyhow::{Result, ensure};
 use blend::*;
@@ -70,12 +71,20 @@ impl Placement {
     }
 
     /// The texture position showing at a canvas position, if the picture covers it.
-    fn sample(&self, x: f32, y: f32, (sin, cos): (f32, f32)) -> Option<[f32; 2]> {
+    fn sample(&self, x: f32, y: f32, turn: (f32, f32)) -> Option<[f32; 2]> {
+        let (uv, covered) = self.locate(x, y, turn);
+        covered.then(|| self.decoded(uv))
+    }
+
+    /// The position in the upright picture (0..1), and whether the picture covers it. Without a branch, for strips.
+    #[inline(always)]
+    fn locate(&self, x: f32, y: f32, (sin, cos): (f32, f32)) -> ([f32; 2], bool) {
         let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
         let u = (dx * cos + dy * sin) / self.size[0] + 0.5;
         let v = (dy * cos - dx * sin) / self.size[1] + 0.5;
         let [l, t, r, b] = self.crop;
-        (u >= l && u < 1.0 - r && v >= t && v < 1.0 - b).then(|| self.decoded([u, v]))
+        let covered = (u >= l) & (u < 1.0 - r) & (v >= t) & (v < 1.0 - b);
+        ([u, v], covered)
     }
 }
 
@@ -121,9 +130,13 @@ pub(crate) fn each_pixel(plane: &mut [u8], width: usize, change: impl Fn(usize, 
 
 pub fn blank(width: u32, height: u32, full_range: bool) -> frame::Video {
     let mut f = frame::Video::new(Pixel::NV12, width, height);
+    blacken(&mut f, full_range);
+    f
+}
+
+fn blacken(f: &mut frame::Video, full_range: bool) {
     f.data_mut(0).fill(if full_range { 0 } else { 16 });
     f.data_mut(1).fill(128);
-    f
 }
 
 /// An NV12 picture with the opacity of every pixel, as YUVA420P.
@@ -193,6 +206,10 @@ pub struct Canvas {
     scaler: Option<(bool, Scaler)>,
     /// Playback: a faster filter when scaling down, which bicubic spends 4 ms of a 1080p60 frame on.
     pub draft: bool,
+    /// The memory of the pictures drawn on, and of layers whose colours are converted.
+    pools: [Option<Pool>; 2],
+    /// Room for the chroma of a blended picture.
+    chroma: Vec<u8>,
 }
 
 impl Canvas {
@@ -202,16 +219,32 @@ impl Canvas {
             colour,
             scaler: None,
             draft: false,
+            pools: [None, None],
+            chroma: Vec::new(),
         }
+    }
+
+    fn black(&mut self) -> Result<frame::Video> {
+        let mut out = Pool::picture(&mut self.pools[0], Pixel::NV12, self.size)?;
+        blacken(&mut out, self.colour.full_range);
+        Ok(out)
+    }
+
+    /// Before `out` is drawn on: it may be a layer's own picture, which others hold.
+    fn own(&mut self, out: &mut frame::Video) -> Result<()> {
+        if !is_own(out) {
+            *out = Pool::copy(&mut self.pools[0], out)?;
+        }
+        Ok(())
     }
 
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
 
-    /// The layers drawn bottom first over black.
+    /// The layers drawn bottom first over black. The result may share its memory with a layer: it is to be read only.
     pub fn compose(&mut self, layers: &[(&Frame, Transform, f32)]) -> Result<frame::Video> {
-        let mut out = blank(self.size.0, self.size.1, self.colour.full_range);
+        let mut out = self.black()?;
         for &(source, transform, opacity) in layers {
             self.draw(&mut out, None, source, transform, opacity, Blend::Normal)?;
         }
@@ -227,7 +260,7 @@ impl Canvas {
         transparent: bool,
     ) -> Result<(frame::Video, Option<Vec<u8>>)> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-        let mut out = blank(self.size.0, self.size.1, self.colour.full_range);
+        let mut out = self.black()?;
         let mut cover = transparent.then(|| vec![0u8; w * h]);
         for item in items {
             match item {
@@ -248,6 +281,7 @@ impl Canvas {
             }
         }
         if let Some(cover) = &cover {
+            self.own(&mut out)?;
             self.remove_black_behind(&mut out, cover);
         }
         Ok((out, cover))
@@ -266,14 +300,21 @@ impl Canvas {
         let picture = if source.colour == self.colour {
             &source.nv12
         } else {
-            converted = recolour(&source.nv12, source.colour, self.colour);
+            converted = recolour(&mut self.pools[1], &source.nv12, source.colour, self.colour)?;
             &converted
         };
         let from = (picture.width(), picture.height());
-        let plain = source.alpha.is_none() && blend == Blend::Normal && cover.is_none();
-        if plain && transform == Transform::default() && source.turn == 0 && opacity >= 1.0 {
+        let plain = source.alpha.is_none() && blend == Blend::Normal && source.turn == 0;
+        if plain && transform == Transform::default() && opacity >= 1.0 {
+            if let Some(cover) = cover {
+                let (x, y, w, h) = crate::fit(from, self.size);
+                let rows = cover.chunks_mut(self.size.0 as usize).skip(y as usize);
+                rows.take(h as usize)
+                    .for_each(|row| row[x as usize..][..w as usize].fill(255));
+            }
             return self.letterbox(out, picture, from);
         }
+        self.own(out)?;
         let p = place(from, source.turn, self.size, &transform);
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let planes = [(0, 1), (1, 2)].map(|(index, step)| Plane {
@@ -326,7 +367,7 @@ impl Canvas {
     /// Mixes in RGB, one block of four pixels and their shared chroma at a time.
     /// Playback composes smaller all the same: a full 1080p layer is a large part of a 60 fps frame.
     fn blend(
-        &self,
+        &mut self,
         out: &mut frame::Video,
         [luma, chroma]: &[Plane; 2],
         alpha: Option<&Plane>,
@@ -352,7 +393,9 @@ impl Canvas {
             width: w,
         };
         // One plane at a time can be borrowed from the frame.
-        let mut uv_out = out.data(1)[..uvs * (h / 2)].to_vec();
+        let mut uv_out = std::mem::take(&mut self.chroma);
+        uv_out.clear();
+        uv_out.extend_from_slice(&out.data(1)[..uvs * (h / 2)]);
         let y_out = &mut out.data_mut(0)[..ys * h];
         let band = (h / 2).div_ceil(cores()).max(1);
         rayon::scope(|scope| {
@@ -379,6 +422,7 @@ impl Canvas {
             }
         });
         out.data_mut(1)[..uv_out.len()].copy_from_slice(&uv_out);
+        self.chroma = uv_out;
     }
 
     /// The picture so far with the look applied, as far as its mask and the opacity say.
@@ -403,8 +447,7 @@ impl Canvas {
         } else {
             grader.apply(slot, &below, look)?
         };
-        let mut result = blank(self.size.0, self.size.1, self.colour.full_range);
-        self.letterbox(&mut result, &below.nv12, self.size)?;
+        let mut result = share(&below.nv12)?;
         if !Arc::ptr_eq(&graded, &below) {
             self.draw(&mut result, None, &graded, Transform::default(), opacity, Blend::Normal)?;
         }
@@ -447,27 +490,22 @@ impl Canvas {
         let colour = grader.apply(slot, below, &unfiltered)?;
         // A slot of its own: the two must not push each other out of the grader's memory.
         let filtered = grader.apply(slot + crate::look::SECOND_SLOT, below, &boxed)?;
-        let inside = (0..self.size.0 as usize * self.size.1 as usize)
-            .map(|i| {
-                let x = (i % self.size.0 as usize) as f32 + 0.5 - middle[0];
-                let y = (i / self.size.0 as usize) as f32 + 0.5 - middle[1];
-                let (u, v) = (x * cos + y * sin, y * cos - x * sin);
-                if u.abs() <= half[0] && v.abs() <= half[1] {
-                    255
-                } else {
-                    0
-                }
-            })
-            .collect();
+        let mut inside = vec![0; self.size.0 as usize * self.size.1 as usize];
+        each_pixel(&mut inside, self.size.0 as usize, |x, y, inside| {
+            let (x, y) = (x as f32 + 0.5 - middle[0], y as f32 + 0.5 - middle[1]);
+            let (u, v) = (x * cos + y * sin, y * cos - x * sin);
+            if u.abs() <= half[0] && v.abs() <= half[1] {
+                *inside = 255;
+            }
+        });
         let over = Frame {
             pts: filtered.pts,
-            nv12: filtered.nv12.clone(),
+            nv12: share(&filtered.nv12)?,
             colour: self.colour,
             turn: 0,
             alpha: Some(inside),
         };
-        let mut result = blank(self.size.0, self.size.1, self.colour.full_range);
-        self.letterbox(&mut result, &colour.nv12, self.size)?;
+        let mut result = share(&colour.nv12)?;
         self.draw(&mut result, None, &over, Transform::default(), 1.0, Blend::Normal)?;
         Ok(Arc::new(Frame {
             pts: 0,
@@ -484,29 +522,39 @@ impl Canvas {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let black = if self.colour.full_range { 0.0 } else { 16.0 };
         let stride = out.stride(0);
-        for (row, line) in out.data_mut(0).chunks_mut(stride).take(h).enumerate() {
-            for (p, &a) in line.iter_mut().zip(&cover[row * w..][..w]) {
-                if a > 0 && a < 255 {
-                    *p = byte(black + (*p as f32 - black) * 255.0 / a as f32);
-                }
-            }
-        }
-        let stride = out.stride(1);
-        for (row, line) in out.data_mut(1).chunks_mut(stride).take(h / 2).enumerate() {
-            for (x, pair) in line.chunks_mut(2).take(w / 2).enumerate() {
-                let at = row * 2 * w + x * 2;
-                let a: u32 = [at, at + 1, at + w, at + w + 1].iter().map(|&i| cover[i] as u32).sum();
-                if a > 0 && a < 255 * 4 {
-                    for p in pair {
-                        *p = byte(128.0 + (*p as f32 - 128.0) * 1020.0 / a as f32);
+        parallel_rows(&mut out.data_mut(0)[..stride * h], stride, |first, rows| {
+            for (line, cover) in rows.chunks_mut(stride).zip(cover[first * w..].chunks(w)) {
+                for (p, &a) in line.iter_mut().zip(cover) {
+                    if a > 0 && a < 255 {
+                        *p = byte(black + (*p as f32 - black) * 255.0 / a as f32);
                     }
                 }
             }
-        }
+        });
+        let stride = out.stride(1);
+        parallel_rows(&mut out.data_mut(1)[..stride * (h / 2)], stride, |first, rows| {
+            for (line, cover) in rows.chunks_mut(stride).zip(cover[first * 2 * w..].chunks(w * 2)) {
+                for (x, pair) in line.chunks_mut(2).take(w / 2).enumerate() {
+                    let at = x * 2;
+                    let a: u32 = [at, at + 1, at + w, at + w + 1].iter().map(|&i| cover[i] as u32).sum();
+                    if a > 0 && a < 255 * 4 {
+                        for p in pair {
+                            *p = byte(128.0 + (*p as f32 - 128.0) * 1020.0 / a as f32);
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// Draws a bitmap over a composed picture, clipped to it.
-    pub fn overlay(&self, out: &mut frame::Video, b: &Bitmap) {
+    pub(crate) fn overlay(&mut self, out: &mut frame::Video, b: &Bitmap) -> Result<()> {
+        self.own(out)?;
+        self.paint(out, b);
+        Ok(())
+    }
+
+    fn paint(&self, out: &mut frame::Video, b: &Bitmap) {
         let (w, h) = (out.width() as i32, out.height() as i32);
         let colour = self.colour;
         // Colour and opacity of the bitmap at a canvas position.
@@ -556,7 +604,7 @@ impl Canvas {
             ..*b
         };
         solid.rgba.chunks_mut(4).for_each(|p| p[3] = 255);
-        self.overlay(out, &solid);
+        self.paint(out, &solid);
     }
 
     /// The common case, a picture that only needs fitting: swscale, or a plain copy at the same size.
@@ -564,6 +612,11 @@ impl Canvas {
         let (x, y, w, h) = crate::fit(from, self.size);
         let scaled;
         let source = if from == (w, h) {
+            // Nothing to change and nothing left of what is below: the picture itself.
+            if from == self.size {
+                *out = share(picture)?;
+                return Ok(());
+            }
             picture
         } else {
             if self
@@ -579,8 +632,13 @@ impl Canvas {
                 self.scaler = Some((self.draft, Scaler::new(from, (w, h), filter)?));
             }
             scaled = self.scaler.as_mut().unwrap().1.run(picture)?;
+            if (w, h) == self.size {
+                *out = share(&scaled)?;
+                return Ok(());
+            }
             &scaled
         };
+        self.own(out)?;
         for (plane, rows, top) in [(0, h, y), (1, h / 2, y / 2)] {
             let (from_stride, to_stride) = (source.stride(plane), out.stride(plane));
             for row in 0..rows as usize {

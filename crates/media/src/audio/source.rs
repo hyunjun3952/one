@@ -9,6 +9,10 @@ use one_core::{SECOND, Time, tick_time, ticks_in};
 use std::collections::VecDeque;
 use std::path::Path;
 
+/// How far ahead of where it is wanted compressed sound is decoded: a packet builds on those before it (Opus asks for
+/// 80 ms, a low-rate MP3 for up to 150 ms) and comes out silent or wrong without them.
+const PREROLL: Time = SECOND / 5;
+
 /// One audio stream of a file as stereo f32 at a chosen rate, starting at a chosen time.
 pub(super) struct Source {
     pub(super) demux: Demux,
@@ -34,14 +38,14 @@ pub(super) struct Source {
 }
 
 impl Source {
-    /// Stream number `stream` of the `count` its media has. At a `speed` other than 100 the sound is resampled and
+    /// Stream number `stream` of the `count` its media has. At a `speed` other than 100 percent the sound is resampled and
     /// played at `base`: the pitch follows.
     pub(super) fn open(
         path: &Path,
         (stream, count): (u32, u32),
         (base, speed): (u32, u32),
         start: Time,
-        denoise: bool,
+        denoise: f32,
     ) -> Result<Self> {
         let rate = (base as u64 * 100 / speed.max(1) as u64) as u32;
         let input = open(path)?;
@@ -55,14 +59,14 @@ impl Source {
         let index = *streams.get(stream as usize).context("audio stream is gone")?;
         let mut demux = Demux::new(input, index);
         let decoder = demux.decoder()?.audio()?;
-        if start > 0 {
-            demux.seek(start)?;
+        if start > PREROLL {
+            demux.seek(start - PREROLL)?;
         }
         Ok(Self {
             demux,
             decoder,
             resampler: None,
-            denoise: denoise.then(|| noise_filter(rate)).transpose()?,
+            denoise: (denoise > 0.0).then(|| noise_filter(rate, denoise)).transpose()?,
             filtered: (0, None),
             rate,
             exact: (base, speed.max(1)),
@@ -98,6 +102,14 @@ impl Source {
                 }
             };
             if !fed {
+                // What the resampler still holds, a fraction of a millisecond.
+                if let Some(mut resampler) = self.resampler.take() {
+                    let format = ff::format::Sample::F32(sample::Type::Packed);
+                    let mut out = frame::Audio::new(format, self.rate as usize / 10, ChannelLayout::STEREO);
+                    resampler.flush(&mut out)?;
+                    self.hand_on(out, None)?;
+                    return Ok(true);
+                }
                 // What the filter still holds.
                 if let Some(graph) = &mut self.denoise
                     && self.filtered.1.is_some()
@@ -258,8 +270,11 @@ impl Source {
 /// afftdn hands its input back this much late, under unchanged time stamps.
 pub(super) const DENOISE_DELAY: Time = SECOND / 40;
 
-pub(super) fn noise_filter(rate: u32) -> Result<filter::Graph> {
+/// Takes 20 dB off the noise at the `strength` 1.
+pub(super) fn noise_filter(rate: u32, strength: f32) -> Result<filter::Graph> {
     let input = format!("sample_rate={rate}:sample_fmt=flt:channel_layout=stereo:time_base=1/{rate}");
-    let chain = "afftdn=nr=20:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo";
-    crate::filter_graph(["abuffer", "abuffersink"], &input, chain)
+    // The least the filter takes is 0.01.
+    let reduction = (20.0 * strength).max(0.01);
+    let chain = format!("afftdn=nr={reduction}:nf=-35,aformat=sample_fmts=flt:channel_layouts=stereo");
+    crate::filter_graph(["abuffer", "abuffersink"], &input, &chain)
 }

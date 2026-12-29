@@ -24,6 +24,7 @@ mod modnet;
 #[path = "no_modnet.rs"]
 mod modnet;
 mod motion;
+mod pool;
 mod probe;
 mod proxy;
 mod render;
@@ -43,7 +44,7 @@ pub use dsp::Loudness;
 pub use encoders::{encoder_for, encoder_known, on_processor};
 pub use export::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS, export, prores_encoder, refuse_source};
 pub use fontinfo::{FontInfo, font_list};
-pub use log::{log_to, note_hardware};
+pub use log::{log_to, note, note_hardware};
 pub use look::{Grader, Lut};
 pub use matte::{Found, Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, find_person};
 pub use modnet::Modnet;

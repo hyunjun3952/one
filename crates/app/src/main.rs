@@ -351,7 +351,7 @@ impl eframe::App for App {
         if self.editor.pending_save()
             && let Err(e) = self.editor.save_now(&self.data)
         {
-            eprintln!("save: {e:#}");
+            one_media::note(format_args!("save: {e:#}"));
         }
         // Everything is told to stop before anything is waited for.
         self.workers.quitting.store(true, Relaxed);
@@ -388,17 +388,20 @@ fn main() -> anyhow::Result<()> {
     }
     let data = data_dir();
     crash::record_panics(&data);
+    if update::reopens_later(&data) {
+        return Ok(());
+    }
     crash::shown(data, run)
 }
 
 fn run() -> anyhow::Result<()> {
     one_media::init()?;
-    // A release build has no console: what the encoders said is only readable afterwards.
+    // A release build has no console: what the encoders and the update said is only readable afterwards.
     one_media::log_to(Some(data_dir().join("encoders.log")));
     let (files, shot, open) = arguments(std::env::args_os().skip(1).map(PathBuf::from).collect());
     // Held until the app ends.
     let Ok(_lock) = lock_data(&data_dir()) else {
-        eprintln!("one is already running");
+        one_media::note(format_args!("one is already running"));
         rfd::MessageDialog::new()
             .set_title("one")
             .set_description("one이 이미 실행 중입니다")

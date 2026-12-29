@@ -1,6 +1,9 @@
 //! Random edits must never break what every edit relies on: clips sorted, not overlapping, positive length,
 //! and a project that saves and loads back.
-use one_core::{Edge, History, Project, Rate, SECOND, Time, VideoInfo, Zoom, load, save};
+use one_core::{
+    Direction, Edge, History, Keyframe, Project, Rate, SECOND, Time, Transform, Transition, TransitionKind, VideoInfo,
+    Zoom, load, save,
+};
 
 struct Rng(u64);
 
@@ -43,6 +46,9 @@ fn sound(p: &Project) -> Result<(), String> {
             return Err(format!("subtitle {}..{} after {end}", c.start, c.end()));
         }
         end = c.end();
+    }
+    if let Some(c) = p.clips().find(|c| c.stabilized && c.keys.is_empty()) {
+        return Err(format!("clip {} is held still by no key", c.id));
     }
     if !p.markers.is_sorted_by_key(|m| m.at) {
         return Err("markers out of order".into());
@@ -105,7 +111,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
-        let op = rng.below(29);
+        let op = rng.below(36);
         let before = p.clone();
         let mut split_error = None;
         let what = match op {
@@ -118,7 +124,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             1 | 2 => match pick(&mut rng) {
                 Some((_, g)) => {
                     let ripple = rng.below(2) == 0;
-                    p.delete(g, ripple);
+                    p.delete(&[g], ripple);
                     format!("delete {g} {ripple}")
                 }
                 None => continue,
@@ -176,7 +182,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             12 => match pick(&mut rng) {
                 Some((_, g)) => {
                     let by = if rng.below(2) == 0 { 1 } else { -1 };
-                    p.shift_track(g, by);
+                    p.shift_track(&[g], by);
                     format!("shift_track {g} {by}")
                 }
                 None => continue,
@@ -207,7 +213,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             }
             16 => match pick(&mut rng) {
                 Some((_, g)) => {
-                    p.unlink(g);
+                    p.unlink(&[g]);
                     format!("unlink {g}")
                 }
                 None => continue,
@@ -216,6 +222,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 let length = rng.time(4);
                 if let Some(i) = p.add_cue(t, length, "하나 둘") {
                     p.subtitles[i].words = vec![0, length / 2];
+                    p.subtitles[i].style.size = Some(0.1);
                 }
                 p.toggle_marker(t);
                 format!("cue and marker {t} {length}")
@@ -266,9 +273,10 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 None => continue,
             },
             24 => {
-                let to = t + rng.time(3);
-                p.remove_ranges(&[(t, to)]);
-                format!("remove {t}..{to}")
+                let (to, next) = (t + rng.time(3), t + rng.time(9));
+                let ranges = [(t, to), (next, next + rng.time(3))];
+                p.remove_ranges(&ranges);
+                format!("remove {ranges:?}")
             }
             25 => {
                 let (m, from) = (media[rng.below(3) as usize], rng.time(6));
@@ -285,6 +293,90 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                 p.set_format(p.size, Rate { num, den: 1 });
                 format!("rate {num}")
             }
+            28 => match pick(&mut rng) {
+                Some((_, g)) => {
+                    let ids: Vec<u32> = std::iter::once(g).chain(pick(&mut rng).map(|c| c.1)).collect();
+                    let clip = p.group(g).next().map_or_default(|c| c.id);
+                    let (track, by) = (rng.below(p.tracks.len() as u64) as usize, rng.time(20) - 10 * SECOND);
+                    let edits = p.moved(&ids, by, Some((clip, track))).1;
+                    p.place(edits);
+                    format!("move {ids:?} {by} with {clip} onto {track}")
+                }
+                None => continue,
+            },
+            29 => {
+                let track = rng.below(p.tracks.len() as u64) as usize;
+                p.tracks[track].locked = !p.tracks[track].locked;
+                format!("lock or unlock {track}")
+            }
+            30 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let duration = rng.time(3);
+                    let kind = [
+                        TransitionKind::Dissolve,
+                        TransitionKind::Wipe(Direction::Up),
+                        TransitionKind::Push(Direction::Left),
+                        TransitionKind::White,
+                    ][rng.below(4) as usize];
+                    p.set_transition(c, Some(Transition { kind, duration }));
+                    p.set_sound(c, 1.0, rng.time(2), rng.time(2));
+                    format!("transition {c} {duration}")
+                }
+                None => continue,
+            },
+            31 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let transform = Transform {
+                        x: rng.below(5) as f32 - 2.0,
+                        scale: 0.1 + rng.below(100) as f32 / 10.0,
+                        ..Default::default()
+                    };
+                    match rng.below(4) {
+                        0 => p.set_stabilized(
+                            c,
+                            (0..5)
+                                .map(|n| Keyframe {
+                                    at: n * SECOND / 2,
+                                    transform,
+                                    ease: Default::default(),
+                                })
+                                .collect(),
+                        ),
+                        1 => p.remove_key(c, t),
+                        2 => p.place_at(c, t, transform),
+                        _ => p.set_key(c, t, transform),
+                    }
+                    format!("key {c} {t} {transform:?}")
+                }
+                None => continue,
+            },
+            32 => {
+                let c = p.add_adjustment(t, 2 * SECOND);
+                let sides = std::array::from_fn(|_| rng.below(10) as f32 / 10.0);
+                let look = one_core::Look {
+                    area: sides,
+                    ..Default::default()
+                };
+                p.set_look(c, look);
+                format!("adjustment {c} {t} {sides:?}")
+            }
+            33 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let [x, y, w, h] = std::array::from_fn(|_| rng.below(10) as f32 / 10.0);
+                    p.place_area(c, t, [x, y], [w, h]);
+                    format!("area {c} {t} {x} {y} {w} {h}")
+                }
+                None => continue,
+            },
+            34 => match pick(&mut rng) {
+                Some((from, _)) => {
+                    let to = pick(&mut rng).map_or(from, |c| c.0);
+                    p.copy_picture(from, to);
+                    p.copy_look(from, to);
+                    format!("copy the picture of {from} to {to}")
+                }
+                None => continue,
+            },
             _ => {
                 p.remove_empty_tracks();
                 let m = media[rng.below(3) as usize];
@@ -295,6 +387,14 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         log.push(what);
         if let Some(error) = split_error {
             return Err(format!("seed {seed} step {step}: {error}\n{log:#?}"));
+        }
+        // Locking is one of the edits; no other touches a clip of a locked track.
+        let mut locked = before.tracks.iter().filter(|t| t.locked).flat_map(|t| &t.clips);
+        if let Some(c) = locked.find(|c| p.clip(c.id) != Some(c)) {
+            return Err(format!(
+                "seed {seed} step {step}: locked clip {} changed\n{log:#?}",
+                c.id
+            ));
         }
         if p != before {
             history.record(before);

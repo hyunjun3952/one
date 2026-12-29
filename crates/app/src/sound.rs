@@ -2,7 +2,7 @@
 use crate::App;
 use crate::inspector::finished;
 use eframe::egui;
-use one_core::{Clip, SECOND, Time, TrackKind, from_seconds, to_seconds};
+use one_core::{Clip, SECOND, Time, TrackKind, TrackMix, from_seconds, to_seconds};
 
 /// What ducking does, in the mixer and in the menu of a track head.
 pub(crate) const DUCKING_HELP: &str = "배경음용. 말하는 동안 작아짐";
@@ -84,9 +84,9 @@ impl App {
                         ("저음 dB", ""),
                         ("중음 dB", ""),
                         ("고음 dB", ""),
-                        ("압축", "큰 소리는 줄이고 작은 소리는 키움"),
-                        ("노이즈 제거", "웅웅거림, 바람 같은 잡음 감소"),
-                        ("덕킹", DUCKING_HELP),
+                        ("압축 %", "큰 소리는 줄이고 작은 소리는 키움"),
+                        ("노이즈 제거 %", "웅웅거림, 바람 같은 잡음 감소"),
+                        ("덕킹 %", DUCKING_HELP),
                     ] {
                         let label = ui.add(egui::Label::new(name).sense(egui::Sense::hover()));
                         if !what.is_empty() {
@@ -108,9 +108,18 @@ impl App {
                         for band in [&mut mix.low, &mut mix.mid, &mut mix.high] {
                             responses.push(ui.add(egui::DragValue::new(band).range(-12.0..=12.0).speed(0.2)));
                         }
-                        responses.push(crate::chrome::check(ui, &mut mix.compress, ""));
-                        responses.push(crate::chrome::check(ui, &mut mix.denoise, ""));
-                        responses.push(crate::chrome::check(ui, &mut mix.duck, "").on_hover_text(DUCKING_HELP));
+                        ui.spacing_mut().slider_width = 64.0;
+                        for strength in [&mut mix.compress, &mut mix.denoise, &mut mix.duck] {
+                            let mut percent = *strength * 100.0;
+                            let slider = egui::Slider::new(&mut percent, 0.0..=TrackMix::STRONGEST * 100.0)
+                                .fixed_decimals(0)
+                                .clamping(egui::SliderClamping::Edits);
+                            let r = ui.add(slider);
+                            if r.changed() {
+                                *strength = percent / 100.0;
+                            }
+                            responses.push(r);
+                        }
                         ui.end_row();
                         if mix != before {
                             changes.push((track, mix));

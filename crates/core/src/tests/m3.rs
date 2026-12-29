@@ -71,6 +71,7 @@ fn imported_subtitles_are_put_in_order_without_overlap() {
         duration,
         text: text.into(),
         words: Vec::new(),
+        style: Default::default(),
     };
     p.set_cues(vec![cue(4 * S, 4 * S, "b"), cue(0, 6 * S, "a"), cue(9 * S, 0, "empty")]);
     assert_eq!(cues(&p), [(0, 4, "a"), (4, 8, "b")]);
@@ -113,7 +114,7 @@ fn ripple_deleting_a_title_over_one_recording_leaves_its_subtitles() {
     p.add_cue(6 * S, S, "later");
     p.toggle_marker(5 * S);
     // Nothing comes after the title: there is no gap to close, and nothing to shorten.
-    assert!(p.delete(group, true));
+    assert!(p.delete(&[group], true));
     assert_eq!(cues(&p), [(0, 4, "words"), (6, 7, "later")]);
     assert_eq!(p.markers[0].at, 5 * S);
     assert_eq!(p.duration(), 20 * S);
@@ -189,12 +190,12 @@ fn track_settings_are_clamped_and_saved() {
             volume: 9.0,
             pan: -3.0,
             mid: f32::NAN,
-            duck: true,
+            duck: 1.0,
             ..Default::default()
         },
     );
     let mix = p.tracks[1].mix;
-    assert_eq!((mix.volume, mix.pan, mix.mid, mix.duck), (4.0, -1.0, 0.0, true));
+    assert_eq!((mix.volume, mix.pan, mix.mid, mix.duck), (4.0, -1.0, 0.0, 1.0));
     p.add_cue(S, S, "자막");
     p.style.size = 0.1;
     let path = std::env::temp_dir().join(format!("one-m3-{}.json", std::process::id()));
@@ -210,6 +211,9 @@ fn a_file_overlapped_by_the_first_version_opens() {
     p.split(4 * S, None);
     for track in &mut p.tracks {
         track.clips[0].duration += Rate { num: 60, den: 1 }.frame_time(1) / 2;
+        for c in &mut track.clips {
+            c.speed = 100;
+        }
     }
     let path = std::env::temp_dir().join(format!("one-overlap-{}.json", std::process::id()));
     let write = |version: u32| {
@@ -242,6 +246,7 @@ fn a_file_with_a_subtitle_beyond_what_edits_allow_is_refused() {
         duration: S,
         text: String::new(),
         words: Vec::new(),
+        style: Default::default(),
     });
     let path = std::env::temp_dir().join(format!("one-far-{}.json", std::process::id()));
     save(&p, &path).unwrap();
@@ -255,6 +260,7 @@ fn word(start: f64, end: f64, text: &str) -> Cue {
         duration: ((end - start) * S as f64) as Time,
         text: text.to_owned(),
         words: Vec::new(),
+        style: Default::default(),
     }
 }
 
@@ -287,6 +293,7 @@ fn the_word_being_said_follows_the_letters_of_the_cue() {
         duration: 6 * S,
         text: "가 나나나 다다".to_owned(),
         words: Vec::new(),
+        style: Default::default(),
     };
     // 1 + 3 + 2 letters over 6 s: one second each.
     let word = |s: f64| cue.word_at((s * S as f64) as Time);
@@ -331,6 +338,7 @@ fn a_translation_joins_cue_by_cue_whatever_its_times() {
         duration: S,
         text: text.into(),
         words: Vec::new(),
+        style: Default::default(),
     };
     assert!(p.add_translation(&[line(0, "hello")]).is_err(), "count differs");
     assert_eq!(cues(&p)[0].2, "안녕");
@@ -408,6 +416,7 @@ fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
         text: "가 나나나 다다".to_owned(),
         // Said slowly at first: the letters would put the second word at 1 s.
         words: vec![0, 3 * S, 5 * S],
+        style: Default::default(),
     }]);
     let word = |p: &Project, s: f64| p.subtitles[0].word_at((s * S as f64) as Time);
     assert_eq!(
@@ -435,8 +444,9 @@ fn heard_word_times_say_which_word_is_being_said_until_the_text_is_edited() {
         duration: 6 * S,
         text: "가 나 다".to_owned(),
         words: vec![0, 2 * S, 4 * S],
+        style: Default::default(),
     }]);
-    p.cut_time(S, 3 * S, |_| true);
+    p.cut_time(&[(S, 3 * S)], |_| true);
     assert_eq!(p.subtitles[0].text, "가 다");
     assert_eq!(p.subtitles[0].words, [0, 2 * S]);
 }

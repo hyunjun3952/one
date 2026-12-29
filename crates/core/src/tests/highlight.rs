@@ -56,12 +56,12 @@ fn background_music_and_muted_tracks_are_not_reactions() {
     let (mut p, mut wave) = recording();
     loud(&mut wave, 200, 210, 230);
     assert_eq!(p.highlights(|_, _| Some(&wave), 30 * S, 1).len(), 1);
-    p.tracks[1].mix.duck = true;
+    p.tracks[1].mix.duck = 1.0;
     assert!(
         p.highlights(|_, _| Some(&wave), 30 * S, 1).is_empty(),
         "music ducks under the voice"
     );
-    (p.tracks[1].mix.duck, p.tracks[1].muted) = (false, true);
+    (p.tracks[1].mix.duck, p.tracks[1].muted) = (0.0, true);
     assert!(p.highlights(|_, _| Some(&wave), 30 * S, 1).is_empty());
 }
 
@@ -98,7 +98,7 @@ fn reactions_from_two_voice_tracks_rank_above_loud_background_audio() {
         .iter_mut()
         .find(|track| track.clips.iter().any(|c| c.media == music))
         .unwrap();
-    music_track.mix.duck = true;
+    music_track.mix.duck = 1.0;
     let mut other = vec![50; 60_000];
     let mut background = vec![80; 60_000];
     loud(&mut voice, 150, 155, 115);

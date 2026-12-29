@@ -2,12 +2,15 @@
 use crate::App;
 use crate::job::Job;
 use anyhow::{Context as _, Result};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 const LATEST: &str = "https://api.github.com/repos/hyunjun3952/one/releases/latest";
 
 #[derive(Default)]
 pub(crate) struct Update {
+    /// Turned off in the menu: nothing is asked for, downloaded or installed.
+    pub off: bool,
     job: Job<(String, PathBuf)>,
     installer: Option<PathBuf>,
 }
@@ -59,15 +62,67 @@ fn fetch(release: &str, folder: &Path, cancelled: impl Fn() -> bool) -> Result<O
     }
     // Windows lets nobody write to a program that runs: started again too soon, this copy is being replaced now, and a
     // second installer would get in the way of the first.
-    std::fs::File::options().append(true).open(&setup)?;
+    open_to_write(&setup)?;
     Ok(Some((version, setup)))
 }
 
+/// Only the installed copy: the installer's uninstaller lies beside it. A zip or a build stays as it is.
+pub(crate) fn installed() -> bool {
+    cfg!(windows) && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file())
+}
+
+/// Set for the copy that `reopen` starts: it opens whatever the installer does, so that this cannot go round for ever.
+const REOPENED: &str = "ONE_REOPENED";
+
+/// Started while the installer replaces this program, which would be closed without a word: it opens again, with the
+/// same files, once the installer is done. True when this copy is to end.
+pub(crate) fn reopens_later(data: &Path) -> bool {
+    if !installed() || std::env::var_os(REOPENED).is_some() {
+        return false;
+    }
+    let (Some(setup), Ok(exe)) = (installing(&data.join("update")), std::env::current_exe()) else {
+        return false;
+    };
+    let files: Vec<_> = std::env::args_os().skip(1).collect();
+    reopen(&setup, &exe, &files).is_ok()
+}
+
+/// Fails for a program that runs. Not opened to append, which Windows allows even then.
+fn open_to_write(program: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::options().write(true).open(program)
+}
+
+/// The installer that runs now, of those downloaded to `folder`.
+fn installing(folder: &Path) -> Option<PathBuf> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let found = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
+    found
+        .filter(|path| path.extension().is_some_and(|e| e == "exe"))
+        .find(|path| open_to_write(path).is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)))
+}
+
+/// Leaves a hidden PowerShell behind, since this program must not run meanwhile. An installer that hangs is waited
+/// for no longer than two minutes.
+fn reopen(setup: &Path, exe: &Path, files: &[OsString]) -> std::io::Result<()> {
+    const WAIT: &str = "Get-Process $env:ONE_SETUP -ErrorAction Ignore | Wait-Process -Timeout 120 -ErrorAction Ignore; \
+                        $files = $env:ONE_FILES -split '\\|' -ne ''; & $env:ONE_EXE $files";
+    let mut command = std::process::Command::new("powershell.exe");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    command
+        .args(["-NoProfile", "-NonInteractive", "-Command", WAIT])
+        .env("ONE_SETUP", setup.file_stem().unwrap_or_default())
+        .env("ONE_EXE", exe)
+        // No name of a file has this character.
+        .env("ONE_FILES", files.join(OsStr::new("|")))
+        .env(REOPENED, "1")
+        .spawn()?;
+    Ok(())
+}
+
 impl App {
-    /// Only the installed copy: the installer's uninstaller lies beside it. A zip or a build stays as it is.
     pub(crate) fn check_update(&self) {
-        let installed = std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file());
-        if !cfg!(windows) || !installed {
+        if self.update.off || !installed() {
             return;
         }
         let (worker, ctx, folder) = (self.update.job.worker(), self.ctx.clone(), self.data.join("update"));
@@ -79,9 +134,18 @@ impl App {
                 }
                 Ok(None) => {}
                 // Offline is usual and says nothing to the person: the next start asks again.
-                Err(e) => eprintln!("update: {e:#}"),
+                Err(e) => one_media::note(format_args!("update: {e:#}")),
             }
         });
+    }
+
+    /// Off also gives up the download under way and what was found; on looks for a release again.
+    pub(crate) fn switch_updates(&mut self, on: bool) {
+        self.update = Update {
+            off: !on,
+            ..Default::default()
+        };
+        self.check_update();
     }
 
     pub(crate) fn update_found(&mut self) {
@@ -98,7 +162,7 @@ impl App {
                 .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
                 .spawn()
         {
-            eprintln!("update: {e}");
+            one_media::note(format_args!("update: {e}"));
         }
     }
 }

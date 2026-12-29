@@ -178,6 +178,7 @@ pub(super) mod smi {
                 duration: next.map_or(LAST, |n| n.0 - start),
                 text,
                 words: Vec::new(),
+                style: Default::default(),
             });
         }
         ensure!(!cues.is_empty(), "파일에 자막이 없습니다");

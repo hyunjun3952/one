@@ -1,7 +1,7 @@
 //! Subtitles and markers stay with the pictures they are about when something over those is taken out or retimed.
 mod common;
 use common::*;
-use one_core::{Cue, Project, TrackKind};
+use one_core::{Cue, CueStyle, Project, TrackKind};
 
 /// S1-4: the recording runs on under both titles, so the words on it do not move.
 #[test]
@@ -10,7 +10,7 @@ fn ripple_deleting_a_title_over_one_recording_leaves_the_words_though_another_ti
     let first = title(&mut p, 2, 2);
     let second = title(&mut p, 10, 2);
     say(&mut p, &[1, 2, 3, 11, 30]);
-    assert!(p.delete(first, true));
+    assert!(p.delete(&[first], true));
     assert_eq!(said(&p), [1000, 2000, 3000, 11000, 30000]);
     assert_eq!(marked(&p), said(&p));
     assert_eq!(
@@ -30,7 +30,7 @@ fn words_on_a_recording_that_closes_up_go_with_it_and_those_before_it_stay() {
     let first = title(&mut p, 2, 2);
     title(&mut p, 10, 2);
     say(&mut p, &[3, 19, 26, 40]);
-    assert!(p.delete(first, true));
+    assert!(p.delete(&[first], true));
     assert_eq!(p.group(later).next().unwrap().start, 23 * S);
     assert_eq!(p.group(group).next().unwrap().start, 0);
     assert_eq!(said(&p), [3000, 19000, 24000, 38000]);
@@ -44,7 +44,7 @@ fn recordings_on_alternate_tracks_stay_in_step_when_a_title_goes() {
     let first = title(&mut p, 2, 2);
     title(&mut p, 10, 2);
     say(&mut p, &[3, 21]);
-    assert!(p.delete(first, true));
+    assert!(p.delete(&[first], true));
     assert_eq!(p.group(next).next().unwrap().start, 20 * S);
     assert_eq!(said(&p), [3000, 21000]);
 }
@@ -58,7 +58,7 @@ fn words_follow_the_lowest_picture_under_a_longer_overlay() {
     let middle = p.tracks[0].clips[1].group;
     let camera = cover(&mut p, 0, 60);
     say(&mut p, &[5, 15, 30]);
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     assert_eq!(p.group(camera).next().unwrap().start, 0);
     assert_eq!(said(&p), [5000, 20000]);
 }
@@ -75,7 +75,7 @@ fn music_under_a_cut_lets_the_words_close_up() {
     p.overlay(music, 0).unwrap();
     say(&mut p, &[5, 15, 30]);
     let middle = p.tracks[0].clips[1].group;
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     assert_eq!(said(&p), [5000, 20000]);
 }
 
@@ -92,6 +92,43 @@ fn a_new_speed_of_an_overlay_leaves_the_words_on_the_recording_under_it() {
         assert_eq!(said(&p), [1000, 3000, 5000, 7000, 30000], "{percent}");
         assert_eq!(marked(&p), said(&p), "{percent}");
     }
+}
+
+/// Over what stays under an overlay that gets shorter there may be words already.
+#[test]
+fn a_faster_overlay_past_the_end_of_the_film_loses_no_words_or_markers() {
+    let (mut p, _) = film(10);
+    let overlay = cover(&mut p, 5, 10);
+    say(&mut p, &[7, 11, 13]);
+    p.subtitles[1].words = vec![0, S / 2];
+    assert!(p.set_speed(overlay, 200));
+    // Each half as far into the overlay as before.
+    assert_eq!(said(&p), [7000, 8000, 9000]);
+    assert_eq!(marked(&p), said(&p));
+    assert_eq!((p.subtitles[1].duration, p.subtitles[1].words[1]), (S / 2, S / 4));
+
+    let (mut p, _) = film(10);
+    let overlay = cover(&mut p, 5, 10);
+    say(&mut p, &[8, 11, 12, 13]);
+    assert!(p.set_speed(overlay, 200));
+    // Where the film has its own words, the others go right after them.
+    assert_eq!(said(&p), [8000, 9000, 9000 + 1000 / 60, 9000 + 2000 / 60]);
+    assert!(p.subtitles.array_windows().all(|[a, b]| a.end() <= b.start));
+    assert_eq!(p.markers.len(), 4);
+    assert!(Folder::new("overlay-words").round_trip(&p).is_ok());
+}
+
+/// Nothing else is there that the words of a recorded voice could be about.
+#[test]
+fn a_new_speed_of_a_sound_alone_takes_its_words_along() {
+    let mut p = Project::default();
+    let voice = p.add_media("voice.wav".into(), 20 * S, None, 1);
+    let group = p.append(voice).unwrap();
+    p.append(voice).unwrap();
+    say(&mut p, &[4, 18, 24]);
+    assert!(p.set_speed(group, 200));
+    assert_eq!(said(&p), [2000, 9000, 14000]);
+    assert_eq!(marked(&p), said(&p));
 }
 
 /// S1-5 for a sound alone, and for a recording after the one that stays.
@@ -149,6 +186,7 @@ fn heard() -> Cue {
         duration: 3 * S,
         text: "음 하나\n둘 셋".to_owned(),
         words: vec![0, 2 * S / 5, S, 2 * S],
+        style: Default::default(),
     }
 }
 
@@ -212,7 +250,7 @@ fn a_ripple_delete_takes_the_words_of_its_clip() {
     p.split(4 * S, None);
     p.set_cues(vec![heard()]);
     let middle = p.tracks[0].clips[1].group;
-    assert!(p.delete(middle, true));
+    assert!(p.delete(&[middle], true));
     assert_eq!(p.subtitles[0].text, "음 하나\n셋");
 }
 
@@ -319,6 +357,7 @@ fn replacing_words_keeps_the_heard_times_that_still_fit_and_drops_cues_left_empt
         duration: 2 * S,
         text: text.to_owned(),
         words: words.iter().map(|w| w * S / 2).collect(),
+        style: Default::default(),
     };
     let (mut p, _) = film(60);
     p.subtitles = vec![
@@ -345,4 +384,37 @@ fn replacing_words_keeps_the_heard_times_that_still_fit_and_drops_cues_left_empt
     assert_eq!(p.subtitles[2].text, "aaaaaa İstaanbul");
     assert_eq!(p.replace_in_cues("İSTAA", "이스타"), 1);
     assert_eq!(p.subtitles[2].text, "aaaaaa 이스타nbul");
+}
+
+#[test]
+fn a_cue_keeps_its_own_style_through_edits_and_the_file() {
+    let (mut p, _) = film(20);
+    say(&mut p, &[1, 5, 12]);
+    let own = CueStyle {
+        color: Some([255, 0, 0]),
+        size: Some(0.1),
+        bottom: None,
+    };
+    p.subtitles[1].style = own;
+    p.style.bottom = 0.5;
+    let looks = p.subtitles[1].styled(&p.style);
+    assert_eq!((looks.color, looks.size, looks.bottom), ([255, 0, 0], 0.1, 0.5));
+    assert_eq!(p.subtitles[0].styled(&p.style), p.style);
+    // Cut in two, both halves have it; what is before a cue gives its style to both.
+    let (start, end) = (p.subtitles[1].start, p.subtitles[1].end());
+    p.set_cue(1, start, end + S, "하나 둘");
+    assert!(p.split_cue(start + S));
+    let styles = |p: &Project| p.subtitles.iter().map(|c| c.style).collect::<Vec<_>>();
+    let none = CueStyle::default();
+    assert_eq!(styles(&p), [none, own, own, none]);
+    p.remove_ranges(&[(2 * S, 3 * S)]);
+    assert_eq!(styles(&p), [none, own, own, none]);
+    assert!(p.merge_cue(2));
+    assert_eq!(styles(&p), [none, own, own]);
+    assert!(p.merge_cue(0));
+    assert_eq!(styles(&p), [none, own]);
+    let folder = Folder::new("cue-style");
+    assert_eq!(folder.round_trip(&p).unwrap(), p);
+    p.subtitles[1].style.size = Some(9.0);
+    assert!(folder.round_trip(&p).is_err());
 }

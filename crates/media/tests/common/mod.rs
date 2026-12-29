@@ -69,6 +69,21 @@ pub fn hd_pattern(dir: &Path, rate: u32, seconds: u32) -> PathBuf {
     out
 }
 
+/// Prints a measurement that `scripts/bench-report.sh` saves and compares. More is better if `name` ends in " fps",
+/// less if not. The report keeps two decimals.
+pub fn metric(name: &str, value: f64) {
+    println!("ONE_METRIC|{name}|{value}");
+}
+
+/// Saves the usual and prints the worst of 100 runs of `once`, which gives the milliseconds of the part measured. The
+/// middle one, since another program can hold up a few.
+pub fn cost(name: &str, once: impl FnMut() -> f64) {
+    let mut took: Vec<f64> = std::iter::repeat_with(once).take(100).collect();
+    took.sort_by(f64::total_cmp);
+    metric(&format!("{name} ms"), took[50]);
+    println!("{name}: {:.1} ms a frame, worst {:.1} ms", took[50], took[99]);
+}
+
 /// Writes `p` as for YouTube to out.mp4 in `dir`.
 pub fn exported(p: &Project, dir: &Path) -> PathBuf {
     let out = dir.join("out.mp4");

@@ -288,7 +288,7 @@ impl Opened {
 }
 
 /// The frame with its opacity multiplied by the matte, scaled up and turned to the decoded picture.
-fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Frame {
+fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Result<Frame> {
     let (w, h) = (frame.nv12.width() as usize, frame.nv12.height() as usize);
     let mut alpha = frame.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
     let back = (4 - frame.turn % 4) % 4;
@@ -303,11 +303,11 @@ fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Frame {
         let bottom = m(x0, y1) + (m(x1, y1) - m(x0, y1)) * ax;
         *a = byte(*a as f32 * (top + (bottom - top) * ay) / 255.0);
     });
-    Frame {
+    Ok(Frame {
         alpha: Some(alpha),
-        nv12: frame.nv12.clone(),
+        nv12: crate::pool::share(&frame.nv12)?,
         ..*frame
-    }
+    })
 }
 
 /// How many matte files a renderer keeps open, the last used: more layers with a matte each than this in one
@@ -347,7 +347,7 @@ impl Mattes {
         let Some(bytes) = opened.at(frame.pts)? else {
             return Ok(frame);
         };
-        let done = Arc::new(cut(&frame, &bytes, opened.size));
+        let done = Arc::new(cut(&frame, &bytes, opened.size)?);
         let cut = Cut {
             source: frame,
             matte: matte.to_owned(),

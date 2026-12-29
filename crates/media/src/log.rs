@@ -1,5 +1,5 @@
-//! A file the encoder notes go to. A release build has no console, so what the export tried, what each
-//! encoder said and which one wrote the file would otherwise be lost by the time the user asks.
+//! A file the notes go to. A release build has no console, so what the export tried, what each encoder said, which
+//! one wrote the file and why an update failed would otherwise be lost by the time the user asks.
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -17,7 +17,7 @@ pub fn log_to(path: Option<PathBuf>) {
 
 /// Appends one note, with the seconds since 1970 to place it. A write that fails is dropped: a log is not
 /// worth failing an export for.
-pub(crate) fn note(line: std::fmt::Arguments) {
+pub fn note(line: std::fmt::Arguments) {
     let kept = FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(path) = kept.as_ref() else { return };
     if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST) {

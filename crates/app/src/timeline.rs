@@ -161,6 +161,8 @@ pub struct Timeline {
     scrubbing: bool,
     /// The clip a drag took and where what it changes stood then, to say how far it has gone.
     grabbed: Option<(u32, Time)>,
+    /// The groups a `Drag::Move` takes along: the same from its first frame to its last.
+    carried: Vec<u32>,
     menu: Menu,
     /// The clip menu hangs open in the middle of the tracks, for a picture of it (`--open clipmenu`). It
     /// stays so until the app closes: only a picture asks for it.
@@ -196,6 +198,7 @@ impl Default for Timeline {
             followed: 0,
             scrubbing: false,
             grabbed: None,
+            carried: Vec::new(),
             menu: Menu::default(),
             open_menu: false,
             actions: Vec::new(),

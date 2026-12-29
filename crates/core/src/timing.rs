@@ -1,6 +1,7 @@
 //! Edits that change where cuts fall or how clips are grouped, and layering.
 use crate::effects::clamp_sides;
 use crate::{Clip, ClipEdits, Edge, MAX_TRACKS, Project, Time, Track, TrackKind, Transform, within};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 impl Transform {
     /// The nearest usable value. Not-a-number falls back to the default.
@@ -29,32 +30,40 @@ impl Project {
         self.media(media).map_or(Time::MAX / 2, |m| m.duration)
     }
 
-    /// Gives every clip of a group its own, so picture and sound move apart.
-    pub fn unlink(&mut self, group: u32) -> bool {
-        let ids: Vec<u32> = self.open_group(group).map(|c| c.id).collect();
+    /// Gives every clip of these groups its own, so picture and sound move apart.
+    pub fn unlink(&mut self, groups: &[u32]) -> bool {
+        let mut members: HashMap<u32, usize> = groups.iter().map(|&g| (g, 0)).collect();
+        for c in self.clips() {
+            if let Some(n) = members.get_mut(&c.group) {
+                *n += 1;
+            }
+        }
         // A locked member keeps the old group, so one other clip is enough to part from it.
-        if ids.is_empty() || self.group(group).count() < 2 {
-            return false;
+        members.retain(|_, n| *n > 1);
+        let mut next = self.next_id;
+        for c in self.open_clips_where(|c| members.contains_key(&c.group)) {
+            c.group = next;
+            next += 1;
         }
-        for id in ids {
-            let group = self.id();
-            self.clip_mut(id).unwrap().group = group;
-        }
-        true
+        std::mem::replace(&mut self.next_id, next) != next
     }
 
-    /// The groups of those of `clips` that edits may change, one for each clip.
-    pub(crate) fn open_groups(&self, clips: &[u32]) -> Vec<u32> {
-        clips.iter().filter_map(|&id| Some(self.unlocked(id)?.group)).collect()
+    /// The groups of those of `clips` that edits may change.
+    pub(crate) fn open_groups(&self, clips: &[u32]) -> HashSet<u32> {
+        let ids: HashSet<u32> = clips.iter().copied().collect();
+        let open = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
+        open.filter(|c| ids.contains(&c.id)).map(|c| c.group).collect()
     }
 
     /// Joins the groups of these clips into one.
     pub fn link(&mut self, clips: &[u32]) -> bool {
         let groups = self.open_groups(clips);
-        let Some(&first) = groups.first() else { return false };
-        if groups.iter().all(|&g| g == first) {
+        if groups.len() < 2 {
             return false;
         }
+        let Some(first) = clips.iter().find_map(|&id| Some(self.unlocked(id)?.group)) else {
+            return false;
+        };
         let groups = &groups;
         for c in self.open_clips_where(move |c| groups.contains(&c.group)) {
             c.group = first;
@@ -81,8 +90,9 @@ impl Project {
         let (mut low, mut high) = (0, Time::MAX);
         let mut pairs = Vec::new();
         for (index, track) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
-            let left = track.clips.iter().enumerate().find(|(_, c)| c.end() == at);
-            let right = track.clips.iter().enumerate().find(|(_, c)| c.start == at);
+            let clip_at = |i: usize| track.clips.get(i).map(|c| (i, c));
+            let left = clip_at(track.clips.partition_point(|c| c.end() < at)).filter(|(_, c)| c.end() == at);
+            let right = clip_at(track.clips.partition_point(|c| c.start < at)).filter(|(_, c)| c.start == at);
             if !left.iter().chain(&right).any(|(_, c)| c.group == group) {
                 continue;
             }
@@ -115,7 +125,8 @@ impl Project {
 
     /// The clip, unless its track is locked.
     pub(crate) fn unlocked(&self, clip: u32) -> Option<&Clip> {
-        self.clip(clip).filter(|_| !self.locked(clip))
+        let mut open = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips);
+        open.find(|c| c.id == clip)
     }
 
     /// Shows an earlier or later part of the source without moving the clip.
@@ -171,13 +182,9 @@ impl Project {
         let mut moved = Vec::new();
         for (index, track) in self.tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
             for (i, c) in track.clips.iter().enumerate().filter(|(_, c)| c.group == group) {
-                let others = || track.clips.iter().enumerate().filter(|(_, o)| o.group != group);
-                let previous = others()
-                    .filter(|(_, o)| o.end() <= c.start)
-                    .max_by_key(|(_, o)| o.start);
-                let next = others()
-                    .filter(|(_, o)| o.start >= c.end())
-                    .min_by_key(|(_, o)| o.start);
+                let other = |(_, o): &(usize, &Clip)| o.group != group;
+                let previous = track.clips[..i].iter().enumerate().rfind(other);
+                let next = (i + 1..).zip(&track.clips[i + 1..]).find(other);
                 low = low.max(-c.start);
                 high = high.min(crate::TIMELINE_LIMIT - 1 - c.end());
                 let previous = previous.and_then(|(p, o)| {
@@ -259,10 +266,7 @@ impl Project {
 
     /// Whether nothing on the track is between `from` and `to`.
     pub(crate) fn free(&self, track: usize, from: Time, to: Time, ignore: u32) -> bool {
-        self.tracks[track]
-            .clips
-            .iter()
-            .all(|c| c.group == ignore || c.end() <= from || c.start >= to)
+        self.tracks[track].between(from, to).iter().all(|c| c.group == ignore)
     }
 
     pub fn tracks_of(&self, kind: TrackKind) -> Vec<usize> {
@@ -319,7 +323,7 @@ impl Project {
                 .tracks_of(TrackKind::Audio)
                 .into_iter()
                 // Not under the music: a track that ducks would turn the new sound down.
-                .find(|i| !used.contains(i) && !self.tracks[*i].mix.duck && self.open_for(*i, start, end, group))
+                .find(|i| !used.contains(i) && self.tracks[*i].mix.duck == 0.0 && self.open_for(*i, start, end, group))
                 .unwrap_or_else(|| self.add_track(TrackKind::Audio));
             used.push(track);
             self.insert(track, c);
@@ -327,35 +331,65 @@ impl Project {
         Some(group)
     }
 
-    /// Moves the picture of a group one video track up (`by` = 1) or down (-1).
-    pub fn shift_track(&mut self, group: u32, by: i32) -> bool {
+    /// Moves the pictures of each group one video track up (`by` = 1) or down (-1), in this order: one may need the
+    /// place that another leaves. A group without room stays. Whether any moved.
+    pub fn shift_track(&mut self, groups: &[u32], by: i32) -> bool {
+        /// Where a clip ends, its group, and the track and index it had.
+        type Place = (Time, u32, usize, usize);
         let mut video = self.tracks_of(TrackKind::Video);
-        let mut moves = Vec::new();
-        for c in self.open_group(group) {
-            let from = self.track_index(c.id).unwrap();
-            let Some(n) = video.iter().position(|&i| i == from) else {
+        // Only places move until all is decided: moving clips about in long tracks takes far longer.
+        let places = |&i: &usize| {
+            let clips = self.tracks[i].clips.iter().enumerate();
+            clips.map(|(n, c)| (c.start, (c.end(), c.group, i, n))).collect()
+        };
+        let mut rows: Vec<BTreeMap<Time, Place>> = video.iter().map(places).collect();
+        // The row and start of each picture of a group.
+        let mut members: HashMap<u32, Vec<(usize, Time)>> = groups.iter().map(|&g| (g, Vec::new())).collect();
+        for (n, &i) in video.iter().enumerate().filter(|(_, i)| !self.tracks[**i].locked) {
+            for c in &self.tracks[i].clips {
+                if let Some(places) = members.get_mut(&c.group) {
+                    places.push((n, c.start));
+                }
+            }
+        }
+        let mut changed = BTreeSet::new();
+        for group in groups {
+            let Some(places) = members.get_mut(group).filter(|p| !p.is_empty()) else {
                 continue;
             };
-            let Some(to) = n.checked_add_signed(by as isize) else {
-                return false;
+            let to = |n: usize| n.checked_add_signed(by as isize);
+            let fits = |&(n, start): &(usize, Time)| {
+                let (Some(to), end) = (to(n), rows[n][&start].0) else {
+                    return false;
+                };
+                let Some(row) = rows.get(to) else {
+                    return rows.len() < MAX_TRACKS;
+                };
+                let mut there = row.range(..end).rev().map(|(_, p)| p).take_while(|p| p.0 > start);
+                let open = video.get(to).is_none_or(|&i| !self.tracks[i].locked);
+                open && there.all(|p| p.1 == *group)
             };
-            if to < video.len() && (self.tracks[video[to]].locked || !self.free(video[to], c.start, c.end(), group)) {
-                return false;
+            if !places.iter().all(fits) {
+                continue;
             }
-            moves.push((c.id, from, to));
-        }
-        let full = video.len() >= MAX_TRACKS && moves.iter().any(|m| m.2 >= video.len());
-        if moves.is_empty() || full {
-            return false;
-        }
-        for (id, from, to) in moves {
-            while to >= video.len() {
-                video.push(self.add_track(TrackKind::Video));
+            // All out first: two of one group may start together, one above the other.
+            let taken: Vec<Option<Place>> = places.iter().map(|(n, start)| rows[*n].remove(start)).collect();
+            for ((n, start), place) in places.iter_mut().zip(taken) {
+                changed.insert(*n);
+                *n = to(*n).unwrap_or(*n);
+                changed.insert(*n);
+                rows.resize_with(rows.len().max(*n + 1), BTreeMap::new);
+                rows[*n].extend(place.map(|p| (*start, p)));
             }
-            let i = self.tracks[from].clips.iter().position(|c| c.id == id).unwrap();
-            let clip = self.tracks[from].clips.remove(i);
-            self.insert(video[to], clip);
         }
-        true
+        let before: Vec<_> = self.tracks.iter().map(|t| t.clips.clone()).collect();
+        while video.len() < rows.len() {
+            video.push(self.add_track(TrackKind::Video));
+        }
+        for &n in &changed {
+            let clips = rows[n].values().map(|&(.., track, i)| before[track][i].clone());
+            self.tracks[video[n]].clips = clips.collect();
+        }
+        !changed.is_empty()
     }
 }

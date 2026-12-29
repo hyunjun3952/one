@@ -82,7 +82,7 @@ impl Project {
         peaks: impl Fn(u32, u32) -> Option<&'a [u8]>,
     ) -> Option<(Time, Time)> {
         let (a, b) = (self.clip(still)?.clone(), self.clip(mover)?.clone());
-        let plain = |c: &Clip| c.speed == 100 && c.ramp.is_none();
+        let plain = |c: &Clip| c.speed == crate::NORMAL && c.ramp.is_none();
         if !plain(&a) || !plain(&b) || a.group == b.group {
             return None;
         }

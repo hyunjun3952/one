@@ -28,8 +28,8 @@ fn middle(p: &Project) -> Clip {
 fn edits_leave_the_linked_clips_of_a_locked_track_alone() {
     type Change = fn(&mut Project);
     let edits: [(&str, Change); 15] = [
-        ("delete", |p| _ = p.delete(middle(p).group, false)),
-        ("ripple delete", |p| _ = p.delete(middle(p).group, true)),
+        ("delete", |p| _ = p.delete(&[middle(p).group], false)),
+        ("ripple delete", |p| _ = p.delete(&[middle(p).group], true)),
         ("split", |p| _ = p.split(4 * SECOND, None)),
         ("ripple trim", |p| _ = p.ripple_trim(4 * SECOND, Edge::Start)),
         ("silence removal", |p| _ = p.remove_ranges(&[(3 * SECOND, 4 * SECOND)])),
@@ -39,13 +39,13 @@ fn edits_leave_the_linked_clips_of_a_locked_track_alone() {
         ("slip", |p| _ = p.slip(middle(p).id, SECOND)),
         ("slide", |p| _ = p.slide(middle(p).id, SECOND)),
         ("speed", |p| _ = p.set_speed(middle(p).group, 200)),
-        ("unlink", |p| _ = p.unlink(middle(p).group)),
+        ("unlink", |p| _ = p.unlink(&[middle(p).group])),
         ("link", |p| {
             let ids = [0, 1].map(|i| p.tracks[0].clips[i].id);
             p.link(&ids);
         }),
         ("nest", |p| _ = p.nest(&[middle(p).id])),
-        ("shift", |p| _ = p.shift_track(middle(p).group, 1)),
+        ("shift", |p| _ = p.shift_track(&[middle(p).group], 1)),
     ];
     for (name, edit) in edits {
         let mut p = locked_sound();
@@ -58,7 +58,7 @@ fn edits_leave_the_linked_clips_of_a_locked_track_alone() {
 #[test]
 fn the_unlocked_members_of_a_linked_group_are_still_edited() {
     let mut p = locked_sound();
-    assert!(p.delete(middle(&p).group, true));
+    assert!(p.delete(&[middle(&p).group], true));
     assert_eq!(spans(&p.tracks[0]), [(0, 2), (2, 6)]);
     let mut p = locked_sound();
     assert!(p.remove_ranges(&[(3 * SECOND, 4 * SECOND)]));
@@ -143,7 +143,7 @@ fn nothing_new_is_put_on_a_locked_track() {
     let mut p = locked_sound();
     let above = p.add_track(TrackKind::Video);
     p.tracks[above].locked = true;
-    assert!(!p.shift_track(middle(&p).group, 1));
+    assert!(!p.shift_track(&[middle(&p).group], 1));
 }
 
 #[test]
@@ -218,6 +218,9 @@ fn a_locked_track_is_not_cleaned_up_and_stays_locked_in_the_file() {
     json["version"] = 6.into();
     for track in json["project"]["tracks"].as_array_mut().unwrap() {
         track.as_object_mut().unwrap().remove("locked");
+        for clip in track["clips"].as_array_mut().unwrap() {
+            clip["speed"] = 100.into();
+        }
     }
     std::fs::write(&path, json.to_string()).unwrap();
     assert!(crate::load(&path).unwrap().tracks.iter().all(|t| !t.locked));

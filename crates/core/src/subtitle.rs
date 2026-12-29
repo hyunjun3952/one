@@ -1,4 +1,5 @@
-//! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them.
+//! The subtitle line of the timeline: sorted cues that never overlap, and one look for all of them, of which a cue
+//! may change a part.
 mod web;
 
 use crate::{Project, SECOND, Time, within};
@@ -16,11 +17,33 @@ pub struct Cue {
     /// typed and edited cues. A translation added under what was said has none, so there may be fewer than words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<Time>,
+    #[serde(default, skip_serializing_if = "crate::usual")]
+    pub style: CueStyle,
+}
+
+/// What one cue has different from the style of all subtitles, see [`SubtitleStyle`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CueStyle {
+    pub size: Option<f32>,
+    pub color: Option<[u8; 3]>,
+    pub bottom: Option<f32>,
 }
 
 impl Cue {
     pub fn end(&self) -> Time {
         self.start + self.duration
+    }
+
+    /// How the cue looks where the subtitles have the style `all`.
+    pub fn styled(&self, all: &SubtitleStyle) -> SubtitleStyle {
+        let CueStyle { size, color, bottom } = self.style;
+        SubtitleStyle {
+            size: size.unwrap_or(all.size),
+            color: color.unwrap_or(all.color),
+            bottom: bottom.unwrap_or(all.bottom),
+            ..all.clone()
+        }
     }
 
     /// Which word (counting from 0) is being said `t` after the cue began: as heard, or else guessed from
@@ -274,6 +297,7 @@ impl Project {
                 duration,
                 text: text.to_owned(),
                 words: Vec::new(),
+                style: CueStyle::default(),
             },
         );
         Some(i)
@@ -301,6 +325,7 @@ impl Project {
             duration: end - start,
             text: text.to_owned(),
             words,
+            style: old.style,
         };
     }
 
@@ -364,7 +389,8 @@ impl Project {
         true
     }
 
-    /// Makes one cue of this one and the next, shown from the start of the one to the end of the other.
+    /// Makes one cue of this one and the next, shown from the start of the one to the end of the other, in the style
+    /// of this one.
     pub fn merge_cue(&mut self, index: usize) -> bool {
         if index + 1 >= self.subtitles.len() {
             return false;
@@ -586,6 +612,7 @@ pub mod srt {
                 duration: (end - start).max(0),
                 text: plain(&lines.collect::<Vec<_>>().join("\n"), markup),
                 words: Vec::new(),
+                style: Default::default(),
             });
         }
         ensure!(!cues.is_empty(), "파일에 자막이 없습니다");

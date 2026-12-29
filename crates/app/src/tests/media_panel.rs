@@ -525,3 +525,22 @@ fn relinking_one_missing_file_finds_the_others_of_their_names_beside_it() {
     drop(app);
     let _ = std::fs::remove_dir_all(data);
 }
+
+/// Proxies of AVI made before its times were read right are a picture or two late.
+#[test]
+fn an_avi_gets_a_proxy_of_another_name_than_before() {
+    let data = crate::tests::support::data_dir("avi-proxy");
+    std::fs::create_dir_all(&data).unwrap();
+    let source = data.join("a.AVI");
+    std::fs::write(&source, b"x").unwrap();
+    let meta = std::fs::metadata(&source).unwrap();
+    let modified = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+    let mut before = source.as_os_str().as_encoded_bytes().to_vec();
+    before.extend(1u64.to_le_bytes());
+    before.extend(modified.as_nanos().to_le_bytes());
+    let name = |key: &[u8]| data.join("proxies").join(format!("{:016x}.mp4", fnv(key)));
+    let now = proxy_path(&data, &source).unwrap();
+    assert_ne!(now, name(&before));
+    before.push(1);
+    assert_ne!(now, name(&before));
+}
