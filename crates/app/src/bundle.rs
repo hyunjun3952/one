@@ -52,7 +52,9 @@ pub(crate) fn stem(project: &Path) -> String {
     )
 }
 
-/// Copies every file. The ones that could not be read are returned; a full disk or a cancel stops with an error.
+/// Copies every file. The ones that could not be read, or are of no use to a project, are returned: a project made by
+/// someone else can name any private file, and a bundle is made to be given away.
+/// A full disk or a cancel stops with an error.
 pub fn copy_all(
     copies: &[(PathBuf, PathBuf)],
     done: &AtomicUsize,
@@ -60,7 +62,7 @@ pub fn copy_all(
 ) -> std::io::Result<Vec<PathBuf>> {
     let mut missing = Vec::new();
     for (from, to) in copies {
-        if !from.is_file() || !copy(from, to, cancelled)? {
+        if !from.is_file() || !one_media::is_material(from) || !copy(from, to, cancelled)? {
             missing.push(from.clone());
         }
         done.fetch_add(1, Relaxed);
@@ -109,7 +111,10 @@ impl App {
                         save(&moved, &project_file).map_err(|e| format!("{e:#}"))?;
                         Ok(match missing.len() {
                             0 => format!("모으기 완료: {}", folder.display()),
-                            n => format!("모으기 완료. 없는 파일 {n}개는 복사 안 됨: {}", folder.display()),
+                            n => format!(
+                                "모으기 완료. 없거나 읽을 수 없는 파일 {n}개는 복사 안 됨: {}",
+                                folder.display()
+                            ),
                         })
                     })
             })

@@ -327,7 +327,11 @@ impl App {
             use std::os::windows::process::CommandExt;
             // Quoted by hand: `explorer` also splits at a comma, and `arg` only quotes around spaces.
             let quoted = format!("\"{}\"", folder.display());
-            std::process::Command::new("explorer").raw_arg(quoted).spawn()
+            // By its whole path: by name alone it is first looked for beside this program.
+            let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default());
+            std::process::Command::new(windows.join("explorer.exe"))
+                .raw_arg(quoted)
+                .spawn()
         };
         #[cfg(not(windows))]
         let spawned = std::process::Command::new("xdg-open").arg(folder).spawn();

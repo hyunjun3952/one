@@ -127,7 +127,7 @@ fn video() -> one_core::VideoInfo {
 }
 
 /// The texts drawn in a few frames of `draw`, with where each starts.
-fn texts(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
+pub(crate) fn texts(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
     let mut found = Vec::new();
     for _ in 0..4 {
         let input = egui::RawInput {

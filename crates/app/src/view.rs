@@ -104,7 +104,7 @@ impl App {
         let canvas = egui::Rect::from_center_size(area.center(), vec2(w as f32, h as f32) * scale);
         ui.painter().rect_filled(canvas, 0.0, Color32::BLACK);
         // Also without any layer: what the last ones held is let go when nothing is drawn.
-        gpu::paint(ui.painter(), canvas, (w, h), self.preview.layers());
+        gpu::paint(ui.painter(), canvas, (w, h), self.preview.layers(), self.errors.clone());
         let words = match self.source {
             None => self.paint_subtitle(ui, canvas),
             Some(_) => None,

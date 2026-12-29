@@ -21,7 +21,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       date: ${{ steps.version.outputs.date }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: version
@@ -52,13 +52,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       # The built dependencies; the crates of this repository are built every time.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: package-${{ runner.os }}
       - run: sh scripts/dev.sh stamp "$VERSION" "${{ needs.version.outputs.date }}"
@@ -83,7 +83,7 @@ jobs:
           mkdir "$RUNNER_TEMP/smoke"
           tar -xzf "dist/one-$VERSION-linux.tar.gz" -C "$RUNNER_TEMP/smoke"
           "$RUNNER_TEMP"/smoke/one-*/one --smoke-test
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: one-${{ runner.os }}
           path: |
@@ -92,8 +92,47 @@ jobs:
             dist/*-linux.tar.gz
           compression-level: 0
 
-  publish:
+  # The only job that sees the signing key: it runs nothing from this repository. The program installs no update
+  # without this signature, nor one whose version is another than the signed one.
+  sign:
     needs: [version, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    env:
+      SETUP: one-${{ needs.version.outputs.version }}-setup.exe
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: one-Windows
+          path: dist
+      - run: cargo install --locked rsign2 --version 0.7.0
+      - name: Sign the installer
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
+          rsign sign -W -s "$RUNNER_TEMP/key" -t "one $VERSION" -x "$SETUP.minisig" "dist/$SETUP"
+      # With the key in the program: one that does not fit would leave every copy without updates.
+      - name: Check the signature
+        run: |
+          key=$(sed -n 's/^const KEY: &str = "\(.*\)";$/\1/p' source/crates/app/src/update.rs)
+          rsign verify -P "$key" -x "$SETUP.minisig" "dist/$SETUP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: one-signature
+          path: "*.minisig"
+          if-no-files-found: error
+
+  publish:
+    needs: [version, package, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -101,8 +140,8 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
@@ -131,5 +170,5 @@ jobs:
               printf '%s\n\n' "**Linux (x86_64):** \`one-$VERSION-linux.tar.gz\`를 풀어 \`one\`을 실행하세요."
               sh scripts/dev.sh notes "$VERSION"
           } > notes.md
-          gh release create "v$VERSION" "dist/one-$VERSION-setup.exe" "dist/one-$VERSION-windows.zip" \
-              "dist/one-$VERSION-linux.tar.gz" --verify-tag --title "one $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" "dist/one-$VERSION-setup.exe" "dist/one-$VERSION-setup.exe.minisig" \
+              "dist/one-$VERSION-windows.zip" "dist/one-$VERSION-linux.tar.gz" --verify-tag --title "one $VERSION" --notes-file notes.md

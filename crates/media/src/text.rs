@@ -1,5 +1,5 @@
 //! Subtitles as pictures. The export and the preview draw the same bitmap.
-use crate::fontinfo::file_draws;
+use crate::fontinfo::drawn_by_file;
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use anyhow::Result;
 use one_core::SubtitleStyle;
@@ -177,29 +177,38 @@ fn others(letters: impl Iterator<Item = char>) -> Vec<Arc<[u8]>> {
     };
     let mut others = OTHERS.lock().unwrap_or_else(PoisonError::into_inner);
     let Others { chosen, read } = &mut *others;
-    let mut used: Vec<PathBuf> = letters
-        .filter_map(|c| {
-            let find = || {
-                let mut files = files().to_vec();
-                files.sort_by_cached_key(rank);
-                files.into_iter().find(|path| {
-                    if !file_draws(path, c) {
-                        return false;
-                    }
-                    let Some(bytes) = read.get(path).cloned().or_else(|| read_font(path).map(Arc::from)) else {
-                        return false;
-                    };
-                    // A font of coloured pictures has the letter and no outline to draw.
-                    let drawn = Face::new(&bytes, 1.0).is_some_and(|f| f.outlines.get(f.glyph(c)).is_some());
-                    if drawn {
-                        read.insert(path.clone(), bytes);
-                    }
-                    drawn
-                })
+    let letters: Vec<char> = letters.collect();
+    let mut missing: Vec<char> = letters.iter().copied().filter(|c| !chosen.contains_key(c)).collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if !missing.is_empty() {
+        let mut files = files().to_vec();
+        files.sort_by_cached_key(rank);
+        // Each font is opened once for all of them: once for each letter, a subtitle of a thousand took 14 s.
+        for path in files {
+            if missing.is_empty() {
+                break;
+            }
+            let mut said = drawn_by_file(&path, &missing);
+            if said.is_empty() {
+                continue;
+            }
+            let Some(bytes) = read.get(&path).cloned().or_else(|| read_font(&path).map(Arc::from)) else {
+                continue;
             };
-            chosen.entry(c).or_insert_with(find).clone()
-        })
-        .collect();
+            // A font of coloured pictures has the letter and no outline to draw.
+            let Some(face) = Face::new(&bytes, 1.0) else { continue };
+            said.retain(|&c| face.outlines.get(face.glyph(c)).is_some());
+            if said.is_empty() {
+                continue;
+            }
+            missing.retain(|c| said.binary_search(c).is_err());
+            chosen.extend(said.into_iter().map(|c| (c, Some(path.clone()))));
+            read.insert(path, bytes);
+        }
+        chosen.extend(missing.into_iter().map(|c| (c, None)));
+    }
+    let mut used: Vec<PathBuf> = letters.iter().filter_map(|c| chosen.get(c)?.clone()).collect();
     used.sort_by_cached_key(rank);
     used.dedup();
     used.iter().filter_map(|path| read.get(path).cloned()).collect()
@@ -214,12 +223,17 @@ pub struct Bitmap {
     pub rgba: Vec<u8>,
 }
 
+/// The most a letter takes either way, in heights of a line: what is more belongs to a damaged font.
+const LETTER: f32 = 16.0;
+
 /// A font at one size: the height from its ascent to its descent.
 struct Face<'a> {
     font: FontRef<'a>,
     outlines: OutlineGlyphCollection<'a>,
     /// Pixels per font unit.
     scale: f32,
+    /// The most pixels a letter takes either way.
+    widest: f32,
     ascent: f32,
     line_height: f32,
 }
@@ -230,15 +244,18 @@ impl<'a> Face<'a> {
         let font = FontRef::from_index(bytes, 0).ok()?;
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let height = metrics.ascent - metrics.descent;
-        if metrics.glyph_count == 0 || height <= 0.0 {
+        // Letters are drawn as large as makes this height the size asked for: next to nothing, and one would take
+        // gigabytes.
+        if metrics.glyph_count == 0 || height * 8.0 < f32::from(metrics.units_per_em) {
             return None;
         }
         let scale = size / height;
         Some(Self {
             outlines: font.outline_glyphs(),
             scale,
+            widest: LETTER * size,
             ascent: metrics.ascent * scale,
-            line_height: size + metrics.leading * scale,
+            line_height: size + metrics.leading.clamp(0.0, height) * scale,
             font,
         })
     }
@@ -250,7 +267,7 @@ impl<'a> Face<'a> {
 
     fn advance(&self, glyph: GlyphId) -> f32 {
         let metrics = self.font.glyph_metrics(Size::unscaled(), LocationRef::default());
-        metrics.advance_width(glyph).unwrap_or(0.0) * self.scale
+        (metrics.advance_width(glyph).unwrap_or(0.0) * self.scale).min(self.widest)
     }
 
     /// Calls `draw` with the coverage of every pixel around the glyph whose origin is at `at`.
@@ -263,7 +280,7 @@ impl<'a> Face<'a> {
         if outline.draw(settings, &mut path).is_err() {
             return;
         }
-        path.rasterize(self.scale, at, draw);
+        path.rasterize(self.scale, self.widest, at, draw);
     }
 }
 
@@ -298,7 +315,7 @@ impl OutlinePen for Path2d {
 }
 
 impl Path2d {
-    fn rasterize(&self, scale: f32, at: Point, mut draw: impl FnMut(isize, isize, f32)) {
+    fn rasterize(&self, scale: f32, widest: f32, at: Point, mut draw: impl FnMut(isize, isize, f32)) {
         let place = |p: Point| point(at.x + p.x * scale, at.y - p.y * scale);
         let (mut min, mut max) = (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN));
         for segment in &self.0 {
@@ -318,8 +335,7 @@ impl Path2d {
         }
         let (left, top) = (min.x.floor(), min.y.floor());
         let (width, height) = ((max.x.ceil() - left) as usize, (max.y.ceil() - top) as usize);
-        // Sizes no letter has belong to a damaged font.
-        if width.saturating_mul(height) > 1 << 24 {
+        if width.max(height) as f32 > widest || width.saturating_mul(height) > 1 << 24 {
             return;
         }
         let within = |p: Point| {

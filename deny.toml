@@ -8,10 +8,3 @@ exceptions = [
     { name = "ffmpeg-next", allow = ["WTFPL"] },
     { name = "ffmpeg-sys-next", allow = ["WTFPL"] },
 ]
-
-[advisories]
-ignore = [
-    # zbus 5 drops the D-Bus connection on a header field it does not know. Linux only, and it needs a local peer.
-    # accesskit_unix 0.24.2, the latest, requires zbus 5: remove this once egui takes a release on zbus 6.9.
-    "RUSTSEC-2026-0724",
-]

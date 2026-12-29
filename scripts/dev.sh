@@ -64,7 +64,7 @@ get_ffmpeg() {
         ;;
     esac
     version=$build-9.1
-    [ "$(cat ffmpeg/VERSION 2>/dev/null)" = "$version" ] && return 0
+    [ "$(cat ffmpeg/VERSION 2>/dev/null)" = "$version" ] && { import_libraries; return; }
     rm -rf ffmpeg
     mkdir -p ffmpeg/cli
     fetch() {
@@ -79,6 +79,19 @@ get_ffmpeg() {
         "$build-gpl-9.1/bin/ffmpeg$exe" "$build-gpl-9.1/bin/ffprobe$exe"
     rm "ffmpeg/download.$ext"
     echo "$version" > ffmpeg/VERSION
+    import_libraries
+}
+
+# The build's own import libraries are of MinGW's kind, which Microsoft's linker cannot load late (crates/app/build.rs).
+import_libraries() {
+    [ $os = windows ] && [ ! -f ffmpeg/lib/late ] || return 0
+    lld=$(rustc --print target-libdir)/../bin/rust-lld.exe
+    for def in ffmpeg/lib/*-*.def; do
+        dll=$(basename "$def" .def)
+        { echo "LIBRARY $dll.dll"; cat "$def"; } > ffmpeg/lib/late.def
+        MSYS2_ARG_CONV_EXCL='*' "$lld" -flavor link /lib /machine:x64 /def:ffmpeg/lib/late.def "/out:ffmpeg/lib/${dll%-*}.lib"
+    done
+    mv ffmpeg/lib/late.def ffmpeg/lib/late
 }
 
 # Which tests the changed files need, as arguments of `cargo test`. No crate depends on app, and only app depends

@@ -1,6 +1,7 @@
 //! Background removal. A portrait matting model (MODNet) finds the person in every source frame of a clip
 //! once; the opacity is saved per frame, and preview and export read it back as the frame's alpha.
 use crate::compose::{byte, cores, each_pixel, to_rgb, turned, upright_size};
+use crate::pool::make_room;
 use crate::{Cursor, Frame};
 use anyhow::{Context as _, Result, bail, ensure};
 use one_core::{Matte, Project, SECOND, Time};
@@ -221,7 +222,7 @@ fn mattes(batch: &[Arc<Frame>], size: (usize, usize), infer: &Infer) -> Vec<Resu
 const MATTE_SIDE: usize = 4096;
 
 /// An open file of mattes: its picture size and where each frame time is.
-struct Opened {
+pub(crate) struct Opened {
     archive: zip::ZipArchive<File>,
     size: (usize, usize),
     /// Bytes of one matte: the two sides multiplied.
@@ -239,7 +240,7 @@ fn stamp(path: &Path) -> Stamp {
 }
 
 impl Opened {
-    fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut archive = zip::ZipArchive::new(File::open(path)?)?;
         let mut text = String::new();
         // Two numbers: a longer line is a damaged file, and is not unpacked further.
@@ -290,7 +291,12 @@ impl Opened {
 /// The frame with its opacity multiplied by the matte, scaled up and turned to the decoded picture.
 fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Result<Frame> {
     let (w, h) = (frame.nv12.width() as usize, frame.nv12.height() as usize);
-    let mut alpha = frame.alpha.clone().unwrap_or_else(|| vec![255; w * h]);
+    let mut alpha = Vec::new();
+    make_room(&mut alpha, w * h)?;
+    match &frame.alpha {
+        Some(before) => alpha.extend_from_slice(before),
+        None => alpha.resize(w * h, 255),
+    }
     let back = (4 - frame.turn % 4) % 4;
     each_pixel(&mut alpha, w, |x, y, a| {
         let [u, v] = turned([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], back);
@@ -304,7 +310,7 @@ fn cut(frame: &Frame, matte: &[u8], (mw, mh): (usize, usize)) -> Result<Frame> {
         *a = byte(*a as f32 * (top + (bottom - top) * ay) / 255.0);
     });
     Ok(Frame {
-        alpha: Some(alpha),
+        alpha: Some(Arc::new(alpha)),
         nv12: crate::pool::share(&frame.nv12)?,
         ..*frame
     })

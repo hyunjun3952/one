@@ -71,7 +71,10 @@ fn a_letter_the_programs_fonts_lack_comes_from_an_installed_one() {
     let header = [0u16, 1, 3, 10, 0, 12, 12, 0].map(u16::to_be_bytes).concat();
     let group = [28, 0, 1, han, han, glyph].map(u32::to_be_bytes).concat();
     bytes[at..at + 40].copy_from_slice(&[header, group].concat());
-    std::fs::write(d.join("installed.otf"), bytes).unwrap();
+    std::fs::write(d.join("installed.otf"), &bytes).unwrap();
+    for i in 0..40 {
+        std::fs::write(d.join(format!("later-{i}.otf")), &bytes).unwrap();
+    }
     one_media::set_font_dirs(vec![d.clone()]);
 
     let style = one_core::SubtitleStyle::default();
@@ -82,6 +85,15 @@ fn a_letter_the_programs_fonts_lack_comes_from_an_installed_one() {
     assert!(draw("漢") == draw("가"), "drawn by the installed font");
     assert!(draw("韓") != draw("가"), "no font has it: a box");
     // What only says how the letter before it looks is not a letter, and a tab is a space.
+    // Every font was once read again for each letter: minutes for the subtitles of one hostile file.
+    let private: String = ('\u{f0000}'..'\u{f4000}').collect();
+    let began = std::time::Instant::now();
+    draw(&private);
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
     assert!(draw("가\u{fe0f}\u{1f3fb}\t나") == draw("가 나"));
     std::fs::remove_dir_all(d).unwrap();
 }

@@ -4,12 +4,15 @@ use std::ffi::{c_char, c_void};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn LoadLibraryExA(name: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(library: *mut c_void, name: *const c_char) -> Option<unsafe extern "system" fn()>;
 }
 
 /// `MF_VERSION` of Windows 7 and later.
 const VERSION: u32 = 0x0002_0070;
+
+/// Only the system's own: not one beside the program or in the folder it was started from.
+pub(crate) const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
 
 /// Adds one start that is never given back. Loaded by hand: Windows N has no `mfplat.dll` until the user adds
 /// the media features, and the app has to start there too.
@@ -20,7 +23,11 @@ pub(crate) fn add_start() {
     // SAFETY: the names end in a zero, and `MFStartup` has the signature it is cast to. The library is never
     // freed, so its count of starts holds.
     unsafe {
-        let library = LoadLibraryA(c"mfplat.dll".as_ptr());
+        let library = LoadLibraryExA(
+            c"mfplat.dll".as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
         if library.is_null() {
             return;
         }

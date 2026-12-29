@@ -235,9 +235,10 @@ fn of_file<T>(path: &Path, ask: impl FnOnce(Reader) -> Option<T>) -> Option<T> {
     })
 }
 
-/// Whether a font file says it has this letter.
-pub(crate) fn file_draws(path: &Path, c: char) -> bool {
-    of_file(path, tables).is_some_and(|(_, cmap)| draws(&cmap, c))
+/// Those of `letters` that a font file says it has.
+pub(crate) fn drawn_by_file(path: &Path, letters: &[char]) -> Vec<char> {
+    let cmap = of_file(path, tables).map_or_default(|(_, cmap)| cmap);
+    letters.iter().copied().filter(|&c| draws(&cmap, c)).collect()
 }
 
 type Key = (PathBuf, u64, Option<SystemTime>);

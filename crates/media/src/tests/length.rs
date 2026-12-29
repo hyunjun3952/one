@@ -15,7 +15,7 @@ fn a_long_streamed_file_gives_its_length_from_its_end() {
         .expect("ffmpeg command");
     assert!(status.success());
     let url = header_and_tail(&path).expect("header and tail");
-    let mut shortened = format::input(&url).unwrap();
+    let mut shortened = open_by("concat,subfile,file", url.as_ref()).unwrap();
     assert!(shortened.packets().count() < 600, "the middle was read too");
     drop(shortened);
     assert_eq!(probe(&path).unwrap().duration, 30 * one_core::SECOND);

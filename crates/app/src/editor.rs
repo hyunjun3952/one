@@ -1,4 +1,5 @@
 //! The open project, its undo history and where it is kept on disk.
+use crate::network::Network;
 use anyhow::Result;
 use eframe::egui;
 use one_core::{Clip, ClipEdits, Edge, History, Project, Time, load, save, write_whole};
@@ -112,24 +113,38 @@ impl Editor {
         }
     }
 
-    /// Opens the project used last. A file that cannot be read is left untouched and a new one is used.
-    pub fn restore(data: &Path) -> (Self, Option<String>) {
+    /// A project that was read from `path`.
+    pub fn opened(mut project: Project, path: PathBuf) -> Self {
+        if let Some(dir) = path.parent() {
+            one_core::beside(&mut project, dir);
+        }
+        Self::new(project, path)
+    }
+
+    /// Opens the project used last. A file that cannot be read is left untouched and a new one is used, with the
+    /// reason. So is one that names servers not in `network`, and its path is returned: the user is asked first.
+    pub fn restore(data: &Path, network: &Network) -> (Self, Option<String>, Option<PathBuf>) {
         let fallback = data.join("project.one.json");
         let last = std::fs::read_to_string(data.join("last.txt")).map_or_else(|_| fallback.clone(), PathBuf::from);
         if !last.exists() && last == fallback {
-            return (Self::new(Project::default(), last), None);
+            return (Self::new(Project::default(), last), None, None);
         }
         match load(&last) {
-            Ok(p) => (Self::new(p, last), None),
+            Ok(p) if network.strange(&crate::network::paths(&p), &last).is_empty() => {
+                (Self::opened(p, last), None, None)
+            }
             // Missing as well as damaged: a drive that comes back must not find a new project over the old.
-            Err(e) => {
+            read => {
                 let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
                 let fresh = data.join(format!("project-{seconds}.one.json"));
-                let message = format!(
-                    "{} 파일을 열지 못해 그대로 두고 새 프로젝트를 만듭니다: {e:#}",
-                    last.display()
-                );
-                (Self::new(Project::default(), fresh), Some(message))
+                let message = read.err().map(|e| {
+                    format!(
+                        "{} 파일을 열지 못해 그대로 두고 새 프로젝트를 만듭니다: {e:#}",
+                        last.display()
+                    )
+                });
+                let held = message.is_none().then_some(last);
+                (Self::new(Project::default(), fresh), message, held)
             }
         }
     }
@@ -489,8 +504,7 @@ impl Editor {
     }
 
     /// Makes a saved version the project. It is one undo step, so the work before it is not lost.
-    pub fn restore_version(&mut self, path: &Path) -> Result<()> {
-        let mut version = load(path)?;
+    pub fn restore_version(&mut self, mut version: Project) {
         // The versions have a folder of their own, and the media lie beside the project.
         if let Some(dir) = self.path.parent() {
             one_core::beside(&mut version, dir);
@@ -498,7 +512,6 @@ impl Editor {
         while self.close_sequence() {}
         version.keep_ids(&self.project);
         self.edit(|p| *p = version);
-        Ok(())
     }
 
     /// Keeps a time inside the timeline.

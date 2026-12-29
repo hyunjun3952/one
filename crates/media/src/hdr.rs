@@ -1,6 +1,7 @@
 //! HDR pictures (PQ or HLG, BT.2020) shown as BT.709 SDR. Each colour is looked up in a table built once, and
 //! highlights brighter than paper white are rolled off into the room left above it instead of clipping.
-use anyhow::{Result, ensure};
+use crate::pool::{Pool, is_top_down, make_room};
+use anyhow::Result;
 use ffmpeg_next::{color, format::Pixel, frame};
 use rayon::prelude::*;
 use std::sync::OnceLock;
@@ -144,7 +145,7 @@ fn look_up(table: &[[u16; 4]], y: u16, cb: u16, cr: u16) -> [u8; 3] {
 pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
     // NVDEC gives P010 and the software decoders planar 4:2:0; anything else is made into that first.
     let planar;
-    let raw = if matches!(raw.format(), Pixel::P010LE | Pixel::YUV420P10LE) {
+    let raw = if matches!(raw.format(), Pixel::P010LE | Pixel::YUV420P10LE) && is_top_down(raw) {
         raw
     } else {
         let mut out = crate::converted(raw, Pixel::YUV420P10LE, (raw.width(), raw.height()))?;
@@ -168,12 +169,12 @@ pub(crate) fn to_sdr(raw: &frame::Video, width: u32) -> Result<frame::Video> {
             *v = (u16::from_le_bytes([sample[0], sample[1]]) >> shift).min(1023);
         }
     };
-    let mut out = frame::Video::new(Pixel::NV12, width as u32, height as u32);
+    let mut out = Pool::picture(&mut None, Pixel::NV12, (width as u32, height as u32))?;
     let (luma_stride, chroma_stride) = (out.stride(0), out.stride(1));
-    // SAFETY: only reads the first plane's pointer, to see that the picture got its memory.
-    ensure!(!unsafe { (*out.as_ptr()).data[0] }.is_null(), "out of memory");
     // One plane of a frame can be borrowed at a time: the chroma is made apart and copied in after.
-    let mut chroma = vec![0u8; chroma_stride * height.div_ceil(2)];
+    let mut chroma = Vec::new();
+    make_room(&mut chroma, chroma_stride * height.div_ceil(2))?;
+    chroma.resize(chroma_stride * height.div_ceil(2), 0);
     let luma = &mut out.data_mut(0)[..luma_stride * height];
     let half = from.div_ceil(2);
     luma.par_chunks_mut(luma_stride * 2)

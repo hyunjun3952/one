@@ -296,12 +296,14 @@ fn a_moved_bundle_finds_its_files_beside_the_project() {
     }
     let file = dir.join("p.one.json");
     save(&p, &file).unwrap();
-    let back = load(&file).unwrap();
+    let mut back = load(&file).unwrap();
+    beside(&mut back, &dir);
     assert_eq!(back.media(moved).unwrap().path, dir.join("a.mkv"));
     assert_eq!(back.media(still_there).unwrap().path, dir.join("b.mkv"));
     // A file that is nowhere keeps the path it had: the user is shown which one is missing.
     std::fs::remove_file(dir.join("a.mkv")).unwrap();
-    let gone = load(&file).unwrap();
+    let mut gone = load(&file).unwrap();
+    beside(&mut gone, &dir);
     assert_eq!(gone.media(moved).unwrap().path, Path::new("D:/gone/a.mkv"));
     let _ = std::fs::remove_dir_all(&dir);
 }

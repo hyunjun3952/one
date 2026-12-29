@@ -2,7 +2,7 @@
 use super::CHANNELS;
 use crate::audio_streams;
 use crate::demux::{DAMAGED, Demux, open};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use ff::{decoder, filter, frame, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, tick_time, ticks_in};
@@ -12,6 +12,9 @@ use std::path::Path;
 /// How far ahead of where it is wanted compressed sound is decoded: a packet builds on those before it (Opus asks for
 /// 80 ms, a low-rate MP3 for up to 150 ms) and comes out silent or wrong without them.
 const PREROLL: Time = SECOND / 5;
+
+/// The samples a second that sound may have. Telephones use 8000, and DSD of the highest rate comes out as 2.8 million.
+const RATES: std::ops::RangeInclusive<u32> = 1_000..=5_000_000;
 
 /// One audio stream of a file as stereo f32 at a chosen rate, starting at a chosen time.
 pub(super) struct Source {
@@ -122,6 +125,8 @@ impl Source {
                 return Ok(false);
             }
         }
+        // At a few samples a second one block would become gigabytes, and too many overflow with the clip's speed.
+        ensure!(RATES.contains(&raw.rate()), "읽을 수 없는 샘플레이트: {}Hz", raw.rate());
         if raw.channel_layout().is_empty() {
             raw.set_channel_layout(ChannelLayout::default(raw.channels() as i32));
         }
