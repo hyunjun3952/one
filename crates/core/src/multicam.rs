@@ -138,6 +138,7 @@ impl Project {
             .unwrap_or_else(|| self.add_track(TrackKind::Video));
         let id = picture.id;
         self.insert(track, picture);
+        self.drop_unused();
         self.add_multicam(angles);
         Ok(id)
     }

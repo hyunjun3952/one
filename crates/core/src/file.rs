@@ -1,7 +1,7 @@
 use crate::compound::{FILE_CLIPS, FILE_DEPTH, TITLE_LENGTH};
 use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Look, Project, Shared, TrackKind};
+use crate::{Generated, Look, MAX_CLIP_VOLUME, Project, Shared, TrackKind};
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -196,7 +196,11 @@ fn check(p: &Project) -> Result<()> {
     let mut ids = std::collections::HashSet::new();
     for m in &p.media {
         ensure!(
-            ids.insert(m.id) && m.id < p.next_id && (0..LIMIT).contains(&m.duration),
+            ids.insert(m.id)
+                && m.id < p.next_id
+                && (0..LIMIT).contains(&m.duration)
+                // FFmpeg finds no more in a file.
+                && m.audio_streams <= 1000,
             "잘못된 미디어"
         );
         ensure!(
@@ -262,7 +266,7 @@ fn check(p: &Project) -> Result<()> {
                 (0..LIMIT).contains(&c.source_in) && c.source_in.saturating_add(c.source_len()) < LIMIT,
                 "잘못된 클립"
             );
-            ensure!(c.volume.is_finite(), "잘못된 클립");
+            ensure!((0.0..=MAX_CLIP_VOLUME).contains(&c.volume), "잘못된 클립 볼륨");
             ensure!(
                 (0..LIMIT).contains(&c.fade_in) && (0..LIMIT).contains(&c.fade_out),
                 "잘못된 페이드"

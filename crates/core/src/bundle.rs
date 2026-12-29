@@ -30,13 +30,11 @@ impl Project {
 
     fn map_paths(&mut self, change: &mut impl FnMut(&Path) -> PathBuf) {
         for m in &mut self.media {
+            if let Some(matte) = &mut m.matte {
+                matte.path = change(&matte.path);
+            }
             match &mut m.generated {
-                None => {
-                    m.path = change(&m.path);
-                    if let Some(matte) = &mut m.matte {
-                        matte.path = change(&matte.path);
-                    }
-                }
+                None => m.path = change(&m.path),
                 Some(Generated::Sequence(inner)) => inner.map_paths(change),
                 Some(Generated::Title(title)) => map_font(&mut title.style.font, change),
                 Some(Generated::Adjustment) => {}

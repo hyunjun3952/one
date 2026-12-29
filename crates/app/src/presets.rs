@@ -10,6 +10,9 @@ use std::path::Path;
 pub struct Presets {
     pub looks: Vec<(String, Look)>,
     pub styles: Vec<(String, SubtitleStyle)>,
+    /// There is a file that could not be read: it is not written over.
+    #[serde(skip)]
+    unread: bool,
 }
 
 const FILE: &str = "presets.json";
@@ -32,19 +35,23 @@ impl Presets {
     /// save does not write over what was in it.
     pub fn load(data: &Path) -> Self {
         let path = data.join(FILE);
-        let Ok(bytes) = std::fs::read(&path) else {
-            return Self::default();
+        let unread = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(presets) => return presets,
+                Err(_) => std::fs::rename(&path, path.with_extension("json.broken")).is_err(),
+            },
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         };
-        match serde_json::from_slice(&bytes) {
-            Ok(presets) => presets,
-            Err(_) => {
-                let _ = std::fs::rename(&path, path.with_extension("json.broken"));
-                Self::default()
-            }
+        Self {
+            unread,
+            ..Self::default()
         }
     }
 
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        if self.unread {
+            return Err(crate::keys::unread());
+        }
         std::fs::create_dir_all(data)?;
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         one_core::write_whole(&data.join(FILE), text)

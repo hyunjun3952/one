@@ -232,6 +232,13 @@ fn parse(s: &str) -> Option<Shortcut> {
 
 pub struct Keymap {
     bindings: Vec<(Action, Shortcut)>,
+    /// There is a file that could not be read: it is not written over.
+    unread: bool,
+}
+
+/// Why a file that another program held at the start is not saved.
+pub(crate) fn unread() -> std::io::Error {
+    std::io::Error::other("시작할 때 저장된 파일을 읽지 못했으니 one을 다시 시작하세요")
 }
 
 impl Default for Keymap {
@@ -241,6 +248,7 @@ impl Default for Keymap {
                 .iter()
                 .flat_map(|&a| a.defaults().iter().map(move |&s| (a, s)))
                 .collect(),
+            unread: false,
         }
     }
 }
@@ -273,8 +281,13 @@ impl Keymap {
     /// One line per action, so an action added later gets its default.
     pub fn load(data: &Path) -> Self {
         let mut keys = Self::default();
-        let Ok(text) = std::fs::read_to_string(data.join(FILE)) else {
-            return keys;
+        let text = match std::fs::read_to_string(data.join(FILE)) {
+            Ok(text) => text,
+            Err(e) => {
+                use std::io::ErrorKind::{InvalidData, NotFound};
+                keys.unread = !matches!(e.kind(), InvalidData | NotFound);
+                return keys;
+            }
         };
         for line in text.lines() {
             let Some((action, list)) = line.split_once('=') else {
@@ -294,6 +307,9 @@ impl Keymap {
     }
 
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        if self.unread {
+            return Err(unread());
+        }
         let text: String = Action::ALL
             .iter()
             .map(|&a| {

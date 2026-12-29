@@ -30,7 +30,7 @@ fn a_server_is_known_however_it_is_written() {
     }
 }
 
-/// A film, a title's font, a clip's LUT or the name of a title, in a sequence or not.
+/// A film, a title's font, a clip's LUT, the name of a title or the matte of a sequence, in a sequence or not.
 #[test]
 fn every_path_in_a_project_is_looked_at() {
     let mut p = Project::default();
@@ -44,9 +44,15 @@ fn every_path_in_a_project_is_looked_at() {
     p.set_look(clip, look);
     p.nest(&[clip]).unwrap();
     p.style.font = r"\\font\s".into();
-    p.media.last_mut().unwrap().path = r"\\name\s\a".into();
+    let sequence = p.media.last_mut().unwrap();
+    sequence.path = r"\\name\s\a".into();
+    // Only the renderer looks at what kind of media it cuts out.
+    sequence.matte = Some(one_core::Matte {
+        path: r"\\matte\s\a".into(),
+        done: Vec::new(),
+    });
     let strange = Network::default().strange(&paths(&p), Path::new(r"C:\p.one.json"));
-    assert_eq!(strange, ["film", "font", "lut", "name"]);
+    assert_eq!(strange, ["film", "font", "lut", "matte", "name"]);
 }
 
 /// Nothing of a project on a strange server is read before the user agrees, at the start as well as later, and

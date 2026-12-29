@@ -178,7 +178,7 @@ impl Project {
                 continue;
             };
             for (from, to, peak) in heard_peaks(clip, peaks) {
-                if peak.is_none_or(|p| p >= threshold) {
+                if peak >= threshold {
                     continue;
                 }
                 match runs.last_mut() {
@@ -218,7 +218,8 @@ impl Project {
         let duration = self.duration();
         let seconds = (duration + SECOND - 1) / SECOND;
         let span = (length / SECOND).max(1);
-        if seconds < span {
+        // Each second takes memory, and a file can claim decades of them.
+        if seconds < span || seconds > 30 * 24 * 3600 {
             return Vec::new();
         }
         let second = |t: Time| (t / SECOND).clamp(0, seconds - 1) as usize;
@@ -229,7 +230,7 @@ impl Project {
                 continue;
             };
             for (from, _, peak) in heard_peaks(clip, peaks) {
-                sum[second(from)] += f64::from(peak.unwrap_or(0));
+                sum[second(from)] += f64::from(peak);
                 bins[second(from)] += 1;
             }
         }
@@ -454,12 +455,13 @@ fn stem(word: &str) -> Option<String> {
     (stem.chars().count() > 1).then_some(stem)
 }
 
-/// Every 10 ms of `clip`'s sound in the order it is heard: where on the timeline, and its loudest sample if the
-/// waveform reaches that far. A frozen clip is a picture put there on purpose and gives nothing.
-fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Time, Time, Option<u8>)> + 'a {
+/// Every 10 ms of `clip`'s sound that the waveform reaches, in the order it is heard: where on the timeline, and its
+/// loudest sample. A frozen clip is a picture put there on purpose and gives nothing.
+fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Time, Time, u8)> + 'a {
     let end = clip.source_in + clip.source_len();
     let backwards = clip.speed < 0;
-    let bins = clip.source_in / PEAK..(end + PEAK - 1) / PEAK;
+    // Not past the waveform: a file can claim to be longer than any loop would end.
+    let bins = clip.source_in / PEAK..((end + PEAK - 1) / PEAK).min(peaks.len() as Time);
     let bins: Box<dyn Iterator<Item = Time>> = match (clip.audible(), backwards) {
         (false, _) => Box::new(std::iter::empty()),
         (true, true) => Box::new(bins.rev()),
@@ -474,7 +476,7 @@ fn heard_peaks<'a>(clip: &'a Clip, peaks: &'a [u8]) -> impl Iterator<Item = (Tim
         let from = edge.unwrap_or_else(|| heard(first * PEAK));
         let to = heard(last * PEAK);
         edge = Some(to);
-        (from, to, peaks.get(bin as usize).copied())
+        (from, to, peaks[bin as usize])
     })
 }
 

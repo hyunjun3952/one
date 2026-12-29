@@ -123,3 +123,24 @@ fn a_preset_that_could_not_be_written_is_not_said_to_be_saved() {
     crate::tests::support::refuse_writes(&data.join(FILE), false);
     std::fs::remove_dir_all(data).unwrap();
 }
+
+/// A backup or a virus scanner that holds the file while the program starts.
+#[test]
+#[cfg(windows)]
+fn presets_that_could_not_be_read_are_not_written_over() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let d = dir("held");
+    let mut kept = Presets::default();
+    put(&mut kept.styles, "굵게", SubtitleStyle::default());
+    kept.save(&d).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(d.join(FILE))
+        .unwrap();
+    let mut unread = Presets::load(&d);
+    drop(held);
+    put(&mut unread.styles, "얇게", SubtitleStyle::default());
+    assert!(unread.save(&d).is_err());
+    assert_eq!(Presets::load(&d), kept);
+}
