@@ -142,3 +142,17 @@ fn highlights_are_marked_at_both_ends_and_marking_again_adds_nothing() {
     assert_eq!(p.mark_highlights(&ranges), 0);
     assert_eq!(p, before);
 }
+
+/// A project someone else made can say its short file lasts for decades: a value for each second took gigabytes, and a
+/// look at each 10 ms never ended.
+#[test]
+fn a_clip_said_to_last_for_decades_is_searched_at_once() {
+    let mut p = Project::default();
+    let voice = p.add_media("a.mp3".into(), crate::TIMELINE_LIMIT / 2, None, 1);
+    p.append(voice);
+    let mut wave = vec![20; 60 * 100];
+    wave[1000..2000].fill(0);
+    let found = p.silences(1, |_, _| Some(&wave), 5, S, 0);
+    assert_eq!(found, [(10 * S, 20 * S)]);
+    assert!(p.highlights(|_, _| Some(&wave), 30 * S, 3).is_empty());
+}

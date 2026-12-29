@@ -315,6 +315,22 @@ fn a_recording_without_sound_or_off_speed_is_refused_with_the_reason() {
     }
 }
 
+/// Nothing lists it, but the files in it would be collected and held back.
+#[test]
+fn a_sequence_linked_to_a_camera_that_goes_leaves_nothing_behind() {
+    let (mut p, picked, heard) = two_cameras();
+    let title = p.add_title(20 * SECOND, SECOND, Default::default());
+    let group = p.nest(&[title]).unwrap();
+    let nested = p.group(group).next().unwrap().id;
+    p.link(&[picked[1], nested]);
+    p.make_multicam(&picked, |media, _| {
+        Some(if media == 1 { &heard[..] } else { &heard[70..] })
+    })
+    .unwrap();
+    assert!(p.clip(nested).is_none());
+    assert!(p.media.iter().all(|m| m.generated.is_none()));
+}
+
 #[test]
 fn a_recording_in_pieces_is_refused_and_every_piece_stays() {
     let (p, picked, heard) = two_cameras();

@@ -5,10 +5,14 @@ use crate::Time;
 fn a_file_with_impossible_video_or_fades_is_refused() {
     let p = crate::tests::support::tiny_recording(1, 0);
     assert!(check(&p).is_ok());
-    let broken: [fn(&mut Project); 4] = [
+    let broken: [fn(&mut Project); 6] = [
         |p| p.media[0].video.as_mut().unwrap().rate.den = 0,
         // The project would take this rate from the film, and then not open.
         |p| p.media[0].video.as_mut().unwrap().rate.num = 60_000,
+        // Each stream is a waveform to read and a track to lay.
+        |p| p.media[0].audio_streams = u32::MAX,
+        // Its loud parts would be infinite, and the limiter makes those no number at all.
+        |p| p.tracks[0].clips[0].volume = f32::MAX,
         |p| p.tracks[0].clips[0].fade_in = Time::MIN,
         |p| p.tracks[0].clips[0].fade_out = Time::MAX,
     ];

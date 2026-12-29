@@ -157,3 +157,23 @@ fn the_names_of_the_marks_and_the_fine_edits_say_what_they_do() {
     assert_eq!(SlideBack.label(), "슬라이드 -1프레임");
     assert_eq!(SlideForward.label(), "슬라이드 +1프레임");
 }
+
+#[test]
+#[cfg(windows)]
+fn shortcuts_that_could_not_be_read_are_not_written_over() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = crate::tests::support::data_dir("keys-held");
+    let mut kept = Keymap::default();
+    kept.bind(Action::Split, (Modifiers::NONE, Key::Y));
+    kept.save(&dir).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join(FILE))
+        .unwrap();
+    let mut unread = Keymap::load(&dir);
+    drop(held);
+    unread.bind(Action::Marker, (Modifiers::NONE, Key::U));
+    assert!(unread.save(&dir).is_err());
+    assert_eq!(all(&Keymap::load(&dir)), all(&kept));
+}
