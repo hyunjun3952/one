@@ -111,3 +111,23 @@ fn stretched_pixels_and_whole_pictures_are_pinned() {
         "the bytes of the tables and planes changed"
     );
 }
+
+#[test]
+fn a_picture_stored_bottom_up_is_read_from_its_top() {
+    let mut upside_down = picture(Pixel::YUV420P10LE, true, false);
+    let rows: Vec<usize> = (0..3).map(|plane| upside_down.plane_height(plane) as usize).collect();
+    // SAFETY: each plane is made to start at its last row and go back, inside the memory it has.
+    unsafe {
+        let f = &mut *upside_down.as_mut_ptr();
+        for ((data, stride), rows) in f.data.iter_mut().zip(&mut f.linesize).zip(rows) {
+            *data = data.add((rows - 1) * *stride as usize);
+            *stride = -*stride;
+        }
+    }
+    let (out, normal) = (
+        to_sdr(&upside_down, 66).unwrap(),
+        to_sdr(&picture(Pixel::YUV420P10LE, true, false), 66).unwrap(),
+    );
+    let row = |f: &frame::Video, y: usize| f.data(0)[y * f.stride(0)..][..66].to_vec();
+    assert_eq!((row(&out, 0), row(&out, 33)), (row(&normal, 33), row(&normal, 0)));
+}

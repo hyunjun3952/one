@@ -60,6 +60,7 @@ The lints in `Cargo.toml` and `clippy.toml` catch what they can. They cannot see
 
 - Versions are [HeadVer](https://github.com/line/headver): `head.yearweek.build`. Only the head, the first number of the version in `Cargo.toml`, is changed by hand.
 - Release with Actions > Release > Run workflow on `main`. It checks, builds, writes the version into `Cargo.toml` and `CHANGELOG.md`, commits, tags and publishes. It needs something under `[Unreleased]`.
+- The `sign` job waits for the owner's approval (environment `release`) and signs the installer with `RELEASE_SIGNING_KEY`, an Ed25519 minisign key. The updater installs only what fits `KEY` in `crates/app/src/update.rs` and is signed as `one <version>`. For a new key, first release a version that has the new `KEY`, signed with the old one.
 - CI needs no dedicated hardware, so run `check` and `gpu` yourself before a release.
 - pre-push runs `check` on the tests the pushed files need (`sh scripts/dev.sh scope`).
 - Release builds use a dependency cache saved only on main. If it looks wrong, change `shared-key` in `release.yml`.

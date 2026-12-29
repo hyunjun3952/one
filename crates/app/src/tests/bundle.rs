@@ -1,27 +1,33 @@
 use super::*;
 
+/// The smallest table of colours, a file that a project can use.
+const LUT: &str = "LUT_3D_SIZE 2\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n";
+
 #[test]
 fn files_are_copied_and_a_missing_one_is_reported() {
     let dir = crate::tests::support::data_dir("bundle");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("out")).unwrap();
-    std::fs::write(dir.join("a.bin"), b"hello").unwrap();
+    std::fs::write(dir.join("a.cube"), LUT).unwrap();
     let copies = vec![
-        (dir.join("a.bin"), dir.join("out/a.bin")),
+        (dir.join("a.cube"), dir.join("out/a.cube")),
         (dir.join("gone.bin"), dir.join("out/gone.bin")),
+        (dir.join("id_rsa"), dir.join("out/id_rsa")),
     ];
+    // Named by a project, but of no use to one.
+    std::fs::write(dir.join("id_rsa"), "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
     let done = AtomicUsize::new(0);
     let missing = copy_all(&copies, &done, &|| false).unwrap();
-    assert_eq!(missing, [dir.join("gone.bin")]);
-    assert_eq!(std::fs::read(dir.join("out/a.bin")).unwrap(), b"hello");
-    assert_eq!(done.load(Relaxed), 2);
+    assert_eq!(missing, [dir.join("gone.bin"), dir.join("id_rsa")]);
+    assert_eq!(std::fs::read(dir.join("out/a.cube")).unwrap(), LUT.as_bytes());
+    assert_eq!(done.load(Relaxed), 3);
     // A cancel leaves no half file behind.
     assert!(copy_all(&copies[..1], &done, &|| true).is_err());
     let left: Vec<_> = std::fs::read_dir(dir.join("out"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(left, ["a.bin"]);
+    assert_eq!(left, ["a.cube"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -30,10 +36,10 @@ fn a_bundle_holds_the_project_and_its_files_and_says_when_one_is_gone() {
     let data = crate::tests::support::data_dir("bundled");
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(data.join("out")).unwrap();
-    std::fs::write(data.join("a.mp4"), b"picture").unwrap();
+    std::fs::write(data.join("a.cube"), LUT).unwrap();
     let mut app = App::new(&egui::Context::default(), data.clone());
     app.editor.edit(|p| {
-        p.add_media(data.join("a.mp4"), one_core::SECOND, None, 1);
+        p.add_media(data.join("a.cube"), one_core::SECOND, None, 1);
         p.add_media(data.join("gone.mp4"), one_core::SECOND, None, 1);
     });
     app.bundle_into(&data.join("out"));
@@ -45,7 +51,7 @@ fn a_bundle_holds_the_project_and_its_files_and_says_when_one_is_gone() {
     assert!(app.bundling.is_none());
     assert!(app.message.contains("파일 1개"), "{}", app.message);
     let folder = data.join("out").join(format!("{} 묶음", stem(&app.editor.path)));
-    assert_eq!(std::fs::read(folder.join("a.mp4")).unwrap(), b"picture");
+    assert_eq!(std::fs::read(folder.join("a.cube")).unwrap(), LUT.as_bytes());
     assert!(folder.join(format!("{}.one.json", stem(&app.editor.path))).is_file());
     // The folder is there now: nothing is written over.
     app.bundle_into(&data.join("out"));
@@ -87,7 +93,7 @@ fn a_file_that_cannot_be_read_does_not_stop_the_others() {
     let copies: Vec<_> = ["a", "held", "c"]
         .iter()
         .map(|name| {
-            std::fs::write(dir.join(name), b"hello").unwrap();
+            std::fs::write(dir.join(name), LUT).unwrap();
             (dir.join(name), dir.join("out").join(name))
         })
         .collect();

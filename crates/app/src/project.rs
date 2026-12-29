@@ -50,6 +50,7 @@ impl App {
         {
             return self.fail(format!("저장 실패: {e:#}"));
         }
+        self.remember_servers();
         // What still waits was for the last project.
         self.end_lines();
         self.start_over(editor);
@@ -115,6 +116,7 @@ impl App {
             // Answered before the project is let go, so there is nothing of the old one left in them.
             leave_question: _,
             leave_confirmed: _,
+            network,
         } = self;
         let state::Library {
             search,
@@ -147,6 +149,7 @@ impl App {
         *thumbnail = None;
         // What a dialog was opened for was in the old project.
         *asking = None;
+        network.question = None;
         view.cue_find.clear();
         view.cue_replace.clear();
         // Media ids mean other files in another project, and a file of the same name may have been rendered again.
@@ -241,6 +244,9 @@ impl App {
     }
 
     pub(crate) fn new_project_at(&mut self, path: PathBuf) {
+        if self.is_source(&path) {
+            return self.fail("저장 실패: 프로젝트가 쓰는 원본 파일입니다".to_owned());
+        }
         let again = path.clone();
         if self.ask_before_leaving(move |app| app.new_project_at(again)) {
             return;
@@ -279,12 +285,12 @@ impl App {
             return self.fail(format!("저장 실패: {e:#}"));
         }
         match load(&path) {
-            Ok(p) => {
-                self.replace(Editor::new(p, path));
-                if let Err(e) = self.editor.save_now(&self.data) {
-                    self.fail(format!("{e:#}"));
+            Ok(p) => self.reach(&crate::network::paths(&p), &path.clone(), |app| {
+                app.replace(Editor::opened(p, path));
+                if let Err(e) = app.editor.save_now(&app.data) {
+                    app.fail(format!("{e:#}"));
                 }
-            }
+            }),
             Err(e) => self.fail(format!("열기 실패: {e:#}")),
         }
     }
@@ -298,6 +304,9 @@ impl App {
     }
 
     pub(crate) fn save_as_at(&mut self, path: PathBuf) {
+        if self.is_source(&path) {
+            return self.fail("저장 실패: 프로젝트가 쓰는 원본 파일입니다".to_owned());
+        }
         let old = std::mem::replace(&mut self.editor.path, path);
         if let Err(e) = self.editor.save_now(&self.data) {
             self.editor.path = old;
@@ -396,13 +405,20 @@ impl App {
         let layers: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         // Each window by its title, which is its id, and how to close it.
         type Close = fn(&mut App);
-        let windows: [(&str, bool, Close); 14] = [
+        let windows: [(&str, bool, Close); 15] = [
             ("끝낼까요?", self.quit_question.is_some(), |a| {
                 a.quit_question = None;
             }),
             ("프로젝트를 열까요?", self.leave_question.is_some(), |a| {
                 a.leave_question = None;
             }),
+            (
+                "네트워크 파일을 열까요?",
+                self.network.question.is_some(),
+                |a| {
+                    a.network.question = None;
+                },
+            ),
             ("내보내기", self.exporting.window.is_some(), |a| {
                 a.exporting.window = None;
             }),

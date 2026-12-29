@@ -14,7 +14,7 @@ const CTRL_SHIFT: Modifiers = Modifiers {
 };
 
 macro_rules! actions {
-    ($($action:ident, $label:literal, [$($shortcut:expr),+];)+) => {
+    ($($action:ident, $label:literal, [$($shortcut:expr),*];)+) => {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub enum Action { $($action),+ }
 
@@ -31,7 +31,7 @@ macro_rules! actions {
             }
 
             fn defaults(self) -> &'static [Shortcut] {
-                match self { $(Action::$action => &[$($shortcut),+]),+ }
+                match self { $(Action::$action => &[$($shortcut),*]),+ }
             }
         }
     };
@@ -88,6 +88,9 @@ actions! {
     UiLarger, "화면 확대", [(CTRL, Key::Equals), (CTRL, Key::Plus)];
     UiSmaller, "화면 축소", [(CTRL, Key::Minus)];
     UiReset, "화면 배율 초기화", [(CTRL, Key::Num0)];
+    ThemeSystem, "시스템 테마", [];
+    ThemeDark, "다크 테마", [];
+    ThemeLight, "라이트 테마", [];
     Undo, "실행 취소", [(CTRL, Key::Z)];
     Redo, "다시 실행", [(CTRL, Key::Y), (CTRL_SHIFT, Key::Z)];
     Save, "저장", [(CTRL, Key::S)];

@@ -93,10 +93,9 @@ impl Project {
 
 /// A font picked as a file is a path. One from the list is a bare name, found wherever the app is.
 fn map_font(font: &mut String, change: &mut impl FnMut(&Path) -> PathBuf) {
-    if Path::new(font.as_str())
-        .parent()
-        .is_some_and(|p| !p.as_os_str().is_empty())
-    {
+    // A shared folder itself has no parent, and is no name either.
+    let path = Path::new(font.as_str());
+    if !font.is_empty() && path.parent().is_none_or(|p| !p.as_os_str().is_empty()) {
         *font = change(Path::new(font.as_str())).to_string_lossy().into_owned();
     }
 }

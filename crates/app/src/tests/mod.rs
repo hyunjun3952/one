@@ -12,7 +12,7 @@ mod project;
 pub(crate) mod support;
 
 /// WCAG 2 contrast between two colours.
-fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+pub(crate) fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
     let light = |c: egui::Color32| {
         let [r, g, b, _] = egui::Rgba::from(c).to_array();
         0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -46,6 +46,47 @@ fn the_size_of_the_interface_is_changed_by_actions_and_kept() {
     assert_eq!(app.view.zoom, 80, "it stops before it is too small to read");
     app.run(Action::UiReset);
     assert_eq!(app.view.zoom, 100);
+}
+
+/// One frame while the system shows `system`, and what the window is told in it.
+fn frame_under(app: &mut App, system: egui::Theme) -> Vec<egui::ViewportCommand> {
+    let ctx = app.ctx.clone();
+    let input = egui::RawInput {
+        system_theme: Some(system),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.keep_title_bar(ui.ctx()));
+    output.textures_delta.clear();
+    output.viewport_output.remove(&egui::ViewportId::ROOT).unwrap().commands
+}
+
+#[test]
+fn the_theme_is_dark_until_another_is_chosen_and_then_kept() {
+    use egui::Theme::{Dark, Light};
+    let mut app = app("theme");
+    frame_under(&mut app, Light);
+    assert_eq!(app.ctx.theme(), Dark, "whatever the system shows");
+    app.run(Action::ThemeSystem);
+    for system in [Light, Dark, Light] {
+        frame_under(&mut app, system);
+        assert_eq!(app.ctx.theme(), system, "it follows the system while the app runs");
+    }
+    app.keep_prefs();
+    assert_eq!(layout::Prefs::load(&app.data).theme, egui::ThemePreference::System);
+    app.run(Action::ThemeLight);
+    frame_under(&mut app, Dark);
+    assert_eq!(app.ctx.theme(), Light);
+}
+
+/// winit gives the title bar the theme of the system whenever that changes.
+#[test]
+fn the_title_bar_stays_dark_when_the_system_turns_light() {
+    use egui::{SystemTheme, Theme, ViewportCommand};
+    let mut app = app("title-bar");
+    frame_under(&mut app, Theme::Dark);
+    assert!(frame_under(&mut app, Theme::Dark).is_empty(), "nothing changed");
+    let told = frame_under(&mut app, Theme::Light);
+    assert!(told.contains(&ViewportCommand::SetTheme(SystemTheme::Dark)), "{told:?}");
 }
 
 #[test]
@@ -86,7 +127,7 @@ fn video() -> one_core::VideoInfo {
 }
 
 /// The texts drawn in a few frames of `draw`, with where each starts.
-fn texts(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
+pub(crate) fn texts(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
     let mut found = Vec::new();
     for _ in 0..4 {
         let input = egui::RawInput {

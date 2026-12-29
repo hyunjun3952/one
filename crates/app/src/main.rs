@@ -21,6 +21,7 @@ mod line;
 mod matte;
 mod media_panel;
 mod motion;
+mod network;
 mod palette;
 mod playback;
 mod presets;
@@ -144,11 +145,13 @@ struct App {
     leave_question: Option<(String, file_dialog::Then)>,
     /// The user chose to leave it all the same.
     leave_confirmed: bool,
+    network: network::Network,
 }
 
 impl App {
     fn new(ctx: &egui::Context, data: PathBuf) -> Self {
-        let (editor, error) = Editor::restore(&data);
+        let network = network::Network::load(&data);
+        let (editor, error, held) = Editor::restore(&data, &network);
         let errors: Errors = Arc::new(Mutex::new(error));
         let layout = Layout::load(&data);
         let mut app = Self {
@@ -203,10 +206,14 @@ impl App {
             quit_question: None,
             leave_question: None,
             leave_confirmed: false,
+            network,
             quit_confirmed: false,
         };
         app.apply_layout(layout);
         app.apply_prefs(layout::Prefs::load(&app.data));
+        if let Some(held) = held {
+            app.open_project_at(held);
+        }
         app
     }
 
@@ -328,11 +335,13 @@ impl eframe::App for App {
         self.matting_ui(&ctx);
         self.quit_ui(&ctx);
         self.leave_ui(&ctx);
+        self.network_ui(&ctx);
         self.scopes_ui(&ctx);
         self.angles_ui(&ctx);
         self.keep_layout();
         self.keep_prefs();
         self.apply_zoom(&ctx);
+        self.keep_title_bar(&ctx);
 
         self.release_gesture(&ctx);
         self.follow_edits();
@@ -353,6 +362,7 @@ impl eframe::App for App {
         {
             one_media::note(format_args!("save: {e:#}"));
         }
+        self.remember_servers();
         // Everything is told to stop before anything is waited for.
         self.workers.quitting.store(true, Relaxed);
         self.preview.quit();
@@ -381,21 +391,22 @@ fn stored_path(path: PathBuf) -> PathBuf {
 }
 
 fn main() -> anyhow::Result<()> {
+    // First, since it says where every library after it may come from.
+    let ready = one_media::init();
     if std::env::args_os().len() == 2
         && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-test"))
     {
-        return one_media::init();
+        return ready;
     }
     let data = data_dir();
     crash::record_panics(&data);
     if update::reopens_later(&data) {
         return Ok(());
     }
-    crash::shown(data, run)
+    crash::shown(data, || ready.and_then(|()| run()))
 }
 
 fn run() -> anyhow::Result<()> {
-    one_media::init()?;
     // A release build has no console: what the encoders and the update said is only readable afterwards.
     one_media::log_to(Some(data_dir().join("encoders.log")));
     let (files, shot, open) = arguments(std::env::args_os().skip(1).map(PathBuf::from).collect());

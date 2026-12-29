@@ -46,11 +46,11 @@ fn add_a_second(e: &mut Editor) {
 #[test]
 fn work_survives_a_restart() {
     let dir = data("restart");
-    let (mut e, error) = Editor::restore(&dir);
+    let (mut e, error, _) = Editor::restore(&dir, &Network::default());
     assert!(error.is_none());
     add_a_second(&mut e);
     e.save_now(&dir).unwrap();
-    let (again, _) = Editor::restore(&dir);
+    let (again, ..) = Editor::restore(&dir, &Network::default());
     assert_eq!(again.project, e.project);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -61,7 +61,7 @@ fn a_damaged_project_is_never_overwritten() {
     std::fs::create_dir_all(&dir).unwrap();
     let old = dir.join("project.one.json");
     std::fs::write(&old, "half a fi").unwrap();
-    let (mut e, error) = Editor::restore(&dir);
+    let (mut e, error, _) = Editor::restore(&dir, &Network::default());
     assert!(error.is_some());
     assert_ne!(e.path, old);
     e.save_now(&dir).unwrap();
@@ -84,7 +84,7 @@ fn a_saved_version_comes_back_and_the_return_can_be_undone() {
     let third = e.save_version("").unwrap();
     assert_ne!(second, third, "two saves in one second");
     e.edit(|p| p.markers.push(one_core::Marker::new(0)));
-    e.restore_version(&first).unwrap();
+    e.restore_version(load(&first).unwrap());
     assert!(e.project.markers.is_empty());
     e.undo();
     assert_eq!(e.project.markers.len(), 1);
@@ -168,7 +168,7 @@ fn a_restored_version_does_not_give_out_ids_again() {
     let version = e.save_version("").unwrap();
     let mut first = 0;
     e.edit(|p| first = p.add_media("a.mp4".into(), one_core::SECOND, None, 1));
-    e.restore_version(&version).unwrap();
+    e.restore_version(load(&version).unwrap());
     let mut second = 0;
     e.edit(|p| second = p.add_media("b.mp4".into(), one_core::SECOND, None, 1));
     assert_ne!(first, second);
@@ -303,7 +303,7 @@ fn a_version_restored_after_the_folder_was_moved_finds_its_media() {
     std::fs::rename(&old, &new).unwrap();
     let mut e = Editor::new(Project::default(), new.join("p.one.json"));
     let version = e.versions().remove(0);
-    e.restore_version(&version).unwrap();
+    e.restore_version(load(&version).unwrap());
     assert_eq!(e.project.media[0].path, new.join("a.wav"));
     std::fs::remove_dir_all(dir).unwrap();
 }

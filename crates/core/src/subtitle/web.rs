@@ -46,9 +46,11 @@ fn escaped(text: &str) -> String {
 /// How long the tag at the start of `text` is, if there is one: a comment, `<b>`, `</c>`, or the time of a word.
 fn tag(text: &str) -> Option<usize> {
     if text.starts_with("<!--") {
-        return Some(text.find("-->")? + 3);
+        // No further than the next comment: without an end the file would be read to its own for each.
+        let comment = text[1..].split("<!--").next()?;
+        return Some(comment.find("-->")? + 4);
     }
-    let (inside, _) = text.strip_prefix('<')?.split_once('>')?;
+    let inside = super::enclosed(text, '<', '>')?;
     let named = inside.starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c));
     let time = inside.contains(':') && inside.chars().all(|c| c.is_ascii_digit() || ".:".contains(c));
     (named || time).then_some(inside.len() + 2)
@@ -76,6 +78,7 @@ pub(super) mod vtt {
 pub(super) mod smi {
     use crate::{Cue, SECOND, Time};
     use anyhow::{Result, ensure};
+    use std::collections::HashMap;
 
     const MS: Time = SECOND / 1000;
     /// How long the last text of a file that does not say when it goes is shown.
@@ -105,7 +108,7 @@ pub(super) mod smi {
         let value = attribute(tag, "start")?;
         let digits = value.trim_end_matches(|c: char| !c.is_ascii_digit());
         let ms = digits.parse::<Time>().ok()?;
-        (0..360_000_000_000).contains(&ms).then_some(ms * MS)
+        (0..360_000_000_000).contains(&ms).then(|| ms * MS)
     }
 
     fn pieces(text: &str) -> Vec<Piece> {
@@ -162,20 +165,33 @@ pub(super) mod smi {
         let skipped = pieces.iter().filter(|p| p.start.is_none()).count();
         let mut timed: Vec<(Time, Piece)> = pieces.into_iter().filter_map(|p| Some((p.start?, p))).collect();
         timed.sort_by_key(|p| p.0);
+        // From the end, when the next text after each begins: one at the same moment does not end it, and a text
+        // without a language is of all of them.
+        let (mut ends, mut any, mut next) = (Vec::new(), None, HashMap::<&str, Time>::new());
+        for together in timed.chunk_by(|a, b| a.0 == b.0).rev() {
+            for (_, piece) in together.iter().rev() {
+                let of = |class: &str| next.get(class).copied();
+                ends.push(match piece.class.as_str() {
+                    "" => any,
+                    class => of(class).into_iter().chain(of("")).min(),
+                });
+            }
+            for (start, piece) in together {
+                next.insert(&piece.class, *start);
+                any = Some(*start);
+            }
+        }
         let mut cues = Vec::new();
-        for (i, (start, piece)) in timed.iter().enumerate() {
+        for ((start, piece), end) in timed.iter().zip(ends.into_iter().rev()) {
             let line = |l: &str| super::unescaped(l).split_whitespace().collect::<Vec<_>>().join(" ");
             let lines = piece.text.lines().map(line).filter(|l| !l.is_empty());
             let text = lines.collect::<Vec<_>>().join("\n");
             if text.is_empty() {
                 continue;
             }
-            // A text without a language is of all of them.
-            let follows = |class: &str| class == piece.class || class.is_empty() || piece.class.is_empty();
-            let next = timed[i + 1..].iter().find(|n| n.0 > *start && follows(&n.1.class));
             cues.push(Cue {
                 start: *start,
-                duration: next.map_or(LAST, |n| n.0 - start),
+                duration: end.map_or(LAST, |end| end - start),
                 text,
                 words: Vec::new(),
                 style: Default::default(),

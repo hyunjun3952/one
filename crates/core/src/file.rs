@@ -42,6 +42,7 @@ pub fn save(project: &Project, path: &Path) -> Result<()> {
     crate::write_whole(path, bytes).with_context(|| path.display().to_string())
 }
 
+/// Asks the disk about no file that the project names: see [`beside`].
 pub fn load(path: &Path) -> Result<Project> {
     let bytes = fs::read(path).with_context(|| path.display().to_string())?;
     // The version alone first: only an older file is worth reading into a tree to change it.
@@ -68,9 +69,6 @@ pub fn load(path: &Path) -> Result<Project> {
     }
     check(&p).context("손상된 프로젝트 파일")?;
     tidy(&mut p);
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        beside(&mut p, dir);
-    }
     Ok(p)
 }
 

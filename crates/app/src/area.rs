@@ -146,6 +146,11 @@ impl App {
         }
         let line = Color32::from_rgb(236, 237, 240);
         let corners = shown.corners().map(|c| c.1);
+        // The light ground beside the picture would hide the line: it gets the dark edge that the corners have.
+        if !ui.visuals().dark_mode {
+            let edge = Stroke::new(3.0, crate::chrome::PANEL.dark);
+            ui.painter().add(egui::Shape::closed_line(corners.to_vec(), edge));
+        }
         for i in 0..4 {
             ui.painter()
                 .line_segment([corners[i], corners[(i + 1) % 4]], Stroke::new(1.0, line));
@@ -155,7 +160,7 @@ impl App {
                 Rect::from_center_size(corner, Vec2::splat(8.0)),
                 1.0,
                 line,
-                Stroke::new(1.0, crate::chrome::PANEL),
+                Stroke::new(1.0, crate::chrome::PANEL.dark),
                 egui::StrokeKind::Outside,
             );
         }

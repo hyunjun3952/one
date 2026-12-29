@@ -153,7 +153,9 @@ fn composed(items: &[Item], transparent: bool) -> (frame::Video, Option<Vec<u8>>
 /// White, with the right half see-through.
 fn half_clear() -> Frame {
     let mut f = flat((64, 32), 235, true);
-    f.alpha = Some((0..64 * 32).map(|i| if i % 64 < 32 { 255 } else { 0 }).collect());
+    f.alpha = Some(Arc::new(
+        (0..64 * 32).map(|i| if i % 64 < 32 { 255 } else { 0 }).collect(),
+    ));
     f
 }
 
@@ -273,7 +275,7 @@ fn a_turned_area_hides_what_it_lies_on_and_no_more() {
 #[test]
 fn a_see_through_picture_over_the_whole_canvas_is_drawn_like_a_moved_one() {
     let mut f = flat((64, 32), 200, true);
-    f.alpha = Some((0..64 * 32).map(|i| (i % 64 * 4) as u8).collect());
+    f.alpha = Some(Arc::new((0..64 * 32).map(|i| (i % 64 * 4) as u8).collect()));
     let below = || picture(flat((64, 32), 40, true), 1.0, Blend::Normal);
     let (quick, _) = composed(&[below(), picture(f, 0.8, Blend::Normal)], false);
     for x in [0, 1, 20, 63] {
@@ -336,7 +338,8 @@ fn blending_gives_the_same_pixels_however_it_is_done() {
         let mut above = noise((70, 32), 2, full_range);
         let clear = noise((70, 32), 3, full_range).nv12.data(0).to_vec();
         let stride = above.nv12.stride(0);
-        above.alpha = Some(clear.chunks(stride).take(32).flat_map(|r| &r[..70]).copied().collect());
+        let rows = clear.chunks(stride).take(32).flat_map(|r| &r[..70]);
+        above.alpha = Some(Arc::new(rows.copied().collect()));
         let opaque = Arc::new(noise((70, 32), 2, full_range));
         let above = Arc::new(above);
         for blend in [Blend::Multiply, Blend::Screen, Blend::Overlay, Blend::Add] {

@@ -23,7 +23,7 @@ fn a_new_project_is_the_one_opened_next_time() {
         p.add_media("a.mp4".into(), SECOND, None, 1);
     });
     app.new_project_at(data.join("second.one.json"));
-    let (next, _) = Editor::restore(&data);
+    let (next, ..) = Editor::restore(&data, &Default::default());
     assert_eq!(next.path, data.join("second.one.json"));
     assert_eq!(
         load(&data.join("project.one.json")).unwrap().media.len(),
@@ -132,7 +132,7 @@ fn a_missing_last_project_is_not_silently_replaced() {
     std::fs::create_dir_all(&data).unwrap();
     let gone = data.join("elsewhere").join("film.one.json");
     std::fs::write(data.join("last.txt"), gone.to_string_lossy().as_bytes()).unwrap();
-    let (editor, message) = Editor::restore(&data);
+    let (editor, message, _) = Editor::restore(&data, &Default::default());
     assert_ne!(editor.path, gone);
     assert!(message.is_some());
     std::fs::remove_dir_all(data).unwrap();
@@ -461,6 +461,25 @@ fn a_subtitle_export_refuses_a_project_file_that_cannot_be_opened() {
     let plain = app.data.join("out.srt");
     app.save_text(&plain, "hello");
     assert_eq!(std::fs::read_to_string(&plain).unwrap(), "hello");
+    std::fs::remove_dir_all(&app.data).unwrap();
+}
+
+#[test]
+fn a_project_is_not_saved_over_its_footage() {
+    let mut app = app("over-footage");
+    std::fs::create_dir_all(&app.data).unwrap();
+    let film = app.data.join("film.mp4");
+    std::fs::write(&film, "film").unwrap();
+    app.editor.edit(|p| {
+        p.add_media(film.clone(), one_core::SECOND, None, 1);
+    });
+    let before = app.editor.path.clone();
+    app.save_as_at(film.clone());
+    app.new_project_at(film.clone());
+    assert_eq!(
+        (std::fs::read(&film).unwrap(), &app.editor.path),
+        (b"film".to_vec(), &before)
+    );
     std::fs::remove_dir_all(&app.data).unwrap();
 }
 

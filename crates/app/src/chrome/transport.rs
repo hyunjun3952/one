@@ -132,7 +132,7 @@ impl App {
 
     fn clock(&self, ui: &mut egui::Ui) {
         let rate = self.watched().rate;
-        digits(ui, &timecode(rate, self.head()), 18.0, PLAYHEAD);
+        digits(ui, &timecode(rate, self.head()), 18.0, PLAYHEAD.of(ui.ctx()));
         let quiet = ui.visuals().weak_text_color();
         let total = format!("/ {}", timecode(rate, self.watched().duration()));
         digits(ui, &total, 13.0, quiet);
@@ -290,10 +290,14 @@ fn tool_glyph(painter: &egui::Painter, c: egui::Pos2, action: Action, on: bool, 
             painter.add(egui::Shape::convex_polygon(flag, color, Stroke::NONE));
         }
         Record if on => {
-            painter.rect_filled(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, RECORD);
+            painter.rect_filled(
+                egui::Rect::from_center_size(c, vec2(10.0, 10.0)),
+                2.0,
+                RECORD.of(painter.ctx()),
+            );
         }
         _ => {
-            painter.circle_filled(c, 5.5, RECORD);
+            painter.circle_filled(c, 5.5, RECORD.of(painter.ctx()));
         }
     }
 }

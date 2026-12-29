@@ -116,7 +116,7 @@ impl App {
                         for (i, w) in script.words.iter().enumerate() {
                             let text = egui::RichText::new(w.text.trim());
                             let text = if script.marked[i] {
-                                text.strikethrough().color(crate::chrome::DANGER)
+                                text.strikethrough().color(crate::chrome::DANGER.of(ui.ctx()))
                             } else {
                                 text
                             };

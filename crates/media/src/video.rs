@@ -3,7 +3,8 @@ mod gpu;
 mod still;
 
 use crate::compose::Scaler;
-use crate::pool::Pool;
+use crate::demux::alone;
+use crate::pool::{Pool, is_top_down, make_room};
 use crate::{Demux, hdr, is_picture, open, picture_stream, shrunk, square_width, squared, upright};
 use anyhow::{Context as _, Result, bail, ensure};
 use deinterlace::{keep_one_field, own};
@@ -46,7 +47,7 @@ pub struct Frame {
     /// Quarter turns clockwise needed to show it upright.
     pub turn: u8,
     /// Opacity of every pixel, `width` bytes a row. None is opaque.
-    pub alpha: Option<Vec<u8>>,
+    pub alpha: Option<Arc<Vec<u8>>>,
 }
 
 /// Where a `src` picture goes inside a `dst` canvas keeping its shape: (x, y, width, height), all even.
@@ -346,6 +347,7 @@ impl Cursor {
         // A fresh file is already at its start, and some containers cannot seek to before their first packet.
         self.behind.clear();
         (self.current, self.next, self.early, self.source.due) = (None, None, None, None);
+        let _alone = self.source.picture.then(alone);
         // A seek may land on a keyframe shown after `t`: in a broadcast stream, which has no index, or in an
         // open GOP, whose first pictures come after its keyframe and need the GOP before. Then start earlier, each
         // time twice as far back: how far apart the keyframes are is not known.
@@ -370,6 +372,10 @@ impl Cursor {
         self.landed = (first.pts() <= t).then(|| (first.pts(), t));
         self.from = first.pts().min(t);
         self.next = self.decode()?;
+        if self.source.picture {
+            // The used one holds on to the picture as it was stored.
+            self.source.decoder = self.source.demux.decoder()?.video()?;
+        }
         Ok(())
     }
 
@@ -610,12 +616,12 @@ impl Maker {
             color::TransferCharacteristic::SMPTE2084 | color::TransferCharacteristic::ARIB_STD_B67
         );
         let mut alpha = see_through(raw.format())
-            .then(|| opacity(&mut self.alpha_scaler, &raw, width))
+            .then(|| opacity(&mut self.alpha_scaler, &raw, (width, raw.height())))
             .transpose()?;
         let mut nv12 = if hdr {
             (bt709, full_range) = (true, false);
             hdr::to_sdr(&raw, width)?
-        } else if raw.format() == Pixel::NV12 && raw.width() == width {
+        } else if raw.format() == Pixel::NV12 && raw.width() == width && is_top_down(&raw) {
             raw
         } else {
             // swscale makes limited range of RGB, of grey and of the J formats, and BT.601 of RGB.
@@ -642,7 +648,7 @@ impl Maker {
             colour: Colour { bt709, full_range },
             turn: self.turn,
             // An opaque picture can go straight to the screen.
-            alpha: alpha.filter(|alpha| alpha.iter().any(|&a| a < 255)),
+            alpha: alpha.filter(|alpha| alpha.iter().any(|&a| a < 255)).map(Arc::new),
         }))
     }
 }
@@ -663,11 +669,16 @@ fn scaled(kept: &mut Option<Scaler>, raw: &frame::Video, to: (Pixel, (u32, u32))
     scaler.run(raw)
 }
 
-/// The opacity of every pixel of `raw` made `width` wide, as in [`Frame::alpha`].
-fn opacity(kept: &mut Option<Scaler>, raw: &frame::Video, width: u32) -> Result<Vec<u8>> {
-    let planes = scaled(kept, raw, (Pixel::YUVA420P, (width, raw.height())))?;
-    let rows = planes.data(3).chunks(planes.stride(3)).take(raw.height() as usize);
-    Ok(rows.flat_map(|row| &row[..width as usize]).copied().collect())
+/// The opacity of every pixel of `raw` made `size` large, as in [`Frame::alpha`].
+fn opacity(kept: &mut Option<Scaler>, raw: &frame::Video, size: (u32, u32)) -> Result<Vec<u8>> {
+    let planes = scaled(kept, raw, (Pixel::YUVA420P, size))?;
+    let (width, height) = (size.0 as usize, size.1 as usize);
+    let mut alpha = Vec::new();
+    make_room(&mut alpha, width * height)?;
+    for row in planes.data(3).chunks(planes.stride(3)).take(height) {
+        alpha.extend_from_slice(&row[..width]);
+    }
+    Ok(alpha)
 }
 
 /// Turns an NV12 picture around left to right.

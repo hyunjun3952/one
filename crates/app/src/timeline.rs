@@ -1,5 +1,5 @@
 //! The timeline widget: ruler, tracks, clips, and the mouse gestures on them.
-use crate::chrome::{ACCENT, LINE, PLAYHEAD, WELL};
+use crate::chrome::{ACCENT, INK, LINE, MEMO, PANEL, PLAYHEAD, Themed, WELL, themed};
 use crate::editor::Editor;
 use crate::keys::Action;
 use crate::media_panel::{strip_index, strip_len};
@@ -42,7 +42,7 @@ const SNAP: f32 = 8.0;
 const SIDE: f32 = 24.0;
 const SIDE_SPEED: f32 = 20.0;
 /// The outline of the clip under the pointer, and the bar on an edge that can be dragged.
-pub(crate) const HOVER: Color32 = Color32::from_rgb(170, 172, 178);
+pub(crate) const HOVER: Themed = themed([170, 172, 178], [70, 73, 82]);
 const HANDLE: Color32 = Color32::from_rgb(236, 237, 240);
 
 #[derive(Clone, Copy)]
@@ -217,14 +217,15 @@ pub type Peaks = HashMap<(u32, u32), Vec<u8>>;
 /// The pictures of each media, evenly spaced through it, drawn along its video clips.
 pub type Thumbnails = HashMap<u32, Vec<egui::TextureHandle>>;
 
-pub fn marker_color(color: one_core::MarkerColor) -> Color32 {
+/// The light ones are darker, as the notes are written in them.
+pub fn marker_color(color: one_core::MarkerColor) -> Themed {
     use one_core::MarkerColor::*;
     match color {
-        Yellow => Color32::from_rgb(240, 200, 60),
-        Red => Color32::from_rgb(240, 90, 80),
-        Green => Color32::from_rgb(90, 200, 110),
-        Blue => Color32::from_rgb(90, 150, 250),
-        Purple => Color32::from_rgb(170, 110, 240),
+        Yellow => themed([240, 200, 60], [125, 90, 0]),
+        Red => themed([240, 90, 80], [185, 40, 30]),
+        Green => themed([90, 200, 110], [20, 110, 45]),
+        Blue => themed([90, 150, 250], [30, 90, 200]),
+        Purple => themed([170, 110, 240], [120, 60, 190]),
     }
 }
 

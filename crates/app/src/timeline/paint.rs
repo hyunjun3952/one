@@ -18,13 +18,41 @@ fn label(painter: &egui::Painter, at: Pos2, text: impl ToString, color: Color32)
     painter.text(at, egui::Align2::LEFT_CENTER, text, font, color);
 }
 
-/// The fill and the ink of a button in a track header, lit while it is on.
-fn button_colors(on: bool) -> (Color32, Color32) {
-    if on {
-        (Color32::from_gray(200), Color32::from_gray(25))
-    } else {
-        (Color32::from_gray(46), Color32::from_gray(170))
+/// The names of the tracks, the numbers of the ruler and the master beside them.
+pub(super) const NAME: Themed = themed([220; 3], [24, 25, 29]);
+pub(super) const RULER_INK: Themed = themed([160; 3], [84, 86, 94]);
+pub(super) const MASTER_INK: Themed = themed([150; 3], [84, 86, 94]);
+/// How full the volume bar of a track is, on and off, and its 100 % tick.
+const VOLUME: Themed = themed([120; 3], [120; 3]);
+const VOLUME_OFF: Themed = themed([70; 3], [180; 3]);
+const VOLUME_TICK: Themed = themed([200; 3], [60; 3]);
+/// The edge of a clip: the line that parts it from the next.
+const CLIP_EDGE: Themed = themed([0; 3], [246, 247, 249]);
+
+/// Darkens a clip under its name.
+pub(super) const NAME_STRIP: Color32 = Color32::from_black_alpha(70);
+
+/// The names on clips are white in both themes: on the light ground less may shine through one that is off.
+pub(super) fn clip_fill(theme: egui::Theme, kind: TrackKind, off: bool) -> Color32 {
+    let fill = match kind {
+        TrackKind::Video => Color32::from_rgb(52, 86, 140),
+        TrackKind::Audio => Color32::from_rgb(40, 105, 80),
+    };
+    match theme {
+        _ if !off => fill,
+        egui::Theme::Dark => fill.gamma_multiply(0.4),
+        egui::Theme::Light => fill.gamma_multiply(0.6),
     }
+}
+
+/// The fill and the ink of a button in a track header, lit while it is on.
+fn button_colors(ctx: &egui::Context, on: bool) -> (Color32, Color32) {
+    let (fill, ink) = if on {
+        (themed([200; 3], [70; 3]), themed([25; 3], [245; 3]))
+    } else {
+        (themed([46; 3], [218; 3]), themed([170; 3], [70; 3]))
+    };
+    (fill.of(ctx), ink.of(ctx))
 }
 
 impl Timeline {
@@ -37,9 +65,9 @@ impl Timeline {
         (thumbnails, peaks): (&Thumbnails, &Peaks),
         playhead: Time,
     ) {
-        let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, WELL);
-        painter.rect_filled(area.with_max_x(area.left() + HEADER), 0.0, crate::chrome::PANEL);
+        let (painter, ctx) = (ui.painter_at(area), ui.ctx());
+        painter.rect_filled(area, 0.0, WELL.of(ctx));
+        painter.rect_filled(area.with_max_x(area.left() + HEADER), 0.0, PANEL.of(ctx));
         let body = painter.with_clip_rect(Rect::from_min_max(pos2(area.left() + HEADER, area.top()), area.max));
         self.paint_ruler(&painter, &body, area);
 
@@ -61,7 +89,7 @@ impl Timeline {
         for (row, (index, name)) in rows.iter().enumerate() {
             let track = &editor.project.tracks[*index];
             let top = self.row_top(area, row);
-            painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
+            painter.hline(area.x_range(), top, Stroke::new(1.0, LINE.of(ctx)));
             self.paint_header(&painter, area, row, *index, name, track);
             self.paint_clips(&body, area, top, track, &scene);
         }
@@ -72,8 +100,9 @@ impl Timeline {
     }
 
     fn paint_ruler(&self, painter: &egui::Painter, body: &egui::Painter, area: Rect) {
+        let ctx = painter.ctx();
         // The ruler stands on the panel colour, apart from the tracks.
-        painter.rect_filled(area.with_max_y(area.top() + RULER), 0.0, crate::chrome::PANEL);
+        painter.rect_filled(area.with_max_y(area.top() + RULER), 0.0, PANEL.of(ctx));
         // Pick a step that keeps labels about 80 pixels apart.
         let step = [1, 2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 14400]
             .into_iter()
@@ -85,11 +114,15 @@ impl Timeline {
             body.vline(
                 x,
                 area.top() + RULER - 6.0..=area.top() + RULER,
-                Stroke::new(1.0, Color32::GRAY),
+                Stroke::new(1.0, RULER_INK.of(ctx)),
             );
             for quarter in 1..4 {
                 let x = self.x(area, second * SECOND + step * SECOND * quarter / 4);
-                body.vline(x, area.top() + RULER - 3.0..=area.top() + RULER, Stroke::new(1.0, LINE));
+                body.vline(
+                    x,
+                    area.top() + RULER - 3.0..=area.top() + RULER,
+                    Stroke::new(1.0, LINE.of(ctx)),
+                );
             }
             let text = crate::chrome::min_sec(second);
             let (at, flip) = ruler_label_x(x, area.right(), 7.0 * text.len() as f32);
@@ -99,7 +132,7 @@ impl Timeline {
                 egui::Align2::LEFT_CENTER
             };
             let font = egui::FontId::proportional(12.0);
-            body.text(pos2(at, area.top() + 9.0), align, text, font, Color32::GRAY);
+            body.text(pos2(at, area.top() + 9.0), align, text, font, RULER_INK.of(ctx));
             second += step;
         }
 
@@ -110,46 +143,44 @@ impl Timeline {
             egui::Align2::LEFT_CENTER,
             "마스터",
             egui::FontId::proportional(10.0),
-            Color32::from_gray(150),
+            MASTER_INK.of(ctx),
         );
         self.paint_meter(painter, master, one_media::MASTER);
     }
 
     /// The name and the buttons of the track in row `row`, and the volume of a sound track.
     fn paint_header(&self, painter: &egui::Painter, area: Rect, row: usize, index: usize, name: &str, track: &Track) {
-        let color = if track.muted {
-            crate::chrome::MEMO
-        } else {
-            Color32::from_gray(220)
-        };
+        let ctx = painter.ctx();
+        let color = if track.muted { MEMO } else { NAME }.of(ctx);
         let switch = self.switch(area, row);
         label(painter, pos2(area.left() + 8.0, switch.center().y), name, color);
         // An eye for a picture track and a speaker for a sound track, struck through when off.
         let (fill, ink) = if track.muted {
             (crate::chrome::OFF_SWITCH, Color32::WHITE)
         } else {
-            button_colors(false)
+            button_colors(ctx, false)
         };
         painter.rect_filled(switch, 4.0, fill);
         switch_icon(painter, switch.center(), track.kind, track.muted, ink);
         let lock = self.lock(area, row);
-        let (fill, ink) = button_colors(track.locked);
+        let (fill, ink) = button_colors(ctx, track.locked);
         painter.rect_filled(lock, 4.0, fill);
         padlock(painter, lock.center(), track.locked, ink);
         if track.kind != TrackKind::Audio {
             return;
         }
         let solo = self.solo(area, row);
-        let (fill, ink) = button_colors(track.solo);
+        let (fill, ink) = button_colors(ctx, track.solo);
         painter.rect_filled(solo, 4.0, fill);
         headphones(painter, solo.center(), ink);
         let bar = self.volume_bar(area, row);
-        painter.rect_filled(bar, 3.0, WELL);
+        painter.rect_filled(bar, 3.0, WELL.of(ctx));
         let shown = Self::volume_fill(track.mix.volume);
         let filled = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
-        painter.rect_filled(filled, 3.0, Color32::from_gray(if track.muted { 70 } else { 120 }));
+        let fill = if track.muted { VOLUME_OFF } else { VOLUME };
+        painter.rect_filled(filled, 3.0, fill.of(ctx));
         // The 100 % tick.
-        painter.vline(bar.center().x, bar.y_range(), Stroke::new(1.0, Color32::from_gray(200)));
+        painter.vline(bar.center().x, bar.y_range(), Stroke::new(1.0, VOLUME_TICK.of(ctx)));
         let slot = Rect::from_min_size(pos2(bar.left(), bar.bottom() + 2.0), vec2(bar.width(), 4.0));
         self.paint_meter(painter, slot, index);
     }
@@ -168,20 +199,14 @@ impl Timeline {
             let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
             };
-            let mut fill = match track.kind {
-                TrackKind::Video => Color32::from_rgb(52, 86, 140),
-                TrackKind::Audio => Color32::from_rgb(40, 105, 80),
-            };
-            if track.muted {
-                fill = fill.gamma_multiply(0.4);
-            }
+            let fill = clip_fill(body.ctx().theme(), track.kind, track.muted);
             body.rect_filled(rect, 4.0, fill);
             let inner = body.with_clip_rect(rect.intersect(body.clip_rect()));
             let named = rect.with_max_y(rect.top() + TITLE);
             if track.kind == TrackKind::Video {
                 self.paint_strip(&inner, area, rect, c, scene);
             }
-            inner.rect_filled(named, 0.0, Color32::from_black_alpha(70));
+            inner.rect_filled(named, 0.0, NAME_STRIP);
             if track.kind == TrackKind::Audio
                 && c.audible()
                 && let Some(wave) = scene.peaks.get(&(c.media, c.stream))
@@ -251,9 +276,10 @@ impl Timeline {
     }
 
     fn paint_cues(&self, painter: &egui::Painter, body: &egui::Painter, area: Rect, top: f32, editor: &Editor) {
-        painter.hline(area.x_range(), top, Stroke::new(1.0, LINE));
+        let ctx = painter.ctx();
+        painter.hline(area.x_range(), top, Stroke::new(1.0, LINE.of(ctx)));
         let name = pos2(area.left() + 8.0, top + self.row / 2.0);
-        label(painter, name, "자막", Color32::LIGHT_GRAY);
+        label(painter, name, "자막", NAME.of(ctx));
         for c in self.cues_reaching(area, &editor.project.subtitles, area.left() + HEADER, area.right()) {
             let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
@@ -266,9 +292,9 @@ impl Timeline {
                 Color32::WHITE,
             );
             let border = if self.cue == Some(c.start) {
-                Stroke::new(2.0, Color32::WHITE)
+                Stroke::new(2.0, INK.of(ctx))
             } else {
-                Stroke::new(1.0, Color32::BLACK)
+                Stroke::new(1.0, CLIP_EDGE.of(ctx))
             };
             body.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
         }
@@ -276,36 +302,37 @@ impl Timeline {
 
     /// The marked stretch and the markers on the ruler, the box being dragged and where a drop would land.
     fn paint_marks(&self, body: &egui::Painter, area: Rect, editor: &Editor) {
+        let (ctx, accent) = (body.ctx(), ACCENT.of(body.ctx()));
         if self.marks != (None, None) {
             let from = self.marks.0.unwrap_or(0);
             let to = self.marks.1.unwrap_or(editor.project.duration());
             body.hline(
                 self.x(area, from)..=self.x(area, to),
                 area.top() + RULER - 2.0,
-                Stroke::new(3.0, ACCENT),
+                Stroke::new(3.0, accent),
             );
         }
         for marker in &editor.project.markers {
             let at = pos2(self.x(area, marker.at), area.top() + RULER - 5.0);
-            body.circle_filled(at, 4.0, marker_color(marker.color));
+            body.circle_filled(at, 4.0, marker_color(marker.color).of(ctx));
             if !marker.note.is_empty() {
                 let font = egui::FontId::proportional(10.0);
-                let ink = marker_color(marker.color);
+                let ink = marker_color(marker.color).of(ctx);
                 body.text(at + vec2(7.0, 0.0), egui::Align2::LEFT_CENTER, &marker.note, font, ink);
             }
         }
         if let Some(boxed) = self.marquee {
-            body.rect_filled(boxed, 0.0, ACCENT.gamma_multiply(0.15));
-            body.rect_stroke(boxed, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            body.rect_filled(boxed, 0.0, accent.gamma_multiply(0.15));
+            body.rect_stroke(boxed, 0.0, Stroke::new(1.0, accent), StrokeKind::Inside);
         }
         if let Some(t) = self.drop_at {
-            body.vline(self.x(area, t), area.y_range(), Stroke::new(2.0, ACCENT));
+            body.vline(self.x(area, t), area.y_range(), Stroke::new(2.0, accent));
         }
     }
 
     fn paint_playhead(&self, painter: &egui::Painter, body: &egui::Painter, area: Rect, playhead: Time) {
-        let x = self.x(area, playhead);
-        body.vline(x, area.y_range(), Stroke::new(1.5, PLAYHEAD));
+        let (x, ink) = (self.x(area, playhead), PLAYHEAD.of(body.ctx()));
+        body.vline(x, area.y_range(), Stroke::new(1.5, ink));
         let head = vec![
             pos2(x - 6.0, area.top()),
             pos2(x + 6.0, area.top()),
@@ -315,7 +342,7 @@ impl Timeline {
         ];
         // Over the header's edge when it stands at the very start, so that it is not cut in half.
         if x >= area.left() + HEADER - 0.5 {
-            painter.add(egui::Shape::convex_polygon(head, PLAYHEAD, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(head, ink, Stroke::NONE));
         }
     }
 
@@ -325,16 +352,17 @@ impl Timeline {
         let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
             return;
         };
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+        let (ctx, ink) = (ui.ctx(), INK.of(ui.ctx()));
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), ink);
         let size = galley.size() + vec2(12.0, 6.0);
         let at = pos2(
             (p.x + 12.0).min(area.right() - size.x),
             (p.y - size.y - 8.0).max(area.top()),
         );
         let back = Rect::from_min_size(at, size);
-        painter.rect_filled(back, 4.0, crate::chrome::PANEL);
-        painter.rect_stroke(back, 4.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        painter.galley(at + vec2(6.0, 3.0), galley, Color32::WHITE);
+        painter.rect_filled(back, 4.0, PANEL.of(ctx));
+        painter.rect_stroke(back, 4.0, Stroke::new(1.0, LINE.of(ctx)), StrokeKind::Inside);
+        painter.galley(at + vec2(6.0, 3.0), galley, ink);
     }
 
     /// What a drag says beside the pointer: where the thing is now, and how far it has gone.
@@ -364,7 +392,7 @@ impl Timeline {
 
     pub(super) fn paint_bar(&self, ui: &egui::Ui, bar: Rect, duration: Time) {
         let painter = ui.painter();
-        painter.rect_filled(bar, 0.0, crate::chrome::PANEL);
+        painter.rect_filled(bar, 0.0, PANEL.of(ui.ctx()));
         let held = matches!(self.drag, Some(Drag::Pan { .. })) || ui.rect_contains_pointer(bar);
         let fill = if held {
             ui.visuals().widgets.active.bg_fill
@@ -387,11 +415,11 @@ fn clip_name(m: &Media) -> String {
 /// The border of a clip, and the bar on an edge that can be dragged.
 fn paint_outline(body: &egui::Painter, rect: Rect, selected: bool, edge: Option<Option<Edge>>) {
     let border = if selected {
-        Stroke::new(2.0, Color32::WHITE)
+        Stroke::new(2.0, INK.of(body.ctx()))
     } else if edge.is_some() {
-        Stroke::new(1.0, HOVER)
+        Stroke::new(1.0, HOVER.of(body.ctx()))
     } else {
-        Stroke::new(1.0, Color32::BLACK)
+        Stroke::new(1.0, CLIP_EDGE.of(body.ctx()))
     };
     body.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
     if let Some(Some(edge)) = edge {

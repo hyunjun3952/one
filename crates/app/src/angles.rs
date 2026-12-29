@@ -1,6 +1,7 @@
 //! Every camera of the multicam at the playhead side by side, to pick one by looking. A thread with a
 //! decoder per camera draws small pictures, and catches up with playback as fast as it can.
 use crate::App;
+use crate::chrome::{ACCENT, Themed};
 use crate::job::caught;
 use crate::sync::Locked;
 use eframe::egui::{self, Color32, vec2};
@@ -17,6 +18,12 @@ use std::time::Duration;
 const CELL: (u32, u32) = (192, 108);
 /// Between two rounds: the preview needs the video decoder too.
 const ROUND: Duration = Duration::from_millis(60);
+
+/// The border of the camera on screen. A dark one is lost on a dark picture, a white one on the light panel.
+const SHOWN: Themed = Themed {
+    dark: Color32::WHITE,
+    light: ACCENT.light,
+};
 
 /// One camera to draw.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,7 +211,7 @@ impl App {
                         let size = vec2(CELL.0 as f32, CELL.1 as f32);
                         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
                         let painter = ui.painter();
-                        painter.rect_filled(rect, 4.0, crate::chrome::WELL);
+                        painter.rect_filled(rect, 4.0, crate::chrome::WELL.dark);
                         let texture = textures.get(i).and_then(Option::as_ref);
                         if let Some(texture) = texture.filter(|_| view.source.is_some()) {
                             let shown = egui::Rect::from_center_size(rect.center(), texture.resolution_vec2());
@@ -213,15 +220,15 @@ impl App {
                         } else if view.source.is_none() {
                             let font = egui::FontId::proportional(12.0);
                             let centre = egui::Align2::CENTER_CENTER;
-                            painter.text(rect.center(), centre, "촬영 없음", font, ui.visuals().weak_text_color());
+                            painter.text(rect.center(), centre, "촬영 없음", font, crate::chrome::MEMO.dark);
                         }
                         let number = rect.min + vec2(6.0, 4.0);
                         let font = egui::FontId::proportional(12.0);
                         painter.text(number, egui::Align2::LEFT_TOP, i + 1, font, Color32::WHITE);
                         let stroke = if view.shown {
-                            egui::Stroke::new(2.0, Color32::WHITE)
+                            egui::Stroke::new(2.0, SHOWN.of(ctx))
                         } else if response.hovered() {
-                            egui::Stroke::new(1.0, crate::timeline::HOVER)
+                            egui::Stroke::new(1.0, crate::timeline::HOVER.of(ctx))
                         } else {
                             egui::Stroke::NONE
                         };

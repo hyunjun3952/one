@@ -1,5 +1,6 @@
 //! Titles, adjustment layers, nesting, grading wheels and curves, keying, masks and scopes.
 use crate::App;
+use crate::chrome::{INK, PANEL, Themed, themed};
 use crate::inspector::{finished, slider};
 use crate::keys::Action;
 use crate::playback::Layers;
@@ -373,6 +374,11 @@ fn choose<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, all
     *value != before
 }
 
+/// The rim of a colour wheel, the diagonal a curve bends away from, and the points of the curve.
+const RIM: Themed = themed([160; 3], [118, 121, 130]);
+const DIAGONAL: Themed = themed([70; 3], [190; 3]);
+const POINT: Themed = themed([255, 255, 0], [40, 98, 200]);
+
 /// Where red, green and blue point on a wheel.
 const HUES: [[f32; 2]; 3] = [[0.0, 1.0], [-0.866, -0.5], [0.866, -0.5]];
 
@@ -387,7 +393,7 @@ fn wheel(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, rgb: &mut [f32;
     const REACH: f32 = 0.5;
     let to_screen = |p: [f32; 2]| centre + vec2(p[0], -p[1]) * (radius / REACH);
     let painter = ui.painter();
-    painter.circle(centre, radius, crate::chrome::PANEL, Stroke::new(1.0, Color32::GRAY));
+    painter.circle(centre, radius, PANEL.of(ui.ctx()), Stroke::new(1.0, RIM.of(ui.ctx())));
     for (hue, colour) in HUES.iter().zip([Color32::RED, Color32::GREEN, Color32::BLUE]) {
         painter.circle_filled(to_screen([hue[0] * REACH, hue[1] * REACH]), 3.0, colour);
     }
@@ -401,7 +407,7 @@ fn wheel(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, rgb: &mut [f32;
         let length = d.length().max(REACH) / REACH;
         (puck, moved) = ([d.x / length, -d.y / length], true);
     }
-    painter.circle_stroke(to_screen(puck), 4.0, Stroke::new(2.0, Color32::WHITE));
+    painter.circle_stroke(to_screen(puck), 4.0, Stroke::new(2.0, INK.of(ui.ctx())));
     let slid = ui.add(
         egui::DragValue::new(&mut master)
             .range(-1.0..=1.0)
@@ -438,18 +444,18 @@ fn curve(ui: &mut egui::Ui, responses: &mut Vec<egui::Response>, points: &mut [f
         response.mark_changed();
     }
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, crate::chrome::PANEL);
-    painter.line_segment([at(0.0, 0.0), at(1.0, 1.0)], Stroke::new(1.0, Color32::from_gray(70)));
+    painter.rect_filled(rect, 4.0, PANEL.of(ui.ctx()));
+    painter.line_segment([at(0.0, 0.0), at(1.0, 1.0)], Stroke::new(1.0, DIAGONAL.of(ui.ctx())));
     let line: Vec<Pos2> = (0..=48)
         .map(|n| {
             let x = n as f32 / 48.0;
             at(x, (x + Look::bend(points, x)).clamp(0.0, 1.0))
         })
         .collect();
-    painter.line(line, Stroke::new(1.5, Color32::WHITE));
+    painter.line(line, Stroke::new(1.5, INK.of(ui.ctx())));
     for (i, offset) in points.iter().enumerate() {
         let x = i as f32 / 4.0;
-        painter.circle_filled(at(x, (x + offset).clamp(0.0, 1.0)), 4.0, Color32::YELLOW);
+        painter.circle_filled(at(x, (x + offset).clamp(0.0, 1.0)), 4.0, POINT.of(ui.ctx()));
     }
     responses.push(response);
 }

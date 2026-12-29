@@ -131,6 +131,29 @@ fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
 }
 
 #[test]
+fn a_subtitle_file_is_read_in_its_encoding_or_refused() {
+    let mut app = with_cues("encodings", &[(1, "기존")]);
+    std::fs::create_dir_all(&app.data).unwrap();
+    let file = app.data.join("a.srt");
+    let text = "1\n00:00:00,000 --> 00:00:01,000\n안녕\n";
+    let wide = |mark: &str| -> Vec<u8> {
+        format!("{mark}{text}")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    // UTF-16 without its mark, and more than any film has.
+    for bytes in [wide(""), vec![b' '; (16 << 20) + 1]] {
+        std::fs::write(&file, bytes).unwrap();
+        app.import_subtitles_from(&file);
+        assert_eq!(app.editor.project.subtitles[0].text, "기존");
+    }
+    std::fs::write(&file, wide("\u{feff}")).unwrap();
+    app.import_subtitles_from(&file);
+    assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+}
+
+#[test]
 fn subtitles_go_out_in_every_format_and_come_back() {
     let mut app = with_cues("formats", &[(1, "안녕 <3"), (4, "R&D\n둘째 줄")]);
     let before = app.editor.project.subtitles.clone();

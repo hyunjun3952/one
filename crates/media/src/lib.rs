@@ -49,6 +49,7 @@ pub use look::{Grader, Lut};
 pub use matte::{Found, Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, find_person};
 pub use modnet::Modnet;
 pub use motion::{stabilize, track};
+pub use pool::leave_some;
 pub use probe::{Info, probe};
 pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};
@@ -65,6 +66,8 @@ pub use video::{Colour, Cursor, Frame, Reader, fit, pick, set_picture_max, thumb
 pub use wav::Wav;
 
 #[cfg(windows)]
+mod dll;
+#[cfg(windows)]
 mod mf;
 pub const MATTING: bool = cfg!(feature = "matting");
 
@@ -72,11 +75,22 @@ use anyhow::{Context as _, Result};
 use demux::{Demux, open};
 use ffmpeg_next as ff;
 use probe::{audio_streams, is_picture, orientation, picture_stream, square_width, squared, stored_size, upright};
+use std::path::Path;
 
 pub fn init() -> Result<()> {
+    #[cfg(windows)]
+    dll::only_from_system()?;
     ff::init()?;
     ff::log::set_level(ff::log::Level::Error);
     Ok(())
+}
+
+/// Whether a project can use the file: footage, a LUT, a font or mattes.
+pub fn is_material(path: &Path) -> bool {
+    Lut::load(path).is_ok()
+        || path.to_str().and_then(font_bytes).is_some()
+        || matte::Opened::open(path).is_ok()
+        || probe(path).is_ok()
 }
 
 /// A filter graph with one way in, "in" of the kind `source` as `input` describes it, and one way out, "out".
@@ -92,7 +106,7 @@ fn filter_graph([source, sink]: [&'static str; 2], input: &str, chain: &str) -> 
 /// `from` in another pixel format and size.
 fn converted(from: &ff::frame::Video, format: ff::format::Pixel, (w, h): (u32, u32)) -> Result<ff::frame::Video> {
     use ff::software::scaling::{Context, Flags};
-    let mut out = ff::frame::Video::empty();
+    let mut out = pool::Pool::picture(&mut None, format, (w, h))?;
     Context::get(
         from.format(),
         from.width(),

@@ -1,11 +1,15 @@
 //! Reading the packets of one stream of a file.
-use anyhow::{Context, Result, ensure};
+use crate::is_picture;
+use crate::pool::{FULL, leave_some};
+use anyhow::{Context, Result, bail, ensure};
 use ff::codec::packet::Mut as _;
 use ff::util::mathematics::rescale::{Rescale as _, TIME_BASE};
-use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN};
+use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN, util::error::ENOMEM};
 use ffmpeg_next as ff;
 use one_core::{SECOND, Time, tick_time, ticks_in};
+use std::ffi::CString;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Where the container starts, in AV_TIME_BASE units: zero when it does not say.
 pub(crate) fn container_start(input: &format::context::Input) -> i64 {
@@ -24,9 +28,62 @@ pub(crate) fn check_name(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The kinds of file that are read: films, sound and pictures. A path may come from a project someone else made, and a
+/// file may be anything under any name. Left out is what only points at other files or servers (DASH, HLS, IMF, SDP,
+/// concat): Windows would sign in to a server such a list names, and FFmpeg crashes when two threads open a DASH file.
+const FORMATS: &str = "3g2,3gp,asf,avi,cine,dhav,dv,flv,gxf,ivf,ivr,kux,live_flv,lxf,m4a,matroska,mj2,mlv,mov,mp4,\
+    mpeg,mpegts,mpegtsraw,mxf,mxg,nsv,nut,nuv,ogg,pva,r3d,rm,ser,swf,ty,webm,wtv,yuv4mpegpipe,\
+    apv,av1,avs2,avs3,cavsvideo,dirac,dnxhd,evc,h261,h263,h264,hevc,m4v,mjpeg,mjpeg_2000,mpegvideo,obu,vc1,vc1test,vvc,\
+    bink,flic,roq,smk,\
+    aa,aac,aax,ac3,ac4,act,aiff,amr,amrnb,amrwb,apac,ape,aptx,aptx_hd,au,avr,bonk,caf,dsf,dss,dts,dtshd,eac3,flac,\
+    g722,gsm,iamf,iff,ilbc,ircam,lc3,libgme,libopenmpt,loas,mlp,mmf,mp3,mpc,mpc8,nistsphere,oma,osq,pvf,qcp,qoa,rka,\
+    sbc,shn,sox,spdif,tak,truehd,tta,voc,vqf,w64,wav,wavarc,wsd,wv,xwma,\
+    alias_pix,apng,brender_pix,fits,gif,ico,image2,jpeg_mpf,jpegxl_anim,webp_anim,\
+    bmp_pipe,cri_pipe,dds_pipe,dpx_pipe,exr_pipe,gem_pipe,gif_pipe,hdr_pipe,j2k_pipe,jpeg_pipe,jpegls_pipe,\
+    jpegxl_pipe,jpegxs_pipe,pam_pipe,pbm_pipe,pcx_pipe,pfm_pipe,pgm_pipe,pgmyuv_pipe,pgx_pipe,phm_pipe,photocd_pipe,\
+    pictor_pipe,png_pipe,ppm_pipe,psd_pipe,qdraw_pipe,qoi_pipe,rw2_pipe,sgi_pipe,sunrast_pipe,svg_pipe,tiff_pipe,\
+    vbn_pipe,webp_pipe,xbm_pipe,xpm_pipe,xwd_pipe";
+
+/// Opens what FFmpeg calls `url`, by none but these of its `protocols`.
+pub(crate) fn open_by(protocols: &str, url: &Path) -> Result<format::context::Input, ff::Error> {
+    let mut options = ff::Dictionary::new();
+    options.set("format_whitelist", FORMATS);
+    options.set("protocol_whitelist", protocols);
+    let url = url.to_str().and_then(|url| CString::new(url).ok());
+    let url = url.ok_or(ff::Error::InvalidData)?;
+    // SAFETY: the name ends in a zero. FFmpeg takes the options and gives back those it did not know, which are freed.
+    // What it opened belongs to `Input` alone.
+    let mut input = unsafe {
+        let (mut input, mut options) = (std::ptr::null_mut(), options.disown());
+        let opened = ff::ffi::avformat_open_input(&mut input, url.as_ptr(), std::ptr::null(), &mut options);
+        ff::Dictionary::own(options);
+        if opened < 0 {
+            return Err(opened.into());
+        }
+        format::context::Input::wrap(input)
+    };
+    // Of a picture file it would decode the whole picture, which is decoded again to be shown.
+    if !is_picture(&input) {
+        // SAFETY: the context is open and this is the only way to it.
+        let found = unsafe { ff::ffi::avformat_find_stream_info(input.as_mut_ptr(), std::ptr::null_mut()) };
+        if found < 0 {
+            return Err(found.into());
+        }
+    }
+    Ok(input)
+}
+
+/// A file on this computer or a shared folder: `http://...` and the like in a project are not asked for.
 pub(crate) fn open(path: &Path) -> Result<format::context::Input> {
     check_name(path)?;
-    format::input(path).with_context(|| format!("open {}", path.display()))
+    // For the name of a numbered picture FFmpeg asks the server whatever the protocols are. One letter is a drive.
+    let scheme = path.to_str().and_then(|p| p.split_once(':')).map_or("", |(s, _)| s);
+    ensure!(
+        scheme.len() < 2 || scheme.contains(['/', '\\']),
+        "파일이 아닌 주소는 열 수 없습니다: {}",
+        path.display()
+    );
+    open_by("file", path).with_context(|| format!("open {}", path.display()))
 }
 
 /// The next packet of any stream, or None at the end. A file that was cut off ends where it was cut; one that
@@ -40,6 +97,26 @@ pub(crate) fn read_packet(input: &mut format::context::Input) -> Result<Option<P
             // A damaged stretch: the demuxer goes on behind it.
             Err(ff::Error::InvalidData) => {}
             Err(e) => return Err(e).context("read the file"),
+        }
+    }
+}
+
+/// For as long as a picture file is decoded: the others wait, since a large one takes gigabytes on the way to what is
+/// kept of it.
+pub(crate) fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Gives a decoder memory for a picture as FFmpeg does by itself, unless that would leave next to nothing.
+unsafe extern "C" fn give(context: *mut ff::ffi::AVCodecContext, frame: *mut ff::ffi::AVFrame, flags: i32) -> i32 {
+    // SAFETY: called by the decoder with its context and a frame whose size it has set; the first function only
+    // calculates, the second is what is called without this one.
+    unsafe {
+        let size = ff::ffi::av_image_get_buffer_size((*context).pix_fmt, (*frame).width, (*frame).height, 1);
+        match leave_some(size.max(0) as usize) {
+            Ok(()) => ff::ffi::avcodec_default_get_buffer2(context, frame, flags),
+            Err(_) => ff::ffi::AVERROR(ENOMEM),
         }
     }
 }
@@ -198,6 +275,10 @@ impl Demux {
         let stream = self.input.stream(self.index).unwrap();
         let mut decoder = codec::context::Context::from_parameters(stream.parameters())?.decoder();
         decoder.set_packet_time_base(self.time_base);
+        if is_picture(&self.input) {
+            // SAFETY: sets one field of a context that is not open yet.
+            unsafe { (*decoder.as_mut_ptr()).get_buffer2 = Some(give) };
+        }
         Ok(decoder)
     }
 
@@ -227,6 +308,7 @@ impl Demux {
                     Some(packet) => decoder.send_packet(&packet),
                     None => decoder.send_eof(),
                 },
+                Err(ff::Error::Other { errno: ENOMEM }) => bail!(FULL),
                 // The frames after a damaged one may be in the decoder already: they are asked for before more is sent.
                 Err(e) => Err(e),
             };

@@ -1,0 +1,49 @@
+//! A large picture when memory is short. A program of its own: it limits what the process may take.
+#![cfg(windows)]
+mod common;
+
+use common::{dir, ffmpeg};
+use one_media::{Cursor, probe};
+use std::ffi::c_void;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(security: *const c_void, name: *const u16) -> *mut c_void;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn SetInformationJobObject(job: *mut c_void, class: i32, limits: *const [u64; 18], size: u32) -> i32;
+    fn GetCurrentProcess() -> *mut c_void;
+}
+
+/// What ends the program is an allocation that fails, whichever it is: so each amount of memory is tried.
+#[test]
+fn a_large_picture_that_does_not_fit_in_memory_is_an_error() {
+    one_media::init().unwrap();
+    let d = dir("large");
+    let path = d.join("clear.png");
+    let clear = "color=red@0.5:s=8000x6000,format=rgba";
+    ffmpeg(&["-f", "lavfi", "-i", clear, "-frames:v", "1", path.to_str().unwrap()]);
+    // SAFETY: a new job, which lasts as long as the process.
+    let job = unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
+        job
+    };
+    let allow = |megabytes: u64| {
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION: the flag for a limit on each process, and that limit.
+        let mut limits = [0; 18];
+        (limits[2], limits[14]) = (0x100, megabytes << 20);
+        // SAFETY: the array is as long as the structure, which holds only numbers.
+        let set = unsafe { SetInformationJobObject(job, 9, &limits, size_of_val(&limits) as u32) };
+        assert_ne!(set, 0);
+    };
+    for megabytes in (100..=600).step_by(25) {
+        allow(megabytes);
+        let error = Cursor::open(&path).err().expect("too little for it").to_string();
+        assert_eq!(error, "메모리가 부족합니다", "{megabytes} MB");
+        assert!(probe(&path).is_err(), "{megabytes} MB");
+    }
+    allow(4000);
+    let frame = Cursor::open(&path).unwrap().frame_at(0).unwrap();
+    assert_eq!((frame.nv12.width(), frame.alpha.is_some()), (8000, true));
+    std::fs::remove_dir_all(d).unwrap();
+}
