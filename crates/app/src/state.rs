@@ -166,6 +166,9 @@ pub(crate) struct View {
     /// The layout and the preferences as last written to disk.
     pub saved_layout: Layout,
     pub saved_prefs: layout::Prefs,
+    /// There is a file of them that could not be read: it is not written over.
+    pub unread_layout: bool,
+    pub unread_prefs: bool,
 }
 
 impl View {
@@ -191,6 +194,8 @@ impl View {
             cue_replace: String::new(),
             saved_layout: layout,
             saved_prefs: Default::default(),
+            unread_layout: false,
+            unread_prefs: false,
         }
     }
 }

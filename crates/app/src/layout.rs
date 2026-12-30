@@ -25,11 +25,21 @@ pub(crate) trait SettingsFile: Default {
     /// What is missing or unreadable takes its default.
     fn parse(text: &str) -> Self;
 
-    fn load(data: &Path) -> Self {
-        std::fs::read_to_string(data.join(Self::FILE)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    /// Err when there is a file that another program holds: it must not be written over.
+    fn load(data: &Path) -> std::io::Result<Self> {
+        use std::io::ErrorKind::{InvalidData, NotFound};
+        match std::fs::read_to_string(data.join(Self::FILE)) {
+            Ok(text) => Ok(Self::parse(&text)),
+            Err(e) if matches!(e.kind(), InvalidData | NotFound) => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
     }
 
-    fn save(&self, data: &Path) -> std::io::Result<()> {
+    /// `unread` when `load` failed.
+    fn save(&self, data: &Path, unread: bool) -> std::io::Result<()> {
+        if unread {
+            return Err(crate::keys::unread());
+        }
         std::fs::create_dir_all(data)?;
         one_core::write_whole(&data.join(Self::FILE), self.text())
     }
@@ -327,7 +337,7 @@ impl App {
     pub(crate) fn keep_prefs(&mut self) {
         let now = self.prefs();
         if now != self.view.saved_prefs {
-            if let Err(e) = now.save(&self.data) {
+            if let Err(e) = now.save(&self.data, self.view.unread_prefs) {
                 self.fail(format!("설정 저장 실패: {e}"));
             }
             self.view.saved_prefs = now;
@@ -366,7 +376,7 @@ impl App {
         let now = self.layout();
         if now != self.view.saved_layout {
             self.view.saved_layout = now;
-            if let Err(e) = now.save(&self.data) {
+            if let Err(e) = now.save(&self.data, self.view.unread_layout) {
                 self.fail(format!("화면 배치 저장 실패: {e}"));
             }
         }
