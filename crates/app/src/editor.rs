@@ -126,7 +126,20 @@ impl Editor {
     /// reason. So is one that names servers not in `network`, and its path is returned: the user is asked first.
     pub fn restore(data: &Path, network: &Network) -> (Self, Option<String>, Option<PathBuf>) {
         let fallback = data.join("project.one.json");
-        let last = std::fs::read_to_string(data.join("last.txt")).map_or_else(|_| fallback.clone(), PathBuf::from);
+        let fresh = || {
+            let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+            data.join(format!("project-{seconds}.one.json"))
+        };
+        let last = match std::fs::read_to_string(data.join("last.txt")) {
+            Ok(last) => PathBuf::from(last),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fallback.clone(),
+            Err(e) => {
+                let message = format!(
+                    "마지막 프로젝트를 확인하지 못해 새 프로젝트를 만듭니다. 파일 > 최근 프로젝트에서 여세요: {e}"
+                );
+                return (Self::new(Project::default(), fresh()), Some(message), None);
+            }
+        };
         if !last.exists() && last == fallback {
             return (Self::new(Project::default(), last), None, None);
         }
@@ -136,8 +149,6 @@ impl Editor {
             }
             // Missing as well as damaged: a drive that comes back must not find a new project over the old.
             read => {
-                let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
-                let fresh = data.join(format!("project-{seconds}.one.json"));
                 let message = read.err().map(|e| {
                     format!(
                         "{} 파일을 열지 못해 그대로 두고 새 프로젝트를 만듭니다: {e:#}",
@@ -145,7 +156,7 @@ impl Editor {
                     )
                 });
                 let held = message.is_none().then_some(last);
-                (Self::new(Project::default(), fresh), message, held)
+                (Self::new(Project::default(), fresh()), message, held)
             }
         }
     }

@@ -138,6 +138,22 @@ fn a_missing_last_project_is_not_silently_replaced() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+/// A backup or a virus scanner that holds the file while the program starts.
+#[test]
+#[cfg(windows)]
+fn the_last_project_is_not_silently_another_one_when_its_name_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let data = crate::tests::support::data_dir("last-held");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("last.txt"), "D:/film.one.json").unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let held = options.read(true).share_mode(0).open(data.join("last.txt")).unwrap();
+    let (editor, message, _) = Editor::restore(&data, &Default::default());
+    drop(held);
+    assert_ne!(editor.path, data.join("project.one.json"));
+    assert!(message.is_some_and(|m| m.contains("최근 프로젝트")));
+}
+
 #[test]
 fn a_failed_save_as_keeps_the_old_file() {
     let mut app = app("save-as");
