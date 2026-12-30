@@ -99,9 +99,9 @@ impl App {
                             *at.locked() = (format!("{label} 받는 중"), part);
                             repaint.request_repaint();
                         };
-                        one_media::install_matting(
+                        one_fetch::install_matting(
                             &from,
-                            (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
+                            (one_fetch::MATTE_MODEL_URL, one_fetch::MATTE_MODEL_SHA256),
                             &mut fetching,
                             &|| stop.cancelled(),
                         )

@@ -2964,6 +2964,7 @@ dependencies = [
  "encoding_rs",
  "minisign-verify",
  "one-core",
+ "one-fetch",
  "one-media",
  "rfd",
  "ringbuf",
@@ -2983,6 +2984,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "one-fetch"
+version = "0.2653.412"
+dependencies = [
+ "anyhow",
+ "one-core",
+ "sha2",
+ "ureq",
+ "zip",
+]
+
+[[package]]
 name = "one-media"
 version = "0.2653.412"
 dependencies = [
@@ -2991,10 +3003,8 @@ dependencies = [
  "ffmpeg-next",
  "one-core",
  "rayon",
- "sha2",
  "skrifa 0.50.0",
  "tract-onnx",
- "ureq",
  "zip",
 ]
 

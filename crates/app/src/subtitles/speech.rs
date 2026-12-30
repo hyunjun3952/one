@@ -297,11 +297,11 @@ impl App {
     /// Downloads the speech recognition program and model into the data folder, in the background.
     fn fetch_whisper(&mut self, ctx: &egui::Context, then: Purpose, cuda: bool) {
         let program = if cuda {
-            (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256)
+            (one_fetch::PROGRAM_URL, one_fetch::PROGRAM_SHA256)
         } else {
-            (one_media::CPU_PROGRAM_URL, one_media::CPU_PROGRAM_SHA256)
+            (one_fetch::CPU_PROGRAM_URL, one_fetch::CPU_PROGRAM_SHA256)
         };
-        let model = (one_media::MODEL_URL, one_media::MODEL_SHA256);
+        let model = (one_fetch::MODEL_URL, one_fetch::MODEL_SHA256);
         self.fetch_whisper_from(ctx, then, program, model);
     }
 
@@ -329,7 +329,7 @@ impl App {
                 ctx.request_repaint();
             };
             worker.run(|| {
-                one_media::install_whisper(&data, program, model, &mut report, &cancelled).map_err(|e| format!("{e:#}"))
+                one_fetch::install_whisper(&data, program, model, &mut report, &cancelled).map_err(|e| format!("{e:#}"))
             });
             ctx.request_repaint();
         });

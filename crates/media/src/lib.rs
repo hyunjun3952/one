@@ -7,7 +7,6 @@
 
 mod ahead;
 mod audio;
-mod child;
 mod compose;
 mod demux;
 mod dsp;
@@ -30,7 +29,6 @@ mod proxy;
 mod render;
 mod scope;
 mod server;
-mod setup;
 mod speech;
 mod still;
 mod text;
@@ -46,7 +44,7 @@ pub use export::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS, export, prores_
 pub use fontinfo::{FontInfo, font_list};
 pub use log::{log_to, note, note_hardware};
 pub use look::{Grader, Lut};
-pub use matte::{Found, Infer, MATTE_MODEL_SHA256, MATTE_MODEL_URL, find_person};
+pub use matte::{Found, Infer, find_person};
 pub use modnet::Modnet;
 pub use motion::{stabilize, track};
 pub use pool::leave_some;
@@ -55,10 +53,6 @@ pub use proxy::make_proxy;
 pub use render::{Fetch, Renderer, plain, smaller};
 pub use scope::{VECTOR, WAVE, vectorscope, waveform};
 pub use server::Server;
-pub use setup::{
-    CPU_PROGRAM_SHA256, CPU_PROGRAM_URL, MODEL_SHA256, MODEL_URL, PROGRAM_SHA256, PROGRAM_URL, download, get_text,
-    install_matting, install_whisper,
-};
 pub use speech::Whisper;
 pub use still::{still, thumbnail, thumbnail_rgb};
 pub use text::{Bitmap, Subtitles, default_font, font_available, font_bytes, set_font_dirs, ui_font};

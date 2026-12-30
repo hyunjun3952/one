@@ -23,7 +23,7 @@ impl Whisper {
     pub fn find(roots: &[PathBuf]) -> Option<Self> {
         roots.iter().find_map(|root| {
             let dir = root.join("whisper");
-            let program = dir.join(crate::setup::PROGRAM);
+            let program = dir.join(whisper::PROGRAM);
             let model = std::fs::read_dir(&dir)
                 .ok()?
                 .filter_map(|e| Some(e.ok()?.path()))
@@ -147,7 +147,7 @@ impl Whisper {
             command.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?);
         }
         let mut last = 0;
-        let status = crate::child::run(&mut command, || {
+        let status = one_core::child::run(&mut command, || {
             if let Some(percent) = progress(&log_tail(log)).filter(|&percent| percent > last) {
                 last = percent;
                 report(percent);

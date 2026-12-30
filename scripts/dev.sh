@@ -101,7 +101,7 @@ scope() {
     crates=app matting=
     while IFS= read -r f; do
         case "$f" in
-        Cargo.* | */Cargo.toml | rust-toolchain.toml | */matte* | */modnet.rs | */no_modnet.rs | */setup.rs) matting=1 ;;
+        Cargo.* | */Cargo.toml | rust-toolchain.toml | */matte* | */modnet.rs | */no_modnet.rs | crates/fetch/*) matting=1 ;;
         esac
         case "$f" in
         DESIGN.md | crates/app/*) ;;
@@ -135,6 +135,7 @@ crates/app/src/main.rs"
     scoped "--workspace --no-default-features" "crates/core/src/lib.rs
 crates/media/src/lib.rs"
     scoped "--workspace --no-default-features" "scripts/dev.sh"
+    scoped "--workspace" "crates/fetch/src/lib.rs"
     scoped "--workspace" "Cargo.lock"
     scoped "-p one" "crates/app/Cargo.toml"
     return $fail

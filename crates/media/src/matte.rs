@@ -11,11 +11,6 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// MODNet, Apache 2.0, as converted to ONNX for transformers.js: 26 MB.
-pub const MATTE_MODEL_URL: &str =
-    "https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx";
-pub const MATTE_MODEL_SHA256: &str = "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9";
-
 /// Works out a matte: RGB in -1 .. 1, one plane per colour, of the given width and height; opacity 0 .. 1.
 pub type Infer<'a> = dyn Fn(&[f32], (usize, usize)) -> Result<Vec<f32>> + Sync + 'a;
 

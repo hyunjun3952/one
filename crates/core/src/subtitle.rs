@@ -675,6 +675,13 @@ pub mod whisper {
     use crate::{SECOND, Time};
     use serde::Deserialize;
 
+    /// What the recognition program is called.
+    pub const PROGRAM: &str = if cfg!(windows) {
+        "whisper-cli.exe"
+    } else {
+        "whisper-cli"
+    };
+
     #[derive(Deserialize)]
     struct Full {
         transcription: Vec<Segment>,
