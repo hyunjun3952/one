@@ -111,21 +111,22 @@ impl Gpu {
 fn frame(colour: Colour, turn: u8) -> Arc<Frame> {
     // Colours RGB can hold.
     let patches = [[60, 110, 150], [180, 150, 110], [120, 110, 110], [150, 140, 160]];
-    picture(patches, colour, turn)
+    picture(SIZE, patches, colour, turn)
 }
 
-/// `frame` with the Y, U and V of each quarter given.
-fn picture(patches: [[u8; 3]; 4], colour: Colour, turn: u8) -> Arc<Frame> {
-    let mut nv12 = Canvas::new(SIZE, colour).compose(&[]).unwrap();
-    let patch = |x: usize, y: usize| patches[usize::from(x >= 32) + 2 * usize::from(y >= 18)];
+/// `frame` with its size and the Y, U and V of each quarter given.
+fn picture((w, h): (u32, u32), patches: [[u8; 3]; 4], colour: Colour, turn: u8) -> Arc<Frame> {
+    let mut nv12 = Canvas::new((w, h), colour).compose(&[]).unwrap();
+    let (w, h) = (w as usize, h as usize);
+    let patch = |x: usize, y: usize| patches[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)];
     let (luma, chroma) = (nv12.stride(0), nv12.stride(1));
-    for y in 0..SIZE.1 as usize {
-        for x in 0..SIZE.0 as usize {
+    for y in 0..h {
+        for x in 0..w {
             nv12.data_mut(0)[y * luma + x] = patch(x, y)[0];
         }
     }
-    for y in 0..SIZE.1 as usize / 2 {
-        for x in 0..SIZE.0 as usize / 2 {
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
             let [_, u, v] = patch(x * 2, y * 2);
             nv12.data_mut(1)[y * chroma + x * 2..][..2].copy_from_slice(&[u, v]);
         }
@@ -139,8 +140,10 @@ fn picture(patches: [[u8; 3]; 4], colour: Colour, turn: u8) -> Arc<Frame> {
     })
 }
 
-/// Compares the two at points away from the edges of the patches, where filtering differs.
-fn same(gpu: &mut Gpu, layers: &[(Arc<Frame>, Transform, f32)], points: &[(usize, usize)], what: &str) {
+type Drawn = (Arc<Frame>, Transform, f32);
+
+/// What the preview shows of the layers as RGBA, and what the export draws of them as RGB.
+fn both(gpu: &mut Gpu, layers: &[Drawn]) -> (Vec<u8>, Vec<u8>) {
     let placed: Vec<Layer> = layers
         .iter()
         .map(|(f, t, o)| {
@@ -152,7 +155,12 @@ fn same(gpu: &mut Gpu, layers: &[(Arc<Frame>, Transform, f32)], points: &[(usize
     let drawn: Vec<(&Frame, Transform, f32)> = layers.iter().map(|(f, t, o)| (&**f, *t, *o)).collect();
     let colour = layers[0].0.colour;
     let exported = Canvas::new(SIZE, colour).compose(&drawn).unwrap();
-    let exported = rgb(&exported, colour);
+    (shown, rgb(&exported, colour))
+}
+
+/// Compares the two at points away from the edges of the patches, where filtering differs.
+fn same(gpu: &mut Gpu, layers: &[Drawn], points: &[(usize, usize)], what: &str) {
+    let (shown, exported) = both(gpu, layers);
     for &(x, y) in points {
         let i = y * SIZE.0 as usize + x;
         let (a, b) = (&shown[i * 4..][..3], &exported[i * 3..][..3]);
@@ -323,6 +331,105 @@ fn the_preview_shows_the_colours_and_places_of_the_export() {
     );
 }
 
+/// Compares the two wherever the export is one colour for two pixels around. At least `least` such pixels must show
+/// a picture and not the black behind, so that a case cannot pass by showing nothing.
+fn same_where_flat(gpu: &mut Gpu, layers: &[Drawn], least: usize, what: &str) {
+    let (shown, exported) = both(gpu, layers);
+    let (w, h) = (SIZE.0 as usize, SIZE.1 as usize);
+    let at = |x: usize, y: usize| &exported[(y * w + x) * 3..][..3];
+    let mut pictured = 0;
+    for y in 2..h - 2 {
+        for x in 2..w - 2 {
+            let b = at(x, y);
+            let flat = (y - 2..=y + 2)
+                .all(|j| (x - 2..=x + 2).all(|i| at(i, j).iter().zip(b).all(|(p, q)| p.abs_diff(*q) <= 1)));
+            if !flat {
+                continue;
+            }
+            pictured += usize::from(b.iter().any(|&v| v > 8));
+            let a = &shown[(y * w + x) * 4..][..3];
+            let off = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off <= 4, "{what} at {x},{y}: preview {a:?}, export {b:?}");
+        }
+    }
+    assert!(pictured >= least, "{what}: only {pictured} pixels to compare");
+}
+
+/// Each value of a transform is right by itself above; here they meet each other and every quarter turn.
+#[test]
+fn turns_crops_and_places_together_match_the_export() {
+    let mut gpu = Gpu::new();
+    let colour = Colour::usual(1080);
+    let mixed = Transform {
+        x: 0.1,
+        y: -0.05,
+        scale: 1.4,
+        rotate: 30.0,
+        crop: [0.1, 0.0, 0.2, 0.15],
+    };
+    let cropped = Transform {
+        crop: [0.0, 0.1, 0.3, 0.2],
+        ..Default::default()
+    };
+    let quarter = Transform {
+        rotate: 90.0,
+        scale: 1.5,
+        ..Default::default()
+    };
+    for turn in 0..4 {
+        for (name, transform) in [("mixed", mixed), ("cropped", cropped), ("quarter", quarter)] {
+            for opacity in [1.0, 0.4] {
+                let what = format!("{name}, turned {turn}, opacity {opacity}");
+                same_where_flat(&mut gpu, &[(frame(colour, turn), transform, opacity)], 60, &what);
+            }
+        }
+    }
+}
+
+/// A square, an upright and a wide picture keep their shape in the middle of the canvas.
+#[test]
+fn pictures_of_another_shape_match_the_export() {
+    let mut gpu = Gpu::new();
+    let patches = [[60, 110, 150], [180, 150, 110], [120, 110, 110], [150, 140, 160]];
+    for size in [(40, 40), (36, 64), (96, 40), (30, 18)] {
+        for turn in 0..4 {
+            let picture = picture(size, patches, Colour::usual(1080), turn);
+            let what = format!("{size:?}, turned {turn}");
+            same_where_flat(&mut gpu, &[(picture, Transform::default(), 1.0)], 60, &what);
+        }
+    }
+}
+
+/// Footage of different cameras on one canvas: each layer is converted by its own colours, over the others.
+#[test]
+fn layers_of_different_colours_match_the_export() {
+    let mut gpu = Gpu::new();
+    let kinds = [(false, false), (false, true), (true, false), (true, true)];
+    let colours = kinds.map(|(bt709, full_range)| Colour { bt709, full_range });
+    for below in colours {
+        for above in colours {
+            let small = Transform {
+                scale: 0.7,
+                x: 0.1,
+                ..Default::default()
+            };
+            let smallest = Transform {
+                scale: 0.4,
+                x: -0.2,
+                y: 0.2,
+                ..Default::default()
+            };
+            let layers = [
+                (frame(below, 0), Transform::default(), 1.0),
+                (frame(above, 2), small, 0.6),
+                (frame(below, 0), smallest, 0.8),
+            ];
+            let what = format!("{above:?} over {below:?}");
+            same_where_flat(&mut gpu, &layers, 60, &what);
+        }
+    }
+}
+
 /// Super-white and colours outside RGB are clipped once, after the layers are mixed, as in the export.
 #[test]
 fn a_layer_seen_through_keeps_what_is_brighter_than_white() {
@@ -330,6 +437,7 @@ fn a_layer_seen_through_keeps_what_is_brighter_than_white() {
     let still = Transform::default();
     let patches = [[250, 128, 128], [235, 60, 200], [5, 150, 110], [200, 200, 60]];
     let bright = picture(
+        SIZE,
         patches,
         Colour {
             bt709: true,
