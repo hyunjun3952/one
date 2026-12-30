@@ -652,9 +652,7 @@ fn running() -> Running {
         path: Default::default(),
         done: Default::default(),
         total: Default::default(),
-        cancel: Default::default(),
-        result: Default::default(),
-        thread: None,
+        work: Default::default(),
         levelled: false,
         pace: None,
     }

@@ -185,6 +185,7 @@ impl App {
             return;
         }
         let (worker, ctx, folder) = (self.update.job.worker(), self.ctx.clone(), self.data.join("update"));
+        // Not joined on exit: a stalled network must not keep the app open.
         std::thread::spawn(move || {
             match one_media::get_text(LATEST).and_then(|r| fetch(&r, &folder, || worker.cancelled())) {
                 Ok(Some(found)) => {

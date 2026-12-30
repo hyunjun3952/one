@@ -92,6 +92,7 @@ pub(crate) fn font_folders(data: &Path) -> Vec<PathBuf> {
 pub(crate) fn use_font_folders() {
     one_media::set_font_dirs(font_folders(&data_dir()));
     // Reading the names of the system's fonts takes about a second the first time: not while the picker opens.
+    // Nobody waits for it: the names are kept for whoever asks next.
     std::thread::spawn(|| drop(one_media::font_list()));
 }
 pub(crate) fn window_options() -> eframe::NativeOptions {

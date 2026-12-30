@@ -227,10 +227,10 @@ impl App {
         let worker = job.work.worker();
         let progress = job.progress.clone();
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
-        let (quitting, ctx) = (self.workers.quitting.clone(), ctx.clone());
+        let ctx = ctx.clone();
         // Joined on exit, so that the program is not left running.
         self.workers.keep(std::thread::spawn(move || {
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             worker.run(|| {
                 whisper
                     .recognise(&project, &work, purpose != Purpose::Subtitles, cancelled, |value| {
@@ -319,11 +319,11 @@ impl App {
             then: Some(then),
         };
         let (progress, worker) = (job.progress.clone(), job.work.worker());
-        let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), ctx.clone());
+        let (data, ctx) = (self.data.clone(), ctx.clone());
         // Not joined on exit: it holds no decoder, and a stalled network must not keep the app open. What it
         // leaves half done is a `.part` file or an `unpack` folder, both written over next time.
         std::thread::spawn(move || {
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             let mut report = |label: &str, done, total| {
                 *progress.locked() = (label.to_owned(), done, total);
                 ctx.request_repaint();

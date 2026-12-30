@@ -1,4 +1,5 @@
 //! The media list: import, folders, search, proxies and finding moved files.
+use crate::job::Job;
 use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
@@ -7,7 +8,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
@@ -20,13 +20,16 @@ pub enum Finished {
     Saved(PathBuf, Result<(), String>),
 }
 
+/// The files asked about and whether each is gone.
+type Looked = Result<Vec<(PathBuf, bool)>, String>;
+
 /// Which files are gone. The disk is asked on a thread every second: a network drive that is off answers only
 /// after many, and the list asks on every frame.
 #[derive(Default)]
 pub(crate) struct Gone {
     paths: HashSet<PathBuf>,
     asked: Option<Instant>,
-    answer: Option<Receiver<Vec<(PathBuf, bool)>>>,
+    answer: Option<Job<Looked>>,
 }
 
 impl Gone {
@@ -44,14 +47,9 @@ impl Gone {
 
     fn look(&mut self, media: &[Media], ctx: &egui::Context) {
         if let Some(answer) = &self.answer {
-            match answer.try_recv() {
-                Ok(found) => {
-                    for (path, gone) in found {
-                        self.set(path, gone);
-                    }
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {}
+            let Some(found) = answer.take() else { return };
+            for (path, gone) in found.into_iter().flatten() {
+                self.set(path, gone);
             }
             (self.answer, self.asked) = (None, Some(Instant::now()));
         }
@@ -63,13 +61,17 @@ impl Gone {
         if asked.is_empty() {
             return;
         }
-        let (send, answer) = channel();
-        self.answer = Some(answer);
-        let ctx = ctx.clone();
+        let job = Job::default();
+        let (worker, ctx) = (job.worker(), ctx.clone());
+        self.answer = Some(job);
+        // Not joined on exit: a drive that is off may take minutes.
         std::thread::spawn(move || {
-            let found: Vec<(PathBuf, bool)> = asked.iter().map(|(p, _)| (p.clone(), !p.exists())).collect();
-            let changed = found != asked;
-            let _ = send.send(found);
+            let mut changed = false;
+            worker.run(|| {
+                let found: Vec<(PathBuf, bool)> = asked.iter().map(|(p, _)| (p.clone(), !p.exists())).collect();
+                changed = found != asked;
+                Ok(found)
+            });
             if changed {
                 ctx.request_repaint();
             }

@@ -58,7 +58,6 @@ use startup::{
 use state::{Exporting, Library, ProxyUse, Shortcuts, Speech, View, Workers};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -364,20 +363,16 @@ impl eframe::App for App {
         }
         self.remember_servers();
         // Everything is told to stop before anything is waited for.
-        self.workers.quitting.store(true, Relaxed);
+        // Dropping a job tells its thread to stop.
+        (self.exporting.running, self.bundling) = (None, None);
+        (self.motion, self.matting) = (None, None);
+        (self.speech.listening, self.speech.fetching) = (None, None);
         self.preview.quit();
         self.close_angles();
         self.exporting.queue.clear();
-        let export = self.exporting.running.take().and_then(|mut running| {
-            // Let the export remove its partial file.
-            running.cancel.store(true, Relaxed);
-            running.thread.take()
-        });
         self.end_lines();
+        // A cancelled export removes its partial file.
         for thread in self.workers.decoding.drain(..) {
-            let _ = thread.join();
-        }
-        if let Some(thread) = export {
             let _ = thread.join();
         }
         media_panel::prune_proxies(&self.data);

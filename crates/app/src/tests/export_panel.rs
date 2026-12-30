@@ -171,13 +171,13 @@ fn the_export_window_offers_what_the_format_can_do() {
 
 /// An export that is over, as its thread leaves it.
 fn finished(app: &mut App) {
+    let work = Job::default();
+    work.worker().finish(Ok(("a.mp3".into(), None)));
     app.exporting.running = Some(Running {
         path: "a.mp3".into(),
         done: Default::default(),
         total: Default::default(),
-        cancel: Default::default(),
-        result: Arc::new(Mutex::new(Some(Ok(("a.mp3".into(), None))))),
-        thread: None,
+        work,
         levelled: false,
         pace: None,
     });
@@ -194,8 +194,8 @@ fn playback_stops_when_an_export_is_asked_for_and_not_when_its_turn_comes() {
     app.play(1);
     app.export_tick(&egui::Context::default());
     assert!(app.exporting.running.is_some() && app.speed() == 1);
-    let thread = app.exporting.running.take().and_then(|r| r.thread);
-    thread.unwrap().join().unwrap();
+    app.exporting.running = None;
+    app.workers.decoding.pop().unwrap().join().unwrap();
     let _ = std::fs::remove_dir_all(data);
 }
 

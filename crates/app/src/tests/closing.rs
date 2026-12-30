@@ -53,13 +53,8 @@ fn the_next_export_starts_without_a_drawing() {
     let mut frame = eframe::Frame::_new_kittest();
     eframe::App::logic(&mut app, &ctx, &mut frame);
     assert!(app.exporting.running.is_some());
-    app.exporting
-        .running
-        .take()
-        .and_then(|r| r.thread)
-        .unwrap()
-        .join()
-        .unwrap();
+    app.exporting.running = None;
+    app.workers.decoding.pop().unwrap().join().unwrap();
 }
 
 #[test]
@@ -157,6 +152,7 @@ fn quitting_saves_before_it_waits() {
         let _ = wait.recv_timeout(Duration::from_secs(10));
     }));
     app.play(1);
+    app.speech.listening = Some(crate::subtitles::Listening::idle(app.editor.snapshot()));
     let seen = std::thread::spawn(move || {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while !path.is_file() && std::time::Instant::now() < end {
@@ -169,5 +165,6 @@ fn quitting_saves_before_it_waits() {
     eframe::App::on_exit(&mut app);
     assert!(seen.join().unwrap(), "saved only after the wait");
     assert!(app.player.is_none(), "still playing");
+    assert!(app.speech.listening.is_none(), "still waited for as long as it takes");
     assert_eq!(load(&file).unwrap().clips().count(), 1);
 }

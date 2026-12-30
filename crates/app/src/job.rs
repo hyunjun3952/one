@@ -1,4 +1,5 @@
-//! Work on a thread of its own that a window waits for and can give up.
+//! Work on a thread of its own that a window waits for and can give up. Closing the app gives it up too, by dropping
+//! the job. Work that waits its turn goes to a `Line`; a thread that answers requests is a `Server`.
 use crate::sync::Locked;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -40,6 +41,15 @@ impl<T> Job<T> {
     pub fn take(&self) -> Option<T> {
         self.0.result.locked().take()
     }
+
+    /// Tells the thread to stop. What it comes to can still be taken.
+    pub fn cancel(&self) {
+        self.0.cancel.store(true, Relaxed);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.cancelled()
+    }
 }
 
 impl<T> Worker<T> {
@@ -54,7 +64,7 @@ impl<T> Worker<T> {
 
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
-        self.0.cancel.store(true, Relaxed);
+        self.cancel();
     }
 }
 

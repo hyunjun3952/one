@@ -7,7 +7,6 @@ use eframe::egui;
 use one_core::Look;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -86,14 +85,14 @@ impl App {
             work: Default::default(),
         };
         let (stage, worker) = (job.stage.clone(), job.work.worker());
-        let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), self.ctx.clone());
+        let (data, ctx) = (self.data.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
         self.workers.keep(std::thread::spawn(move || {
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             worker.run(|| {
                 let outcome = (|| {
                     let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());
-                    let (stop, quit) = (worker.clone(), quitting.clone());
+                    let stop = worker.clone();
                     let fetch = move || {
                         let mut fetching = |label: &str, done: u64, total: Option<u64>| {
                             let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
@@ -104,7 +103,7 @@ impl App {
                             &from,
                             (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
                             &mut fetching,
-                            &|| stop.cancelled() || quit.load(Relaxed),
+                            &|| stop.cancelled(),
                         )
                     };
                     let model = unless_cancelled(fetch, &cancelled).context("취소됨")??;

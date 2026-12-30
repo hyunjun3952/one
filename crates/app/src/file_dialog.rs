@@ -20,6 +20,7 @@ impl App {
         }
         let job = Asking::default();
         let (worker, dialog, ctx) = (job.worker(), self.file_dialog.clone(), self.ctx.clone());
+        // Not joined on exit: only the user ends it.
         std::thread::spawn(move || {
             let chosen = caught(|| show(dialog));
             worker.finish(chosen.map(|c| c.map(|chosen| Box::new(move |app: &mut App| then(app, chosen)) as Then)));

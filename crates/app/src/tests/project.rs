@@ -324,28 +324,25 @@ fn ended_threads_are_not_kept_until_exit() {
 /// and might even put its file in place.
 #[test]
 fn quitting_stops_the_export_before_waiting_for_the_rest() {
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     let mut app = App::new(
         &egui::Context::default(),
         crate::tests::support::data_dir("quit-export"),
     );
-    let cancel = Arc::new(AtomicBool::new(false));
+    let work = crate::job::Job::default();
     let (told, heard) = std::sync::mpsc::channel();
-    let seen = cancel.clone();
+    let seen = work.worker();
     app.workers.keep(std::thread::spawn(move || {
         let end = std::time::Instant::now() + Duration::from_secs(2);
-        while !seen.load(Relaxed) && std::time::Instant::now() < end {
+        while !seen.cancelled() && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = told.send(seen.load(Relaxed));
+        let _ = told.send(seen.cancelled());
     }));
     app.exporting.running = Some(crate::export_panel::Running {
         path: Default::default(),
         done: Default::default(),
         total: Default::default(),
-        cancel,
-        result: Default::default(),
-        thread: None,
+        work,
         levelled: false,
         pace: None,
     });

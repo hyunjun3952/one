@@ -193,6 +193,7 @@ impl Recording {
         let wav = Wav::create(&path, rate, 1)?;
         let (heard, loudest) = (Heard::default(), Arc::new(AtomicU32::new(0)));
         let (known, meter, file) = (heard.clone(), loudest.clone(), path.clone());
+        // Not a job: a take is never given up, and `end` waits until all of it is written.
         let writer = std::thread::spawn(move || {
             caught(|| write(sound, wav, rate, known, captured, meter))
                 .unwrap_or_else(|said| Err(anyhow::anyhow!(said)))

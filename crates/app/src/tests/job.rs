@@ -24,3 +24,20 @@ fn a_worker_that_panics_still_gives_a_result() {
     assert!(text.contains("the reader broke"), "{text}");
     assert_eq!(job.take(), None);
 }
+
+/// The window is closed, another project is opened or the app ends: the job goes, and its thread must hear of it.
+#[test]
+fn a_job_given_up_tells_its_thread_to_stop() {
+    let job: Job<u8> = Job::default();
+    let worker = job.worker();
+    assert!(!worker.cancelled());
+    drop(job);
+    assert!(worker.cancelled());
+    // Told to stop, but still there to say what became of it.
+    let job = Job::default();
+    let worker = job.worker();
+    job.cancel();
+    assert!(worker.cancelled() && job.cancelled());
+    worker.finish(1);
+    assert_eq!(job.take(), Some(1));
+}
