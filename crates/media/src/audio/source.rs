@@ -165,7 +165,15 @@ impl Source {
     }
 
     /// Puts a resampled block stamped `stamp` in the queue, through the noise filter if there is one.
-    fn hand_on(&mut self, block: frame::Audio, stamp: Option<Time>) -> Result<()> {
+    fn hand_on(&mut self, mut block: frame::Audio, stamp: Option<Time>) -> Result<()> {
+        // A damaged file of floats can hold what is no number. One would stay in every filter after it, and the
+        // encoders refuse it. The bound is far above any sound, and what is summed stays a number.
+        for bytes in block.data_mut(0).as_chunks_mut::<4>().0 {
+            let loud = f32::from_ne_bytes(*bytes).abs();
+            if loud.is_nan() || loud > 1e6 {
+                *bytes = [0; 4];
+            }
+        }
         let (mut out, pts) = self.realign(block, stamp);
         let Some(graph) = &mut self.denoise else {
             self.queue(&out, pts);

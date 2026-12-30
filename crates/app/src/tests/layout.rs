@@ -4,7 +4,7 @@ use super::*;
 fn the_layout_survives_a_restart_and_a_missing_file_gives_the_default() {
     let dir = crate::tests::support::data_dir("layout");
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(Layout::load(&dir), Layout::default());
+    assert_eq!(Layout::load(&dir).unwrap(), Layout::default());
     let layout = Layout {
         media: false,
         mixer: true,
@@ -12,8 +12,8 @@ fn the_layout_survives_a_restart_and_a_missing_file_gives_the_default() {
         sizes: [210, 240, 0],
         ..Layout::default()
     };
-    layout.save(&dir).unwrap();
-    assert_eq!(Layout::load(&dir), layout);
+    layout.save(&dir, false).unwrap();
+    assert_eq!(Layout::load(&dir).unwrap(), layout);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -40,7 +40,7 @@ fn a_damaged_layout_file_does_not_stop_the_start() {
 fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
     let dir = crate::tests::support::data_dir("prefs");
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(Prefs::load(&dir), Prefs::default());
+    assert_eq!(Prefs::load(&dir).unwrap(), Prefs::default());
     let prefs = Prefs {
         row: 96,
         zoom: 130,
@@ -57,8 +57,8 @@ fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
         mbps: Some(22.5),
         updates: false,
     };
-    prefs.save(&dir).unwrap();
-    assert_eq!(Prefs::load(&dir), prefs);
+    prefs.save(&dir, false).unwrap();
+    assert_eq!(Prefs::load(&dir).unwrap(), prefs);
     assert_eq!(Prefs::parse("recent=Gone,Undo\njunk").recent, [Action::Undo]);
     assert!(Prefs::parse("recent=").recent.is_empty());
     assert_eq!(Prefs::parse("microphone=nonsense").microphone, None);
@@ -104,4 +104,30 @@ fn the_longest_volume_fits_the_inspector_at_its_default_width() {
         }
         assert!(used <= room, "{db} dB takes {used}");
     }
+}
+
+/// A backup or a virus scanner that holds the files while the program starts.
+#[test]
+#[cfg(windows)]
+fn settings_that_could_not_be_read_are_not_written_over() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = crate::tests::support::data_dir("settings-held");
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = [Layout::FILE, Prefs::FILE].map(|name| dir.join(name));
+    std::fs::write(&files[0], "mixer=true\n").unwrap();
+    std::fs::write(&files[1], "theme=Light\n").unwrap();
+    let held = files
+        .each_ref()
+        .map(|file| std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap());
+    let mut app = App::new(&egui::Context::default(), dir.clone());
+    drop(held);
+    app.view.media = false;
+    app.keep_layout();
+    assert!(crate::tests::probe::failure(&app).contains("화면 배치 저장 실패"));
+    app.run(Action::UiLarger);
+    app.keep_prefs();
+    assert!(crate::tests::probe::failure(&app).contains("설정 저장 실패"));
+    assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "mixer=true\n");
+    assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), "theme=Light\n");
+    std::fs::remove_dir_all(dir).unwrap();
 }

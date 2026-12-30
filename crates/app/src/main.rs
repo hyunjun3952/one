@@ -146,13 +146,19 @@ impl App {
         let network = network::Network::load(&data);
         let (editor, error, held) = Editor::restore(&data, &network);
         let errors: Errors = Arc::new(Mutex::new(error));
-        let layout = Layout::load(&data);
+        let (layout, prefs) = (Layout::load(&data), layout::Prefs::load(&data));
+        let (unread_layout, unread_prefs) = (layout.is_err(), prefs.is_err());
+        let layout = layout.unwrap_or_default();
         let mut app = Self {
             ctx: ctx.clone(),
             preview: Preview::new(ctx.clone(), errors.clone()),
             shortcuts: Shortcuts::new(Keymap::load(&data)),
             presets: presets::Presets::load(&data),
-            view: View::new(layout),
+            view: View {
+                unread_layout,
+                unread_prefs,
+                ..View::new(layout)
+            },
             data,
             editor,
             errors,
@@ -200,7 +206,7 @@ impl App {
             quit_confirmed: false,
         };
         app.apply_layout(layout);
-        app.apply_prefs(layout::Prefs::load(&app.data));
+        app.apply_prefs(prefs.unwrap_or_default());
         if let Some(held) = held {
             app.open_project_at(held);
         }

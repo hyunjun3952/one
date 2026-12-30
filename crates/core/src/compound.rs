@@ -396,7 +396,9 @@ impl Project {
     /// the same for each use.
     fn bring_media(&mut self, inner: &Project, media: u32, brought: &mut HashMap<u32, u32>) -> u32 {
         let m = inner.media(media).unwrap();
-        if m.generated.is_none() && self.media(media).is_some() {
+        // One that someone else wrote may give the id to another file here.
+        let same = |o: &Media| o.generated.is_none() && same_path(&o.path, &m.path);
+        if m.generated.is_none() && self.media(media).is_some_and(same) {
             return media;
         }
         // A file imported inside may be listed here already.

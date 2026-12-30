@@ -12,6 +12,7 @@ use ffmpeg_next as ff;
 use filters::{filters, vignette};
 pub use lut::Lut;
 use one_core::{Key, Look, Mask};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,7 +71,7 @@ fn bake(colour: Colour, look: &Look, lut: Option<&Lut>) -> Baked {
         let (b, r) = (cb - 128.0, cr - 128.0);
         [y, 128.0 + b * cos - r * sin, 128.0 + b * sin + r * cos, 0.0]
     };
-    Baked((0..GRID * GRID * GRID).map(point).collect())
+    Baked((0..GRID * GRID * GRID).into_par_iter().map(point).collect())
 }
 
 /// Lift moves the shadows most, gain the highlights, gamma the middle.

@@ -31,14 +31,19 @@ fn put<T>(list: &mut Vec<(String, T)>, name: &str, value: T) -> bool {
 }
 
 impl Presets {
-    /// A missing file gives none. A damaged one is moved to `presets.json.broken` first, so that the next
-    /// save does not write over what was in it.
+    /// A missing file gives none. A damaged one is first moved to `presets.json.broken`, or beside an earlier one of
+    /// that name, so that the next save does not write over what was in it.
     pub fn load(data: &Path) -> Self {
         let path = data.join(FILE);
         let unread = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(presets) => return presets,
-                Err(_) => std::fs::rename(&path, path.with_extension("json.broken")).is_err(),
+                Err(_) => {
+                    let numbered = (2..).map(|n| format!("json.broken-{n}"));
+                    let mut names = std::iter::once("json.broken".to_owned()).chain(numbered);
+                    let free = names.find_map(|name| Some(path.with_extension(name)).filter(|p| !p.exists()));
+                    std::fs::rename(&path, free.expect("a free number")).is_err()
+                }
             },
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         };

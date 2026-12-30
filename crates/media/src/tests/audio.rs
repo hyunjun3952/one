@@ -535,3 +535,36 @@ fn sound_that_begins_late_waits_without_memory_for_the_silence() {
     drop(source);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn a_sample_that_is_no_number_is_only_silent_itself() {
+    crate::init().unwrap();
+    for (i, bad) in [f32::NAN, f32::INFINITY, f32::MAX].into_iter().enumerate() {
+        let mut samples = vec![0.5; 48_000];
+        samples[10_000] = bad;
+        let path = std::env::temp_dir().join(format!("one-audio-nan-{i}-{}.wav", std::process::id()));
+        let bytes: Vec<u8> = samples.iter().flat_map(|s: &f32| s.to_le_bytes()).collect();
+        let size = bytes.len() as u32;
+        let mut wav = [
+            &b"RIFF"[..],
+            &(size + 36).to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+        ]
+        .concat();
+        // Floats, one channel, 48 kHz.
+        wav.extend([3u16, 1].iter().flat_map(|v| v.to_le_bytes()));
+        wav.extend([48_000u32, 192_000].iter().flat_map(|v| v.to_le_bytes()));
+        wav.extend([4u16, 32].iter().flat_map(|v| v.to_le_bytes()));
+        std::fs::write(&path, [&wav, &b"data"[..], &size.to_le_bytes(), &bytes].concat()).unwrap();
+        let mut p = Project::default();
+        let id = p.add_media(path.clone(), SECOND, None, 1);
+        p.append(id).unwrap();
+        // The equalizer remembers what went through it.
+        p.tracks[1].mix.low = 3.0;
+        let mixed = Mixer::new(48_000).mix(&p, 0, 48_000).unwrap();
+        assert!(mixed.iter().all(|s| s.is_finite()), "{bad}");
+        assert!(mixed[90_000].abs() > 0.1, "{bad}: silent to the end");
+        std::fs::remove_file(path).unwrap();
+    }
+}

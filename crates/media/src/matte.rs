@@ -155,7 +155,12 @@ pub fn find_person(
             while batch.len() < cores()
                 && let Some(frame) = next.take()
             {
-                next = cursor.advance()?.filter(|f| f.pts < range.1);
+                next = cursor.advance()?;
+                // Matroska may give one time to several pictures, and a matte is found by its time.
+                while next.as_ref().is_some_and(|f| f.pts == frame.pts) {
+                    next = cursor.advance()?;
+                }
+                next = next.filter(|f| f.pts < range.1);
                 done += 1;
                 let known = old
                     .as_mut()

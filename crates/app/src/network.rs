@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Network {
     /// The servers that were agreed to or that the user took files from.
     known: Vec<String>,
+    /// There is a file that could not be read: it is not written over.
+    unread: bool,
     /// The servers that are asked about, and what waits for the answer.
     pub question: Option<(Vec<String>, Then)>,
 }
@@ -17,9 +19,13 @@ const FILE: &str = "servers.json";
 
 impl Network {
     pub fn load(data: &Path) -> Self {
-        let known = std::fs::read(data.join(FILE)).ok();
+        let file = std::fs::read(data.join(FILE));
         Self {
-            known: known.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            unread: file.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound),
+            known: file
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
             question: None,
         }
     }
@@ -39,6 +45,9 @@ impl Network {
             return Ok(());
         }
         self.known.extend(servers);
+        if self.unread {
+            return Err(crate::keys::unread());
+        }
         let text = serde_json::to_string_pretty(&self.known).map_err(std::io::Error::other)?;
         one_core::write_whole(&data.join(FILE), text)
     }

@@ -1,7 +1,8 @@
 use super::*;
 use crate::keys::Action;
 use one_core::{Look, SECOND, VideoInfo};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::channel;
 use std::time::Instant;
 
 /// Two one colour cameras of 4 s, made one multicam.
@@ -157,28 +158,35 @@ fn a_picture_drawn_for_other_cameras_is_not_shown() {
 fn closing_the_window_does_not_wait_for_a_slow_camera() {
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, crate::tests::support::data_dir("angles-close"));
-    let draw = |wanted: &[Want], quit: &AtomicBool| {
+    let (go, wait) = channel::<()>();
+    let read = Arc::new(AtomicUsize::new(0));
+    let count = read.clone();
+    let draw = move |wanted: &[Want], quit: &AtomicBool| {
         let mut pictures = Vec::new();
         for _ in wanted {
             if quit.load(Relaxed) {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(300));
+            count.fetch_add(1, Relaxed);
+            let _ = wait.recv_timeout(Duration::from_secs(10));
             pictures.push(None);
         }
         Some(pictures)
     };
     let mut grid = Grid::drawing(ctx, draw);
     grid.request((0..5).map(|i| want(&i.to_string())).collect());
-    std::thread::sleep(Duration::from_millis(50));
+    while read.load(Relaxed) == 0 {
+        std::thread::yield_now();
+    }
     app.angle_grid = Some(grid);
     let began = Instant::now();
     app.close_angles();
-    assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
+    assert!(began.elapsed() < Duration::from_secs(5), "waited for the camera");
     assert!(app.angle_grid.is_none());
+    drop(go);
     let thread = app.workers.decoding.pop().expect("waited for on exit");
     thread.join().unwrap();
-    assert!(began.elapsed() < Duration::from_secs(1), "all five cameras were read");
+    assert_eq!(read.load(Relaxed), 1, "the other cameras were read too");
 }
 
 #[test]

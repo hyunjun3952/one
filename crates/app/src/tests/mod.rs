@@ -39,7 +39,7 @@ fn the_size_of_the_interface_is_changed_by_actions_and_kept() {
     output.textures_delta.clear();
     assert_eq!(ctx.zoom_factor(), 1.2);
     app.keep_prefs();
-    assert_eq!(layout::Prefs::load(&app.data).zoom, 120);
+    assert_eq!(layout::Prefs::load(&app.data).unwrap().zoom, 120);
     for _ in 0..30 {
         app.run(Action::UiSmaller);
     }
@@ -72,7 +72,10 @@ fn the_theme_is_dark_until_another_is_chosen_and_then_kept() {
         assert_eq!(app.ctx.theme(), system, "it follows the system while the app runs");
     }
     app.keep_prefs();
-    assert_eq!(layout::Prefs::load(&app.data).theme, egui::ThemePreference::System);
+    assert_eq!(
+        layout::Prefs::load(&app.data).unwrap().theme,
+        egui::ThemePreference::System
+    );
     app.run(Action::ThemeLight);
     frame_under(&mut app, Dark);
     assert_eq!(app.ctx.theme(), Light);

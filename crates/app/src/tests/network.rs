@@ -113,3 +113,20 @@ fn a_server_is_shown_in_quotes_without_what_would_break_the_line() {
         assert!(shown.iter().any(|(text, _)| text == wanted), "{wanted} in {shown:?}");
     }
 }
+
+/// A backup or a virus scanner that holds the file while the program starts.
+#[test]
+#[cfg(windows)]
+fn servers_that_could_not_be_read_are_not_written_over() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let data = crate::tests::support::data_dir("servers-held");
+    std::fs::create_dir_all(&data).unwrap();
+    Network::load(&data).remember(vec!["kept".to_owned()], &data).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let held = options.read(true).share_mode(0).open(data.join(FILE)).unwrap();
+    let mut unread = Network::load(&data);
+    drop(held);
+    assert!(unread.remember(vec!["new".to_owned()], &data).is_err());
+    assert_eq!(unread.known, ["new"], "agreed to until the program ends");
+    assert_eq!(Network::load(&data).known, ["kept"]);
+}

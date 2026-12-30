@@ -622,6 +622,20 @@ fn a_nested_clip_pasted_after_its_sequence_got_shorter_fits_it() {
 }
 
 /// A file imported again inside a sequence is the same file when it comes out.
+/// A file someone else wrote may give one number to two files.
+#[test]
+fn unnesting_does_not_take_another_file_of_the_same_number() {
+    let (mut p, _, v) = one_recording();
+    let nested = p.nest(&[v]).unwrap();
+    let media = p.group(nested).next().unwrap().media;
+    let mut inner = p.open_sequence(media).unwrap();
+    inner.media[0].path = "inside.mkv".into();
+    p.set_sequence(media, inner);
+    assert!(p.unnest(nested));
+    let shown: Vec<_> = p.clips().map(|c| p.media(c.media).unwrap().path.clone()).collect();
+    assert!(shown.iter().all(|path| path.as_os_str() == "inside.mkv"), "{shown:?}");
+}
+
 #[test]
 fn unnesting_does_not_list_a_file_twice() {
     let (mut p, _, v) = one_recording();
