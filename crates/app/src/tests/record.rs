@@ -254,3 +254,24 @@ fn a_pause_or_a_jump_ends_the_take_and_playback_that_stops_by_itself_does_not() 
     app.run(Action::PlayPause);
     assert!(!app.recording() && app.speed() == 0);
 }
+
+/// Asking takes a while on some systems, so not on every frame; a chosen microphone can be tried whatever they say.
+#[test]
+fn a_microphone_is_asked_for_now_and_then_and_a_chosen_one_is_usable() {
+    let mut microphone = Microphone::default();
+    assert!(microphone.usable());
+    let now = Instant::now();
+    (microphone.there, microphone.asked) = (false, Some(now));
+    microphone.look();
+    assert!(
+        !microphone.usable() && microphone.asked == Some(now),
+        "asked again at once"
+    );
+    microphone.asked = now.checked_sub(std::time::Duration::from_secs(3));
+    microphone.look();
+    assert!(microphone.asked.is_some_and(|t| t >= now), "not asked again");
+    microphone.there = false;
+    assert!(!microphone.usable());
+    microphone.chosen = Some(cpal::DeviceId::new(cpal::default_host().id(), "x"));
+    assert!(microphone.usable());
+}

@@ -23,19 +23,34 @@ pub fn ranked(found: Vec<Action>, recent: &[Action]) -> Vec<Action> {
     ranked
 }
 
-/// `action` as the latest of `recent`, once.
-fn used(recent: &mut Vec<Action>, action: Action) {
-    recent.retain(|&a| a != action);
-    recent.insert(0, action);
-    recent.truncate(REMEMBERED);
+#[derive(Default)]
+pub(crate) struct Palette {
+    /// What is typed in it; None when it is closed.
+    pub query: Option<String>,
+    /// What it ran lately, latest first.
+    pub recent: Vec<Action>,
+}
+
+impl Palette {
+    /// Opens it, or closes it when it is open.
+    pub fn toggle(&mut self) {
+        self.query = self.query.is_none().then(String::new);
+    }
+
+    /// `action` as the latest, once.
+    fn used(&mut self, action: Action) {
+        self.recent.retain(|&a| a != action);
+        self.recent.insert(0, action);
+        self.recent.truncate(REMEMBERED);
+    }
 }
 
 impl App {
     pub fn palette_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut query) = self.palette.take() else {
+        let Some(mut query) = self.palette.query.take() else {
             return;
         };
-        let found = ranked(matches(&query), &self.palette_recent);
+        let found = ranked(matches(&query), &self.palette.recent);
         let found: Vec<Action> = found.into_iter().filter(|&a| self.can(a)).collect();
         let (mut run, mut close) = (None, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
         let window = egui::Window::new("명령")
@@ -84,10 +99,10 @@ impl App {
             close |= !window.response.rect.contains(at);
         }
         if run.is_none() && !close {
-            self.palette = Some(query);
+            self.palette.query = Some(query);
         }
         if let Some(action) = run {
-            used(&mut self.palette_recent, action);
+            self.palette.used(action);
             self.run(action);
         }
     }

@@ -107,14 +107,8 @@ struct App {
     copied: Copied,
     /// Playhead, selection and in and out marks to come back to, one for each sequence that was opened.
     returns: Vec<(Time, Vec<u32>, timeline::Marks)>,
-    /// What is typed in the command palette; None when it is closed.
-    palette: Option<String>,
-    /// What the palette ran lately, latest first.
-    palette_recent: Vec<Action>,
-    /// Whether there is a microphone, and when that was last asked.
-    microphone: bool,
-    recording_input: Option<cpal::DeviceId>,
-    microphone_asked: Option<std::time::Instant>,
+    palette: palette::Palette,
+    microphone: record::Microphone,
     recording: Option<record::Recording>,
     overlay: subtitles::Overlay,
     presets: presets::Presets,
@@ -184,11 +178,8 @@ impl App {
             speech: Default::default(),
             copied: Default::default(),
             returns: Vec::new(),
-            palette: None,
-            palette_recent: Vec::new(),
-            microphone: true,
-            recording_input: None,
-            microphone_asked: None,
+            palette: Default::default(),
+            microphone: Default::default(),
             recording: None,
             overlay: Default::default(),
             preset_name: String::new(),
@@ -292,10 +283,7 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.open_files(dropped);
         }
-        // Asked again now and then: one may be plugged in while the editor is open.
-        if self.microphone_asked.is_none_or(|t| t.elapsed().as_secs() >= 2) {
-            (self.microphone, self.microphone_asked) = (record::microphone(), Some(std::time::Instant::now()));
-        }
+        self.microphone.look();
         self.keyboard(&ctx);
         self.run_picked();
         self.analyze(&ctx);

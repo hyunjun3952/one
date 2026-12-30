@@ -322,7 +322,7 @@ impl App {
                 self.recording.is_none() && media.is_some_and(|m| m.is_footage())
             }
             InsertSource | AppendSource | CloseSource => self.source.is_some(),
-            Record => self.recording() || self.microphone || self.recording_input.is_some(),
+            Record => self.recording() || self.microphone.usable(),
             RippleDelete | Delete => selected || self.timeline.cue.is_some() || !self.picked_media().is_empty(),
             Cut | Copy | Duplicate | Unlink | Nest => selected,
             LayerUp | LayerDown => selected && !self.picture_groups().is_empty(),

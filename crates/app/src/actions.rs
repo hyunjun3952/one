@@ -135,7 +135,7 @@ impl App {
             Action::Record => self.toggle_recording(),
             Action::Fullscreen => self.view.fullscreen ^= true,
             Action::Shortcuts => self.shortcuts.window ^= true,
-            Action::Palette => self.palette = self.palette.is_none().then(String::new),
+            Action::Palette => self.palette.toggle(),
             Action::OpenSource => {
                 if let Some(media) = target.and_then(|id| self.editor.project().clip(id)).map(|c| c.media) {
                     self.open_source(media);

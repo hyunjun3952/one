@@ -260,9 +260,9 @@ impl App {
             theme: self.theme(),
             language: self.speech.language.clone(),
             closed: self.view.closed.clone(),
-            recent: self.palette_recent.clone(),
+            recent: self.palette.recent.clone(),
             proxies: self.proxy.on,
-            microphone: self.recording_input.clone(),
+            microphone: self.microphone.chosen.clone(),
             codec: self.exporting.codec,
             mbps: self.exporting.mbps,
             updates: !self.update.off,
@@ -277,11 +277,11 @@ impl App {
         self.speech.language = prefs.language.clone();
         self.looping = prefs.looping;
         self.timeline.row = f32::from(prefs.row).clamp(crate::timeline::ROW, crate::timeline::ROW_MAX);
-        self.palette_recent = prefs.recent.clone();
+        self.palette.recent = prefs.recent.clone();
         self.view.closed = prefs.closed.clone();
         self.proxy.on = prefs.proxies;
         self.update.off = !prefs.updates;
-        self.recording_input = prefs.microphone.clone();
+        self.microphone.chosen = prefs.microphone.clone();
         (self.exporting.codec, self.exporting.mbps) = (prefs.codec, prefs.mbps);
         self.view.saved_prefs = prefs;
     }

@@ -737,9 +737,9 @@ fn the_shortcut_window_can_be_searched() {
 #[test]
 fn without_a_microphone_recording_is_off_and_says_why() {
     let mut app = app("no-mic");
-    app.microphone = false;
+    app.microphone.there = false;
     assert!(!app.can(Action::Record));
-    app.microphone = true;
+    app.microphone.there = true;
     assert!(app.can(Action::Record));
 }
 

@@ -42,9 +42,38 @@ fn failed(errors: &crate::playback::Errors, lost: &AtomicBool, e: cpal::Error) {
     }
 }
 
-/// Whether there is a microphone to record.
-pub(crate) fn microphone() -> bool {
-    cpal::default_host().default_input_device().is_some()
+/// What a take is recorded with.
+pub(crate) struct Microphone {
+    /// The one chosen by the user. None for the one of the system.
+    pub chosen: Option<cpal::DeviceId>,
+    /// Whether the system has one, and when that was last asked.
+    pub there: bool,
+    asked: Option<Instant>,
+}
+
+impl Default for Microphone {
+    /// There is one until the system says otherwise.
+    fn default() -> Self {
+        Self {
+            chosen: None,
+            there: true,
+            asked: None,
+        }
+    }
+}
+
+impl Microphone {
+    /// Asks the system now and then: one may be plugged in while the editor is open.
+    pub fn look(&mut self) {
+        if self.asked.is_none_or(|t| t.elapsed().as_secs() >= 2) {
+            self.there = cpal::default_host().default_input_device().is_some();
+            self.asked = Some(Instant::now());
+        }
+    }
+
+    pub fn usable(&self) -> bool {
+        self.there || self.chosen.is_some()
+    }
 }
 
 /// `block` with the front taken off, or silence put before it, as far as `lead` still asks.
@@ -243,10 +272,10 @@ impl App {
         }
         ui.menu_button("마이크", |ui| {
             if ui
-                .selectable_label(self.recording_input.is_none(), "시스템 기본 마이크")
+                .selectable_label(self.microphone.chosen.is_none(), "시스템 기본 마이크")
                 .clicked()
             {
-                self.recording_input = None;
+                self.microphone.chosen = None;
                 ui.close();
             }
             match cpal::default_host().input_devices() {
@@ -255,9 +284,9 @@ impl App {
                         let (Ok(id), Ok(description)) = (device.id(), device.description()) else {
                             continue;
                         };
-                        let selected = self.recording_input.as_ref() == Some(&id);
+                        let selected = self.microphone.chosen.as_ref() == Some(&id);
                         if ui.selectable_label(selected, description.name()).clicked() {
-                            self.recording_input = Some(id);
+                            self.microphone.chosen = Some(id);
                             ui.close();
                         }
                     }
@@ -300,7 +329,12 @@ impl App {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        match Recording::open(path, self.playhead, self.errors.clone(), self.recording_input.as_ref()) {
+        match Recording::open(
+            path,
+            self.playhead,
+            self.errors.clone(),
+            self.microphone.chosen.as_ref(),
+        ) {
             Ok(running) => {
                 self.recording = Some(running);
                 // Playing from the end would jump back to the start.
