@@ -65,6 +65,7 @@
 - 단계마다 `ci`, 마지막에 `check`, `gpu`, `audio`, `package`(ZIP만), 실제 다운로드가 통과했다. PR의 CI는
   Windows와 Linux에서 통과했다.
 - `gpu`는 첫 실행에서 `closing_the_window_does_not_wait_for_a_slow_camera`가 실패했고 다시 돌려 통과했다.
-- `verify-one`의 기본 순서는 `main`과 branch 모두 Import 창이 뜨지 않아 중단됐다. 원인은 모른다. 파일을
+- `verify-one`의 기본 순서는 `main`과 branch 모두 Import 창이 뜨지 않아 중단됐다. 뒤에 찾은 원인은 앱이 아니라 `drive.ps1`이다:
+  파일 창을 대신 띄우는 프로그램의 단추 이름이 `Select`인데 찾지 않았다. 그때는 파일을
   명령줄로 넘기는 임시 순서에서는 두 build의 증거 파일 55개가 같았다.
 - `bench`에서 성능 저하를 찾지 못했다.

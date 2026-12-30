@@ -284,7 +284,7 @@ switch ($Command) {
             $field = $parts | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and
                 $_.Current.Name -match '^(File name|파일 이름)' } | Select-Object -First 1
             $go = $parts | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
-                $_.Current.Name -match '^(Save|Open|저장|열기)' } | Select-Object -First 1
+                $_.Current.Name -match '^(Save|Open|Select|저장|열기)' } | Select-Object -First 1
         } while (-not ($field -and $go) -and (Get-Date) -lt $until)
         if (-not ($field -and $go)) { throw 'no file dialog' }
         $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($File)
