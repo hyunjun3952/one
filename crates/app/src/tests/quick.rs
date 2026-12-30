@@ -21,9 +21,9 @@ fn app(name: &str) -> App {
 fn zoom_animates_the_picture_under_the_playhead_in_one_undo_step() {
     let mut app = app("zoom");
     app.zoom_clip(Zoom::SlowIn);
-    assert_eq!(app.editor.project.tracks[0].clips[0].keys.len(), 2);
+    assert_eq!(app.editor.project().tracks[0].clips[0].keys.len(), 2);
     app.editor.undo();
-    assert!(app.editor.project.tracks[0].clips[0].keys.is_empty());
+    assert!(app.editor.project().tracks[0].clips[0].keys.is_empty());
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn a_choice_from_the_clip_menu_is_done_once() {
     app.timeline.picked = Some(Pick::Zoom(Zoom::SlowOut));
     app.run_picked();
     assert!(app.timeline.picked.is_none());
-    assert_eq!(app.editor.project.tracks[0].clips[0].keys.len(), 2);
+    assert_eq!(app.editor.project().tracks[0].clips[0].keys.len(), 2);
     app.timeline.picked = Some(Pick::Do(crate::keys::Action::Shortcuts));
     app.run_picked();
     assert!(app.shortcuts.window);
@@ -44,7 +44,7 @@ fn number_keys_cut_between_the_cameras_of_a_multicam() {
     let noise: Vec<u8> = (0..4000u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
         .collect();
-    let a = app.editor.project.tracks[0].clips[0].media;
+    let a = app.editor.project().tracks[0].clips[0].media;
     let mut b = 0;
     app.editor.edit(|p| {
         b = p.add_media("b.mp4".into(), 10 * SECOND, p.media(a).unwrap().video.clone(), 1);
@@ -53,12 +53,12 @@ fn number_keys_cut_between_the_cameras_of_a_multicam() {
     // `b` was started 0.7 s after `a`.
     app.library.peaks.insert((a, 0), noise.clone());
     app.library.peaks.insert((b, 0), noise[70..].to_vec());
-    let p = &app.editor.project;
+    let p = app.editor.project();
     app.timeline.selected = [a, b].map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();
     app.run(Action::MakeMulticam);
     app.playhead = 3 * SECOND;
     app.run(Action::Angle2);
-    let shown = |app: &App, t| app.editor.project.visible(t).unwrap().media;
+    let shown = |app: &App, t| app.editor.project().visible(t).unwrap().media;
     assert_eq!((shown(&app, 2 * SECOND), shown(&app, 3 * SECOND)), (a, b));
     app.run(Action::WholeAngle1);
     assert_eq!(shown(&app, 3 * SECOND), a);
@@ -69,16 +69,16 @@ fn number_keys_cut_between_the_cameras_of_a_multicam() {
 #[test]
 fn sound_is_only_lined_up_for_two_sound_clips() {
     let mut app = app("sync");
-    let video = app.editor.project.tracks[0].clips[0].id;
-    let sound = app.editor.project.tracks[1].clips[0].id;
-    let before = app.editor.project.clone();
+    let video = app.editor.project().tracks[0].clips[0].id;
+    let sound = app.editor.project().tracks[1].clips[0].id;
+    let before = app.editor.project().clone();
     app.timeline.selected = vec![sound];
     app.sync_sound();
     assert!(crate::tests::probe::failure(&app).contains("두 개를 선택"));
     app.timeline.selected = vec![video, sound];
     app.sync_sound();
     assert!(crate::tests::probe::failure(&app).contains("소리 클립만"));
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn lining_up_sound_says_how_it_went() {
         p.append(a);
         p.overlay(b, 0);
     });
-    let p = &app.editor.project;
+    let p = app.editor.project();
     app.timeline.selected = [a, b].map(|m| p.clips().find(|c| c.media == m).unwrap().id).to_vec();
     app.sync_sound();
     assert!(crate::tests::probe::failure(&app).contains("분석 중"));
@@ -128,16 +128,16 @@ fn lining_up_sound_says_how_it_went() {
 #[test]
 fn an_angle_key_away_from_any_multicam_says_so() {
     let mut app = app("no-multicam");
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     app.show_angle(1, false);
     assert!(app.message.contains("멀티캠 클립이 없습니다"), "{}", app.message);
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
 }
 
 #[test]
 fn zooming_a_sound_clip_asks_for_a_picture() {
     let mut app = app("zoom-sound");
-    app.timeline.selected = vec![app.editor.project.tracks[1].clips[0].id];
+    app.timeline.selected = vec![app.editor.project().tracks[1].clips[0].id];
     app.zoom_clip(Zoom::SlowIn);
     assert!(crate::tests::probe::failure(&app).contains("영상 클립을 선택하세요"));
 }
@@ -147,11 +147,11 @@ fn zooming_a_sound_clip_asks_for_a_picture() {
 #[test]
 fn the_clip_menu_does_not_edit_the_timeline_while_a_source_is_shown() {
     let mut app = app("in-source");
-    let media = app.editor.project.media[0].id;
+    let media = app.editor.project().media[0].id;
     app.open_source(media);
     assert!(app.source.is_some(), "the source did not open");
-    let keys = |app: &App| app.editor.project.tracks[0].clips[0].keys.len();
-    let before = app.editor.revision;
+    let keys = |app: &App| app.editor.project().tracks[0].clips[0].keys.len();
+    let before = app.editor.revision();
     for pick in [
         crate::timeline::Pick::Zoom(Zoom::SlowIn),
         crate::timeline::Pick::SyncSound,
@@ -161,7 +161,7 @@ fn the_clip_menu_does_not_edit_the_timeline_while_a_source_is_shown() {
         app.run_picked();
     }
     assert_eq!(
-        (keys(&app), app.editor.revision),
+        (keys(&app), app.editor.revision()),
         (0, before),
         "the timeline was edited behind the source"
     );
@@ -178,8 +178,8 @@ fn the_clip_menu_does_not_edit_the_timeline_while_a_source_is_shown() {
 #[test]
 fn dropping_the_keys_that_steady_a_clip_is_told_about() {
     let mut app = app("steady");
-    let clip = app.editor.project.clips().next().unwrap().id;
-    let group = app.editor.project.clip(clip).unwrap().group;
+    let clip = app.editor.project().clips().next().unwrap().id;
+    let group = app.editor.project().clip(clip).unwrap().group;
     let key = one_core::Keyframe {
         at: 0,
         transform: Default::default(),
@@ -191,7 +191,7 @@ fn dropping_the_keys_that_steady_a_clip_is_told_about() {
     app.editor.edit(|p| {
         p.set_speed(group, -100);
     });
-    assert!(app.editor.project.clip(clip).unwrap().keys.is_empty());
+    assert!(app.editor.project().clip(clip).unwrap().keys.is_empty());
     app.follow_edits();
     assert!(app.message.contains("손떨림 보정"), "said nothing: {}", app.message);
     let _ = std::fs::remove_dir_all(&app.data);

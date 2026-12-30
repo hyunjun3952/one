@@ -286,7 +286,7 @@ impl App {
         let nested = (self.editor.nested(), "자막은 중첩 밖에서 넣습니다");
         let empty = (!self.filled(), NOTHING_ON_THE_TIMELINE);
         let listening = (self.speech.listening.is_some(), "음성 인식 중입니다");
-        let no_subtitles = (self.editor.project.subtitles.is_empty(), "자막이 없습니다");
+        let no_subtitles = (self.editor.project().subtitles.is_empty(), "자막이 없습니다");
         if nested.0 {
             ui.disable();
         }
@@ -377,7 +377,7 @@ impl App {
 
     /// Whether there is anything on the timeline.
     fn filled(&self) -> bool {
-        self.editor.project.duration() > 0
+        self.editor.project().duration() > 0
     }
 
     pub(super) fn actions(&mut self, ui: &mut egui::Ui, groups: Groups) {

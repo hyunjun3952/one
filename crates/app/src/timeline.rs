@@ -252,7 +252,7 @@ impl Timeline {
     /// nothing is.
     pub(crate) fn open_clip_menu(&mut self, editor: &Editor) {
         if self.selected.is_empty() {
-            self.selected = editor.project.clips().map(|c| c.id).take(1).collect();
+            self.selected = editor.project().clips().map(|c| c.id).take(1).collect();
         }
         self.menu = Menu::Clip;
         self.open_menu = true;
@@ -319,7 +319,7 @@ impl Timeline {
     fn rows(editor: &Editor) -> Vec<(usize, String)> {
         let of = |kind| {
             editor
-                .project
+                .project()
                 .tracks
                 .iter()
                 .enumerate()
@@ -396,10 +396,10 @@ impl Timeline {
         }
         // Not while something is dragged: the tracks would move away from under the pointer.
         if playing || *playhead != self.followed && self.drag.is_none() {
-            self.scroll = follow(self.scroll, self.span(width), *playhead, editor.project.duration());
+            self.scroll = follow(self.scroll, self.span(width), *playhead, editor.project().duration());
         }
-        self.scroll_at_side(ui, &response, area, editor.project.duration());
-        self.scroll = self.scroll.clamp(0, editor.project.duration());
+        self.scroll_at_side(ui, &response, area, editor.project().duration());
+        self.scroll = self.scroll.clamp(0, editor.project().duration());
 
         let top = self.row_top(area, rows.len());
         // The scroll bar stays at the bottom of what is in sight, only when the film runs past the view.
@@ -407,14 +407,14 @@ impl Timeline {
             pos2(area.left() + HEADER, area.bottom().min(ui.clip_rect().bottom()) - BAR),
             pos2(area.right(), area.bottom().min(ui.clip_rect().bottom())),
         );
-        let bar = (editor.project.duration() > self.span(width)).then_some(bar);
+        let bar = (editor.project().duration() > self.span(width)).then_some(bar);
         if response.secondary_clicked()
             // Not in the middle of a drag: the release that ends it would be swallowed.
             && self.drag.is_none()
             && let Some(p) = response.interact_pointer_pos()
         {
             self.right_click(area, &rows, editor, playhead, p);
-        } else if !self.interact_bar(ui, &response, bar, editor.project.duration())
+        } else if !self.interact_bar(ui, &response, bar, editor.project().duration())
             && !self.interact_cues(ui, &response, area, top, editor)
         {
             self.interact(ui, &response, area, &rows, editor, playhead);
@@ -422,7 +422,7 @@ impl Timeline {
         // An undo or a cut may have moved the selected subtitle or taken it away.
         self.cue = self
             .cue
-            .filter(|&at| editor.project.subtitles.iter().any(|c| c.start == at));
+            .filter(|&at| editor.project().subtitles.iter().any(|c| c.start == at));
         self.followed = *playhead;
         self.scrubbing = matches!(self.drag, Some(Drag::Scrub)) && response.dragged();
         if self.open_menu {
@@ -436,11 +436,11 @@ impl Timeline {
         }
         self.paint(ui, area, &rows, editor, art, *playhead);
         if let Some(bar) = bar {
-            self.paint_bar(ui, bar, editor.project.duration());
+            self.paint_bar(ui, bar, editor.project().duration());
         }
         self.header_tips(ui, area, &rows, editor);
         // With nothing imported the preview already says what to do.
-        if editor.project.duration() == 0 && !editor.project.media.is_empty() {
+        if editor.project().duration() == 0 && !editor.project().media.is_empty() {
             let at = pos2(area.left() + HEADER + 16.0, area.top() + RULER + self.row / 2.0);
             let (font, ink) = (egui::FontId::proportional(12.0), ui.visuals().weak_text_color());
             let hint = "여기에 클립을 끌어다 놓기";

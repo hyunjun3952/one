@@ -7,7 +7,7 @@ fn only_projects(dialog: rfd::FileDialog) -> rfd::FileDialog {
 
 impl App {
     pub(crate) fn save_frame(&mut self) {
-        let duration = self.editor.project.duration();
+        let duration = self.editor.project().duration();
         if duration == 0 {
             return;
         }
@@ -27,7 +27,7 @@ impl App {
         write: impl FnOnce(&Project, &Path) -> anyhow::Result<()> + Send + 'static,
     ) {
         self.message = "그림 저장 중".to_owned();
-        let (project, jobs, ctx) = (self.editor.snapshot.clone(), self.jobs.0.clone(), self.ctx.clone());
+        let (project, jobs, ctx) = (self.editor.snapshot().clone(), self.jobs.0.clone(), self.ctx.clone());
         // It holds video decoders, so it is waited for on exit.
         self.workers.keep(std::thread::spawn(move || {
             let result = crate::job::caught(|| write(&project, &path).map_err(|e| format!("{e:#}"))).flatten();
@@ -97,10 +97,7 @@ impl App {
             exporting: _,
             shortcuts: _,
             palette: _,
-            palette_recent: _,
             microphone: _,
-            recording_input: _,
-            microphone_asked: _,
             recording: _,
             overlay: _,
             presets: _,

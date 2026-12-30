@@ -167,7 +167,7 @@ fn with_a_clip(name: &str) -> App {
         let id = p.add_media("v.mp4".into(), 10 * SECOND, Some(video()), 1);
         p.append(id);
     });
-    app.timeline.selected = vec![app.editor.project.tracks[0].clips[0].id];
+    app.timeline.selected = vec![app.editor.project().tracks[0].clips[0].id];
     app
 }
 
@@ -189,7 +189,7 @@ fn a_sound_alone_is_offered_a_crossfade_and_no_picture_transition() {
         let id = p.add_media("m.wav".into(), 10 * SECOND, None, 1);
         p.append(id);
     });
-    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.timeline.selected = vec![app.editor.project().clips().next().unwrap().id];
     app.view.closed.clear();
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     let offered = |name: &str| drawn.iter().any(|t| t.0 == name);
@@ -202,7 +202,7 @@ fn a_transition_is_picked_with_its_direction() {
     let mut app = with_a_clip("transitions");
     app.view.closed.clear();
     let mut probe = crate::tests::probe::Probe::tall();
-    let kind = |app: &App| app.editor.project.tracks[0].clips[0].transition.map(|t| t.kind);
+    let kind = |app: &App| app.editor.project().tracks[0].clips[0].transition.map(|t| t.kind);
     probe.click("와이프", |ui| app.inspector(ui));
     assert_eq!(kind(&app), Some(TransitionKind::Wipe(Direction::Right)));
     assert!(probe.shows("방향", |ui| app.inspector(ui)));
@@ -230,7 +230,7 @@ fn a_sound_effect_of_the_mixer_is_dragged_to_a_strength_in_one_undo_step() {
     let mut app = with_a_clip("strength");
     app.view.mixer = true;
     let mut probe = crate::tests::probe::Probe::tall();
-    let duck = |app: &App| app.editor.project.tracks[1].mix.duck;
+    let duck = |app: &App| app.editor.project().tracks[1].mix.duck;
     // Of the track under the heading.
     let words = probe.words(|ui| app.mixer_ui(&ui.ctx().clone()));
     let find = |name: &str| words.iter().find(|w| w.0 == name).unwrap().1;
@@ -248,9 +248,9 @@ fn the_fold_under_a_file_names_what_it_holds() {
     // A file that is gone gets no fold, only a way to find it again.
     let file = std::env::temp_dir().join(format!("one-fold-{}.mp4", std::process::id()));
     std::fs::write(&file, b"").unwrap();
-    app.editor.project.media[0].path = file.clone();
+    app.editor.edit(|p| p.media[0].path = file.clone());
     app.timeline.selected.clear();
-    app.library.selected.insert(app.editor.project.media[0].id);
+    app.library.selected.insert(app.editor.project().media[0].id);
     let mut probe = crate::tests::probe::Probe::default();
     let drawn = probe.hover("더 보기", |ui| app.media_list(ui));
     assert!(drawn.iter().any(|t| t.0.contains("목록에서 제거")), "{drawn:?}");
@@ -343,13 +343,13 @@ fn the_delete_button_says_that_it_pulls_the_gap_shut() {
 #[test]
 fn a_section_is_put_back_and_a_folded_one_stays_folded() {
     let mut app = with_a_clip("reset");
-    let audio = app.editor.project.tracks[1].clips[0].id;
+    let audio = app.editor.project().tracks[1].clips[0].id;
     app.editor.edit(|p| p.set_sound(audio, 0.5, SECOND, SECOND));
     app.reset(inspector::Section::Sound);
-    let c = app.editor.project.clip(audio).unwrap();
+    let c = app.editor.project().clip(audio).unwrap();
     assert_eq!((c.volume, c.fade_in, c.fade_out), (1.0, 0, 0));
     app.editor.undo();
-    assert_eq!(app.editor.project.clip(audio).unwrap().volume, 0.5);
+    assert_eq!(app.editor.project().clip(audio).unwrap().volume, 0.5);
 
     let ctx = egui::Context::default();
     let shown = |app: &mut App| texts(&ctx, |ui| app.inspector(ui)).iter().any(|t| t.0 == "클립 볼륨");
@@ -362,18 +362,18 @@ fn a_section_is_put_back_and_a_folded_one_stays_folded() {
 
 /// The inspector only shows: a few frames of it make no edit.
 fn draws_the_inspector_and_changes_nothing(app: &mut App) {
-    let before = app.editor.project.clone();
+    let before = app.editor.project().clone();
     let ctx = egui::Context::default();
     for _ in 0..3 {
         crate::tests::support::frame(&ctx, Default::default(), |ui| app.inspector(ui));
     }
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
 }
 
 #[test]
 fn the_clip_volume_is_shown_in_db_and_left_alone() {
     let mut app = with_a_clip("decibels");
-    let audio = app.editor.project.tracks[1].clips[0].id;
+    let audio = app.editor.project().tracks[1].clips[0].id;
     // Raised past what the slider reached before, silent, and between two of its steps.
     for (volume, shown) in [(10.0, "20.0"), (0.0, "-60.0"), (0.5, "-6.0")] {
         app.editor.edit(|p| p.set_sound(audio, volume, 0, 0));
@@ -419,7 +419,7 @@ fn typing_in_a_subtitle_that_is_off_the_frame_grid_keeps_it_selected() {
     });
     app.timeline.cue = Some(start);
     app.set_cue_text(start, "ab");
-    let cue = &app.editor.project.subtitles[0];
+    let cue = &app.editor.project().subtitles[0];
     assert_eq!((cue.start, cue.text.as_str()), (start, "ab"));
 }
 
@@ -436,7 +436,7 @@ fn a_colour_dragged_in_the_picker_is_one_undo_step() {
     app.pick(false, false, |_| ());
     assert!(!app.editor.dragging());
     app.editor.undo();
-    assert_eq!(app.editor.project.style, Default::default());
+    assert_eq!(app.editor.project().style, Default::default());
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn shortcuts_wait_while_the_mouse_is_held() {
         ..Default::default()
     };
     crate::tests::support::frame(&ctx, input, |ui| app.keyboard(&ui.ctx().clone()));
-    assert!(app.editor.project.markers.is_empty());
+    assert!(app.editor.project().markers.is_empty());
 }
 
 #[test]
@@ -510,8 +510,8 @@ fn the_inspector_draws_titles_adjustments_and_ramps_without_changing_them() {
         p.add_title(0, SECOND, Default::default());
         p.add_adjustment(0, SECOND);
     });
-    let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
-    let before = app.editor.project.clone();
+    let clips: Vec<u32> = app.editor.project().clips().map(|c| c.id).collect();
+    let before = app.editor.project().clone();
     let ctx = egui::Context::default();
     // The speed ramp is in a section that starts folded.
     app.view.closed.clear();
@@ -526,7 +526,7 @@ fn the_inspector_draws_titles_adjustments_and_ramps_without_changing_them() {
             output.textures_delta.clear();
         }
     }
-    assert_eq!(app.editor.project, before);
+    assert_eq!(*app.editor.project(), before);
 }
 
 #[test]
@@ -569,7 +569,7 @@ fn full_screen_is_for_watching_and_escape_leaves_it() {
     // The timeline is out of sight: nothing may change it.
     app.playhead = SECOND;
     press(&mut app, &ctx, egui::Key::S);
-    assert_eq!(app.editor.project.clips().count(), 1);
+    assert_eq!(app.editor.project().clips().count(), 1);
     press(&mut app, &ctx, egui::Key::ArrowRight);
     assert!(app.playhead > SECOND, "playback keys still work");
     press(&mut app, &ctx, egui::Key::Escape);
@@ -609,7 +609,7 @@ fn an_empty_preview_names_the_next_step() {
     app.editor.edit(|p| {
         p.add_media("a.mp4".into(), SECOND, None, 1);
     });
-    assert_eq!(app.next_step(), Some(NextStep::Add(app.editor.project.media[0].id)));
+    assert_eq!(app.next_step(), Some(NextStep::Add(app.editor.project().media[0].id)));
 }
 
 #[test]
@@ -652,9 +652,7 @@ fn running() -> Running {
         path: Default::default(),
         done: Default::default(),
         total: Default::default(),
-        cancel: Default::default(),
-        result: Default::default(),
-        thread: None,
+        work: Default::default(),
         levelled: false,
         pace: None,
     }
@@ -739,9 +737,9 @@ fn the_shortcut_window_can_be_searched() {
 #[test]
 fn without_a_microphone_recording_is_off_and_says_why() {
     let mut app = app("no-mic");
-    app.microphone = false;
+    app.microphone.there = false;
     assert!(!app.can(Action::Record));
-    app.microphone = true;
+    app.microphone.there = true;
     assert!(app.can(Action::Record));
 }
 
@@ -779,7 +777,7 @@ fn the_buttons_of_a_media_card_can_be_clicked() {
             let output = crate::tests::support::frame(&ctx, input, |ui| app.media_list(ui));
             cursor = output.platform_output.cursor_icon;
         }
-        assert_eq!(app.editor.project.clips().count(), 1);
+        assert_eq!(app.editor.project().clips().count(), 1);
         assert_ne!(cursor, egui::CursorIcon::Grab);
     }
 }
@@ -912,7 +910,7 @@ fn three_pieces(name: &str) -> (App, u32) {
         app.playhead = t * SECOND;
         app.run(Action::Split);
     }
-    let middle = app.editor.project.tracks[0].clips[1].id;
+    let middle = app.editor.project().tracks[0].clips[1].id;
     app.timeline.selected = vec![middle];
     (app, middle)
 }
@@ -946,7 +944,7 @@ fn looking_at_values_between_the_steps_of_a_slider_changes_nothing() {
     // A picture between two keyframes, as stabilizing or a zoom leaves it.
     let mut app = with_a_clip("between-steps");
     app.view.closed.clear();
-    let video = app.editor.project.tracks[0].clips[0].id;
+    let video = app.editor.project().tracks[0].clips[0].id;
     let placed = |scale: f32| one_core::Transform {
         scale,
         ..Default::default()
@@ -968,7 +966,7 @@ fn looking_at_values_between_the_steps_of_a_slider_changes_nothing() {
 
     // A volume set on the timeline or by an older version, between two tenths of a decibel.
     app.timeline.cue = None;
-    let audio = app.editor.project.tracks[1].clips[0].id;
+    let audio = app.editor.project().tracks[1].clips[0].id;
     app.timeline.selected = vec![audio];
     app.editor.edit(|p| p.set_sound(audio, 0.333, 0, 0));
     draws_the_inspector_and_changes_nothing(&mut app);

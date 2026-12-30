@@ -166,14 +166,14 @@ impl App {
     }
 
     fn wanted(&self, views: &[AngleView]) -> Vec<Want> {
-        let half = self.editor.project.rate.frame_time(1) / 2;
+        let half = self.editor.project().rate.frame_time(1) / 2;
         views
             .iter()
             .map(|view| {
                 let proxy = self.proxy.ready.get(&view.media);
                 let path = proxy
                     .cloned()
-                    .or_else(|| Some(self.editor.project.media(view.media)?.path.clone()));
+                    .or_else(|| Some(self.editor.project().media(view.media)?.path.clone()));
                 Want {
                     path: path.unwrap_or_default(),
                     proxy: proxy.is_some(),
@@ -188,7 +188,7 @@ impl App {
         if !self.angles {
             return self.close_angles();
         }
-        let views = self.editor.project.angle_views(self.playhead);
+        let views = self.editor.project().angle_views(self.playhead);
         let wanted = self.wanted(&views);
         let grid = self.angle_grid.get_or_insert_with(|| Grid::new(ctx.clone()));
         grid.request(wanted);
@@ -254,7 +254,7 @@ impl App {
         let Some((id, _)) = self.linked(one_core::TrackKind::Video) else {
             return;
         };
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let multicam = p.clip(id).is_some_and(|c| p.is_multicam(c.media));
         if !multicam {
             return;

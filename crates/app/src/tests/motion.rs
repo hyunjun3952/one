@@ -2,7 +2,7 @@ use super::*;
 use one_core::{SECOND, Transform};
 
 fn job(app: &App, kind: Kind) -> (Analysis, Vec<Keyframe>) {
-    let clip = app.editor.project.clips().next().unwrap().clone();
+    let clip = app.editor.project().clips().next().unwrap().clone();
     let keys = vec![Keyframe {
         at: 0,
         transform: Transform {
@@ -14,7 +14,7 @@ fn job(app: &App, kind: Kind) -> (Analysis, Vec<Keyframe>) {
     let job = Analysis {
         kind,
         before: clip,
-        project: app.editor.snapshot.clone(),
+        project: app.editor.snapshot().clone(),
         done: Default::default(),
         inside: Vec::new(),
         work: Default::default(),
@@ -26,12 +26,12 @@ fn job(app: &App, kind: Kind) -> (Analysis, Vec<Keyframe>) {
 fn tracking_keys_are_discarded_if_the_video_under_the_mosaic_changes() {
     let data = crate::tests::support::data_dir("track-stale");
     let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
-    let video = app.editor.project.clips().next().unwrap().id;
+    let video = app.editor.project().clips().next().unwrap().id;
     let mut adjustment = None;
     app.editor.edit(|p| adjustment = Some(p.add_adjustment(0, SECOND)));
     let adjustment = adjustment.unwrap();
     let (mut analysis, keys) = job(&app, Kind::Track);
-    analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
+    analysis.before = app.editor.project().clip(adjustment).unwrap().clone();
     app.editor.edit(|p| {
         p.set_look(
             video,
@@ -42,7 +42,7 @@ fn tracking_keys_are_discarded_if_the_video_under_the_mosaic_changes() {
         );
     });
     app.finish_motion(&analysis, Ok(Some(keys)));
-    assert!(app.editor.project.clip(adjustment).unwrap().keys.is_empty());
+    assert!(app.editor.project().clip(adjustment).unwrap().keys.is_empty());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -50,20 +50,20 @@ fn tracking_keys_are_discarded_if_the_video_under_the_mosaic_changes() {
 fn a_result_is_one_undo_step_unless_the_clip_changed_meanwhile() {
     let data = crate::tests::support::data_dir("motion");
     let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
-    let id = app.editor.project.clips().next().unwrap().id;
+    let id = app.editor.project().clips().next().unwrap().id;
     let (stale, keys) = job(&app, Kind::Stabilize);
     // Cut while it was analysed.
     app.editor.edit(|p| {
         p.split(SECOND, None);
     });
     app.finish_motion(&stale, Ok(Some(keys.clone())));
-    assert!(app.editor.project.clip(id).unwrap().keys.is_empty());
+    assert!(app.editor.project().clip(id).unwrap().keys.is_empty());
     app.editor.undo();
     let (fresh, _) = job(&app, Kind::Track);
     app.finish_motion(&fresh, Ok(Some(keys)));
-    assert_eq!(app.editor.project.clip(id).unwrap().keys.len(), 1);
+    assert_eq!(app.editor.project().clip(id).unwrap().keys.len(), 1);
     app.editor.undo();
-    assert!(app.editor.project.clip(id).unwrap().keys.is_empty());
+    assert!(app.editor.project().clip(id).unwrap().keys.is_empty());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -71,7 +71,7 @@ fn a_result_is_one_undo_step_unless_the_clip_changed_meanwhile() {
 fn an_analysis_waits_while_another_sequence_is_open() {
     let data = crate::tests::support::data_dir("motion-nested");
     let (mut app, media) = crate::tests::support::app_with_a_file(data.clone());
-    let id = app.editor.project.clips().next().unwrap().id;
+    let id = app.editor.project().clips().next().unwrap().id;
     let (job, keys) = job(&app, Kind::Stabilize);
     let worker = job.work.worker();
     app.motion = Some(job);
@@ -82,7 +82,7 @@ fn an_analysis_waits_while_another_sequence_is_open() {
         let clip = p.group(added).next().unwrap().id;
         sequence = p.nest(&[clip]).unwrap();
     });
-    let sequence = app.editor.project.group(sequence).next().unwrap().media;
+    let sequence = app.editor.project().group(sequence).next().unwrap().media;
     assert!(app.editor.open_sequence(sequence));
     worker.finish(Ok(Some(keys)));
     app.motion_done();
@@ -93,7 +93,7 @@ fn an_analysis_waits_while_another_sequence_is_open() {
     assert!(app.editor.close_sequence());
     app.motion_done();
     assert!(app.motion.is_none());
-    assert!(!app.editor.project.clip(id).unwrap().keys.is_empty());
+    assert!(!app.editor.project().clip(id).unwrap().keys.is_empty());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -110,7 +110,7 @@ fn a_result_for_a_sequence_that_was_deleted_is_dropped_with_a_message() {
         let clip = p.group(added).next().unwrap().id;
         sequence = p.nest(&[clip]).unwrap();
     });
-    let inside = app.editor.project.group(sequence).next().unwrap().media;
+    let inside = app.editor.project().group(sequence).next().unwrap().media;
     job.inside = vec![inside];
     let worker = job.work.worker();
     app.motion = Some(job);
@@ -136,22 +136,22 @@ fn a_tracking_result_survives_opening_and_closing_a_sequence() {
     app.editor.edit(|p| adjustment = Some(p.add_adjustment(0, SECOND)));
     let adjustment = adjustment.unwrap();
     let (mut analysis, keys) = job(&app, Kind::Track);
-    analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
-    analysis.project = app.editor.snapshot.clone();
+    analysis.before = app.editor.project().clip(adjustment).unwrap().clone();
+    analysis.project = app.editor.snapshot().clone();
     let mut sequence = 0;
     app.editor.edit(|p| {
         let added = p.append(media).unwrap();
         let clip = p.group(added).next().unwrap().id;
         sequence = p.nest(&[clip]).unwrap();
     });
-    analysis.project = app.editor.snapshot.clone();
-    analysis.before = app.editor.project.clip(adjustment).unwrap().clone();
-    let inside = app.editor.project.group(sequence).next().unwrap().media;
+    analysis.project = app.editor.snapshot().clone();
+    analysis.before = app.editor.project().clip(adjustment).unwrap().clone();
+    let inside = app.editor.project().group(sequence).next().unwrap().media;
     assert!(app.editor.open_sequence(inside));
     assert!(app.editor.close_sequence());
     app.finish_motion(&analysis, Ok(Some(keys)));
     assert_eq!(
-        app.editor.project.clip(adjustment).unwrap().keys.len(),
+        app.editor.project().clip(adjustment).unwrap().keys.len(),
         1,
         "{}",
         app.message

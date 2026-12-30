@@ -67,7 +67,7 @@ fn scripted(name: &str) -> crate::App {
     let mut app = crate::App::new(&egui::Context::default(), data);
     app.speech.script = Some(super::Script {
         fillers: false,
-        heard: app.editor.snapshot.clone(),
+        heard: app.editor.snapshot().clone(),
         words: Vec::new(),
         marked: Vec::new(),
         last: 0,
@@ -106,7 +106,7 @@ fn invalid_srt_times_leave_existing_subtitles_alone() {
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, "1\n00:00:02,000 --> 00:00:01,000\nnew").unwrap();
     app.import_subtitles_from(&file);
-    assert_eq!(app.editor.project.subtitles[0].text, "기존");
+    assert_eq!(app.editor.project().subtitles[0].text, "기존");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn srt_entries_left_out_are_mentioned() {
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, "1\n00:00:01 --> 00:00:02\na\n\n2\nsoon --> later\nb\n").unwrap();
     app.import_subtitles_from(&file);
-    assert_eq!(app.editor.project.subtitles.len(), 1);
+    assert_eq!(app.editor.project().subtitles.len(), 1);
     assert!(app.message.contains("1개 제외"), "{}", app.message);
 }
 
@@ -127,7 +127,7 @@ fn a_subtitle_file_from_a_korean_windows_tool_is_read() {
     std::fs::create_dir_all(&app.data).unwrap();
     std::fs::write(&file, b"1\r\n00:00:00,000 --> 00:00:01,000\r\n\xbe\xc8\xb3\xe7\r\n").unwrap();
     app.import_subtitles_from(&file);
-    assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+    assert_eq!(app.editor.project().subtitles[0].text, "안녕");
 }
 
 #[test]
@@ -146,23 +146,23 @@ fn a_subtitle_file_is_read_in_its_encoding_or_refused() {
     for bytes in [wide(""), vec![b' '; (16 << 20) + 1]] {
         std::fs::write(&file, bytes).unwrap();
         app.import_subtitles_from(&file);
-        assert_eq!(app.editor.project.subtitles[0].text, "기존");
+        assert_eq!(app.editor.project().subtitles[0].text, "기존");
     }
     std::fs::write(&file, wide("\u{feff}")).unwrap();
     app.import_subtitles_from(&file);
-    assert_eq!(app.editor.project.subtitles[0].text, "안녕");
+    assert_eq!(app.editor.project().subtitles[0].text, "안녕");
 }
 
 #[test]
 fn subtitles_go_out_in_every_format_and_come_back() {
     let mut app = with_cues("formats", &[(1, "안녕 <3"), (4, "R&D\n둘째 줄")]);
-    let before = app.editor.project.subtitles.clone();
+    let before = app.editor.project().subtitles.clone();
     std::fs::create_dir_all(&app.data).unwrap();
     for format in one_core::SubtitleFormat::ALL {
         let file = app.data.join("out").with_extension(format.extension());
         app.write_subtitles(&file, format);
         app.import_subtitles_from(&file);
-        assert_eq!(app.editor.project.subtitles, before, "{}", app.message);
+        assert_eq!(app.editor.project().subtitles, before, "{}", app.message);
     }
     // What most `.smi` files are written in.
     let old =
@@ -170,7 +170,7 @@ fn subtitles_go_out_in_every_format_and_come_back() {
     let file = app.data.join("old.smi");
     std::fs::write(&file, old).unwrap();
     app.import_subtitles_from(&file);
-    assert_eq!(app.editor.project.subtitles[..], [cue(1, "안녕")]);
+    assert_eq!(app.editor.project().subtitles[..], [cue(1, "안녕")]);
 }
 
 #[test]
@@ -182,12 +182,13 @@ fn subtitles_that_are_there_are_replaced_only_after_asking() {
     let ctx = app.ctx.clone();
     app.request_subtitles(Replace::Import(file.clone()), &ctx);
     assert_eq!(
-        app.editor.project.subtitles[0].text, "새것",
+        app.editor.project().subtitles[0].text,
+        "새것",
         "nothing there: no question"
     );
     app.set_cue_text(0, "손본 것");
     app.request_subtitles(Replace::Import(file), &ctx);
-    assert_eq!(app.editor.project.subtitles[0].text, "손본 것");
+    assert_eq!(app.editor.project().subtitles[0].text, "손본 것");
     assert!(app.close_window(&ctx) && app.speech.ask_replace.is_none());
 }
 
@@ -219,7 +220,7 @@ fn heard(app: &crate::App, purpose: super::Purpose, result: Option<Recognised>) 
     super::Listening {
         progress: Default::default(),
         inside: app.editor.open_chain(),
-        heard: app.editor.snapshot.clone(),
+        heard: app.editor.snapshot().clone(),
         work,
         purpose,
     }
@@ -242,10 +243,10 @@ fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
         assert!(app.speech.listening.is_none());
         assert!(app.message.contains(said), "{}", app.message);
     }
-    assert_eq!(app.editor.project.duration(), ten);
+    assert_eq!(app.editor.project().duration(), ten);
     assert!(app.speech.script.as_ref().unwrap().fillers);
     probe.click("표시한 1개 삭제", |ui| app.script_ui(ui.ctx()));
-    assert_eq!(app.editor.project.duration(), ten - one_core::SECOND);
+    assert_eq!(app.editor.project().duration(), ten - one_core::SECOND);
     app.speech.listening = Some(heard(&app, super::Purpose::Script, Some(Ok(vec![cue(1, "하나")]))));
     probe.words(|ui| app.listening_ui(ui.ctx()));
     assert_eq!(app.speech.script.as_ref().unwrap().words.len(), 1);
@@ -259,7 +260,7 @@ fn what_was_heard_becomes_subtitles_a_script_or_cuts() {
 fn what_was_heard_waits_until_its_timeline_is_open_again() {
     use crate::keys::Action;
     let mut app = talking("heard-outside");
-    app.timeline.selected = app.editor.project.clips().map(|c| c.id).collect();
+    app.timeline.selected = app.editor.project().clips().map(|c| c.id).collect();
     app.run(Action::Nest);
     app.speech.listening = Some(heard(&app, super::Purpose::Subtitles, Some(Ok(vec![cue(1, "안녕")]))));
     app.run(Action::OpenSequence);
@@ -269,7 +270,7 @@ fn what_was_heard_waits_until_its_timeline_is_open_again() {
     app.run(Action::CloseSequence);
     app.listening_done();
     assert!(app.speech.listening.is_none());
-    assert_eq!(app.editor.project.subtitles.len(), 1);
+    assert_eq!(app.editor.project().subtitles.len(), 1);
     // The sequence that was listened to is taken back: nothing is left to wait for.
     app.run(Action::OpenSequence);
     app.speech.listening = Some(heard(&app, super::Purpose::Fillers, Some(Ok(vec![cue(1, "음")]))));
@@ -302,25 +303,25 @@ fn listening_says_what_it_is_for_and_can_be_cancelled() {
 #[test]
 fn hesitations_are_not_cut_from_a_timeline_that_changed_meanwhile() {
     let mut app = talking("stale-fillers");
-    let before = app.editor.snapshot.clone();
+    let before = app.editor.snapshot().clone();
     app.editor.edit(|p| {
         p.split(5 * one_core::SECOND, None);
     });
     app.review_fillers(&before, vec![cue(2, "음")]);
-    assert_eq!(app.editor.project.duration(), 10 * one_core::SECOND);
+    assert_eq!(app.editor.project().duration(), 10 * one_core::SECOND);
     assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
 }
 
 #[test]
 fn filler_candidates_are_discarded_after_relink_or_speed_ramp_changes() {
     let mut app = talking("filler-source-change");
-    let before = app.editor.snapshot.clone();
+    let before = app.editor.snapshot().clone();
     app.editor.edit(|p| p.media[0].path = "replacement.wav".into());
     app.review_fillers(&before, vec![cue(2, "음")]);
     assert!(app.speech.script.is_none());
     assert!(crate::tests::probe::failure(&app).contains("바뀌어"));
 
-    let before = app.editor.snapshot.clone();
+    let before = app.editor.snapshot().clone();
     app.editor
         .edit(|p| p.tracks[1].clips[0].ramp = Some(one_core::NORMAL * 3 / 2));
     app.review_fillers(&before, vec![cue(2, "음")]);
@@ -333,7 +334,7 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
     let mut app = talking("script-cut");
     app.speech.script = Some(super::Script {
         fillers: false,
-        heard: app.editor.snapshot.clone(),
+        heard: app.editor.snapshot().clone(),
         words: vec![cue(2, "하나"), cue(6, "두울")],
         marked: vec![false; 2],
         last: 0,
@@ -344,7 +345,7 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
     probe.click_with(egui::Modifiers::COMMAND, "하나", |ui| app.script_ui(ui.ctx()));
     assert_eq!(app.speech.script.as_ref().unwrap().marked, [true, false]);
     probe.click("표시한 1개 삭제", |ui| app.script_ui(ui.ctx()));
-    assert_eq!(app.editor.project.duration(), 9 * one_core::SECOND);
+    assert_eq!(app.editor.project().duration(), 9 * one_core::SECOND);
     // The script stays, in step with the shorter timeline.
     let script = app.speech.script.as_ref().unwrap();
     assert_eq!(script.words.len(), 1);
@@ -354,7 +355,7 @@ fn a_word_of_the_script_is_jumped_to_marked_and_cut_out() {
 /// The subtitles count the pause and the hesitation before a word as that word: it is still said.
 #[test]
 fn only_what_was_cut_out_leaves_the_subtitles() {
-    let words = |app: &crate::App| app.editor.project.subtitles[0].text.clone();
+    let words = |app: &crate::App| app.editor.project().subtitles[0].text.clone();
     let mut app = talking("words-cut");
     let s = one_core::SECOND;
     app.editor.edit(|p| {
@@ -368,12 +369,12 @@ fn only_what_was_cut_out_leaves_the_subtitles() {
     });
     app.cut_silences(&[(4 * s, 5 * s)]);
     assert_eq!(words(&app), "하나 음, 두울 세엣");
-    app.review_fillers(&app.editor.snapshot.clone(), vec![cue(2, "음"), cue(4, "어")]);
+    app.review_fillers(&app.editor.snapshot().clone(), vec![cue(2, "음"), cue(4, "어")]);
     app.cut_script();
     assert_eq!(words(&app), "하나 두울 세엣");
     app.speech.script = Some(super::Script {
         fillers: false,
-        heard: app.editor.snapshot.clone(),
+        heard: app.editor.snapshot().clone(),
         words: vec![cue(0, "하나")],
         marked: vec![true],
         last: 0,
@@ -435,7 +436,7 @@ fn the_question_before_replacing_subtitles_is_answered_either_way() {
         app.speech.ask_replace = Some(Replace::Import(file.clone()));
         probe.click(answer, |ui| app.ask_replace_ui(ui.ctx()));
         assert!(app.speech.ask_replace.is_none());
-        assert_eq!(app.editor.project.subtitles[0].text, text);
+        assert_eq!(app.editor.project().subtitles[0].text, text);
     }
 }
 
@@ -447,7 +448,7 @@ fn a_translation_goes_under_the_lines_and_text_is_not_written_over_a_source() {
     let file = app.data.join("en.srt");
     std::fs::write(&file, "1\n00:00:01,000 --> 00:00:02,000\nhello\n").unwrap();
     app.add_translation_from(&file);
-    assert_eq!(app.editor.project.subtitles[0].text, "안녕\nhello");
+    assert_eq!(app.editor.project().subtitles[0].text, "안녕\nhello");
     // Lines that do not match leave the subtitles as they are.
     std::fs::write(&file, "").unwrap();
     app.add_translation_from(&file);
@@ -474,12 +475,12 @@ fn typing_over_a_heard_cue_drops_its_word_times() {
     app.editor.edit(|p| p.set_cues(vec![heard]));
     app.set_cue_text(0, "안녕 여러분");
     assert_eq!(
-        app.editor.project.subtitles[0].words,
+        app.editor.project().subtitles[0].words,
         [0, one_core::SECOND],
         "same words"
     );
     app.set_cue_text(0, "안녕하세요 여러분");
-    assert!(app.editor.project.subtitles[0].words.is_empty());
+    assert!(app.editor.project().subtitles[0].words.is_empty());
 }
 
 /// An app with a cue of one second at each of the seconds, all of them on a 100 s timeline.
@@ -520,7 +521,7 @@ fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() 
     let mut app = with_cues("cue-row", &[(1, "첫 자막"), (4, "넷째")]);
     let mut probe = crate::tests::probe::Probe::tall();
     // A file being watched makes way: the time is one of the timeline, not of the file.
-    app.open_source(app.editor.project.media[0].id);
+    app.open_source(app.editor.project().media[0].id);
     probe.click("0:04  넷째", |ui| app.subtitle_list(ui));
     assert!(app.source.is_none());
     assert_eq!(app.playhead, 4 * one_core::SECOND);
@@ -530,7 +531,7 @@ fn a_row_of_the_cue_list_goes_to_its_cue_selects_it_and_gives_it_the_keyboard() 
     app.set_cue_text(4 * one_core::SECOND, "넷째 고침");
     app.editor.finish_gesture();
     app.editor.undo();
-    assert_eq!(app.editor.project.subtitles[1].text, "넷째");
+    assert_eq!(app.editor.project().subtitles[1].text, "넷째");
 }
 
 #[test]
@@ -538,7 +539,7 @@ fn a_subtitle_is_split_at_the_playhead_and_merged_with_the_next() {
     use crate::keys::Action::{MergeSubtitle, SplitSubtitle, Undo};
     let mut app = with_cues("cue-split", &[(1, "하나 둘"), (4, "넷째")]);
     let texts = |app: &crate::App| {
-        let cues = app.editor.project.subtitles.iter();
+        let cues = app.editor.project().subtitles.iter();
         cues.map(|c| c.text.clone()).collect::<Vec<_>>()
     };
     app.playhead = one_core::SECOND;
@@ -613,7 +614,7 @@ fn thousands_of_cues_draw_only_the_rows_in_view() {
 #[test]
 fn the_subtitle_menu_brings_the_list_up() {
     let mut app = with_cues("cue-menu", &[(1, "첫 자막")]);
-    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.timeline.selected = vec![app.editor.project().clips().next().unwrap().id];
     app.view.closed = vec!["자막 목록".to_owned()];
     let mut probe = crate::tests::probe::Probe::tall();
     probe.click("자막", |ui| app.menu_bar(ui));
@@ -630,7 +631,7 @@ fn the_subtitle_menu_brings_the_list_up() {
 #[test]
 fn a_second_late_recognition_does_not_replace_the_first() {
     let mut app = talking("late-twice");
-    let before = app.editor.snapshot.clone();
+    let before = app.editor.snapshot().clone();
     app.editor.edit(|p| {
         p.split(5 * one_core::SECOND, None);
     });
@@ -652,11 +653,11 @@ fn a_second_late_recognition_does_not_replace_the_first() {
 #[test]
 fn subtitles_are_not_recognised_inside_a_sequence() {
     let mut app = talking("nested-listen");
-    let clips: Vec<u32> = app.editor.project.clips().map(|c| c.id).collect();
+    let clips: Vec<u32> = app.editor.project().clips().map(|c| c.id).collect();
     app.editor.edit(|p| {
         p.nest(&clips);
     });
-    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.timeline.selected = vec![app.editor.project().clips().next().unwrap().id];
     app.open_sequence();
     assert!(app.editor.nested());
     app.listen(&egui::Context::default(), Purpose::Subtitles);
@@ -671,7 +672,7 @@ fn words_are_not_cut_while_the_voice_track_is_locked() {
     app.editor.edit(|p| p.tracks[1].locked = true);
     app.speech.script = Some(super::Script {
         fillers: false,
-        heard: app.editor.snapshot.clone(),
+        heard: app.editor.snapshot().clone(),
         words: vec![cue(2, "하나"), cue(6, "두울")],
         marked: vec![true, false],
         last: 0,
@@ -687,7 +688,7 @@ fn shift_click_marks_the_words_of_the_script_from_the_last_one_clicked() {
     let mut app = talking("script-range");
     app.speech.script = Some(super::Script {
         fillers: false,
-        heard: app.editor.snapshot.clone(),
+        heard: app.editor.snapshot().clone(),
         words: vec![cue(0, "하나"), cue(2, "두울"), cue(4, "세엣"), cue(6, "네엣")],
         marked: vec![false; 4],
         last: 0,
@@ -723,7 +724,7 @@ fn the_words_found_in_the_cues_are_all_replaced_in_one_undo_step() {
     app.view.cue_replace = "one".to_owned();
     probe.click("모두 바꾸기", |ui| app.subtitle_list(ui));
     let texts = |app: &crate::App| {
-        let cues = app.editor.project.subtitles.iter();
+        let cues = app.editor.project().subtitles.iter();
         cues.map(|c| c.text.clone()).collect::<Vec<_>>()
     };
     assert_eq!(texts(&app), ["one 편집기", "둘째", "이 one"]);
@@ -759,7 +760,7 @@ fn undo_in_a_cue_box_does_not_bring_in_the_text_of_another_cue() {
         modifiers: egui::Modifiers::COMMAND,
     };
     draw(&mut app, vec![undo]);
-    assert_eq!(app.editor.project.subtitles[1].text, "넷째");
+    assert_eq!(app.editor.project().subtitles[1].text, "넷째");
 }
 
 #[test]
@@ -769,7 +770,7 @@ fn delete_takes_the_cue_when_the_clip_that_was_selected_is_gone() {
     app.timeline.selected = vec![u32::MAX];
     app.timeline.cue = Some(one_core::SECOND);
     app.delete(false);
-    assert!(app.editor.project.subtitles.is_empty());
+    assert!(app.editor.project().subtitles.is_empty());
 }
 
 #[test]
@@ -782,7 +783,7 @@ fn a_cue_gets_a_style_of_its_own_and_goes_back_to_that_of_all() {
     app.timeline.cue = Some(0);
     app.view.closed = vec!["자막 모양".to_owned()];
     let mut probe = crate::tests::probe::Probe::tall();
-    let own = |app: &crate::App| app.editor.project.subtitles[0].style;
+    let own = |app: &crate::App| app.editor.project().subtitles[0].style;
     probe.drag("크기 %", egui::vec2(150.0, 0.0), |ui| app.subtitle_controls(ui));
     assert!(own(&app).size.is_some(), "{:?}", own(&app));
     assert_eq!(
@@ -790,7 +791,7 @@ fn a_cue_gets_a_style_of_its_own_and_goes_back_to_that_of_all() {
         (None, None),
         "only what was changed"
     );
-    assert_eq!(app.editor.project.subtitles[1].style, Default::default());
+    assert_eq!(app.editor.project().subtitles[1].style, Default::default());
     assert!(!app.editor.dragging());
     app.editor.undo();
     assert_eq!(own(&app), Default::default());

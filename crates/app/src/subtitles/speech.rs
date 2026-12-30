@@ -147,7 +147,7 @@ impl App {
             });
         });
         if let Some(t) = seek {
-            if !same_timing(&script.heard, &self.editor.project) {
+            if !same_timing(&script.heard, self.editor.project()) {
                 self.fail("타임라인이 바뀌었으니 음성 인식을 다시 실행하세요".to_owned());
             } else {
                 self.close_source();
@@ -173,12 +173,12 @@ impl App {
         let Some(script) = self.speech.script.take() else {
             return;
         };
-        if !same_timing(&script.heard, &self.editor.project) {
+        if !same_timing(&script.heard, self.editor.project()) {
             return self.fail("타임라인이 바뀌어 자르지 않았으니 대본을 다시 여세요".to_owned());
         }
         // The tracks that were listened to: a word cut from the script only would still be heard.
         let voice = |t: &one_core::Track| t.kind == one_core::TrackKind::Audio && !t.muted && t.mix.duck == 0.0;
-        if self.editor.project.tracks.iter().any(|t| voice(t) && t.locked) {
+        if self.editor.project().tracks.iter().any(|t| voice(t) && t.locked) {
             self.speech.script = Some(script);
             return self.fail("소리 트랙의 잠금을 푸세요".to_owned());
         }
@@ -206,7 +206,7 @@ impl App {
         self.message = format!("{:.1}초 삭제", one_core::to_seconds(total));
         if !words.is_empty() {
             self.speech.script = Some(Script {
-                heard: self.editor.snapshot.clone(),
+                heard: self.editor.snapshot().clone(),
                 marked: vec![false; words.len()],
                 last: 0,
                 words,
@@ -218,7 +218,7 @@ impl App {
     pub(crate) fn start_listening(&mut self, mut whisper: Whisper, ctx: &egui::Context, purpose: Purpose) {
         whisper.language = self.speech.language.clone();
         let job = Listening {
-            heard: self.editor.snapshot.clone(),
+            heard: self.editor.snapshot().clone(),
             work: Default::default(),
             purpose,
             progress: Default::default(),
@@ -227,10 +227,10 @@ impl App {
         let worker = job.work.worker();
         let progress = job.progress.clone();
         let (project, work) = (job.heard.clone(), self.data.join("speech"));
-        let (quitting, ctx) = (self.workers.quitting.clone(), ctx.clone());
+        let ctx = ctx.clone();
         // Joined on exit, so that the program is not left running.
         self.workers.keep(std::thread::spawn(move || {
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             worker.run(|| {
                 whisper
                     .recognise(&project, &work, purpose != Purpose::Subtitles, cancelled, |value| {
@@ -247,7 +247,7 @@ impl App {
     /// Puts the recognised cues on the timeline, unless its cuts or places changed meanwhile:
     /// then they are kept in a file, because they would be out of sync.
     pub(crate) fn recognised(&mut self, heard: &Project, cues: Vec<Cue>) {
-        if same_timing(heard, &self.editor.project) {
+        if same_timing(heard, self.editor.project()) {
             self.message = format!("자막 {}개 생성", cues.len());
             self.timeline.cue = None;
             self.editor.edit(|p| p.set_cues(cues));
@@ -268,7 +268,7 @@ impl App {
 
     /// Opens the detected hesitations for review before they change the timeline.
     pub(crate) fn review_fillers(&mut self, heard: &Project, words: Vec<Cue>) {
-        if !same_timing(heard, &self.editor.project) {
+        if !same_timing(heard, self.editor.project()) {
             return self.fail("타임라인이 바뀌어 자르지 않았으니 다시 찾으세요".to_owned());
         }
         let found = heard.fillers(&words);
@@ -278,7 +278,7 @@ impl App {
         }
         self.message = format!("군말 {}곳 발견", found.len());
         self.speech.script = Some(Script {
-            heard: self.editor.snapshot.clone(),
+            heard: self.editor.snapshot().clone(),
             marked: vec![true; found.len()],
             last: 0,
             words: found
@@ -297,11 +297,11 @@ impl App {
     /// Downloads the speech recognition program and model into the data folder, in the background.
     fn fetch_whisper(&mut self, ctx: &egui::Context, then: Purpose, cuda: bool) {
         let program = if cuda {
-            (one_media::PROGRAM_URL, one_media::PROGRAM_SHA256)
+            (one_fetch::PROGRAM_URL, one_fetch::PROGRAM_SHA256)
         } else {
-            (one_media::CPU_PROGRAM_URL, one_media::CPU_PROGRAM_SHA256)
+            (one_fetch::CPU_PROGRAM_URL, one_fetch::CPU_PROGRAM_SHA256)
         };
-        let model = (one_media::MODEL_URL, one_media::MODEL_SHA256);
+        let model = (one_fetch::MODEL_URL, one_fetch::MODEL_SHA256);
         self.fetch_whisper_from(ctx, then, program, model);
     }
 
@@ -319,17 +319,17 @@ impl App {
             then: Some(then),
         };
         let (progress, worker) = (job.progress.clone(), job.work.worker());
-        let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), ctx.clone());
+        let (data, ctx) = (self.data.clone(), ctx.clone());
         // Not joined on exit: it holds no decoder, and a stalled network must not keep the app open. What it
         // leaves half done is a `.part` file or an `unpack` folder, both written over next time.
         std::thread::spawn(move || {
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             let mut report = |label: &str, done, total| {
                 *progress.locked() = (label.to_owned(), done, total);
                 ctx.request_repaint();
             };
             worker.run(|| {
-                one_media::install_whisper(&data, program, model, &mut report, &cancelled).map_err(|e| format!("{e:#}"))
+                one_fetch::install_whisper(&data, program, model, &mut report, &cancelled).map_err(|e| format!("{e:#}"))
             });
             ctx.request_repaint();
         });

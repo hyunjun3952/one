@@ -89,6 +89,6 @@ pub(crate) fn app_with_a_file(data: std::path::PathBuf) -> (App, u32) {
         let m = p.add_media("a.mp4".into(), 4 * one_core::SECOND, None, 1);
         p.append(m);
     });
-    let media = app.editor.project.media[0].id;
+    let media = app.editor.project().media[0].id;
     (app, media)
 }

@@ -118,7 +118,8 @@ fn send(
         })
     })?;
     let mut to = buffer.get_mapped_range_mut(..).expect("mapped when it was made");
-    for (y, line) in f.nv12.data(plane).chunks(f.nv12.stride(plane)).take(height).enumerate() {
+    let (data, stride) = f.plane(plane);
+    for (y, line) in data.chunks(stride).take(height).enumerate() {
         to.slice(y * row..y * row + width).copy_from_slice(&line[..width]);
     }
     drop(to);
@@ -251,7 +252,7 @@ impl Nv12 {
         // The textures and the last frame of a layer that is gone go with it.
         self.layers.truncate(layers.len());
         for (i, (f, placement, opacity)) in layers.iter().enumerate() {
-            let size = (f.nv12.width(), f.nv12.height());
+            let size = f.size();
             if self.layers.get(i).is_none_or(|p| p.size != size) {
                 let planes = self.planes(device, size)?;
                 if i < self.layers.len() {
@@ -406,7 +407,7 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, size: (u32, u32), layers
     let layers = layers
         .into_iter()
         .map(|(f, t, opacity)| {
-            let placement = place((f.nv12.width(), f.nv12.height()), f.turn, size, &t);
+            let placement = place(f.size(), f.turn, size, &t);
             (f, placement, opacity)
         })
         .collect();

@@ -112,12 +112,12 @@ fn fetch(release: &str, folder: &Path, cancelled: impl Fn() -> bool) -> Result<O
     let found = Found {
         version: offer.version,
         setup,
-        signature: one_media::get_text(&offer.signature)?,
+        signature: one_fetch::get_text(&offer.signature)?,
     };
     // The program may have ended without installing it.
     if found.check().is_err() {
         let (url, sha256) = (&offer.url, &offer.sha256);
-        one_media::download(url, sha256, &found.setup, "업데이트", &mut |_, _, _| {}, &cancelled)?;
+        one_fetch::download(url, sha256, &found.setup, "업데이트", &mut |_, _, _| {}, &cancelled)?;
         found.check()?;
     }
     Ok(Some(found))
@@ -185,8 +185,9 @@ impl App {
             return;
         }
         let (worker, ctx, folder) = (self.update.job.worker(), self.ctx.clone(), self.data.join("update"));
+        // Not joined on exit: a stalled network must not keep the app open.
         std::thread::spawn(move || {
-            match one_media::get_text(LATEST).and_then(|r| fetch(&r, &folder, || worker.cancelled())) {
+            match one_fetch::get_text(LATEST).and_then(|r| fetch(&r, &folder, || worker.cancelled())) {
                 Ok(Some(found)) => {
                     worker.finish(found);
                     ctx.request_repaint();

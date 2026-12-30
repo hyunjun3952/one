@@ -144,6 +144,7 @@ impl Player {
         let cycle = self.cycle.map(|(a, b)| (to_sample(a), to_sample(b)));
         let blocks = self.blocks.clone();
         let (reported, ended) = (errors.clone(), self.lost.clone());
+        // Neither a job nor a server: it runs until the player is dropped and gives no result.
         self.mixing = Some(std::thread::spawn(move || {
             // Without this the sound would stop with nothing said while the picture goes on.
             if let Err(problem) = caught(move || {
@@ -919,6 +920,7 @@ impl Worker {
             .find(|&i| self.pool[i].0 == path)
             .map(|i| self.pool.remove(i).1);
         let (done, quit) = (self.prepared.0.clone(), self.shared.quit.clone());
+        // Not a job: a decoder is handed over, and this thread is waited for before the pool is let go.
         self.preparation = Some(std::thread::spawn(move || {
             // A panic is a decoder that could not be made: the cut then seeks, as it does without one.
             let cursor = caught(|| {

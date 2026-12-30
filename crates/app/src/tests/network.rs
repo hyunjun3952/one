@@ -69,17 +69,17 @@ fn a_project_that_names_a_server_opens_once_that_is_agreed_to() {
     let mut probe = crate::tests::probe::Probe::default();
 
     app.open_project_at(path.clone());
-    assert!(app.editor.project.media.is_empty() && app.editor.path != path);
+    assert!(app.editor.project().media.is_empty() && app.editor.path != path);
     probe.click("취소", |ui| app.network_ui(&ui.ctx().clone()));
     assert!(app.network.question.is_none() && app.editor.path != path);
 
     // The one used last, which the start opens.
     one_core::write_whole(&data.join("last.txt"), path.to_str().unwrap()).unwrap();
     let mut app = start();
-    assert!(app.editor.project.media.is_empty() && app.editor.path != path);
+    assert!(app.editor.project().media.is_empty() && app.editor.path != path);
     let mut probe = crate::tests::probe::Probe::default();
     probe.click("열기", |ui| app.network_ui(&ui.ctx().clone()));
-    assert_eq!((&app.editor.path, app.editor.project.media.len()), (&path, 1));
+    assert_eq!((&app.editor.path, app.editor.project().media.len()), (&path, 1));
 
     let mut app = start();
     assert!(app.network.question.is_none() && app.editor.path == path);
@@ -88,7 +88,7 @@ fn a_project_that_names_a_server_opens_once_that_is_agreed_to() {
     let version = data.join("1-a.one.json");
     one_core::save(&p, &version).unwrap();
     app.restore_version(&version);
-    assert!(app.network.question.is_some() && app.editor.project.style.font.is_empty());
+    assert!(app.network.question.is_some() && app.editor.project().style.font.is_empty());
 
     // What the user puts in is not asked about when the project is opened again.
     app.editor.edit(|p| {

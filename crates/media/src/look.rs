@@ -286,7 +286,7 @@ fn colour(from: &frame::Video, to: &mut frame::Video, table: &Baked, chroma_to: 
 
 fn grade(source: &Frame, look: &Look, table: Option<&Baked>, room: &mut Room) -> Result<Frame> {
     let Room { pool, bytes } = room;
-    let (w, h) = (source.nv12.width(), source.nv12.height());
+    let (w, h) = source.size();
     // The luma of a picture from the pool: no step works on more at once.
     make_room(bytes, (w as usize).next_multiple_of(64) * h as usize)?;
     let mut despilled = None;

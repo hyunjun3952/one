@@ -40,7 +40,7 @@ fn write(
     let mut cursor = Cursor::open(source)?;
     let mut frame = Some(cursor.frame_at(0)?);
     let first = frame.as_ref().unwrap();
-    let (w, h) = upright_size((first.nv12.width(), first.nv12.height()), first.turn);
+    let (w, h) = upright_size(first.size(), first.turn);
     let scale = (HEIGHT as f64 / w.min(h) as f64).min(1.0);
     let size = (
         ((w as f64 * scale) as u32 & !1).max(2),

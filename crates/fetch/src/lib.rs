@@ -1,6 +1,11 @@
-//! Fetches the speech recognition program and a model into the `whisper` folder, so the user does not have to.
+//! Everything that asks the network: updates, and the programs and models the user would have to fetch otherwise.
+//! No `unsafe` and no FFmpeg, so that what a server sends is read apart from both.
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "files in a scratch folder"))]
+#![forbid(unsafe_code)]
+
 use anyhow::{Context as _, Result, bail, ensure};
-use one_core::part_path;
+use one_core::whisper::PROGRAM;
+use one_core::{child, part_path};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,15 +27,13 @@ pub const CPU_PROGRAM_URL: &str =
     "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz";
 #[cfg(not(windows))]
 pub const CPU_PROGRAM_SHA256: &str = "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd";
-/// What the recognition program is called.
-pub(crate) const PROGRAM: &str = if cfg!(windows) {
-    "whisper-cli.exe"
-} else {
-    "whisper-cli"
-};
 /// Multilingual, about 570 MB; good Korean at a size the GPU takes easily.
 pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
 pub const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+/// MODNet, Apache 2.0, as converted to ONNX for transformers.js: 26 MB.
+pub const MATTE_MODEL_URL: &str =
+    "https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx";
+pub const MATTE_MODEL_SHA256: &str = "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9";
 
 /// Progress: what is being fetched, bytes so far, bytes in all when the server says.
 pub type Progress<'a> = dyn FnMut(&str, u64, Option<u64>) + 'a;
@@ -221,7 +224,7 @@ fn unpack(archive: &Path, dir: &Path, cancelled: &impl Fn() -> bool) -> Result<(
         .arg("-C")
         .arg(dir)
         .args(["--strip-components", "1"]);
-    let status = crate::child::run(&mut tar, || !cancelled()).context("tar")?;
+    let status = child::run(&mut tar, || !cancelled()).context("tar")?;
     let Some(status) = status else { bail!("취소됨") };
     ensure!(status.success(), "압축을 풀지 못했습니다: {status}");
     Ok(())

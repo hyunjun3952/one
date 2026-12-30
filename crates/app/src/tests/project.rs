@@ -80,7 +80,7 @@ fn another_project_does_not_show_the_pictures_of_the_last() {
     let shows = |app: &mut App, want: fn(u8) -> bool| {
         app.request_preview();
         let end = std::time::Instant::now() + Duration::from_secs(5);
-        while !app.preview.layers().first().is_some_and(|l| want(l.0.nv12.data(0)[0])) {
+        while !app.preview.layers().first().is_some_and(|l| want(l.0.plane(0).0[0])) {
             assert!(std::time::Instant::now() < end, "the picture did not arrive");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -99,7 +99,7 @@ fn a_file_that_changes_loses_its_old_pictures() {
     let mut app = app("stale-art");
     let ctx = egui::Context::default();
     app.analyze(&ctx);
-    let id = app.editor.project.media[0].id;
+    let id = app.editor.project().media[0].id;
     app.library.peaks.insert((id, 0), vec![9]);
     app.editor.edit(|p| p.media[0].path = "b.mp4".into());
     app.analyze(&ctx);
@@ -111,7 +111,7 @@ fn a_late_result_of_an_old_analysis_is_dropped() {
     let mut app = app("late");
     let ctx = egui::Context::default();
     app.analyze(&ctx);
-    let id = app.editor.project.media[0].id;
+    let id = app.editor.project().media[0].id;
     let old = app.library.analyzed[&id].run;
     app.editor.edit(|p| p.media[0].path = "b.mp4".into());
     app.analyze(&ctx);
@@ -176,19 +176,19 @@ fn importing_a_changed_file_takes_its_new_length() {
     let mut app = App::new(&egui::Context::default(), data.clone());
     write(2);
     app.import(vec![file.clone()]);
-    assert_eq!(app.editor.project.duration(), 0, "import leaves the timeline empty");
-    let id = app.editor.project.media[0].id;
+    assert_eq!(app.editor.project().duration(), 0, "import leaves the timeline empty");
+    let id = app.editor.project().media[0].id;
     app.editor.edit(|p| {
         p.append(id);
     });
     write(3);
     app.import(vec![file.clone()]);
-    assert_eq!(app.editor.project.media.len(), 1);
-    assert_eq!(app.editor.project.media[0].duration, 3 * SECOND);
+    assert_eq!(app.editor.project().media.len(), 1);
+    assert_eq!(app.editor.project().media[0].duration, 3 * SECOND);
     // Shorter than the clip that uses it: refused and said so.
     write(1);
     app.import(vec![file.clone()]);
-    assert_eq!(app.editor.project.media[0].duration, 3 * SECOND);
+    assert_eq!(app.editor.project().media[0].duration, 3 * SECOND);
     assert!(app.errors.lock().unwrap().is_some());
     std::fs::remove_dir_all(data).unwrap();
 }
@@ -206,7 +206,7 @@ fn importing_a_file_again_drops_what_was_made_from_the_old_one() {
     wav.finish().unwrap();
     let mut app = App::new(&egui::Context::default(), data.clone());
     app.import(vec![file.clone()]);
-    let id = app.editor.project.media[0].id;
+    let id = app.editor.project().media[0].id;
     app.editor.edit(|p| {
         p.append(id);
     });
@@ -280,7 +280,7 @@ fn many_files_are_read_and_proxied_one_at_a_time() {
     }
     let ctx = app.ctx.clone();
     app.analyze(&ctx);
-    for m in app.editor.project.media.clone() {
+    for m in app.editor.project().media.clone() {
         app.make_proxy(&ctx, m.id);
     }
     assert!(app.workers.decoding.is_empty(), "a thread for each file");
@@ -324,28 +324,25 @@ fn ended_threads_are_not_kept_until_exit() {
 /// and might even put its file in place.
 #[test]
 fn quitting_stops_the_export_before_waiting_for_the_rest() {
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     let mut app = App::new(
         &egui::Context::default(),
         crate::tests::support::data_dir("quit-export"),
     );
-    let cancel = Arc::new(AtomicBool::new(false));
+    let work = crate::job::Job::default();
     let (told, heard) = std::sync::mpsc::channel();
-    let seen = cancel.clone();
+    let seen = work.worker();
     app.workers.keep(std::thread::spawn(move || {
         let end = std::time::Instant::now() + Duration::from_secs(2);
-        while !seen.load(Relaxed) && std::time::Instant::now() < end {
+        while !seen.cancelled() && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = told.send(seen.load(Relaxed));
+        let _ = told.send(seen.cancelled());
     }));
     app.exporting.running = Some(crate::export_panel::Running {
         path: Default::default(),
         done: Default::default(),
         total: Default::default(),
-        cancel,
-        result: Default::default(),
-        thread: None,
+        work,
         levelled: false,
         pace: None,
     });
@@ -372,7 +369,7 @@ fn opening_the_open_project_again_keeps_an_edit_not_yet_saved() {
     app.save();
     app.editor.edit(|p| p.toggle_marker(0));
     app.open_project_at(app.editor.path.clone());
-    assert_eq!(app.editor.project.markers.len(), 1);
+    assert_eq!(app.editor.project().markers.len(), 1);
 }
 
 #[test]
@@ -409,7 +406,7 @@ fn save_as_takes_the_versions_and_no_export_lands_twice() {
 fn closing_over_unfinished_analysis_asks_first() {
     let data = crate::tests::support::data_dir("close-over-work");
     let (mut app, _) = crate::tests::support::app_with_a_file(data.clone());
-    app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
+    app.speech.listening = Some(crate::subtitles::Listening::idle(app.editor.snapshot()));
     let ctx = egui::Context::default();
     let mut input = egui::RawInput::default();
     let viewport = input.viewports.entry(input.viewport_id).or_default();
@@ -426,7 +423,7 @@ fn opening_another_project_asks_before_running_work_is_thrown_away() {
     let mut app = app("leave");
     let other = app.data.join("other.one.json");
     one_core::save(&Project::default(), &other).unwrap();
-    app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
+    app.speech.listening = Some(crate::subtitles::Listening::idle(app.editor.snapshot()));
     app.open_project_at(other.clone());
     assert_eq!(app.editor.path, app.data.join("project.one.json"), "it opened anyway");
     let why = app.leave_question.as_ref().map_or_default(|(why, _)| why.clone());
@@ -490,7 +487,7 @@ fn a_dropped_project_is_opened_and_a_dropped_file_is_imported() {
     let other = app.data.join("other.one.json");
     one_core::save(&Project::default(), &other).unwrap();
     // Work that would be lost is asked about, as when it is opened from the menu.
-    app.speech.listening = Some(crate::subtitles::Listening::idle(&app.editor.snapshot));
+    app.speech.listening = Some(crate::subtitles::Listening::idle(app.editor.snapshot()));
     app.open_files(vec![other.clone()]);
     assert!(app.leave_question.take().is_some() && app.editor.path != other);
     app.speech.listening = None;

@@ -94,15 +94,15 @@ fn the_picture_scenes_leave_the_state_they_name() {
     let mut probe = crate::tests::probe::Probe::default();
 
     app.open_for_shot("subtitles");
-    assert!(app.editor.project.subtitles.len() >= 3);
+    assert!(app.editor.project().subtitles.len() >= 3);
     assert!(app.timeline.cue.is_some());
     assert!(probe.shows("자막", |ui| app.subtitle_controls(ui)));
 
     app.open_for_shot("many");
     assert!(
-        app.editor.project.clips().count() >= 30,
+        app.editor.project().clips().count() >= 30,
         "{}",
-        app.editor.project.clips().count()
+        app.editor.project().clips().count()
     );
 
     app.open_for_shot("menu-clip");

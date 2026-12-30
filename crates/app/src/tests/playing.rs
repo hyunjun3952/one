@@ -70,13 +70,13 @@ fn a_second_is_thirty_frames_at_ntsc_rate() {
     let mut app = app("ntsc");
     app.editor.edit(|p| p.rate = one_core::Rate { num: 30000, den: 1001 });
     app.run(Action::SecondForward);
-    assert_eq!(app.editor.project.rate.frame_at(app.playhead), 30);
+    assert_eq!(app.editor.project().rate.frame_at(app.playhead), 30);
 }
 
 #[test]
 fn marking_the_out_point_while_looping_goes_back_to_the_in_point() {
     let mut app = app("mark-loop");
-    let rate = app.editor.project.rate;
+    let rate = app.editor.project().rate;
     app.looping = true;
     app.timeline.marks = (Some(SECOND), None);
     // Between two frames, nearer the later one, as the playhead is during playback.
@@ -100,14 +100,14 @@ fn a_recording_does_not_loop() {
 #[test]
 fn stopping_leaves_the_playhead_on_the_frame_on_screen() {
     let mut app = app("pause-frame");
-    let rate = app.editor.project.rate;
+    let rate = app.editor.project().rate;
     app.play(1);
     // Where the clock leaves the playhead between two frames.
     app.playhead = rate.frame_time(100) + rate.frame_time(1) * 6 / 10;
     app.run(Action::PlayPause);
     assert_eq!(app.playhead, rate.frame_time(100));
     app.run(Action::Split);
-    assert!(app.editor.project.clips().any(|c| c.start == rate.frame_time(100)));
+    assert!(app.editor.project().clips().any(|c| c.start == rate.frame_time(100)));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn stopping_asks_for_the_picture_again_even_on_the_frame_already_asked_for() {
     let while_playing = app.requested;
     // The clock moved on one frame, to the one that was asked for ahead, and playback stopped there.
     app.player = None;
-    app.playhead = app.editor.project.rate.frame_time(1);
+    app.playhead = app.editor.project().rate.frame_time(1);
     app.request_preview();
     assert_ne!(app.requested, while_playing);
 }
@@ -150,7 +150,7 @@ fn an_edit_by_shortcut_while_playing_is_heard() {
     app.play(1);
     app.follow_edits();
     let started = app.player.as_ref().unwrap().begun();
-    app.timeline.selected = vec![app.editor.project.clips().next().unwrap().id];
+    app.timeline.selected = vec![app.editor.project().clips().next().unwrap().id];
     let input = egui::RawInput {
         events: vec![crate::tests::support::key_event(egui::Key::Delete, true)],
         ..Default::default()
@@ -160,7 +160,7 @@ fn an_edit_by_shortcut_while_playing_is_heard() {
         eframe::App::logic(&mut app, ui.ctx(), &mut frame);
         eframe::App::ui(&mut app, ui, &mut frame);
     });
-    assert_eq!(app.editor.project.clips().count(), 1);
+    assert_eq!(app.editor.project().clips().count(), 1);
     assert_ne!(app.player.unwrap().begun(), started, "the deleted clip plays on");
 }
 
@@ -171,7 +171,7 @@ fn an_edit_of_the_picture_leaves_the_sound_playing() {
     app.play(1);
     app.follow_edits();
     let started = app.player.as_ref().unwrap().begun();
-    let picture = app.editor.project.tracks[0].clips[0].id;
+    let picture = app.editor.project().tracks[0].clips[0].id;
     app.editor.edit(|p| p.set_blend(picture, one_core::Blend::Screen));
     app.follow_edits();
     assert_eq!(app.player.as_ref().unwrap().begun(), started);
@@ -190,7 +190,7 @@ fn playback_during_a_take_ends_where_the_timeline_did() {
         let id = p.add_media("b.mp4".into(), 10 * SECOND, None, 1);
         p.append(id);
     });
-    assert_eq!((end, app.editor.project.duration()), (10 * SECOND, 20 * SECOND));
+    assert_eq!((end, app.editor.project().duration()), (10 * SECOND, 20 * SECOND));
     app.player.as_mut().unwrap().finish();
     assert!(!app.follow_player(), "it plays on for ever");
     assert_eq!((app.speed(), app.playhead), (0, 10 * SECOND));

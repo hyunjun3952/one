@@ -82,12 +82,12 @@ impl Timeline {
             peaks,
             selected: match self.drag {
                 Some(Drag::Move { .. }) => self.carried.iter().copied().collect(),
-                _ => self.selected_groups(&editor.project).into_iter().collect(),
+                _ => self.selected_groups(editor.project()).into_iter().collect(),
             },
             hovered,
         };
         for (row, (index, name)) in rows.iter().enumerate() {
-            let track = &editor.project.tracks[*index];
+            let track = &editor.project().tracks[*index];
             let top = self.row_top(area, row);
             painter.hline(area.x_range(), top, Stroke::new(1.0, LINE.of(ctx)));
             self.paint_header(&painter, area, row, *index, name, track);
@@ -213,7 +213,7 @@ impl Timeline {
             {
                 self.paint_wave(body, area, rect, c, wave);
             }
-            if let Some(m) = scene.editor.project.media(c.media).filter(|_| rect.width() > 40.0) {
+            if let Some(m) = scene.editor.project().media(c.media).filter(|_| rect.width() > 40.0) {
                 let at = pos2(rect.left().max(area.left() + HEADER) + 6.0, named.center().y);
                 label(&inner, at, clip_name(m), Color32::WHITE);
             }
@@ -229,7 +229,7 @@ impl Timeline {
         let Some(strip) = scene.thumbnails.get(&c.media) else {
             return;
         };
-        let (Some(last), Some(m)) = (strip.last(), scene.editor.project.media(c.media)) else {
+        let (Some(last), Some(m)) = (strip.last(), scene.editor.project().media(c.media)) else {
             return;
         };
         let below = rect.with_min_y(rect.top() + TITLE).shrink(1.0);
@@ -280,7 +280,7 @@ impl Timeline {
         painter.hline(area.x_range(), top, Stroke::new(1.0, LINE.of(ctx)));
         let name = pos2(area.left() + 8.0, top + self.row / 2.0);
         label(painter, name, "자막", NAME.of(ctx));
-        for c in self.cues_reaching(area, &editor.project.subtitles, area.left() + HEADER, area.right()) {
+        for c in self.cues_reaching(area, &editor.project().subtitles, area.left() + HEADER, area.right()) {
             let Some(rect) = self.block(area, top, c.start, c.end()) else {
                 continue;
             };
@@ -305,14 +305,14 @@ impl Timeline {
         let (ctx, accent) = (body.ctx(), ACCENT.of(body.ctx()));
         if self.marks != (None, None) {
             let from = self.marks.0.unwrap_or(0);
-            let to = self.marks.1.unwrap_or(editor.project.duration());
+            let to = self.marks.1.unwrap_or(editor.project().duration());
             body.hline(
                 self.x(area, from)..=self.x(area, to),
                 area.top() + RULER - 2.0,
                 Stroke::new(3.0, accent),
             );
         }
-        for marker in &editor.project.markers {
+        for marker in &editor.project().markers {
             let at = pos2(self.x(area, marker.at), area.top() + RULER - 5.0);
             body.circle_filled(at, 4.0, marker_color(marker.color).of(ctx));
             if !marker.note.is_empty() {
@@ -368,7 +368,7 @@ impl Timeline {
     /// What a drag says beside the pointer: where the thing is now, and how far it has gone.
     fn readout(&self, editor: &Editor) -> Option<String> {
         let (id, from) = self.grabbed?;
-        let c = editor.project.clip(id)?;
+        let c = editor.project().clip(id)?;
         let (now, length) = match self.drag? {
             Drag::Move { .. } | Drag::Slide { .. } => (c.start, None),
             Drag::Slip { .. } => (c.source_in, None),
@@ -381,7 +381,7 @@ impl Timeline {
         let seconds = one_core::to_seconds;
         let mut text = format!(
             "{}  {:+.2}초",
-            crate::chrome::timecode(editor.project.rate, now),
+            crate::chrome::timecode(editor.project().rate, now),
             seconds(now - from)
         );
         if let Some(length) = length {

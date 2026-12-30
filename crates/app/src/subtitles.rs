@@ -46,11 +46,11 @@ fn footer_height(ui: &egui::Ui) -> f32 {
 impl App {
     pub fn subtitle_controls(&mut self, ui: &mut egui::Ui) {
         let Some(start) = self.timeline.cue else { return };
-        let Some(cue) = self.editor.project.subtitles.iter().find(|c| c.start == start) else {
+        let Some(cue) = self.editor.project().subtitles.iter().find(|c| c.start == start) else {
             return;
         };
         let (text, own) = (cue.text.clone(), cue.style);
-        let looks = cue.styled(&self.editor.project.style);
+        let looks = cue.styled(&self.editor.project().style);
         // Folded away, there would be no box to type in.
         if self.timeline.type_cue {
             self.view.closed.retain(|c| c != "자막");
@@ -84,20 +84,20 @@ impl App {
         });
         self.section(ui, "자막 모양", "모든 자막 모양", |app, ui| {
             app.style_presets(ui);
-            let mut style = app.editor.project.style.clone();
+            let mut style = app.editor.project().style.clone();
             ui.horizontal_wrapped(|ui| {
                 for (name, preset) in SubtitleStyle::presets() {
                     if ui.button(name).clicked() {
                         let font = std::mem::take(&mut style.font);
                         app.editor.edit(|p| p.style = SubtitleStyle { font, ..preset });
-                        style = app.editor.project.style.clone();
+                        style = app.editor.project().style.clone();
                     }
                 }
             });
             font_picker(app, ui, "subtitle font", &style.font, |app, font| {
                 app.editor.edit(|p| p.style.font = font);
             });
-            style = app.editor.project.style.clone();
+            style = app.editor.project().style.clone();
             let mut responses = Vec::new();
             for (value, range, name) in [
                 (&mut style.size, 0.03..=0.15, "크기 %"),
@@ -191,7 +191,7 @@ impl App {
     /// and gives its text box (in the inspector) the keyboard. Not there without subtitles: the subtitle
     /// menu says how to make them.
     pub(crate) fn subtitle_list(&mut self, ui: &mut egui::Ui) {
-        let count = self.editor.project.subtitles.len();
+        let count = self.editor.project().subtitles.len();
         if count == 0 {
             return;
         }
@@ -202,7 +202,7 @@ impl App {
                     .desired_width(f32::INFINITY),
             );
             let find = app.view.cue_find.to_lowercase();
-            let cues = &app.editor.project.subtitles;
+            let cues = &app.editor.project().subtitles;
             let shown: Vec<usize> = (0..count)
                 .filter(|&i| find.is_empty() || cues[i].text.to_lowercase().contains(&find))
                 .collect();
@@ -237,7 +237,7 @@ impl App {
                 .auto_shrink([false, true])
                 .show_rows(ui, height, shown.len(), |ui, rows| {
                     for &i in &shown[rows] {
-                        let cue = &app.editor.project.subtitles[i];
+                        let cue = &app.editor.project().subtitles[i];
                         let here = (cue.start..cue.end()).contains(&app.playhead);
                         let line = cue.text.replace(['\n', '\r'], " ");
                         let text = format!("{}  {line}", crate::chrome::min_sec(cue.start / one_core::SECOND));
@@ -292,7 +292,7 @@ impl App {
 
     /// The selected cue, or else the one at the playhead, when another follows it.
     pub(crate) fn cue_to_merge(&self) -> Option<usize> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let here = || p.subtitle_at(self.playhead).map(|c| c.start);
         let start = self.timeline.cue.or_else(here)?;
         let last = p.subtitles.len().checked_sub(1)?;
@@ -301,7 +301,7 @@ impl App {
 
     /// Draws the cue at the playhead over the preview, from the same bitmap as the export.
     pub fn paint_subtitle(&mut self, ui: &egui::Ui, canvas: egui::Rect) -> Option<egui::Rect> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let size = p.size;
         let cue = p.subtitle_at(self.playhead)?;
         let word = Some(cue.word_at(self.playhead - cue.start));
@@ -340,7 +340,7 @@ impl App {
 
     /// Selects the cue that is on screen and puts the keyboard in its text.
     pub(crate) fn edit_cue_at_playhead(&mut self, ctx: &egui::Context) {
-        let Some(start) = self.editor.project.subtitle_at(self.playhead).map(|c| c.start) else {
+        let Some(start) = self.editor.project().subtitle_at(self.playhead).map(|c| c.start) else {
             return;
         };
         self.pause();

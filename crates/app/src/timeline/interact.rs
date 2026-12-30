@@ -45,8 +45,8 @@ impl Timeline {
         self.clicked = -1;
         self.menu = if p.y < area.top() + RULER {
             if p.x >= area.left() + HEADER {
-                let t = editor.project.snap(self.time(area, p.x), self.near(), &[], &[]);
-                *playhead = editor.clamp(editor.project.rate.snap(t));
+                let t = editor.project().snap(self.time(area, p.x), self.near(), &[], &[]);
+                *playhead = editor.clamp(editor.project().rate.snap(t));
             }
             Menu::Ruler
         } else if p.x < area.left() + HEADER {
@@ -179,7 +179,7 @@ impl Timeline {
             return None;
         }
         let (track, _) = rows.get(self.row_at(area, p.y))?;
-        let track = &editor.project.tracks[*track];
+        let track = &editor.project().tracks[*track];
         self.reaching(area, track, p.x, p.x).iter().find_map(|c| {
             let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
             // On a narrow clip the middle must stay grabbable.
@@ -195,7 +195,7 @@ impl Timeline {
 
     /// The subtitle under the pointer and the edge if the pointer is on one.
     fn hit_cue(&self, area: Rect, editor: &Editor, p: Pos2) -> Option<(Time, Option<Edge>)> {
-        self.cues_reaching(area, &editor.project.subtitles, p.x, p.x)
+        self.cues_reaching(area, &editor.project().subtitles, p.x, p.x)
             .iter()
             .find_map(|c| {
                 let (left, right) = (self.x(area, c.start), self.x(area, c.end()));
@@ -365,7 +365,7 @@ impl Timeline {
         };
         let sound_row = |p: Pos2, rect: fn(&Self, Rect, usize) -> Rect, grow: f32| {
             (0..rows.len()).find(|&row| {
-                editor.project.tracks[rows[row].0].kind == TrackKind::Audio
+                editor.project().tracks[rows[row].0].kind == TrackKind::Audio
                     && rect(self, area, row).expand(grow).contains(p)
             })
         };
@@ -458,8 +458,10 @@ impl Timeline {
             match self.tool {
                 Tool::Select => {}
                 Tool::Razor => {
-                    let t = editor.project.snap(self.time(area, p.x), self.near(), &[], &[playhead]);
-                    if let Some(group) = hit.and_then(|h| editor.project.clip(h.0)).map(|c| c.group) {
+                    let t = editor
+                        .project()
+                        .snap(self.time(area, p.x), self.near(), &[], &[playhead]);
+                    if let Some(group) = hit.and_then(|h| editor.project().clip(h.0)).map(|c| c.group) {
                         editor.edit(|project| {
                             project.split(t, Some(group));
                         });
@@ -486,10 +488,10 @@ impl Timeline {
         match hit {
             // Shift adds a clip to the selection or takes it out.
             Some((clip, _)) if modifiers.shift => {
-                if let Some(group) = editor.project.clip(clip).map(|c| c.group) {
+                if let Some(group) = editor.project().clip(clip).map(|c| c.group) {
                     let before = self.selected.len();
                     self.selected
-                        .retain(|&id| editor.project.clip(id).is_some_and(|c| c.group != group));
+                        .retain(|&id| editor.project().clip(id).is_some_and(|c| c.group != group));
                     if self.selected.len() == before {
                         self.selected.push(clip);
                     }
@@ -503,9 +505,9 @@ impl Timeline {
                     && !modifiers.alt
                     && !modifiers.command
                     && editor
-                        .project
+                        .project()
                         .clip(clip)
-                        .is_some_and(|c| self.selected_groups(&editor.project).contains(&c.group)) => {}
+                        .is_some_and(|c| self.selected_groups(editor.project()).contains(&c.group)) => {}
             Some((clip, _)) => self.selected = vec![clip],
             None if p.y >= area.top() + RULER => self.selected.clear(),
             None => {}
@@ -514,14 +516,14 @@ impl Timeline {
         self.drag = match hit {
             _ if in_header => None,
             // Selected, but nothing to drag: not even what is linked to it.
-            Some((clip, _)) if editor.project.locked(clip) => None,
+            Some((clip, _)) if editor.project().locked(clip) => None,
             Some((clip, Some(edge))) if modifiers.command => Some(Drag::Roll { clip, edge }),
             Some((clip, Some(edge))) => Some(Drag::Trim { clip, edge, last: None }),
             Some((clip, None)) if modifiers.alt => Some(Drag::Slip { clip, from }),
             Some((clip, None)) if modifiers.command => Some(Drag::Slide { clip, from }),
             Some((clip, None)) => {
-                self.carried = self.selected_groups(&editor.project);
-                let c = editor.project.clip(clip).unwrap();
+                self.carried = self.selected_groups(editor.project());
+                let c = editor.project().clip(clip).unwrap();
                 Some(Drag::Move {
                     start: c.start,
                     offset: from - c.start,
@@ -534,7 +536,7 @@ impl Timeline {
         };
         self.grabbed = self.drag.and_then(|drag| {
             let id = hit?.0;
-            let c = editor.project.clip(id)?;
+            let c = editor.project().clip(id)?;
             let from = match drag {
                 Drag::Trim { edge, .. } | Drag::Roll { edge, .. } if edge == Edge::End => c.end(),
                 Drag::Slip { .. } => c.source_in,
@@ -545,8 +547,8 @@ impl Timeline {
         if response.clicked() && !matches!(self.drag, Some(Drag::Scrub)) {
             self.drag = None; // a click on a clip only selects it
             let nested = |id: u32| {
-                let clip = editor.project.clip(id);
-                clip.is_some_and(|c| editor.project.sequence(c.media).is_some())
+                let clip = editor.project().clip(id);
+                clip.is_some_and(|c| editor.project().sequence(c.media).is_some())
             };
             if response.double_clicked() && hit.is_some_and(|h| nested(h.0)) {
                 self.picked = Some(Pick::Do(Action::OpenSequence));
@@ -564,7 +566,9 @@ impl Timeline {
         let Some(drag) = self.drag else { return };
         let (t, near) = (self.time(area, p.x), self.near());
         match drag {
-            Drag::Scrub => *playhead = editor.clamp(editor.project.rate.snap(editor.project.snap(t, near, &[], &[]))),
+            Drag::Scrub => {
+                *playhead = editor.clamp(editor.project().rate.snap(editor.project().snap(t, near, &[], &[])));
+            }
             Drag::Move { start, offset } if response.dragged() || response.drag_stopped() => {
                 let head = *playhead;
                 // The clip that was taken hold of: what is linked to it may be shorter.
@@ -608,7 +612,7 @@ impl Timeline {
                 self.selected = self.clips_in(area, rows, editor, boxed);
             }
             Drag::Hand { scroll, x } => {
-                self.scroll = (scroll - self.span(p.x - x)).clamp(0, editor.project.duration());
+                self.scroll = (scroll - self.span(p.x - x)).clamp(0, editor.project().duration());
             }
             // A clip pressed and not moved yet; the others belong to `interact_cues`, `interact_bar` and `drag_height`.
             Drag::Move { .. } | Drag::Cue { .. } | Drag::Pan { .. } | Drag::Height { .. } => {}
@@ -655,7 +659,7 @@ impl Timeline {
             let x = ui
                 .input(|i| i.pointer.interact_pos())
                 .map_or(area.left() + HEADER, |p| p.x);
-            editor.project.snap(s.time(area, x).max(0), s.near(), &[], &[head])
+            editor.project().snap(s.time(area, x).max(0), s.near(), &[], &[head])
         };
         self.drop_at = response.dnd_hover_payload::<Vec<u32>>().map(|_| at(self, editor));
         if let Some(media) = response.dnd_release_payload::<Vec<u32>>() {
@@ -690,7 +694,7 @@ impl Timeline {
             if top > boxed.bottom() || top + self.row < boxed.top() {
                 continue;
             }
-            for c in self.reaching(area, &editor.project.tracks[track], boxed.left(), boxed.right()) {
+            for c in self.reaching(area, &editor.project().tracks[track], boxed.left(), boxed.right()) {
                 if self.x(area, c.start) <= boxed.right() && self.x(area, c.end()) >= boxed.left() {
                     found.push(c.id);
                 }

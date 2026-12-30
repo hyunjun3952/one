@@ -417,7 +417,7 @@ fn a_composed_picture_is_smaller_while_playing_and_whole_when_stopped() {
     for (playing, size) in [(true, (960, 540)), (false, (1920, 1080))] {
         preview.request(project.clone(), Default::default(), 0, playing);
         let end = Instant::now() + Duration::from_secs(5);
-        let shown = || preview.layers().first().map(|l| (l.0.nv12.width(), l.0.nv12.height()));
+        let shown = || preview.layers().first().map(|l| l.0.size());
         while shown() != Some(size) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -440,7 +440,7 @@ fn a_title_reaches_the_preview_composed() {
     let layers = preview.layers();
     assert_eq!(layers.len(), 1);
     assert!(layers[0].0.alpha.is_none());
-    assert!(layers[0].0.nv12.data(0).iter().any(|&y| y > 200), "white letters");
+    assert!(layers[0].0.plane(0).0.iter().any(|&y| y > 200), "white letters");
 }
 
 /// A file rendered again under the same name must not be shown through the old decoder.
@@ -477,7 +477,7 @@ fn reopening_shows_the_file_as_it_is_now() {
     let luma = |want: fn(u8) -> bool| {
         preview.request(project.clone(), Default::default(), 0, false);
         let end = Instant::now() + Duration::from_secs(5);
-        while !preview.layers().first().is_some_and(|l| want(l.0.nv12.data(0)[0])) {
+        while !preview.layers().first().is_some_and(|l| want(l.0.plane(0).0[0])) {
             assert!(Instant::now() < end, "the picture did not arrive");
             std::thread::sleep(Duration::from_millis(10));
         }

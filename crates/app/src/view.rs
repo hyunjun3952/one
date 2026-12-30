@@ -33,7 +33,7 @@ pub(crate) fn timeline_range(height: f32, source: bool) -> std::ops::RangeInclus
 
 impl App {
     pub(crate) fn next_step(&self) -> Option<NextStep> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         if p.duration() > 0 {
             return None;
         }

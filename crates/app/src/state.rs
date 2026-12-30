@@ -54,7 +54,6 @@ pub(crate) struct Workers {
     pub pictures: line::Line,
     pub waves: line::Line,
     pub proxying: line::Line,
-    pub quitting: Arc<AtomicBool>,
 }
 
 impl Workers {

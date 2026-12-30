@@ -1,6 +1,6 @@
 # Agent instructions
 
-`one` is a desktop video editor in Rust (`crates/core`, `crates/media`, `crates/app`; egui UI, FFmpeg).
+`one` is a desktop video editor in Rust (`crates/core`, `crates/media`, `crates/fetch`, `crates/app`; egui UI, FFmpeg).
 If this file or `DESIGN.md` contradicts the code, the code wins: say so and fix the document.
 
 **Before changing UI layout, colours or wording, read [DESIGN.md](DESIGN.md) and follow it.**
@@ -28,10 +28,12 @@ For work that does not touch background removal (`matting`), add `--no-default-f
 
 ## Code traps
 
-- `core` and `app` forbid `unsafe`. Use it only in `media`, for FFmpeg calls with no safe wrapper, with a `SAFETY` comment.
+- `core`, `fetch` and `app` forbid `unsafe`. Use it only in `media`, for FFmpeg calls with no safe wrapper, with a `SAFETY` comment.
 - Clippy rejects `std::fs::write` and `File::create`. Use `one_core::write_whole` or `write_aside`, which sync before they replace the target.
 - Project files are versioned JSON. A format change needs a migration from every older version.
 - Decoding prefers NVDEC and must keep working with software decoding.
+- Only `fetch` talks to the network, and `media` must not depend on it.
+- `Editor::project` is to read. Change a project with `Editor::edit` or a gesture, so that undo and autosave see it.
 
 ## Code quality
 

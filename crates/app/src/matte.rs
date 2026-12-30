@@ -7,7 +7,6 @@ use eframe::egui;
 use one_core::Look;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,7 +35,7 @@ impl App {
         look: &mut Look,
         clip: u32,
     ) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let Some(media) = p.clip(clip).and_then(|c| p.media(c.media)) else {
             return;
         };
@@ -74,7 +73,7 @@ impl App {
     }
 
     fn remove_background(&mut self, clip: u32) {
-        let project = self.editor.project.clone();
+        let project = self.editor.project().clone();
         let Some(media) = project.clip(clip).and_then(|c| project.media(c.media)) else {
             return;
         };
@@ -86,25 +85,25 @@ impl App {
             work: Default::default(),
         };
         let (stage, worker) = (job.stage.clone(), job.work.worker());
-        let (data, quitting, ctx) = (self.data.clone(), self.workers.quitting.clone(), self.ctx.clone());
+        let (data, ctx) = (self.data.clone(), self.ctx.clone());
         // Holds a decoder: waited for on exit, which the cancel makes quick.
         self.workers.keep(std::thread::spawn(move || {
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             worker.run(|| {
                 let outcome = (|| {
                     let (from, at, repaint) = (data.clone(), stage.clone(), ctx.clone());
-                    let (stop, quit) = (worker.clone(), quitting.clone());
+                    let stop = worker.clone();
                     let fetch = move || {
                         let mut fetching = |label: &str, done: u64, total: Option<u64>| {
                             let part = total.map_or(0, |t| (done * 1000 / t.max(1)) as u32);
                             *at.locked() = (format!("{label} 받는 중"), part);
                             repaint.request_repaint();
                         };
-                        one_media::install_matting(
+                        one_fetch::install_matting(
                             &from,
-                            (one_media::MATTE_MODEL_URL, one_media::MATTE_MODEL_SHA256),
+                            (one_fetch::MATTE_MODEL_URL, one_fetch::MATTE_MODEL_SHA256),
                             &mut fetching,
-                            &|| stop.cancelled() || quit.load(Relaxed),
+                            &|| stop.cancelled(),
                         )
                     };
                     let model = unless_cancelled(fetch, &cancelled).context("취소됨")??;
@@ -174,7 +173,7 @@ impl App {
     fn finish_matte(&mut self, media: u32, path: &Path, outcome: Outcome) {
         match outcome {
             // Nested sequences too: nesting the clip while it was analysed moved its file in there.
-            Ok(Some(_)) if self.editor.project.media_nested(media).is_none_or(|m| m.path != path) => {
+            Ok(Some(_)) if self.editor.project().media_nested(media).is_none_or(|m| m.path != path) => {
                 self.fail("분석 중 파일이 바뀌어 배경 제거를 적용하지 않았습니다".to_owned());
             }
             Ok(Some(found)) => {

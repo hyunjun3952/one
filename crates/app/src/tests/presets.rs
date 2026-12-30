@@ -67,7 +67,7 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
         let id = p.add_media("v.mp4".into(), one_core::SECOND, Some(video), 0);
         p.append(id);
     });
-    let clip = app.editor.project.tracks[0].clips[0].id;
+    let clip = app.editor.project().tracks[0].clips[0].id;
     let look = Look {
         lift: [0.2, 0.0, 0.0],
         ..Look::default()
@@ -78,7 +78,7 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     assert_eq!(Presets::load(&data).looks, [("따뜻하게".to_owned(), look.clone())]);
     probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
     probe.click("따뜻하게", |ui| app.look_presets(ui, clip, &Look::default()));
-    assert_eq!(*app.editor.project.tracks[0].clips[0].look, look);
+    assert_eq!(*app.editor.project().tracks[0].clips[0].look, look);
     probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
     probe.click("삭제", |ui| app.look_presets(ui, clip, &Look::default()));
     assert_eq!(Presets::load(&data).looks.len(), 1, "asked about first");
@@ -94,13 +94,13 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     // The name field shows it too: the list is what was drawn last.
     app.style_name.clear();
     probe.click("크게", |ui| app.style_presets(ui));
-    assert_eq!(app.editor.project.style.size, 0.11);
+    assert_eq!(app.editor.project().style.size, 0.11);
     // One edited by hand past the limits: a project with it would save but not open again.
     app.presets.styles[0].1.size = 0.9;
     app.style_name.clear();
     probe.click("프리셋", |ui| app.style_presets(ui));
     probe.click("크게", |ui| app.style_presets(ui));
-    let style = &app.editor.project.style;
+    let style = &app.editor.project().style;
     assert_eq!((style.size, style), (0.3, &style.clamped()));
     probe.click("프리셋", |ui| app.style_presets(ui));
     probe.click("삭제", |ui| app.style_presets(ui));

@@ -92,7 +92,9 @@ fn a_large_video_gets_a_preview_proxy_on_import() {
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, data.clone());
     let info = one_media::probe(&source).unwrap();
-    let id = app.editor.project.add_media(source, info.duration, info.video, 0);
+    let mut id = 0;
+    app.editor
+        .edit(|p| id = p.add_media(source, info.duration, info.video, 0));
     app.analyze(&ctx);
     let start = std::time::Instant::now();
     while !app.proxy.making.is_empty() {
@@ -115,9 +117,10 @@ fn a_relinked_file_gets_its_own_proxy_while_the_old_one_is_in_the_making() {
     std::fs::write(&new, b"x").unwrap();
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, data);
-    let id = app.editor.project.add_media(old, SECOND, None, 0);
+    let mut id = 0;
+    app.editor.edit(|p| id = p.add_media(old, SECOND, None, 0));
     app.make_proxy(&ctx, id);
-    app.editor.project.media[0].path = new;
+    app.editor.edit(|p| p.media[0].path = new);
     app.make_proxy(&ctx, id);
     assert_eq!(app.proxy.making.len(), 2);
     eframe::App::on_exit(&mut app);
@@ -150,10 +153,10 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     let mut draw = |app: &mut App, label: &str| probe.click(label, |ui| app.media_list(ui));
     app.library.selected.insert(id);
     draw(&mut app, "끝에 붙이기");
-    assert_eq!(app.editor.project.duration(), 2 * SECOND);
+    assert_eq!(app.editor.project().duration(), 2 * SECOND);
     app.playhead = SECOND;
     draw(&mut app, "재생 위치에 겹치기");
-    assert_eq!(app.editor.project.duration(), 3 * SECOND);
+    assert_eq!(app.editor.project().duration(), 3 * SECOND);
     draw(&mut app, "원본 보기");
     assert!(app.source.is_some());
     let mut monitor = crate::tests::probe::Probe::default();
@@ -167,10 +170,10 @@ fn the_buttons_of_a_file_put_it_on_the_timeline_watch_it_or_take_it_off_the_list
     app.library.selected.insert(id);
     draw(&mut app, "더 보기");
     draw(&mut app, "목록에서 제거");
-    assert_eq!(app.editor.project.media.len(), 1, "clips still use it");
+    assert_eq!(app.editor.project().media.len(), 1, "clips still use it");
     app.editor.edit(|p| p.tracks.iter_mut().for_each(|t| t.clips.clear()));
     draw(&mut app, "목록에서 제거");
-    assert!(app.editor.project.media.is_empty());
+    assert!(app.editor.project().media.is_empty());
     let mut probe = crate::tests::probe::Probe::default();
     assert!(probe.shows("가져온 파일 없음", |ui| app.media_list(ui)));
     std::fs::remove_dir_all(data).unwrap();
@@ -194,7 +197,7 @@ fn a_sound_file_card_names_what_its_buttons_do_and_a_picture_file_keeps_its_name
         p.add_media(sound.clone(), 2 * SECOND, None, 1);
         p.add_media(picture.clone(), 2 * SECOND, Some(info), 1);
     });
-    app.library.selected = app.editor.project.media.iter().map(|m| m.id).collect();
+    app.library.selected = app.editor.project().media.iter().map(|m| m.id).collect();
     let mut probe = crate::tests::probe::Probe::tall();
     let words = probe.words(|ui| app.media_list(ui));
     let count = |text: &str| words.iter().filter(|w| w.0 == text).count();
@@ -268,7 +271,7 @@ fn a_file_outside_the_open_sequence_keeps_what_was_read_from_it() {
     app.analyze(&ctx);
     let run = app.library.analyzed[&idb].run;
     assert!(app.editor.open_sequence(seq));
-    assert!(app.editor.project.media.iter().all(|m| m.id != idb));
+    assert!(app.editor.project().media.iter().all(|m| m.id != idb));
     app.analyze(&ctx);
     assert_eq!(app.library.analyzed[&idb].run, run);
     assert!(app.editor.close_sequence());
@@ -397,14 +400,14 @@ fn picked_files_leave_together_by_the_delete_key_and_the_used_one_stays() {
     app.library.selected = ids.iter().copied().collect();
     assert!(app.can(crate::keys::Action::Delete));
     app.run(crate::keys::Action::Delete);
-    let left: Vec<u32> = app.editor.project.media.iter().map(|m| m.id).collect();
+    let left: Vec<u32> = app.editor.project().media.iter().map(|m| m.id).collect();
     assert_eq!(left, [ids[0]]);
-    assert_eq!(app.editor.project.clips().count(), 1, "the timeline is not touched");
+    assert_eq!(app.editor.project().clips().count(), 1, "the timeline is not touched");
     app.editor.undo();
-    assert_eq!(app.editor.project.media.len(), 3, "one step brings both back");
+    assert_eq!(app.editor.project().media.len(), 3, "one step brings both back");
     let mut probe = crate::tests::probe::Probe::tall();
     probe.click("안 쓰는 파일 제거", |ui| app.media_list(ui));
-    assert_eq!(app.editor.project.media.len(), 1);
+    assert_eq!(app.editor.project().media.len(), 1);
 }
 
 #[test]
@@ -416,17 +419,17 @@ fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
         std::fs::write(data.join(name), b"x").unwrap();
         app.editor.edit(|p| _ = p.add_media(data.join(name), SECOND, None, 1));
     }
-    let [a, b] = [0, 1].map(|i| app.editor.project.media[i].id);
+    let [a, b] = [0, 1].map(|i| app.editor.project().media[i].id);
     let mut probe = crate::tests::probe::Probe::tall();
     probe.click("a.wav", |ui| app.media_list(ui));
     probe.click("더 보기", |ui| app.media_list(ui));
     probe.click("태그", |ui| app.media_list(ui));
     probe.type_text("좋음", |ui| app.media_list(ui));
-    assert_eq!(app.editor.project.media(a).unwrap().tags.len(), 0, "still typing");
+    assert_eq!(app.editor.project().media(a).unwrap().tags.len(), 0, "still typing");
     probe.click("폴더", |ui| app.media_list(ui));
     probe.type_text("인터뷰", |ui| app.media_list(ui));
     probe.click("b.wav", |ui| app.media_list(ui));
-    let media = app.editor.project.media(a).unwrap();
+    let media = app.editor.project().media(a).unwrap();
     assert_eq!((media.bin.as_str(), media.tags.join(",").as_str()), ("인터뷰", "좋음"));
     assert!(app.library.selected.contains(&b));
 
@@ -436,7 +439,7 @@ fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
     probe.type_text("음악", |ui| app.media_list(ui));
     app.timeline.selected = vec![1];
     probe.words(|ui| app.media_list(ui));
-    assert_eq!(app.editor.project.media(b).unwrap().bin, "음악");
+    assert_eq!(app.editor.project().media(b).unwrap().bin, "음악");
 
     // A field that only has the focus does not put its text back over an undo.
     app.timeline.selected.clear();
@@ -451,7 +454,7 @@ fn a_typed_folder_or_tag_is_kept_whatever_is_clicked_next() {
     probe.words(|ui| app.media_list(ui));
     app.timeline.selected = vec![1];
     probe.words(|ui| app.media_list(ui));
-    assert_eq!(app.editor.project.media(b).unwrap().tags.len(), 0);
+    assert_eq!(app.editor.project().media(b).unwrap().tags.len(), 0);
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -465,7 +468,7 @@ fn a_missing_file_that_comes_back_is_read() {
     let mut app = App::new(&ctx, data.clone());
     app.editor.edit(|p| _ = p.add_media(file.clone(), SECOND, None, 1));
     app.analyze(&ctx);
-    let id = app.editor.project.media[0].id;
+    let id = app.editor.project().media[0].id;
     assert!(app.library.analyzed[&id].missing);
     std::fs::write(&file, b"x").unwrap();
     let start = Instant::now();
@@ -475,7 +478,7 @@ fn a_missing_file_that_comes_back_is_read() {
         std::thread::sleep(Duration::from_millis(5));
         app.analyze(&ctx);
     }
-    assert!(!app.library.gone.has(&app.editor.project.media[0]));
+    assert!(!app.library.gone.has(&app.editor.project().media[0]));
     drop(app);
     let _ = std::fs::remove_dir_all(data);
 }
@@ -506,9 +509,9 @@ fn relinking_one_missing_file_finds_the_others_of_their_names_beside_it() {
         wav.finish().unwrap();
     }
     app.analyze(&ctx);
-    let revision = app.editor.revision;
-    app.relink(app.editor.project.media[0].id, data.join("a.wav"));
-    let paths: Vec<_> = app.editor.project.media.iter().map(|m| m.path.clone()).collect();
+    let revision = app.editor.revision();
+    app.relink(app.editor.project().media[0].id, data.join("a.wav"));
+    let paths: Vec<_> = app.editor.project().media.iter().map(|m| m.path.clone()).collect();
     assert_eq!(
         paths,
         [
@@ -519,9 +522,9 @@ fn relinking_one_missing_file_finds_the_others_of_their_names_beside_it() {
         ]
     );
     assert!(app.message.ends_with("외 1개"), "{}", app.message);
-    assert!(app.editor.revision > revision);
+    assert!(app.editor.revision() > revision);
     app.editor.undo();
-    assert_eq!(app.editor.project.media[1].path, files[1], "one step takes both back");
+    assert_eq!(app.editor.project().media[1].path, files[1], "one step takes both back");
     drop(app);
     let _ = std::fs::remove_dir_all(data);
 }

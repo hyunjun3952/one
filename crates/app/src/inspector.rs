@@ -149,7 +149,7 @@ impl App {
     }
 
     fn others_selected(&self, picture: u32) -> Vec<u32> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let groups: HashSet<u32> = self.timeline.selected_groups(p).into_iter().collect();
         let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.locked);
         let clips = video.flat_map(|t| &t.clips);
@@ -186,7 +186,7 @@ impl App {
         self.marker_controls(ui);
         if !clip_selected && !subtitle_selected {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                let p = &self.editor.project;
+                let p = self.editor.project();
                 let (mut size, mut rate) = (p.size, p.rate);
                 row(ui, "해상도", |ui| {
                     pick(ui, "해상도", size_name(p.size), &SIZES, size_name, &mut size);
@@ -197,7 +197,7 @@ impl App {
                 if (size, rate) != (p.size, p.rate) {
                     self.editor.edit(|p| p.set_format(size, rate));
                 }
-                if self.editor.project.duration() > 0 {
+                if self.editor.project().duration() > 0 {
                     self.auto_edits(ui);
                     self.subtitle_list(ui);
                 }
@@ -207,7 +207,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             self.subtitle_controls(ui);
             // Nothing changes a clip on a locked track: the controls say so instead of springing back.
-            let locked = self.selected_clip().is_some_and(|id| self.editor.project.locked(id));
+            let locked = self.selected_clip().is_some_and(|id| self.editor.project().locked(id));
             if locked {
                 ui.weak("트랙 잠금을 풀면 바꿀 수 있습니다");
             }
@@ -275,7 +275,7 @@ impl App {
 
     /// The colour and note of the marker the playhead stands on.
     fn marker_controls(&mut self, ui: &mut egui::Ui) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let Some(marker) = p.marker_at(self.playhead).map(|i| p.markers[i].clone()) else {
             return;
         };
@@ -320,13 +320,13 @@ impl App {
     }
 
     fn speed_controls(&mut self, ui: &mut egui::Ui) {
-        let Some(clip) = self.selected_clip().and_then(|id| self.editor.project.clip(id)) else {
+        let Some(clip) = self.selected_clip().and_then(|id| self.editor.project().clip(id)) else {
             return;
         };
-        let (group, (speed, ramp)) = (clip.group, self.editor.project.group_speed(clip));
+        let (group, (speed, ramp)) = (clip.group, self.editor.project().group_speed(clip));
         let mut keep_pitch = clip.keep_pitch && ramp.is_none();
         // A still picture has no speed.
-        let media = self.editor.project.media(clip.media);
+        let media = self.editor.project().media(clip.media);
         if media.is_some_and(|m| m.is_still() || matches!(m.generated, Some(Generated::Title(_)))) {
             return;
         }
@@ -430,7 +430,7 @@ impl App {
     /// The selected clip if it is of this kind, else the first one of it linked to the selection.
     pub(crate) fn linked(&self, kind: TrackKind) -> Option<(u32, usize)> {
         let group = self.selected_group()?;
-        let of_kind = self.editor.project.tracks.iter().filter(|t| t.kind == kind);
+        let of_kind = self.editor.project().tracks.iter().filter(|t| t.kind == kind);
         let clips: Vec<(u32, usize)> = of_kind
             .enumerate()
             .flat_map(|(n, t)| t.clips.iter().filter(|c| c.group == group).map(move |c| (c.id, n + 1)))
@@ -445,7 +445,7 @@ impl App {
     /// How large the blur and mosaic area of an adjustment layer is and how it is turned.
     fn area_controls(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.selected_clip() else { return };
-        let Some(clip) = self.editor.project.clip(id) else {
+        let Some(clip) = self.editor.project().clip(id) else {
             return;
         };
         let now = clip.transform_at(self.playhead - clip.start);
@@ -467,16 +467,16 @@ impl App {
             return;
         };
         // On a frame: while playing the playhead lies between two.
-        let now = self.editor.project.rate.snap(self.playhead);
-        let clip = self.editor.project.clip(id).unwrap();
+        let now = self.editor.project().rate.snap(self.playhead);
+        let clip = self.editor.project().clip(id).unwrap();
         // An animated picture can only be changed at a time inside its clip.
         let (keys, inside) = (clip.keys.len(), clip.contains(now));
         // A trim keeps the keys it cut off.
         let shown = clip.keys.iter().map(|k| clip.start + k.at);
         let shown: Vec<Time> = shown.filter(|&at| clip.contains(at)).collect();
         let mut t = clip.transform_at(now - clip.start);
-        let at_key = self.editor.project.key_at(id, now).is_some();
-        let ease = self.editor.project.ease_at(id, now);
+        let at_key = self.editor.project().key_at(id, now).is_some();
+        let ease = self.editor.project().ease_at(id, now);
         self.section(ui, "화면", &format!("화면 · V{number}"), |app, ui| {
             let mut responses = Vec::new();
             if keys > 0 && !inside {
@@ -561,7 +561,7 @@ impl App {
         let Some((id, _)) = picture.or_else(|| self.linked(TrackKind::Audio)) else {
             return;
         };
-        let c = self.editor.project.clip(id).unwrap();
+        let c = self.editor.project().clip(id).unwrap();
         let (volume, current) = (c.volume, c.transition);
         let seconds = |t: Time| t as f32 / SECOND as f32;
         let longest = seconds(c.duration);
@@ -643,7 +643,7 @@ impl App {
         let Some((id, _)) = self.linked(TrackKind::Video) else {
             return;
         };
-        let mut look = Look::clone(&self.editor.project.clip(id).unwrap().look);
+        let mut look = Look::clone(&self.editor.project().clip(id).unwrap().look);
         let lut = look.lut.clone();
         self.section(ui, "화질·색", "화질·색", |app, ui| {
             let mut responses = Vec::new();
@@ -699,7 +699,7 @@ impl App {
             });
             if responses.iter().any(|r| r.changed()) {
                 // The LUT is not a slider: take the one in the project now.
-                let now = app.editor.project.clip(id).unwrap().look.lut.clone();
+                let now = app.editor.project().clip(id).unwrap().look.lut.clone();
                 app.adjust(responses[0].id, |p| p.set_look(id, Look { lut: now, ..look }));
             }
             app.settle(&responses);
@@ -728,7 +728,7 @@ impl App {
         let Some((id, number)) = self.linked(TrackKind::Audio) else {
             return;
         };
-        let c = self.editor.project.clip(id).unwrap();
+        let c = self.editor.project().clip(id).unwrap();
         let before = c.volume;
         let (mut db, mut fade_in, mut fade_out) = (
             decibels(before),

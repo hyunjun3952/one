@@ -23,13 +23,26 @@ fn what_was_used_lately_comes_first_and_the_rest_keeps_menu_order() {
 
 #[test]
 fn using_an_action_again_moves_it_to_the_front_and_the_list_is_capped() {
-    let mut recent = vec![Action::Split, Action::Undo];
-    used(&mut recent, Action::Undo);
-    assert_eq!(recent, [Action::Undo, Action::Split]);
+    let mut palette = Palette {
+        recent: vec![Action::Split, Action::Undo],
+        ..Default::default()
+    };
+    palette.used(Action::Undo);
+    assert_eq!(palette.recent, [Action::Undo, Action::Split]);
     for &a in Action::ALL.iter().take(20) {
-        used(&mut recent, a);
+        palette.used(a);
     }
-    assert_eq!(recent.len(), REMEMBERED);
+    assert_eq!(palette.recent.len(), REMEMBERED);
+}
+
+#[test]
+fn the_same_shortcut_opens_an_empty_palette_and_closes_it() {
+    let mut palette = Palette::default();
+    palette.toggle();
+    assert_eq!(palette.query.as_deref(), Some(""));
+    palette.query = Some("a".into());
+    palette.toggle();
+    assert_eq!(palette.query, None);
 }
 
 /// Runs the palette for a frame with `keys` pressed.
@@ -53,7 +66,7 @@ fn screen(events: Vec<egui::Event>) -> egui::RawInput {
 /// An app with the palette open on query, drawn once.
 fn asking(query: &str) -> (App, egui::Context) {
     let (mut app, ctx) = (app(), egui::Context::default());
-    app.palette = Some(query.into());
+    app.palette.query = Some(query.into());
     frame(&mut app, &ctx, &[]);
     (app, ctx)
 }
@@ -67,9 +80,9 @@ fn app() -> App {
 fn enter_runs_the_first_match_and_closes_the_palette() {
     let (mut app, ctx) = asking("확대");
     let before = app.timeline.zoom;
-    assert!(app.palette.is_some());
+    assert!(app.palette.query.is_some());
     frame(&mut app, &ctx, &[egui::Key::Enter]);
-    assert!(app.palette.is_none(), "still open");
+    assert!(app.palette.query.is_none(), "still open");
     assert!(app.timeline.zoom > before, "zoom in was not run");
 }
 
@@ -78,16 +91,16 @@ fn a_click_outside_closes_the_palette_and_one_inside_does_not() {
     let press =
         |at: egui::Pos2| crate::tests::support::pointer(at, egui::PointerButton::Primary, true, egui::Modifiers::NONE);
     let (mut app, ctx) = (app(), egui::Context::default());
-    app.palette = Some(String::new());
+    app.palette.query = Some(String::new());
     let run = |app: &mut App, events| {
         crate::tests::support::frame(&ctx, screen(events), |ui| app.palette_ui(&ui.ctx().clone()));
     };
     run(&mut app, vec![]);
     // The window hangs at the top middle: 60 px down, 420 wide.
     run(&mut app, vec![press(egui::pos2(450.0, 80.0))]);
-    assert!(app.palette.is_some(), "a click on the box closed it");
+    assert!(app.palette.query.is_some(), "a click on the box closed it");
     run(&mut app, vec![press(egui::pos2(40.0, 560.0))]);
-    assert!(app.palette.is_none());
+    assert!(app.palette.query.is_none());
 }
 
 #[test]
@@ -95,6 +108,6 @@ fn escape_closes_the_palette_without_running_anything() {
     let (mut app, ctx) = asking("확대");
     let before = app.timeline.zoom;
     frame(&mut app, &ctx, &[egui::Key::Escape]);
-    assert!(app.palette.is_none());
+    assert!(app.palette.query.is_none());
     assert_eq!(app.timeline.zoom, before);
 }

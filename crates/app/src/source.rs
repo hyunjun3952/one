@@ -23,14 +23,14 @@ pub struct Source {
 impl App {
     pub(crate) fn open_source(&mut self, media: u32) {
         // A still has no time to pick from, and a take is spoken over the timeline.
-        let Some(m) = self.editor.project.media(media).filter(|m| !m.is_still()) else {
+        let Some(m) = self.editor.project().media(media).filter(|m| !m.is_still()) else {
             return;
         };
         let path = m.path.clone();
         if self.recording.is_some() {
             return;
         }
-        let Some(project) = self.editor.project.source(media) else {
+        let Some(project) = self.editor.project().source(media) else {
             return;
         };
         self.pause();
@@ -64,7 +64,7 @@ impl App {
 
     /// Closes the source when its file left the media list or was swapped for another.
     pub(crate) fn keep_source(&mut self) {
-        let project = &self.editor.project;
+        let project = self.editor.project();
         let gone = |s: &Source| project.media(s.media).is_none_or(|m| m.path != s.path);
         if self.source.as_ref().is_some_and(gone) {
             self.close_source();
@@ -73,13 +73,13 @@ impl App {
 
     /// What preview, player and transport show: the open source, else the timeline.
     pub(crate) fn watched(&self) -> &Project {
-        self.source.as_ref().map_or(&self.editor.project, |s| &s.project)
+        self.source.as_ref().map_or(self.editor.project(), |s| &s.project)
     }
 
     pub(crate) fn watched_snapshot(&self) -> Arc<Project> {
         self.source
             .as_ref()
-            .map_or(&self.editor.snapshot, |s| &s.project)
+            .map_or(self.editor.snapshot(), |s| &s.project)
             .clone()
     }
 
@@ -123,7 +123,7 @@ impl App {
         let Some(group) = group else { return };
         if at_playhead {
             // The next part goes after this one.
-            let end = self.editor.project.group(group).map(|c| c.end()).max();
+            let end = self.editor.project().group(group).map(|c| c.end()).max();
             self.playhead = end.unwrap_or(at);
             self.message = "재생 위치에 삽입".to_owned();
         } else {

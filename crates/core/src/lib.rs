@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+pub mod child;
 mod clipboard;
 mod compound;
 mod edit;

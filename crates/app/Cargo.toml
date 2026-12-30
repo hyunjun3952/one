@@ -17,6 +17,7 @@ winresource = "0.1"
 [dependencies]
 one-core = { path = "../core" }
 one-media = { path = "../media" }
+one-fetch = { path = "../fetch" }
 # Its default features but for winit's, which draw the title of a Wayland window with the unmaintained
 # ttf-parser. Compare with eframe's `default` when updating it.
 eframe = { version = "0.38", default-features = false, features = [

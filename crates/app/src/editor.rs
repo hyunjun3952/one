@@ -59,10 +59,11 @@ fn put_back(parent: &mut Project, media: u32, inner: Project) {
 }
 
 pub struct Editor {
-    pub project: Project,
+    /// Private like the two after it: changed outside, it would miss the undo history and the autosave.
+    project: Project,
     /// Shared with the playback threads, replaced after every change.
-    pub snapshot: Arc<Project>,
-    pub revision: u64,
+    snapshot: Arc<Project>,
+    revision: u64,
     history: History,
     /// The projects around the sequence being edited, outermost first.
     parents: Vec<Parent>,
@@ -147,6 +148,19 @@ impl Editor {
                 (Self::new(Project::default(), fresh), message, held)
             }
         }
+    }
+
+    /// To read. `edit` and the gestures change it.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn snapshot(&self) -> &Arc<Project> {
+        &self.snapshot
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn nested(&self) -> bool {

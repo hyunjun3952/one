@@ -13,7 +13,7 @@ impl Drop for Running {
 }
 
 /// Runs `command` to its end, asking `go_on` ten times a second: None once that says no, with the program stopped.
-pub(crate) fn run(command: &mut Command, mut go_on: impl FnMut() -> bool) -> std::io::Result<Option<ExitStatus>> {
+pub fn run(command: &mut Command, mut go_on: impl FnMut() -> bool) -> std::io::Result<Option<ExitStatus>> {
     let mut child = Running(command.spawn()?);
     loop {
         let ended = child.0.try_wait()?;

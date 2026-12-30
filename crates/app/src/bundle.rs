@@ -92,18 +92,17 @@ impl App {
         if let Err(e) = std::fs::create_dir(&folder) {
             return self.fail(format!("폴더 생성 실패: {e}"));
         }
-        let (moved, copies) = self.editor.project.bundle(&folder);
+        let (moved, copies) = self.editor.project().bundle(&folder);
         let job = Bundling {
             total: copies.len(),
             done: Default::default(),
             work: Default::default(),
         };
         let (done, worker) = (job.done.clone(), job.work.worker());
-        let quitting = self.workers.quitting.clone();
         let project_file = folder.join(format!("{stem}.one.json"));
         let thread = std::thread::spawn(move || {
             let folder = folder;
-            let cancelled = || worker.cancelled() || quitting.load(Relaxed);
+            let cancelled = || worker.cancelled();
             let outcome = caught(|| {
                 copy_all(&copies, &done, &cancelled)
                     .map_err(|e| e.to_string())

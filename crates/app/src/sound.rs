@@ -37,7 +37,7 @@ impl Default for Silence {
 impl App {
     /// Indices of the audio tracks, in the order they are numbered.
     fn audio_tracks(&self) -> Vec<usize> {
-        let tracks = self.editor.project.tracks.iter().enumerate();
+        let tracks = self.editor.project().tracks.iter().enumerate();
         tracks
             .filter(|(_, t)| t.kind == TrackKind::Audio)
             .map(|(i, _)| i)
@@ -46,7 +46,7 @@ impl App {
 
     /// "A1 · interview.mp4": the track and the file at its start, so that the music is found among the rows.
     fn mixer_name(&self, n: usize, track: usize) -> String {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let file = p.tracks[track].clips.first().and_then(|c| p.media(c.media));
         let name = file.map(|m| m.path.file_name().unwrap_or_default().to_string_lossy().into_owned());
         match name.filter(|n| !n.is_empty()) {
@@ -95,7 +95,7 @@ impl App {
                     }
                     ui.end_row();
                     for (n, &track) in tracks.iter().enumerate() {
-                        let before = self.editor.project.tracks[track].mix;
+                        let before = self.editor.project().tracks[track].mix;
                         let mut mix = before;
                         ui.label(self.mixer_name(n, track));
                         let mut percent = mix.volume * 100.0;
@@ -141,12 +141,12 @@ impl App {
     pub(crate) fn found_silences(&mut self, s: &Silence) -> Option<Vec<(Time, Time)>> {
         // The window asks on every redraw, and an hour is 360,000 pieces of 10 ms.
         let settings = [s.threshold_db, s.shortest, s.keep].map(f32::to_bits);
-        let key = (self.editor.revision, s.track, settings);
+        let key = (self.editor.revision(), s.track, settings);
         if let Some(found) = self.silences.as_ref().filter(|f| f.made_with == key) {
             return Some(found.stretches.clone());
         }
         let &track = self.audio_tracks().get(s.track)?;
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let ready = self.waveforms_ready(&p.tracks[track].clips);
         let ticks = |seconds: f32| from_seconds(seconds as f64);
         let level = (10f32.powf(s.threshold_db / 20.0) * 255.0).round().clamp(1.0, 255.0) as u8;
@@ -170,7 +170,7 @@ impl App {
     /// of their own, so nothing in them counts as silent. Nor does a missing file ever get one: waiting for it
     /// would never end.
     fn waveforms_ready(&self, clips: &[Clip]) -> bool {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         clips
             .iter()
             // Asked of the disk last, and only for the few that have none.
@@ -205,7 +205,7 @@ impl App {
 
     /// Red markers around the three likeliest highlights, half a minute each: louder reactions and quick talk.
     pub fn suggest_highlights(&mut self) {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         if !p.highlight_tracks().all(|track| self.waveforms_ready(&track.clips)) {
             return self.fail("파형 분석 중입니다".into());
         }
@@ -290,7 +290,7 @@ impl App {
                     if count > 1 {
                         ui.weak("다른 트랙의 소리도 잘릴 수 있습니다.");
                     }
-                    let locked = self.editor.project.tracks.iter().any(|t| t.locked);
+                    let locked = self.editor.project().tracks.iter().any(|t| t.locked);
                     let button = crate::chrome::primary(if locked {
                         "잠기지 않은 트랙에서 잘라내고 당기기"
                     } else {

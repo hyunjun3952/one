@@ -223,12 +223,12 @@ fn files_relinked_or_imported_inside_a_sequence_are_so_outside_it_too() {
     // What is saved while the sequence is open, and what is left after closing it.
     let saved = editor.root();
     editor.close_sequence();
-    for p in [&saved, &editor.project] {
+    for p in [&saved, editor.project()] {
         assert_eq!(p.media(id).unwrap().path, PathBuf::from("moved.mp4"));
         assert!(p.media.iter().any(|m| m.path == Path::new("new.mp4")));
     }
     editor.undo();
-    assert_eq!(editor.project.media(id).unwrap().path, PathBuf::from("a.mp4"));
+    assert_eq!(editor.project().media(id).unwrap().path, PathBuf::from("a.mp4"));
 }
 
 #[test]

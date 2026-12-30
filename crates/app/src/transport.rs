@@ -25,11 +25,11 @@ impl App {
             self.message =
                 "손떨림 보정 키프레임을 지웠습니다. 그 클립에 직접 넣은 키프레임도 함께 사라졌습니다.".to_owned();
         }
-        if self.followed != self.editor.revision {
-            self.followed = self.editor.revision;
+        if self.followed != self.editor.revision() {
+            self.followed = self.editor.revision();
             self.playhead = self.editor.clamp(self.playhead);
             // A source plays a project of its own, which no edit changes.
-            let changed = self.player.as_ref().filter(|p| !p.sounds_like(&self.editor.project));
+            let changed = self.player.as_ref().filter(|p| !p.sounds_like(self.editor.project()));
             let speed = changed.map(|p| p.speed).or(self.resume);
             let speed = speed.filter(|_| self.source.is_none());
             // A take is lined up with the playback it started with: that plays on, as it was.

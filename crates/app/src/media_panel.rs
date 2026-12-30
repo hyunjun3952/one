@@ -1,4 +1,5 @@
 //! The media list: import, folders, search, proxies and finding moved files.
+use crate::job::Job;
 use crate::sync::Locked;
 use crate::{App, stored_path};
 use eframe::egui::{self, Color32};
@@ -7,7 +8,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Results of background work on imported media.
@@ -20,13 +20,16 @@ pub enum Finished {
     Saved(PathBuf, Result<(), String>),
 }
 
+/// The files asked about and whether each is gone.
+type Looked = Result<Vec<(PathBuf, bool)>, String>;
+
 /// Which files are gone. The disk is asked on a thread every second: a network drive that is off answers only
 /// after many, and the list asks on every frame.
 #[derive(Default)]
 pub(crate) struct Gone {
     paths: HashSet<PathBuf>,
     asked: Option<Instant>,
-    answer: Option<Receiver<Vec<(PathBuf, bool)>>>,
+    answer: Option<Job<Looked>>,
 }
 
 impl Gone {
@@ -44,14 +47,9 @@ impl Gone {
 
     fn look(&mut self, media: &[Media], ctx: &egui::Context) {
         if let Some(answer) = &self.answer {
-            match answer.try_recv() {
-                Ok(found) => {
-                    for (path, gone) in found {
-                        self.set(path, gone);
-                    }
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {}
+            let Some(found) = answer.take() else { return };
+            for (path, gone) in found.into_iter().flatten() {
+                self.set(path, gone);
             }
             (self.answer, self.asked) = (None, Some(Instant::now()));
         }
@@ -63,13 +61,17 @@ impl Gone {
         if asked.is_empty() {
             return;
         }
-        let (send, answer) = channel();
-        self.answer = Some(answer);
-        let ctx = ctx.clone();
+        let job = Job::default();
+        let (worker, ctx) = (job.worker(), ctx.clone());
+        self.answer = Some(job);
+        // Not joined on exit: a drive that is off may take minutes.
         std::thread::spawn(move || {
-            let found: Vec<(PathBuf, bool)> = asked.iter().map(|(p, _)| (p.clone(), !p.exists())).collect();
-            let changed = found != asked;
-            let _ = send.send(found);
+            let mut changed = false;
+            worker.run(|| {
+                let found: Vec<(PathBuf, bool)> = asked.iter().map(|(p, _)| (p.clone(), !p.exists())).collect();
+                changed = found != asked;
+                Ok(found)
+            });
             if changed {
                 ctx.request_repaint();
             }
@@ -236,7 +238,7 @@ impl App {
         for path in paths {
             let path = stored_path(path);
             // A file rendered again under the same name is read again.
-            let known = self.editor.project.media.iter().find(|m| m.path == path);
+            let known = self.editor.project().media.iter().find(|m| m.path == path);
             let known = known.map(|m| (m.id, m.duration, m.video.clone(), m.audio_streams));
             let probed = one_media::probe(&path);
             if let (Ok(_), Some((id, ..))) = (&probed, &known) {
@@ -288,7 +290,7 @@ impl App {
     /// The other missing files that have one of their name in `dir`. None that the project has already: two missing
     /// files of one name would become the same one.
     fn missing_found_in(&self, dir: &Path, picked: &Path) -> Vec<(u32, PathBuf, one_media::Info)> {
-        let media = &self.editor.project.media;
+        let media = &self.editor.project().media;
         let mut taken: Vec<PathBuf> = media.iter().map(|m| m.path.clone()).collect();
         taken.push(picked.to_owned());
         let mut found = Vec::new();
@@ -347,7 +349,7 @@ impl App {
 
     /// Which media the preview shows through a proxy.
     pub fn refresh_proxies(&mut self) {
-        let found = self.editor.project.media.iter().filter_map(|m| {
+        let found = self.editor.project().media.iter().filter_map(|m| {
             let proxy = proxy_path(&self.data, &m.path)?;
             if !proxy.exists() {
                 return None;
@@ -374,7 +376,7 @@ impl App {
 
     /// The proxy view was switched.
     pub(crate) fn switch_proxies(&mut self, ctx: &egui::Context) {
-        let media = self.editor.project.media.clone();
+        let media = self.editor.project().media.clone();
         for m in &media {
             if m.generated.is_none() {
                 self.auto_proxy(ctx, m);
@@ -384,7 +386,7 @@ impl App {
     }
 
     pub(crate) fn make_proxy(&mut self, ctx: &egui::Context, media: u32) {
-        let Some(source) = self.editor.project.media(media).map(|m| m.path.clone()) else {
+        let Some(source) = self.editor.project().media(media).map(|m| m.path.clone()) else {
             return;
         };
         let Some(target) = proxy_path(&self.data, &source) else {
@@ -430,7 +432,7 @@ impl App {
     /// What was read from files no longer in the project (taken off the list, an import undone) is given back,
     /// and what is still on its way for them is not kept. An undo that brings one back has it read again.
     fn forget_removed(&mut self) {
-        let media = &self.editor.project.media;
+        let media = &self.editor.project().media;
         // On most frames every file read is in the list being edited, and the whole project is not looked at.
         if self.library.analyzed.keys().all(|&id| media.iter().any(|m| m.id == id)) {
             return;
@@ -449,12 +451,12 @@ impl App {
     /// Thumbnails and waveforms are made in the background, once per file.
     pub fn analyze(&mut self, ctx: &egui::Context) {
         self.forget_removed();
-        self.library.gone.look(&self.editor.project.media, ctx);
+        self.library.gone.look(&self.editor.project().media, ctx);
         let mut new = false;
         // A missing file is looked for again and again, and analysed once it is there (a drive plugged in).
         let changed: Vec<Media> = self
             .editor
-            .project
+            .project()
             .media
             .iter()
             .filter(|m| {
@@ -555,7 +557,7 @@ impl App {
         if !self.view.media || !self.timeline.selected.is_empty() || self.timeline.cue.is_some() {
             return Vec::new();
         }
-        let listed = self.editor.project.media.iter().map(|m| m.id);
+        let listed = self.editor.project().media.iter().map(|m| m.id);
         listed.filter(|id| self.library.selected.contains(id)).collect()
     }
 
@@ -572,7 +574,7 @@ impl App {
     }
 
     fn unused_media(&self) -> Vec<u32> {
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let files = p.media.iter().filter(|m| m.generated.is_none());
         files.map(|m| m.id).filter(|&id| !p.media_in_use(id)).collect()
     }
@@ -598,7 +600,7 @@ impl App {
                 let source = ui.scope_id().with(("media", m.id));
                 // One of several picked files takes the others along, whatever is selected on the timeline.
                 let ids: Vec<u32> = if self.library.selected.contains(&m.id) {
-                    let media = self.editor.project.media.iter();
+                    let media = self.editor.project().media.iter();
                     let picked = media.filter(|m| self.library.selected.contains(&m.id) && !self.library.gone.has(m));
                     picked.map(|m| m.id).collect()
                 } else {
@@ -745,7 +747,7 @@ impl App {
         }
         self.typed_field(ui, m, Field::Bin);
         self.typed_field(ui, m, Field::Tags).on_hover_text("쉼표로 구분하세요");
-        let used = self.editor.project.media_in_use(m.id);
+        let used = self.editor.project().media_in_use(m.id);
         if ui
             .add_enabled(!used, egui::Button::new("목록에서 제거"))
             .on_disabled_hover_text("타임라인에서 사용 중")
@@ -791,7 +793,7 @@ impl App {
         let typed = self.library.typed.get_mut();
         let left: Vec<Typed> = typed.extract_if(.., |t| Some(t.widget) != focused).collect();
         for t in left {
-            let media = self.editor.project.media(t.media);
+            let media = self.editor.project().media(t.media);
             if media.is_none_or(|m| t.field.saved(m) == t.text) {
                 continue;
             }
@@ -813,15 +815,15 @@ impl App {
         });
         // Or the panel shrinks to its heading while there is nothing in it.
         ui.take_available_width();
-        if self.editor.project.media.is_empty() {
+        if self.editor.project().media.is_empty() {
             ui.weak("가져온 파일 없음");
         }
         // Searching and sorting are for a list too long to take in at once, and stay while they are in use.
-        let many = self.editor.project.media.len() > 4;
+        let many = self.editor.project().media.len() > 4;
         if many || !self.library.search.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("이름 검색"));
         }
-        if !self.library.tag_filter.is_empty() || self.editor.project.media.iter().any(|m| !m.tags.is_empty()) {
+        if !self.library.tag_filter.is_empty() || self.editor.project().media.iter().any(|m| !m.tags.is_empty()) {
             ui.add(egui::TextEdit::singleline(&mut self.library.tag_filter).hint_text("태그로 필터"));
         }
         if many || self.library.order != Order::Added {
@@ -854,14 +856,14 @@ impl App {
             });
         }
         // Asked every frame: it stops at the first file nobody uses instead of listing them all.
-        let p = &self.editor.project;
+        let p = self.editor.project();
         let any_unused = || (p.media.iter().filter(|m| m.generated.is_none())).any(|m| !p.media_in_use(m.id));
         let unused = picked <= 1 && p.duration() > 0 && any_unused();
         let mut open_bin = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut bins: BTreeMap<&str, Vec<&Media>> = BTreeMap::new();
             let tag = self.library.tag_filter.trim().to_lowercase();
-            for m in self.editor.project.search_media(&self.library.search) {
+            for m in self.editor.project().search_media(&self.library.search) {
                 if !tag.is_empty() && !m.tags.iter().any(|label| label.to_lowercase().contains(&tag)) {
                     continue;
                 }
@@ -895,7 +897,7 @@ impl App {
         }
         let mut closed = Vec::new();
         for bin in &self.library.open_bins {
-            let mut media: Vec<_> = self.editor.project.media.iter().filter(|m| &m.bin == bin).collect();
+            let mut media: Vec<_> = self.editor.project().media.iter().filter(|m| &m.bin == bin).collect();
             self.library.order.sort(&mut media);
             let mut open = !media.is_empty();
             if open {

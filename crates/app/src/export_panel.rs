@@ -1,24 +1,21 @@
 //! The export window, the queue of exports, and chapter text.
 use crate::App;
 use crate::inspector::{rate_name, row, size_name};
-use crate::job::caught;
-use crate::sync::Locked;
+use crate::job::Job;
 use eframe::egui;
 use one_core::{Project, Time};
 use one_media::{Codec, Export, ProresProfile, YOUTUBE_LOUDNESS};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 pub struct Running {
     pub path: PathBuf,
     pub done: Arc<AtomicI64>,
     pub total: Arc<AtomicI64>,
-    pub cancel: Arc<AtomicBool>,
-    pub result: Arc<Mutex<Option<Finished>>>,
-    pub thread: Option<std::thread::JoinHandle<()>>,
+    pub work: Job<Finished>,
     /// The sound is measured first, in the first sixth of the steps and far faster than the rest.
     pub levelled: bool,
     /// When the pictures began, and the steps done by then: what the time left is worked out from.
@@ -174,7 +171,7 @@ impl App {
         }
         self.exporting.queued = None;
         self.leave_sequences();
-        let usual = Export::youtube(&self.editor.project, PathBuf::new());
+        let usual = Export::youtube(self.editor.project(), PathBuf::new());
         self.exporting.window = Some(Form {
             codec: self.exporting.codec,
             prores: usual.prores,
@@ -199,7 +196,7 @@ impl App {
         if self.editor.nested() {
             (Arc::new(self.editor.root()), marks)
         } else {
-            (self.editor.snapshot.clone(), marks)
+            (self.editor.snapshot().clone(), marks)
         }
     }
 
@@ -254,36 +251,28 @@ impl App {
         let Some(Queued { project, settings }) = self.exporting.queue.pop_front() else {
             return;
         };
-        let (done, total, cancel) = (
-            Arc::new(AtomicI64::new(0)),
-            Arc::new(AtomicI64::new(1)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let result = Arc::new(Mutex::new(None));
+        let (done, total) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicI64::new(1)));
         let (path, levelled) = (settings.path.clone(), settings.loudness.is_some());
-        let (d, t, c, r, ctx) = (done.clone(), total.clone(), cancel.clone(), result.clone(), ctx.clone());
-        let thread = std::thread::spawn(move || {
-            let outcome = caught(|| {
+        let work = Job::default();
+        let (d, t, worker, ctx) = (done.clone(), total.clone(), work.worker(), ctx.clone());
+        self.workers.keep(std::thread::spawn(move || {
+            worker.run(|| {
                 one_media::export(&project, &settings, |n, all| {
                     d.store(n, Relaxed);
                     t.store(all, Relaxed);
                     ctx.request_repaint();
-                    !c.load(Relaxed)
+                    !worker.cancelled()
                 })
                 .map(|note| (settings.path.clone(), note))
                 .map_err(|e| format!("{e:#}"))
-            })
-            .flatten();
-            *r.locked() = Some(outcome);
+            });
             ctx.request_repaint();
-        });
+        }));
         self.exporting.running = Some(Running {
             path,
             done,
             total,
-            cancel,
-            result,
-            thread: Some(thread),
+            work,
             levelled,
             pace: None,
         });
@@ -294,7 +283,7 @@ impl App {
             .exporting
             .running
             .as_ref()
-            .and_then(|r| Some((r.result.locked().take()?, r.cancel.load(Relaxed))));
+            .and_then(|r| Some((r.work.take()?, r.work.cancelled())));
         if let Some((result, cancelled)) = finished {
             let failed = result.is_err() && !cancelled;
             if failed || self.exporting.queue.is_empty() && !cancelled {
@@ -390,7 +379,7 @@ impl App {
                             .desired_width(320.0),
                     );
                     if ui.button("취소").clicked() {
-                        running.cancel.store(true, Relaxed);
+                        running.work.cancel();
                     }
                     ui.separator();
                 }

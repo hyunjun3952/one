@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn only_the_marked_stretch_is_exported() {
     let mut app = app("range");
-    let marked = |app: &App| export_panel::ranged(&app.editor.project, app.timeline.marks);
+    let marked = |app: &App| export_panel::ranged(app.editor.project(), app.timeline.marks);
     app.playhead = 2 * SECOND;
     app.run(Action::MarkIn);
     app.playhead = 5 * SECOND;
@@ -53,13 +53,8 @@ fn the_next_export_starts_without_a_drawing() {
     let mut frame = eframe::Frame::_new_kittest();
     eframe::App::logic(&mut app, &ctx, &mut frame);
     assert!(app.exporting.running.is_some());
-    app.exporting
-        .running
-        .take()
-        .and_then(|r| r.thread)
-        .unwrap()
-        .join()
-        .unwrap();
+    app.exporting.running = None;
+    app.workers.decoding.pop().unwrap().join().unwrap();
 }
 
 #[test]
@@ -68,7 +63,7 @@ fn shortcuts_work_during_an_export() {
     app.exporting.running = Some(running());
     app.playhead = 4 * SECOND;
     press(&mut app, &egui::Context::default(), egui::Key::S);
-    assert_eq!(app.editor.project.clips().count(), 2);
+    assert_eq!(app.editor.project().clips().count(), 2);
 }
 
 #[test]
@@ -133,7 +128,7 @@ fn playback_ends_in_a_hidden_window() {
 #[test]
 fn a_finished_job_is_taken_in_by_a_hidden_window() {
     let mut app = app("hidden-job");
-    let job = crate::subtitles::Listening::idle(&app.editor.snapshot);
+    let job = crate::subtitles::Listening::idle(app.editor.snapshot());
     job.done(vec![one_core::Cue {
         start: 0,
         duration: SECOND,
@@ -143,7 +138,7 @@ fn a_finished_job_is_taken_in_by_a_hidden_window() {
     }]);
     app.speech.listening = Some(job);
     hidden(&mut app, &egui::Context::default());
-    assert_eq!(app.editor.project.subtitles.len(), 1);
+    assert_eq!(app.editor.project().subtitles.len(), 1);
 }
 
 /// The last edit is on the disk, and the sound off, before anything slow is waited for: a window that looks frozen
@@ -157,6 +152,7 @@ fn quitting_saves_before_it_waits() {
         let _ = wait.recv_timeout(Duration::from_secs(10));
     }));
     app.play(1);
+    app.speech.listening = Some(crate::subtitles::Listening::idle(app.editor.snapshot()));
     let seen = std::thread::spawn(move || {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while !path.is_file() && std::time::Instant::now() < end {
@@ -169,5 +165,6 @@ fn quitting_saves_before_it_waits() {
     eframe::App::on_exit(&mut app);
     assert!(seen.join().unwrap(), "saved only after the wait");
     assert!(app.player.is_none(), "still playing");
+    assert!(app.speech.listening.is_none(), "still waited for as long as it takes");
     assert_eq!(load(&file).unwrap().clips().count(), 1);
 }
