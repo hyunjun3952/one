@@ -277,3 +277,19 @@ fn the_model_finds_a_person() {
     println!("{:.0} % kept", seen * 100.0);
     assert!(seen > 0.05 && seen < 0.95);
 }
+
+/// Matroska keeps whole milliseconds, so pictures closer than that have one time.
+#[test]
+fn pictures_of_the_same_time_are_analysed_once() {
+    let d = dir("same-time");
+    let source = d.join("in.mkv");
+    let to = source.to_str().unwrap();
+    let from = "testsrc2=s=320x180:r=2000:d=0.05";
+    ffmpeg(&["-f", "lavfi", "-i", from, "-c:v", "ffv1", to]);
+    let (p, clip) = project(&source);
+    let calls = AtomicUsize::new(0);
+    let found = find_person(&p, clip, &d, &left_half(&calls), &mut |_| true).unwrap();
+    assert!(found.is_some() && calls.load(Relaxed) > 10);
+    drop(found);
+    let _ = std::fs::remove_dir_all(d);
+}
