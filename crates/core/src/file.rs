@@ -7,7 +7,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::{fs, path::Path};
+use std::{fs, io::BufReader, path::Path};
 
 /// 2 added transforms, markers and folders, 3 subtitles and track settings, 4 speed, transitions, keyframes
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
@@ -87,8 +87,15 @@ pub fn load(path: &Path) -> Result<Project> {
 /// Whether `path` holds a project file, whether or not [`load`] would take it: a newer version and a damaged
 /// one are projects too, and writing anything else over one would lose it.
 pub fn is_project(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else { return false };
-    serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.get("version").is_some() && v.get("project").is_some())
+    #[derive(Deserialize)]
+    struct Shape {
+        #[serde(rename = "version")]
+        _version: IgnoredAny,
+        #[serde(rename = "project")]
+        _project: IgnoredAny,
+    }
+    // Not read whole: the file asked about may be a film.
+    fs::File::open(path).is_ok_and(|file| serde_json::from_reader::<_, Shape>(BufReader::new(file)).is_ok())
 }
 
 /// A file the project reads that is gone, but whose name sits beside the project file, is that one: a bundle
