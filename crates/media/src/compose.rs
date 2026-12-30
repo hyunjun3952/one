@@ -190,7 +190,7 @@ pub fn colours(items: &[Item], height: u32) -> Colour {
 /// `frame` upright and no larger than `max`, as RGB: its width, height and pixels. `draft` trades some
 /// exactness for time.
 pub fn shrunk(frame: &Frame, max: (u32, u32), draft: bool) -> Result<(u32, u32, Vec<u8>)> {
-    let size = upright_size((frame.nv12.width(), frame.nv12.height()), frame.turn);
+    let size = upright_size(frame.size(), frame.turn);
     let (_, _, width, height) = crate::fit(size, max);
     let mut canvas = Canvas::new((width, height), frame.colour);
     canvas.draft = draft;

@@ -144,7 +144,7 @@ fn same(gpu: &mut Gpu, layers: &[(Arc<Frame>, Transform, f32)], points: &[(usize
     let placed: Vec<Layer> = layers
         .iter()
         .map(|(f, t, o)| {
-            let placement = place((f.nv12.width(), f.nv12.height()), f.turn, SIZE, t);
+            let placement = place(f.size(), f.turn, SIZE, t);
             (f.clone(), placement, *o)
         })
         .collect();

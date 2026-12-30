@@ -80,7 +80,7 @@ fn another_project_does_not_show_the_pictures_of_the_last() {
     let shows = |app: &mut App, want: fn(u8) -> bool| {
         app.request_preview();
         let end = std::time::Instant::now() + Duration::from_secs(5);
-        while !app.preview.layers().first().is_some_and(|l| want(l.0.nv12.data(0)[0])) {
+        while !app.preview.layers().first().is_some_and(|l| want(l.0.plane(0).0[0])) {
             assert!(std::time::Instant::now() < end, "the picture did not arrive");
             std::thread::sleep(Duration::from_millis(10));
         }

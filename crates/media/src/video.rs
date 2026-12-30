@@ -50,6 +50,18 @@ pub struct Frame {
     pub alpha: Option<Arc<Vec<u8>>>,
 }
 
+impl Frame {
+    /// The width and height of the decoded picture, before `turn`.
+    pub fn size(&self) -> (u32, u32) {
+        (self.nv12.width(), self.nv12.height())
+    }
+
+    /// The bytes of a plane, 0 for Y and 1 for UV, and how many there are from one row to the next.
+    pub fn plane(&self, plane: usize) -> (&[u8], usize) {
+        (self.nv12.data(plane), self.nv12.stride(plane))
+    }
+}
+
 /// Where a `src` picture goes inside a `dst` canvas keeping its shape: (x, y, width, height), all even.
 pub fn fit(src: (u32, u32), dst: (u32, u32)) -> (u32, u32, u32, u32) {
     let scale = (dst.0 as f64 / src.0 as f64).min(dst.1 as f64 / src.1 as f64);
@@ -147,7 +159,7 @@ impl Picture {
     fn kept(&self) -> usize {
         let (w, h) = match self {
             Self::Decoded { raw, .. } => (raw.width(), raw.height()),
-            Self::Ready(f) => (f.nv12.width(), f.nv12.height()),
+            Self::Ready(f) => f.size(),
         };
         BEHIND / Backwards::readers() / (w as usize * h as usize * 3 / 2).max(1)
     }
