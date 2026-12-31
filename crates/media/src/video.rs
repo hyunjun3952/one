@@ -2,7 +2,7 @@ mod deinterlace;
 mod gpu;
 mod still;
 
-use crate::compose::Scaler;
+use crate::compose::{Scaler, cores};
 use crate::demux::alone;
 use crate::pool::{Pool, is_top_down, make_room};
 use crate::{Demux, hdr, is_picture, open, picture_stream, shrunk, square_width, squared, upright};
@@ -130,6 +130,12 @@ static WAITING: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         .expect("threads")
 });
 
+/// The most pixels a side that any NVDEC decodes. Asked for more, the driver takes gigabytes before it refuses.
+const NVDEC_MAX: u32 = 8192;
+
+/// Memory for the pictures that the threads of a decoder on the processor work on, 3 bytes for each pixel.
+const THREADS: usize = 2 << 30;
+
 /// How many H.264 pictures are held back besides those that their order asks for. With more each jump takes longer,
 /// with fewer reading on is slower.
 const LATE: i32 = 2;
@@ -222,12 +228,13 @@ impl Cursor {
         let (index, id) = (stream.index(), stream.parameters().id());
         let turn = upright(&stream);
         let picture = is_picture(&input);
-        let stored = crate::stored_size(&stream.parameters()).0;
-        let wide = (stored, square_width(&input, &stream, stored));
+        let size = crate::stored_size(&stream.parameters());
+        let wide = (size.0, square_width(&input, &stream, size.0));
         let demux = Demux::new(input, index);
         let nvdec = matches!(id, codec::Id::H264 | codec::Id::HEVC | codec::Id::VP9 | codec::Id::AV1);
         if hardware
             && nvdec
+            && size.0.max(size.1) <= NVDEC_MAX
             && let Some(device) = cuda()
         {
             let mut context = demux.decoder()?;
@@ -252,9 +259,12 @@ impl Cursor {
             return Ok(Self::new(demux, decoder, true, turn, picture, wide));
         }
         let mut context = demux.decoder()?;
+        // Each thread decodes a picture of its own. Past 8K one for each core, as FFmpeg takes, is gigabytes.
+        let usual = (cores() + 1).min(16);
+        let most = THREADS / (size.0 as usize * size.1 as usize * 3).max(1);
         context.set_threading(codec::threading::Config {
             kind: codec::threading::Type::Frame,
-            count: 0,
+            count: usual.min(most).max(1),
         });
         let decoder = context.video()?;
         Ok(Self::new(demux, decoder, false, turn, picture, wide))

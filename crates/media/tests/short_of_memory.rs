@@ -23,6 +23,24 @@ fn a_large_picture_that_does_not_fit_in_memory_is_an_error() {
     let path = d.join("clear.png");
     let clear = "color=red@0.5:s=8000x6000,format=rgba";
     ffmpeg(&["-f", "lavfi", "-i", clear, "-frames:v", "1", path.to_str().unwrap()]);
+    // A video as large, which each thread of the decoder takes memory for.
+    let video = d.join("large.mkv");
+    let grey = "color=gray:s=8000x6000:r=30";
+    let args = [
+        "-f",
+        "lavfi",
+        "-i",
+        grey,
+        "-frames:v",
+        "30",
+        "-c:v",
+        "mpeg4",
+        video.to_str().unwrap(),
+    ];
+    ffmpeg(&args);
+    let film = "testsrc2=s=1920x1080:r=30:d=1";
+    let small = d.join("small.mkv");
+    ffmpeg(&["-f", "lavfi", "-i", film, "-c:v", "mpeg4", small.to_str().unwrap()]);
     // SAFETY: a new job, which lasts as long as the process.
     let job = unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -43,6 +61,14 @@ fn a_large_picture_that_does_not_fit_in_memory_is_an_error() {
         assert_eq!(error, "메모리가 부족합니다", "{megabytes} MB");
         assert!(probe(&path).is_err(), "{megabytes} MB");
     }
+    for megabytes in (100..=1500).step_by(100) {
+        allow(megabytes);
+        if let Err(error) = Cursor::open(&video).and_then(|mut c| c.frame_at(SECOND / 2)) {
+            assert_eq!(error.root_cause().to_string(), "메모리가 부족합니다", "{megabytes} MB");
+        } else {
+            assert!(megabytes > 600, "{megabytes} MB");
+        }
+    }
     // Titles on a canvas as large take a file of some kilobytes. The one inside is drawn on a canvas of its own.
     let mut project = Project::default();
     project.size = (8000, 6000);
@@ -59,6 +85,21 @@ fn a_large_picture_that_does_not_fit_in_memory_is_an_error() {
         } else {
             assert!(megabytes > 600, "{megabytes} MB");
         }
+    }
+    // Any number of layers may show at once, each with a decoder of its own: the last one leaves some for the rest of
+    // the program.
+    for megabytes in [1000, 2000] {
+        allow(megabytes);
+        let mut open = Vec::new();
+        let error = loop {
+            match Cursor::open(&small) {
+                Ok(cursor) => open.push(cursor),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.root_cause().to_string(), "메모리가 부족합니다", "{megabytes} MB");
+        let rest = Vec::<u8>::new().try_reserve_exact(300 << 20);
+        assert!(rest.is_ok(), "{} decoders took all of {megabytes} MB", open.len());
     }
     allow(4000);
     still(&project, 0, &out).unwrap();

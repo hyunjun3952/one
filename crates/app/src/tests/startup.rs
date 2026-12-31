@@ -71,3 +71,29 @@ fn a_small_scene_takes_the_picture_at_the_smallest_window() {
     assert_eq!(shot_window_size("select"), None);
     assert_eq!(shot_window_size(""), None);
 }
+
+#[test]
+fn half_files_of_a_killed_run_are_cleared_and_whole_ones_stay() {
+    let data = crate::tests::support::data_dir("half");
+    let gone = [
+        "speech/speech-12-0.wav",
+        "speech/speech-12-0.log",
+        "mattes/a-1.zip.part",
+        "proxies/b.mp4.12-0.part",
+    ];
+    let kept = [
+        "mattes/a-1.zip",
+        "proxies/b.mp4",
+        "matting/modnet.onnx.part",
+        "speech.srt",
+    ];
+    for file in gone.iter().chain(&kept) {
+        let path = data.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+    clear_half_files(&data);
+    assert!(!gone.iter().any(|file| data.join(file).exists()));
+    assert!(kept.iter().all(|file| data.join(file).exists()));
+    std::fs::remove_dir_all(data).unwrap();
+}

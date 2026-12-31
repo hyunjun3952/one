@@ -568,3 +568,32 @@ fn a_sample_that_is_no_number_is_only_silent_itself() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+/// Raw sound comes a packet at a time, however long that is: one of 2 MB at 1000 samples a second became 1.5 GB.
+#[test]
+fn a_block_that_becomes_gigabytes_is_refused() {
+    crate::init().unwrap();
+    let path = std::env::temp_dir().join(format!("one-audio-block-{}.mkv", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=1000:cl=mono:d=2000",
+        ])
+        .args(["-af", "asetnsamples=n=2000000", "-c:a", "pcm_u8"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg command");
+    assert!(status.success());
+    let mut source = Source::open(&path, (0, 1), (48_000, 100), 0, 0.0).unwrap();
+    let read = source.read(1).map(|samples| samples.len());
+    let held = source.fifo.len();
+    drop(source);
+    std::fs::remove_file(path).unwrap();
+    let error = read.expect_err("too long").to_string();
+    assert_eq!((error.as_str(), held), ("소리 한 덩어리가 너무 깁니다", 0));
+}

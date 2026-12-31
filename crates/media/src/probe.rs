@@ -129,7 +129,7 @@ fn last_packet_end(input: &mut format::context::Input) -> Result<Option<i64>> {
     let mut end = None;
     while let Some(packet) = read_packet(input)? {
         if let (Some(pts), Some(stream)) = (packet.pts(), input.stream(packet.stream())) {
-            let last = pts + packet.duration().max(0);
+            let last = pts.saturating_add(packet.duration().max(0));
             let at = last.rescale(stream.time_base(), ff::util::mathematics::rescale::TIME_BASE);
             end = end.max(Some(at));
         }

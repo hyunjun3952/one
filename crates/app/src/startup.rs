@@ -34,6 +34,20 @@ pub(crate) fn lock_data(data: &std::path::Path) -> Result<Option<std::fs::File>,
     }
 }
 
+/// Takes away the half files of a run that was killed: an hour of speech is 115 MB. Only while no other copy of the app
+/// uses `data`. A half download is gone on from, and stays.
+pub(crate) fn clear_half_files(data: &Path) {
+    for folder in ["speech", "mattes", "proxies"] {
+        for entry in std::fs::read_dir(data.join(folder)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let half = path.extension().is_some_and(|e| e == "part");
+            if half || folder == "speech" && entry.file_name().to_string_lossy().starts_with("speech-") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// The interface's font is the one inside the program, so no file has to be found.
 pub(crate) fn korean_font(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -111,6 +125,11 @@ pub(crate) fn window_options() -> eframe::NativeOptions {
     setup.device_descriptor = std::sync::Arc::new(move |adapter| {
         let mut wanted = usual(adapter);
         wanted.required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d.min(16384);
+        // The default takes memory in blocks of 128 MB on the card and half that beside it, most of which stays empty.
+        // Blocks smaller than these are taken and given back for each picture while a few layers of 4K play.
+        wanted.memory_hints = eframe::wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: 32 << 20..128 << 20,
+        };
         wanted
     });
     eframe::NativeOptions {

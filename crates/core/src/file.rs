@@ -1,7 +1,7 @@
 use crate::compound::{FILE_CLIPS, FILE_DEPTH, TITLE_LENGTH};
 use crate::effects::{FINE, PERCENT};
 use crate::subtitle::CUE_LIMIT;
-use crate::{Generated, Look, MAX_CLIP_VOLUME, Project, Shared, TrackKind};
+use crate::{Cue, Generated, Look, MAX_CLIP_VOLUME, Project, Shared, TrackKind};
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -336,12 +336,13 @@ fn fresh(p: &Project, by: Option<&Project>) -> usize {
     let subtitles = if by.is_some_and(|b| Shared::same(&b.subtitles, &p.subtitles)) {
         0
     } else {
-        p.subtitles.len()
+        let words = |c: &Cue| c.text.len() + size_of_val(c.words.as_slice());
+        p.subtitles.iter().map(|c| 1 + words(c) / 200).sum()
     };
     let markers = if by.is_some_and(|b| Shared::same(&b.markers, &p.markers)) {
         0
     } else {
-        p.markers.len()
+        p.markers.iter().map(|m| 1 + m.note.len() / 200).sum()
     };
     1 + clips + media + subtitles + markers
 }

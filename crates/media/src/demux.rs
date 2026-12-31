@@ -1,7 +1,7 @@
 //! Reading the packets of one stream of a file.
 use crate::is_picture;
 use crate::pool::{FULL, leave_some};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use ff::codec::packet::Mut as _;
 use ff::util::mathematics::rescale::{Rescale as _, TIME_BASE};
 use ff::{Packet, codec, decoder, format, media::Type, util::error::EAGAIN, util::error::ENOMEM};
@@ -73,8 +73,14 @@ pub(crate) fn open_by(protocols: &str, url: &Path) -> Result<format::context::In
     Ok(input)
 }
 
+/// About what a decoder of a 1080p film takes.
+const DECODER: usize = 64 << 20;
+
 /// A file on this computer or a shared folder: `http://...` and the like in a project are not asked for.
 pub(crate) fn open(path: &Path) -> Result<format::context::Input> {
+    // A project may have any number of layers at once, each with its file open and a decoder: past what fits, an error and
+    // not the end of the program.
+    leave_some(DECODER)?;
     check_name(path)?;
     // For the name of a numbered picture FFmpeg asks the server whatever the protocols are. One letter is a drive.
     let scheme = path.to_str().and_then(|p| p.split_once(':')).map_or("", |(s, _)| s);
@@ -108,7 +114,8 @@ pub(crate) fn alone() -> MutexGuard<'static, ()> {
     ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Gives a decoder memory for a picture as FFmpeg does by itself, unless that would leave next to nothing.
+/// Gives a decoder memory as FFmpeg does by itself, unless that would leave next to nothing: a video of 100 KB may hold
+/// pictures of 400 MB. Sound, and pictures on the GPU, have no size here and are not looked at.
 unsafe extern "C" fn give(context: *mut ff::ffi::AVCodecContext, frame: *mut ff::ffi::AVFrame, flags: i32) -> i32 {
     // SAFETY: called by the decoder with its context and a frame whose size it has set; the first function only
     // calculates, the second is what is called without this one.
@@ -275,10 +282,8 @@ impl Demux {
         let stream = self.input.stream(self.index).unwrap();
         let mut decoder = codec::context::Context::from_parameters(stream.parameters())?.decoder();
         decoder.set_packet_time_base(self.time_base);
-        if is_picture(&self.input) {
-            // SAFETY: sets one field of a context that is not open yet.
-            unsafe { (*decoder.as_mut_ptr()).get_buffer2 = Some(give) };
-        }
+        // SAFETY: sets one field of a context that is not open yet.
+        unsafe { (*decoder.as_mut_ptr()).get_buffer2 = Some(give) };
         Ok(decoder)
     }
 
@@ -308,11 +313,11 @@ impl Demux {
                     Some(packet) => decoder.send_packet(&packet),
                     None => decoder.send_eof(),
                 },
-                Err(ff::Error::Other { errno: ENOMEM }) => bail!(FULL),
                 // The frames after a damaged one may be in the decoder already: they are asked for before more is sent.
                 Err(e) => Err(e),
             };
             if let Err(e) = sent {
+                ensure!(e != ff::Error::Other { errno: ENOMEM }, FULL);
                 damaged += 1;
                 if damaged > DAMAGED {
                     return Err(e).context("decode");

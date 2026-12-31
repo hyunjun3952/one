@@ -2,6 +2,7 @@
 use super::CHANNELS;
 use crate::audio_streams;
 use crate::demux::{DAMAGED, Demux, open};
+use crate::pool::leave_some;
 use anyhow::{Context as _, Result, ensure};
 use ff::{decoder, filter, frame, software, util::channel_layout::ChannelLayout, util::format::sample};
 use ffmpeg_next as ff;
@@ -15,6 +16,10 @@ const PREROLL: Time = SECOND / 5;
 
 /// The samples a second that sound may have. Telephones use 8000, and DSD of the highest rate comes out as 2.8 million.
 const RATES: std::ops::RangeInclusive<u32> = 1_000..=5_000_000;
+
+/// The most samples one block may become: 23 minutes at 48000 a second. Raw sound says itself how long its blocks are, and
+/// 2 MB of a low rate became 1.5 GB.
+const LONGEST: usize = 1 << 26;
 
 /// One audio stream of a file as stereo f32 at a chosen rate, starting at a chosen time.
 pub(super) struct Source {
@@ -155,6 +160,9 @@ impl Source {
             )?),
         };
         let capacity = raw.samples() * self.rate as usize / raw.rate().max(1) as usize + 256;
+        ensure!(capacity <= LONGEST, "소리 한 덩어리가 너무 깁니다");
+        // Here and in the queue.
+        leave_some(capacity * CHANNELS * 4 * 2)?;
         let mut out = frame::Audio::new(format, capacity, ChannelLayout::STEREO);
         // The resampler is told the clip's speed through these two rates.
         raw.set_rate(input.rate);

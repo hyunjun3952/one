@@ -30,3 +30,23 @@ fn a_shared_picture_is_told_apart_and_its_memory_comes_back() {
     Pool::picture(&mut kept, Pixel::NV12, (2 * SIZE.0, SIZE.1)).unwrap();
     assert_eq!(copy.data(0)[..64], [7; 64]);
 }
+
+/// Stepping back holds 256 MB of pictures, which nobody asks for again once it plays on.
+#[test]
+fn only_a_few_buffers_wait_to_be_used_again() {
+    let (mut kept, size) = (None, (1026, 514));
+    let pictures: Vec<_> = (0..50)
+        .map(|_| Pool::picture(&mut kept, Pixel::NV12, size).unwrap())
+        .collect();
+    let pool = kept.as_ref().unwrap().0.clone();
+    let idle = || pool.idle.lock().unwrap().len();
+    assert_eq!(idle(), 0);
+    drop(pictures);
+    assert_eq!(idle(), pool.most_idle());
+    // One that outlives its pool is still good, and frees itself.
+    let mut last = Pool::picture(&mut kept, Pixel::NV12, size).unwrap();
+    let gone = Arc::downgrade(&pool);
+    drop((pool, kept));
+    assert!(gone.upgrade().is_none());
+    last.data_mut(1).fill(3);
+}

@@ -88,6 +88,32 @@ fn steps_that_change_a_small_part_of_a_large_project_are_all_kept() {
     assert!(steps(&mut history, &mut p) < 10);
 }
 
+/// Long lines, and words with times of their own, are most of what a copy of the subtitles takes.
+#[test]
+fn steps_count_the_length_of_the_subtitles() {
+    let long = [(1 << 20, 0), (0, 1 << 17)];
+    for (letters, words) in long {
+        let cue = crate::Cue {
+            start: 0,
+            duration: 1,
+            text: "a".repeat(letters),
+            words: vec![0; words],
+            style: Default::default(),
+        };
+        let mut p = Project {
+            subtitles: vec![cue].into(),
+            ..Default::default()
+        };
+        let mut history = History::default();
+        for _ in 0..200 {
+            history.record(p.clone());
+            changed_everywhere(&mut p);
+        }
+        // 1 MB each, of 100 MB.
+        assert_eq!(steps(&mut history, &mut p), 95);
+    }
+}
+
 /// What undo took off the stack no longer counts against what is kept, and redo's steps never did.
 #[test]
 fn undone_steps_free_their_room_for_new_ones() {

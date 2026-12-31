@@ -35,6 +35,10 @@ pub const MATTE_MODEL_URL: &str =
     "https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx";
 pub const MATTE_MODEL_SHA256: &str = "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9";
 
+/// No download is longer, the largest being the model: a server that never ends would fill the disk before the
+/// checksum is looked at.
+const LONGEST: u64 = if cfg!(test) { 1 << 20 } else { 2 << 30 };
+
 /// Progress: what is being fetched, bytes so far, bytes in all when the server says.
 pub type Progress<'a> = dyn FnMut(&str, u64, Option<u64>) + 'a;
 
@@ -164,6 +168,12 @@ pub fn download(
         let n = body.read(&mut buf)?;
         if n == 0 {
             break;
+        }
+        if done + n as u64 > LONGEST {
+            // Not gone on from: it would be too long again.
+            drop(file);
+            std::fs::remove_file(&part)?;
+            bail!("받는 파일이 너무 큽니다");
         }
         file.write_all(&buf[..n])?;
         hash.update(&buf[..n]);

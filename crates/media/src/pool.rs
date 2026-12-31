@@ -1,8 +1,10 @@
 //! Memory for pictures that is used again. A fresh buffer costs a page fault for every 4 KB of it, about 1 ms for a
 //! 1080p picture, and each picture shown goes through several.
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
+use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// What an error says when there is no memory for a picture.
@@ -14,7 +16,9 @@ pub fn leave_some(size: usize) -> Result<()> {
     const LARGE: usize = 64 << 20;
     const SPARE: usize = 512 << 20;
     if size >= LARGE {
-        // Given back at once, and never touched.
+        // Given back at once, and never touched. One at a time: the threads of a decoder ask together.
+        static ASKING: Mutex<()> = Mutex::new(());
+        let _asking = ASKING.lock().unwrap_or_else(PoisonError::into_inner);
         Vec::<u8>::new()
             .try_reserve_exact(size.saturating_add(SPARE))
             .ok()
@@ -44,20 +48,65 @@ pub(crate) fn filled(size: usize) -> Result<Vec<u8>> {
 pub(crate) struct Pool(Arc<Buffers>);
 
 struct Buffers {
-    pool: *mut ffi::AVBufferPool,
     size: usize,
+    idle: Mutex<Vec<Memory>>,
 }
 
-// SAFETY: FFmpeg's buffer pools may be used and given back to from any thread, and the size never changes.
-unsafe impl Send for Buffers {}
-// SAFETY: as above.
-unsafe impl Sync for Buffers {}
+/// What `av_malloc` gave. FFmpeg's own `AVBufferPool` never frees one while the pool is in use: the 256 MB read for
+/// stepping back stayed for as long as anything had pictures of that size.
+struct Memory(NonNull<u8>);
 
-impl Drop for Buffers {
+// SAFETY: memory that nothing else points to may be used and freed on any thread.
+unsafe impl Send for Memory {}
+
+impl Drop for Memory {
     fn drop(&mut self) {
-        // Buffers still in use are freed when they come back.
-        // SAFETY: the pool was made by `av_buffer_pool_init` and is uninitialised once, here.
-        unsafe { ffi::av_buffer_pool_uninit(&mut self.pool) }
+        // SAFETY: `av_malloc` gave it, and it is freed once, here.
+        unsafe { ffi::av_free(self.0.as_ptr().cast()) }
+    }
+}
+
+impl Buffers {
+    /// How many wait to be used again: enough that playing on takes no fresh memory.
+    fn most_idle(&self) -> usize {
+        const IDLE: usize = 64 << 20;
+        (IDLE / self.size).clamp(2, 32)
+    }
+
+    /// A buffer of `size` bytes, which `back` gets when its last reference is let go.
+    fn get(self: &Arc<Self>) -> Result<*mut ffi::AVBufferRef> {
+        let idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let memory = match idle {
+            Some(memory) => memory,
+            // SAFETY: only takes memory.
+            None => Memory(NonNull::new(unsafe { ffi::av_malloc(self.size) }.cast()).context(FULL)?),
+        };
+        let pool = Weak::into_raw(Arc::downgrade(self)).cast_mut();
+        // SAFETY: the memory is `size` long. It and the reference to the pool are the buffer's until `back` gets them.
+        let buffer = unsafe { ffi::av_buffer_create(memory.0.as_ptr(), self.size, Some(back), pool.cast(), 0) };
+        if buffer.is_null() {
+            // SAFETY: there is no buffer to own the reference made above.
+            drop(unsafe { Weak::from_raw(pool) });
+            bail!(FULL);
+        }
+        std::mem::forget(memory);
+        Ok(buffer)
+    }
+}
+
+/// Takes the memory of a buffer nobody uses any more back into its pool, or frees it when enough wait there.
+unsafe extern "C" fn back(pool: *mut c_void, data: *mut u8) {
+    // SAFETY: called once for each buffer made by `get`, with what it gave the buffer.
+    let (pool, memory) = unsafe { (Weak::from_raw(pool.cast::<Buffers>()), NonNull::new(data).map(Memory)) };
+    if let (Some(pool), Some(memory)) = (pool.upgrade(), memory) {
+        let mut idle = pool.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.len() < pool.most_idle() {
+            idle.push(memory);
+        } else {
+            // Others need not wait for it to be freed.
+            drop(idle);
+            drop(memory);
+        }
     }
 }
 
@@ -65,18 +114,18 @@ impl Drop for Buffers {
 static POOLS: Mutex<Vec<Weak<Buffers>>> = Mutex::new(Vec::new());
 
 impl Pool {
-    fn of(size: usize) -> Result<Self> {
+    fn of(size: usize) -> Self {
         let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
         pools.retain(|pool| pool.strong_count() > 0);
         if let Some(pool) = pools.iter().filter_map(Weak::upgrade).find(|pool| pool.size == size) {
-            return Ok(Self(pool));
+            return Self(pool);
         }
-        // SAFETY: makes an empty pool, which `Buffers` owns.
-        let pool = unsafe { ffi::av_buffer_pool_init(size, None) };
-        ensure!(!pool.is_null(), FULL);
-        let made = Arc::new(Buffers { pool, size });
+        let made = Arc::new(Buffers {
+            size,
+            idle: Mutex::default(),
+        });
         pools.push(Arc::downgrade(&made));
-        Ok(Self(made))
+        Self(made)
     }
 
     /// A picture in memory of the pool in `kept`, which is replaced for another size. What the picture shows is
@@ -95,10 +144,9 @@ impl Pool {
             leave_some(size)?;
             let pool = match kept {
                 Some(pool) if pool.0.size == size => pool,
-                other => other.insert(Self::of(size)?),
+                other => other.insert(Self::of(size)),
             };
-            let buffer = ffi::av_buffer_pool_get(pool.0.pool);
-            ensure!(!buffer.is_null(), FULL);
+            let buffer = pool.0.get()?;
             let f = out.as_mut_ptr();
             (*f).buf[0] = buffer;
             let (data, stride) = ((*f).data.as_mut_ptr(), (*f).linesize.as_mut_ptr());

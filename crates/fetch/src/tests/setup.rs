@@ -90,6 +90,17 @@ fn download_keeps_the_file_only_when_complete() {
 }
 
 #[test]
+fn a_download_that_does_not_end_is_given_up() {
+    let dir = temp("endless");
+    let url = serve(vec![0; 3 << 20], 3 << 20);
+    let mut most = 0;
+    let file = dir.join("a.bin");
+    let got = download(&url, &sha(b"a"), &file, "a", &mut |_, done, _| most = done, &|| false);
+    assert!(got.is_err() && most <= LONGEST, "{most} bytes");
+    assert!(!part_path(&file).exists());
+}
+
+#[test]
 fn a_download_goes_on_from_where_it_broke_off() {
     let dir = temp("resume");
     std::fs::write(dir.join("a.bin.part"), b"hel").unwrap();

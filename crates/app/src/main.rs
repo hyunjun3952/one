@@ -52,8 +52,8 @@ use media_panel::Finished;
 use one_core::{Copied, Edge, Project, Time, TrackKind, load};
 use playback::{Errors, Player, Preview, Proxies, Quality};
 use startup::{
-    arguments, data_dir, korean_font, lock_data, save_window_and_close, shot_window_size, use_font_folders,
-    window_options,
+    arguments, clear_half_files, data_dir, korean_font, lock_data, save_window_and_close, shot_window_size,
+    use_font_folders, window_options,
 };
 use state::{Exporting, Library, ProxyUse, Shortcuts, Speech, View, Workers};
 use std::collections::HashMap;
@@ -400,7 +400,7 @@ fn run() -> anyhow::Result<()> {
     one_media::log_to(Some(data_dir().join("encoders.log")));
     let (files, shot, open) = arguments(std::env::args_os().skip(1).map(PathBuf::from).collect());
     // Held until the app ends.
-    let Ok(_lock) = lock_data(&data_dir()) else {
+    let Ok(lock) = lock_data(&data_dir()) else {
         one_media::note(format_args!("one is already running"));
         rfd::MessageDialog::new()
             .set_title("one")
@@ -408,6 +408,9 @@ fn run() -> anyhow::Result<()> {
             .show();
         return Ok(());
     };
+    if lock.is_some() {
+        clear_half_files(&data_dir());
+    }
     use_font_folders();
     eframe::run_native(
         "one",
