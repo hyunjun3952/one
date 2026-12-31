@@ -544,6 +544,25 @@ fn the_preview_thread_outlives_a_panic_in_one_picture() {
 
 /// The clock is what the device took from the sound thread: when that dies it stands still, and the app
 /// must pause as for a lost device.
+/// A decoder of 4K holds hundreds of megabytes, and a paused window is left alone for minutes.
+#[test]
+fn a_decoder_that_shows_nothing_is_let_go_at_rest() {
+    let path = cpu_pattern("rest", 1);
+    let mut worker = Worker::new(Shared::default());
+    for _ in 0..3 {
+        worker.pool.push((path.clone(), Cursor::open(&path).unwrap()));
+    }
+    worker.showing = 1;
+    let ready = (path.clone(), Cursor::open(&path).ok());
+    worker.prepared.0.send(ready).unwrap();
+    worker.preparing = Some((path.clone(), SECOND));
+    worker.rest();
+    assert_eq!((worker.pool.len(), worker.showing), (1, 1));
+    assert!(worker.prepared.1.try_recv().is_err() && worker.preparing.is_none());
+    drop(worker);
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn a_dead_sound_thread_pauses_playback_like_a_lost_device() {
     let (errors, lost) = (Errors::default(), AtomicBool::new(false));

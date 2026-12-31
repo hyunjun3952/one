@@ -517,3 +517,58 @@ fn a_dropped_project_is_opened_and_a_dropped_file_is_imported() {
     assert!(app.errors.lock().unwrap().as_ref().unwrap().contains("가져오기 실패"));
     std::fs::remove_dir_all(&app.data).unwrap();
 }
+
+/// A long project is edited and saved without a pause while the program is killed, again and again: what is on the disk
+/// is whole and no older than the last save, and the next run goes on with it.
+#[test]
+fn a_long_project_survives_being_killed_while_it_is_saved() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    const CHILD: &str = "ONE_KILLED_DATA";
+    /// Every edit adds a marker, a frame after the last.
+    fn edit(editor: &mut Editor) {
+        editor.edit(|p| {
+            let next = p.markers.last().map_or(0, |m| m.at) + p.rate.frame_time(1);
+            p.toggle_marker(next);
+            let clip = p.tracks[0].clips[p.markers.len() * 7 % 5000].id;
+            p.set_opacity(clip, 0, 0.5);
+        });
+    }
+    if let Some(data) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let (mut editor, ..) = Editor::restore(&data, &Default::default());
+        loop {
+            for _ in 0..20 {
+                edit(&mut editor);
+            }
+            editor.save_now(&data).unwrap();
+            println!("SAVED {}", editor.project().markers.len());
+            std::io::stdout().flush().unwrap();
+        }
+    }
+    let data = crate::tests::support::data_dir("killed");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("project.one.json");
+    one_core::save(&one_core::sample::cut_up("a.mp4".as_ref(), 5000, 1), &file).unwrap();
+    let mut saved = 0;
+    for round in 0..8 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("tests::project::a_long_project_survives_being_killed_while_it_is_saved")
+            .env(CHILD, &data)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+        let mut told = || said.find_map(|line| line.split_once("SAVED ")?.1.parse::<usize>().ok());
+        let first = told().unwrap();
+        assert!(first > saved, "round {round} went on from {saved}: {first}");
+        // In the middle of a save, at another point of it each time.
+        std::thread::sleep(Duration::from_millis(round * 13));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let last = std::iter::from_fn(told).last().unwrap_or(first);
+        let project = load(&file).unwrap();
+        saved = project.markers.len();
+        assert!(saved >= last, "round {round}: {last} were saved, {saved} are there");
+        assert_eq!((saved % 20, project.clips().count()), (0, 10_000));
+    }
+}

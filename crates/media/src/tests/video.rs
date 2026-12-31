@@ -24,7 +24,12 @@ fn pictures_kept_for_stepping_back_are_let_go_when_it_plays_on() {
     for n in 62..100 {
         cursor.frame_at(at(n)).unwrap();
     }
-    assert!(cursor.behind.is_empty() && cursor.backwards.is_none());
+    assert!(cursor.behind.len() <= 1 && cursor.backwards.is_none());
+    // Playback is a picture ahead of what is heard, and goes back to that when it stops.
+    let seeks = cursor.seeks;
+    let stopped = cursor.frame_at(at(98)).unwrap();
+    assert!((stopped.pts - 98 * SECOND / 30).abs() < SECOND / 100);
+    assert_eq!((cursor.seeks, cursor.backwards.is_none()), (seeks, true));
     drop(cursor);
     std::fs::remove_file(path).unwrap();
 }

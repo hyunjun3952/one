@@ -148,5 +148,10 @@ fn a_program_opened_during_an_update_opens_after_it() {
         std::fs::read(&to).is_ok_and(|text| text == b"whole")
     });
     assert!(opened, "not opened again");
-    assert_eq!(installing(&folder), None, "the installer has ended");
+    // Something else on the PC, such as a virus scanner, may still read a program that has just ended.
+    let ended = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        installing(&folder).is_none()
+    });
+    assert!(ended, "the installer has ended");
 }

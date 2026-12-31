@@ -76,6 +76,7 @@ fn a_small_scene_takes_the_picture_at_the_smallest_window() {
 fn half_files_of_a_killed_run_are_cleared_and_whole_ones_stay() {
     let data = crate::tests::support::data_dir("half");
     let gone = [
+        "project.one.json.12-0.part",
         "speech/speech-12-0.wav",
         "speech/speech-12-0.log",
         "mattes/a-1.zip.part",
@@ -84,6 +85,7 @@ fn half_files_of_a_killed_run_are_cleared_and_whole_ones_stay() {
     let kept = [
         "mattes/a-1.zip",
         "proxies/b.mp4",
+        "project.one.json",
         "matting/modnet.onnx.part",
         "speech.srt",
     ];

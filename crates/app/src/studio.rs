@@ -1,7 +1,7 @@
 //! Titles, adjustment layers, nesting, grading wheels and curves, keying, masks and scopes.
 use crate::App;
 use crate::chrome::{INK, PANEL, Themed, themed};
-use crate::inspector::{finished, slider};
+use crate::inspector::{changed, finished, slider};
 use crate::keys::Action;
 use crate::playback::Layers;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
@@ -175,7 +175,8 @@ impl App {
                 ui.label("글자색");
             });
             if title != before {
-                app.adjust(egui::Id::unique(("title", media)), |p| p.set_title(media, title));
+                let held = changed(&responses).unwrap_or(field.id);
+                app.adjust(held, |p| p.set_title(media, title));
             }
             // The colour picker reports no end of a drag: its step ends when the button is up.
             let released = !ui.input(|i| i.pointer.any_down()) && !field.has_focus();

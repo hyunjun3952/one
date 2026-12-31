@@ -45,3 +45,25 @@ fn the_running_task_is_told_that_the_line_ended() {
     line.end().join().unwrap();
     assert!(told.recv().unwrap());
 }
+
+#[test]
+fn a_task_holds_off_until_another_line_is_through() {
+    let (pictures, proxying) = (Line::default(), Line::default());
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let (go, wait) = channel::<()>();
+    let (tell, told) = channel();
+    let note = |n| {
+        let ran = ran.clone();
+        move |_: &AtomicBool| ran.lock().unwrap().push(n)
+    };
+    pictures.push(move |_| wait.recv().unwrap());
+    proxying.push_after(&pictures, note(3));
+    proxying.push(move |_| tell.send(()).unwrap());
+    // Pushed later, and still first. One that panics is through too.
+    pictures.push(note(1));
+    pictures.push(|_| panic!("a file that breaks its reader"));
+    pictures.push(note(2));
+    go.send(()).unwrap();
+    told.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(*ran.lock().unwrap(), [1, 2, 3]);
+}

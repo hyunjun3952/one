@@ -4,7 +4,7 @@ mod still;
 
 use crate::compose::{Scaler, cores};
 use crate::demux::alone;
-use crate::pool::{Pool, is_top_down, make_room};
+use crate::pool::{Pool, in_step, is_top_down, make_room};
 use crate::{Demux, hdr, is_picture, open, picture_stream, shrunk, square_width, squared, upright};
 use anyhow::{Context as _, Result, bail, ensure};
 use deinterlace::{keep_one_field, own};
@@ -83,8 +83,8 @@ pub struct Cursor {
     next: Option<Picture>,
     /// `current` is the right answer from here up to `next`.
     from: Time,
-    /// The pictures just before `current`, oldest first. Filled only while reading backwards, where each
-    /// step would otherwise decode from a keyframe again.
+    /// The pictures just before `current`, oldest first: the one shown last, and while reading backwards as many as
+    /// there is room for, where each step would otherwise decode from a keyframe again.
     behind: VecDeque<Arc<Frame>>,
     /// Held while reading backwards.
     backwards: Option<Backwards>,
@@ -134,7 +134,8 @@ static WAITING: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
 /// The most pixels a side that any NVDEC decodes. Asked for more, the driver takes gigabytes before it refuses.
 const NVDEC_MAX: u32 = 8192;
 
-/// Memory for the pictures that the threads of a decoder on the processor work on, 3 bytes for each pixel.
+/// Memory for the pictures that the threads of a decoder on the processor work on, 3 bytes for each pixel, less on a PC
+/// with less memory.
 const THREADS: usize = 2 << 30;
 
 /// How many H.264 pictures are held back besides those that their order asks for. With more each jump takes longer,
@@ -168,11 +169,11 @@ impl Picture {
             Self::Decoded { raw, .. } => (raw.width(), raw.height()),
             Self::Ready(f) => f.size(),
         };
-        BEHIND / Backwards::readers() / (w as usize * h as usize * 3 / 2).max(1)
+        in_step(BEHIND) / Backwards::readers() / (w as usize * h as usize * 3 / 2).max(1)
     }
 }
 
-/// Memory for the `behind` of all files together: some 80 pictures of 1080p, 20 of 4K.
+/// Memory for the `behind` of all files together: some 80 pictures of 1080p, 20 of 4K. Less on a PC with less memory.
 const BEHIND: usize = 256 << 20;
 
 /// One for each file being read backwards, which share `BEHIND`.
@@ -267,7 +268,7 @@ impl Cursor {
         let mut context = demux.decoder()?;
         // Each thread decodes a picture of its own. Past 8K one for each core, as FFmpeg takes, is gigabytes.
         let usual = (cores() + 1).min(16);
-        let most = THREADS / (size.0 as usize * size.1 as usize * 3).max(1);
+        let most = in_step(THREADS) / (size.0 as usize * size.1 as usize * 3).max(1);
         context.set_threading(codec::threading::Config {
             kind: codec::threading::Type::Frame,
             count: usual.min(most).max(1),
@@ -562,12 +563,12 @@ impl Cursor {
             if give_up() {
                 return Ok(false);
             }
-            let passed = self.current.take().filter(|_| self.backwards.is_some());
+            let passed = self.current.take();
             self.current = self.next.take();
             self.from = self.current.as_ref().unwrap().pts();
             self.next = match passed {
                 // Pictures kept must follow each other with none left out.
-                Some(passed) if passed.pts() >= self.source.demux.skip_before => {
+                Some(passed) if self.backwards.is_some() && passed.pts() >= self.source.demux.skip_before => {
                     if self.behind.len() >= passed.kept() {
                         self.behind.pop_front();
                     }
@@ -576,8 +577,14 @@ impl Cursor {
                     self.behind.push_back(passed.inspect_err(|_| self.current = None)?);
                     self.checked(next)?
                 }
-                _ => {
+                passed => {
                     self.behind.clear();
+                    // The one shown last: playback is a picture ahead, and goes back to this one when it stops.
+                    if let Some(Picture::Ready(last)) = passed
+                        && self.source.demux.dropped.is_none_or(|d| d < last.pts)
+                    {
+                        self.behind.push_back(last);
+                    }
                     self.decode()?
                 }
             };

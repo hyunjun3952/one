@@ -4,7 +4,7 @@ mod fonts;
 mod speech;
 
 use crate::App;
-use crate::inspector::finished;
+use crate::inspector::changed;
 use crate::job::Job;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, vec2};
@@ -133,13 +133,11 @@ impl App {
             let held = ui.input(|i| i.pointer.any_down());
             let picked = style.clone();
             app.pick(coloured, held, |p| p.style = picked);
-            if responses.iter().any(|r| r.changed()) {
+            if let Some(held) = changed(&responses) {
                 let style = style.clamped();
-                app.adjust(egui::Id::unique("subtitle-style"), |p| p.style = style);
+                app.adjust(held, |p| p.style = style);
             }
-            if responses.iter().any(finished) {
-                app.editor.finish_gesture();
-            }
+            app.settle(&responses);
         });
         // Under the look: a long list would push it down.
         if self.selected_group().is_none() {
@@ -167,8 +165,8 @@ impl App {
                 *own = Some(*value);
             }
         }
-        if responses.iter().any(|r| r.changed()) {
-            self.adjust(egui::Id::unique(("cue-style", start)), put(own));
+        if let Some(held) = changed(&responses) {
+            self.adjust(held, put(own));
         }
         self.settle(&responses);
         let coloured = ui.horizontal(|ui| {

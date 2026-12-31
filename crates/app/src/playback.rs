@@ -11,7 +11,7 @@ use ringbuf::{HeapCons, HeapRb, traits::*};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -618,6 +618,9 @@ impl Preview {
 /// How far ahead the decoder for the next cut is prepared.
 const AHEAD: Time = 2 * SECOND;
 
+/// How long after the last picture the decoders that show nothing are let go: one of 4K holds 200 to 500 MB.
+const REST: Duration = Duration::from_secs(5);
+
 /// A decoder and the file it reads, or None if preparing it failed.
 type Prepared = (PathBuf, Option<Cursor>);
 
@@ -718,7 +721,13 @@ impl Worker {
                     Err(TryRecvError::Empty) => Ok(exact),
                     other => other.map_err(|_| ()),
                 },
-                None => inbox.recv().map_err(|_| ()),
+                None => match inbox.recv_timeout(REST) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.rest();
+                        inbox.recv().map_err(|_| ())
+                    }
+                    other => other.map_err(|_| ()),
+                },
             };
             let Ok(mut request) = next else { break };
             if self.shared.quit.load(Relaxed) {
@@ -769,12 +778,23 @@ impl Worker {
             if request.playing {
                 self.survive(&errors, |w| w.prepare(&request));
             }
-            // Each NVDEC session holds video memory.
-            while self.pool.len() > (self.showing + 2).max(4) {
+            // Each holds hundreds of megabytes in 4K. Playing needs the one for the next cut, which takes over that of the
+            // last where it can.
+            let spare = if request.playing { 1 } else { 2 };
+            while self.pool.len() > self.showing + spare {
                 self.pool.remove(0);
             }
         }
         self.await_preparation();
+    }
+
+    /// Lets go of the decoders that show nothing. Playing towards a cut makes the one for it again.
+    fn rest(&mut self) {
+        self.pool.drain(..self.pool.len().saturating_sub(self.showing));
+        if self.preparation.as_ref().is_none_or(JoinHandle::is_finished) {
+            while self.prepared.1.try_recv().is_ok() {}
+            self.preparing = None;
+        }
     }
 
     /// Does `work`; if it panics, the thread goes on with the next request. What it was in the middle of may be

@@ -845,3 +845,90 @@ fn timing_editing_a_film_with_every_clip_selected() {
         }
     }
 }
+
+/// Where the sliders are, first to last, as a screen reader is told.
+fn sliders(output: &egui::FullOutput) -> Vec<egui::Rect> {
+    let nodes = &output.platform_output.accesskit_update.as_ref().unwrap().nodes;
+    let found = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Slider);
+    let mut found: Vec<egui::Rect> = found
+        .map(|(_, n)| n.bounds().unwrap())
+        .map(|b| egui::Rect::from_x_y_ranges(b.x0 as f32..=b.x1 as f32, b.y0 as f32..=b.y1 as f32))
+        .collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+    found
+}
+
+/// Types "50" as the number of slider `first`, then drags slider `second`: the number is let go only after that began.
+fn type_then_drag(app: &mut App, draw: fn(&mut App, &mut egui::Ui), first: usize, second: usize) {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 3000.0))),
+            events,
+            ..Default::default()
+        };
+        support::frame(&ctx, input, |ui| draw(app, ui))
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let found = sliders(&frame(vec![]));
+    let number = found[first].right_center() + egui::vec2(30.0, 0.0);
+    let rail = found[second].left_center() + egui::vec2(30.0, 0.0);
+    let end = rail + egui::vec2(20.0, 0.0);
+    let button = |at, down| support::pointer(at, egui::PointerButton::Primary, down, egui::Modifiers::NONE);
+    for events in [
+        vec![egui::Event::PointerMoved(number)],
+        vec![button(number, true)],
+        vec![button(number, false)],
+        vec![],
+        vec![egui::Event::Text("50".into())],
+        vec![egui::Event::PointerMoved(rail)],
+        vec![button(rail, true)],
+        vec![egui::Event::PointerMoved(end)],
+        vec![button(end, false)],
+        vec![],
+    ] {
+        frame(events);
+    }
+}
+
+#[test]
+fn a_number_typed_and_the_next_slider_dragged_are_two_undo_steps() {
+    let mut app = with_a_clip("two-sliders");
+    // The colours alone, so that their sliders are the first.
+    app.view.closed = ["화면", "불투명도", "소리", "전환"].map(str::to_owned).to_vec();
+    let look = |app: &App| {
+        let look = &app.editor.project().tracks[0].clips[0].look;
+        (look.sharpen, look.contrast != 0.0)
+    };
+    type_then_drag(&mut app, App::inspector, 0, 2);
+    assert_eq!(look(&app), (0.5, true));
+    app.editor.undo();
+    assert_eq!(look(&app), (0.5, false), "only the slider");
+    app.editor.undo();
+    assert_eq!(look(&app), (0.0, false));
+}
+
+#[test]
+fn a_number_typed_for_one_track_stays_when_another_track_is_changed() {
+    let mut app = with_a_clip("two-tracks");
+    app.editor.edit(|p| {
+        let id = p.add_media("b.mp4".into(), 10 * SECOND, None, 1);
+        p.overlay(id, 0);
+    });
+    app.view.mixer = true;
+    let compress = |app: &App| {
+        let tracks = app.editor.project().tracks.iter();
+        let sound = tracks.filter(|t| t.kind == one_core::TrackKind::Audio);
+        sound.map(|t| t.mix.compress).collect::<Vec<_>>()
+    };
+    // Three sliders for each track.
+    type_then_drag(&mut app, |app, ui| app.mixer_ui(&ui.ctx().clone()), 0, 3);
+    let now = compress(&app);
+    assert_eq!((now.len(), now[0]), (2, 0.5));
+    assert!(now[1] > 0.0);
+    app.editor.undo();
+    assert_eq!(compress(&app), [0.5, 0.0]);
+}

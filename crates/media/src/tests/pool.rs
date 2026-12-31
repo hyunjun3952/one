@@ -50,3 +50,13 @@ fn only_a_few_buffers_wait_to_be_used_again() {
     assert!(gone.upgrade().is_none());
     last.data_mut(1).fill(3);
 }
+
+#[test]
+fn a_pc_with_less_memory_keeps_less_but_never_next_to_nothing() {
+    let (most, gigabytes) = (256 << 20, [4, 8, 16, 64]);
+    // Of 16 GB some 15.9 are told, less where the graphics take a part.
+    let kept = gigabytes.map(|n| portion(most, (n << 30) - (200 << 20)) >> 20);
+    assert_eq!(kept, [96, 133, 256, 256]);
+    assert_eq!(portion(most, usize::MAX), most);
+    assert!(installed() > 1 << 30, "{}", installed());
+}

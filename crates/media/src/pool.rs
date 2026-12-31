@@ -5,7 +5,7 @@ use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 /// What an error says when there is no memory for a picture.
 pub(crate) const FULL: &str = "메모리가 부족합니다";
@@ -28,13 +28,52 @@ pub fn leave_some(size: usize) -> Result<()> {
     Ok(())
 }
 
+/// `most` bytes on a PC with 16 GB of memory (some of which the graphics may have), less in step on a smaller one, and
+/// at least three eighths.
+pub(crate) fn in_step(most: usize) -> usize {
+    static INSTALLED: LazyLock<usize> = LazyLock::new(installed);
+    portion(most, *INSTALLED)
+}
+
+fn portion(most: usize, installed: usize) -> usize {
+    const WHOLE: usize = 15 << 10;
+    (most * (installed >> 20).min(WHOLE) / WHOLE).max(most / 8 * 3)
+}
+
+/// The memory of the PC in bytes, or the most there can be where that is not known.
+#[cfg(windows)]
+fn installed() -> usize {
+    status().map_or(usize::MAX, |status| status[1] as usize)
+}
+
+#[cfg(not(windows))]
+fn installed() -> usize {
+    let told = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kilobytes = told
+        .strip_prefix("MemTotal:")
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok());
+    kilobytes.map_or(usize::MAX, |kilobytes: usize| kilobytes << 10)
+}
+
+/// MEMORYSTATUSEX: its own length first, `ullTotalPhys` the second and `ullAvailPageFile` the fifth.
+#[cfg(windows)]
+fn status() -> Option<[u64; 8]> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut [u64; 8]) -> i32;
+    }
+    let mut status = [0; 8];
+    status[0] = size_of_val(&status) as u64;
+    // SAFETY: the array is as long as the structure, which holds only numbers.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status)
+}
+
 /// Whether Windows says that the program may take `size` bytes. Taking them to see counts as used meanwhile: opening a
 /// file showed 576 MB more than it needs, which a PC with little memory makes room for.
 #[cfg(windows)]
 fn fits(size: usize) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GlobalMemoryStatusEx(status: *mut [u64; 8]) -> i32;
         fn QueryInformationJobObject(
             job: *const c_void,
             class: i32,
@@ -43,19 +82,15 @@ fn fits(size: usize) -> bool {
             written: *mut u32,
         ) -> i32;
     }
-    // MEMORYSTATUSEX: its own length first, and `ullAvailPageFile` the fifth.
-    let mut status = [0; 8];
-    status[0] = size_of_val(&status) as u64;
     // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, which stays zero outside a job. The status does not count its limits.
     let mut limits = [0; 18];
     const MEMORY_LIMITS: u64 = 0x100 | 0x200;
-    // SAFETY: the arrays are as long as the structures, which hold only numbers, and no job stands for this program's.
-    let said = unsafe {
+    // SAFETY: the array is as long as the structure, which holds only numbers, and no job stands for this program's.
+    unsafe {
         let long = size_of_val(&limits) as u32;
         QueryInformationJobObject(std::ptr::null(), 9, &mut limits, long, std::ptr::null_mut());
-        GlobalMemoryStatusEx(&mut status) != 0
-    };
-    said && limits[2] & MEMORY_LIMITS == 0 && status[4] >= size as u64
+    }
+    limits[2] & MEMORY_LIMITS == 0 && status().is_some_and(|status| status[4] >= size as u64)
 }
 
 /// Elsewhere memory that is never touched is not taken.

@@ -1,6 +1,6 @@
 //! The mixer window and removing silent stretches.
 use crate::App;
-use crate::inspector::finished;
+use crate::inspector::changed;
 use eframe::egui;
 use one_core::{Clip, SECOND, Time, TrackKind, TrackMix, from_seconds, to_seconds};
 
@@ -97,6 +97,7 @@ impl App {
                     for (n, &track) in tracks.iter().enumerate() {
                         let before = self.editor.project().tracks[track].mix;
                         let mut mix = before;
+                        let first = responses.len();
                         ui.label(self.mixer_name(n, track));
                         let mut percent = mix.volume * 100.0;
                         let r = ui.add(egui::DragValue::new(&mut percent).range(0.0..=400.0).fixed_decimals(0));
@@ -121,19 +122,17 @@ impl App {
                             responses.push(r);
                         }
                         ui.end_row();
-                        if mix != before {
-                            changes.push((track, mix));
+                        if let Some(held) = changed(&responses[first..]) {
+                            changes.push((held, track, mix));
                         }
                     }
                 });
                 ui.weak("-14 LUFS는 내보낼 때 적용");
             });
-        for (track, mix) in changes {
-            self.adjust(egui::Id::unique("mixer"), |p| p.set_mix(track, mix));
+        for (held, track, mix) in changes {
+            self.adjust(held, |p| p.set_mix(track, mix));
         }
-        if responses.iter().any(finished) {
-            self.editor.finish_gesture();
-        }
+        self.settle(&responses);
         self.view.mixer = open;
     }
 

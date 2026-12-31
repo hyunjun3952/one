@@ -396,7 +396,8 @@ impl App {
             return;
         }
         let (jobs, ctx, errors) = (self.jobs.0.clone(), ctx.clone(), self.errors.clone());
-        self.workers.proxying.push(move |ended| {
+        // After the thumbnails, which are waited for: both at once hold two decoders, 500 MB each for 10-bit 4K.
+        self.workers.proxying.push_after(&self.workers.pictures, move |ended| {
             let result = crate::job::caught(|| {
                 std::fs::create_dir_all(target.parent().unwrap())
                     .map_err(anyhow::Error::from)
@@ -497,7 +498,6 @@ impl App {
                 continue;
             }
             if m.video.is_some() {
-                self.auto_proxy(&ctx, &m);
                 let (path, id, jobs, ctx) = (m.path.clone(), m.id, jobs.clone(), ctx.clone());
                 let times = strip_times(m.duration);
                 self.workers.pictures.push(move |ended| {
@@ -509,6 +509,7 @@ impl App {
                         !ended.load(Relaxed)
                     });
                 });
+                self.auto_proxy(&self.ctx.clone(), &m);
             }
             self.workers.waves.push(move |ended| {
                 for stream in 0..m.audio_streams {

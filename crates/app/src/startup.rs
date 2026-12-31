@@ -37,7 +37,8 @@ pub(crate) fn lock_data(data: &std::path::Path) -> Result<Option<std::fs::File>,
 /// Takes away the half files of a run that was killed: an hour of speech is 115 MB. Only while no other copy of the app
 /// uses `data`. A half download is gone on from, and stays.
 pub(crate) fn clear_half_files(data: &Path) {
-    for folder in ["speech", "mattes", "proxies"] {
+    // The project of a first start lies in the folder itself.
+    for folder in ["", "speech", "mattes", "proxies"] {
         for entry in std::fs::read_dir(data.join(folder)).into_iter().flatten().flatten() {
             let path = entry.path();
             let half = path.extension().is_some_and(|e| e == "part");

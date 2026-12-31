@@ -67,6 +67,12 @@ pub(crate) fn finished(r: &egui::Response) -> bool {
     r.drag_stopped() || r.lost_focus() || (r.changed() && idle)
 }
 
+/// The control that changed, which holds the undo step: a number that was typed is let go only after the next slider is
+/// pressed, and with one holder for all of them both would be taken back at once.
+pub(crate) fn changed(responses: &[egui::Response]) -> Option<egui::Id> {
+    responses.iter().find(|r| r.changed()).map(|r| r.id)
+}
+
 const OUTSIDE: &str = "재생 위치를 클립 안으로 옮기세요";
 
 impl App {
@@ -426,16 +432,17 @@ impl App {
             "끝 속도",
             egui::DragValue::new(&mut to).range(one_core::SPEEDS).suffix("%"),
         );
+        let responses = [start, last];
         if ui.button("일정한 속도로").clicked() {
             self.editor.edit(|p| {
                 p.set_speed(group, from);
             });
-        } else if start.changed() || last.changed() {
-            self.adjust(start.id, |p| {
+        } else if let Some(held) = changed(&responses) {
+            self.adjust(held, |p| {
                 p.set_ramp(group, percent, to);
             });
         }
-        self.settle(&[start, last]);
+        self.settle(&responses);
     }
 
     /// The selected clip if it is of this kind, else the first one of it linked to the selection.
@@ -466,8 +473,8 @@ impl App {
             let r = &mut responses;
             slider(ui, r, &mut scale, 0.05..=4.0, "크기 %", 100.0);
             slider(ui, r, &mut rotate, -180.0..=180.0, "회전 °", 1.0);
-            if responses.iter().any(|r| r.changed()) {
-                app.adjust(responses[0].id, |p| p.set_area_shape(id, scale, rotate));
+            if let Some(held) = changed(&responses) {
+                app.adjust(held, |p| p.set_area_shape(id, scale, rotate));
             }
             app.settle(&responses);
         });
@@ -570,8 +577,8 @@ impl App {
                     }
                 });
             });
-            if responses.iter().any(|r| r.changed()) {
-                app.adjust(responses[0].id, |p| p.place_at(id, now, t));
+            if let Some(held) = changed(&responses) {
+                app.adjust(held, |p| p.place_at(id, now, t));
             }
             app.settle(&responses);
             app.key_controls(ui, id, Keyed::Transform);
@@ -593,8 +600,8 @@ impl App {
             ui.add_enabled_ui(reachable, |ui| {
                 slider(ui, &mut responses, &mut opacity, 0.0..=1.0, "불투명도 %", 100.0);
             });
-            if responses.iter().any(|r| r.changed()) {
-                app.adjust(responses[0].id, |p| p.set_opacity(id, now, opacity));
+            if let Some(held) = changed(&responses) {
+                app.adjust(held, |p| p.set_opacity(id, now, opacity));
             }
             app.settle(&responses);
             app.key_controls(ui, id, Keyed::Opacity);
@@ -675,8 +682,8 @@ impl App {
             // Those of a sound are beside its volume.
             if picture.is_some() {
                 let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
-                if responses.iter().any(|r| r.changed()) {
-                    app.adjust(responses[0].id, |p| {
+                if let Some(held) = changed(&responses) {
+                    app.adjust(held, |p| {
                         p.set_sound(id, volume, ticks(fade_in), ticks(fade_out));
                     });
                 }
@@ -750,10 +757,10 @@ impl App {
                     slider(ui, r, &mut look.area[i], 0.0..=0.9, &format!("{name} %"), 100.0);
                 }
             });
-            if responses.iter().any(|r| r.changed()) {
+            if let Some(held) = changed(&responses) {
                 // The LUT is not a slider: take the one in the project now.
                 let lut = app.editor.project().clip(id).unwrap().look.lut.clone();
-                app.adjust(responses[0].id, |p| p.set_look_at(id, now, Look { lut, ..look }));
+                app.adjust(held, |p| p.set_look_at(id, now, Look { lut, ..look }));
             }
             app.settle(&responses);
             app.apply_button(ui, id, Project::copy_look);
@@ -802,8 +809,8 @@ impl App {
             app.settle(&[volume]);
             app.key_controls(ui, id, Keyed::Volume);
             let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
-            if responses.iter().any(|r| r.changed()) {
-                app.adjust(responses[0].id, |p| {
+            if let Some(held) = changed(&responses) {
+                app.adjust(held, |p| {
                     p.set_sound(id, still, ticks(fade_in), ticks(fade_out));
                 });
             }
