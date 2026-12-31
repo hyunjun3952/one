@@ -333,7 +333,10 @@ impl App {
     pub(crate) fn export_otio(&mut self) {
         let name = crate::bundle::stem(&self.editor.path);
         let file = format!("{name}.otio");
-        let text = self.exported().0.otio(&name);
+        let text = match self.exported().0.otio(&name) {
+            Ok(text) => text,
+            Err(e) => return self.fail(format!("타임라인 내보내기 실패: {e}")),
+        };
         self.ask_file(
             move |dialog| {
                 let dialog = dialog.add_filter("OpenTimelineIO", &["otio"]);

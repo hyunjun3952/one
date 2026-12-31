@@ -7,7 +7,7 @@ use serde_json::Value;
 /// The file read back, checked against the schemas. With `ONE_OTIO_DIR` it is also kept there, for the
 /// `opentimelineio` package to read.
 fn export(p: &Project, name: &str) -> Value {
-    let text = p.otio(name);
+    let text = p.otio(name).unwrap();
     if let Some(dir) = std::env::var_os("ONE_OTIO_DIR") {
         one_core::write_whole(&std::path::Path::new(&dir).join(format!("{name}.otio")), &text).unwrap();
     }
@@ -220,4 +220,49 @@ fn what_is_no_file_is_named_and_an_adjustment_layer_leaves_its_place_empty() {
         .find(|c| c["name"] == "a.png")
         .unwrap();
     assert!(media(picture)["available_range"].is_null() && list(&picture["effects"]).is_empty());
+}
+
+/// The format repeats a sequence for each use of it: a project file of some KB became gigabytes of text.
+#[test]
+fn sequences_used_too_often_are_refused_with_a_reason() {
+    let (mut p, _) = film(5);
+    for _ in 0..16 {
+        let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+        let copy = p.copy_clips(&clips);
+        p.paste(&copy, p.duration());
+        // Sixteen sequences inside each other is as deep as it goes.
+        let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+        p.nest(&clips).unwrap();
+    }
+    let error = p.otio("many").map(|text| text.len()).unwrap_err();
+    assert!(error.to_string().contains("중첩"), "{error}");
+}
+
+/// What a sequence holds besides clips is repeated too.
+#[test]
+fn the_markers_and_titles_of_a_sequence_count_for_each_use() {
+    let (mut p, _) = film(5);
+    let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+    p.nest(&clips).unwrap();
+    let used = p.clips().next().unwrap().media;
+    let with = |p: &Project, note: usize, title: usize| {
+        let mut p = p.clone();
+        let mut inner = p.open_sequence(used).unwrap();
+        inner.toggle_marker(S);
+        // Longer than the interface takes: a file may say so.
+        inner.markers[0].note = "m".repeat(note);
+        let text = "t".repeat(title);
+        let style = Default::default();
+        inner.add_title(0, S, one_core::Title { text, style });
+        p.set_sequence(used, inner);
+        for _ in 0..11 {
+            let clips: Vec<u32> = p.clips().map(|c| c.id).collect();
+            let copy = p.copy_clips(&clips);
+            p.paste(&copy, p.duration());
+        }
+        p.otio("text")
+    };
+    assert!(with(&p, 5, 5).is_ok());
+    assert!(with(&p, 40_000, 5).is_err());
+    assert!(with(&p, 5, 40_000).is_err());
 }

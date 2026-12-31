@@ -290,7 +290,12 @@ impl App {
                     if count > 1 {
                         ui.weak("다른 트랙의 소리도 잘릴 수 있습니다.");
                     }
-                    let locked = self.editor.project().tracks.iter().any(|t| t.locked);
+                    let p = self.editor.project();
+                    let voice = self.audio_tracks().get(s.track).map(|&i| &p.tracks[i].clips);
+                    if voice.is_some_and(|clips| clips.iter().any(|c| p.sequence(c.media).is_some())) {
+                        ui.weak("중첩 안의 무음은 중첩을 열어 삭제하세요");
+                    }
+                    let locked = p.tracks.iter().any(|t| t.locked);
                     let button = crate::chrome::primary(if locked {
                         "잠기지 않은 트랙에서 잘라내고 당기기"
                     } else {

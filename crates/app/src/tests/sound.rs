@@ -105,3 +105,63 @@ fn chapters_without_a_sound_track_say_so() {
     app.suggest_chapters();
     assert!(crate::tests::probe::failure(&app).contains("소리 트랙이 없습니다"));
 }
+
+/// Tone, a second and a half of nothing, tone, in a nested sequence: opened, the pause goes, and what is heard outside
+/// is the two tones one after the other.
+#[test]
+fn silence_in_a_nested_sequence_is_cut_from_what_is_heard_outside() {
+    one_media::init().unwrap();
+    let data = crate::tests::support::data_dir("nested-silence");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("voice.wav");
+    let mut wav = one_media::Wav::create(&file, 48_000, 1).unwrap();
+    let loud = |n: usize| !(96_000..168_000).contains(&n);
+    let sound: Vec<f32> = (0..264_000)
+        .map(|n| if loud(n) { (n as f32 * 0.05).sin() * 0.5 } else { 0.0 })
+        .collect();
+    wav.push(&sound).unwrap();
+    wav.finish().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, data);
+    app.editor.edit(|p| {
+        let id = p.add_media(file, 11 * SECOND / 2, None, 1);
+        p.append(id);
+    });
+    app.timeline.selected = app.editor.project().clips().map(|c| c.id).collect();
+    app.nest();
+    let outside = app.editor.project().clone();
+    // From outside nothing in it is found, and the window says where to look.
+    app.silence_window = Some(Silence::default());
+    let mut probe = crate::tests::probe::Probe::default();
+    let hint = "중첩 안의 무음은 중첩을 열어 삭제하세요";
+    assert!(probe.shows(hint, |ui| app.silence_ui(&ui.ctx().clone())));
+    app.open_sequence();
+    assert!(!probe.shows(hint, |ui| app.silence_ui(&ui.ctx().clone())));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let found = loop {
+        app.analyze(&ctx);
+        if let Some(found) = app.found_silences(&Silence::default()) {
+            break found;
+        }
+        assert!(std::time::Instant::now() < end, "still waiting for the waveform");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(found.len(), 1);
+    app.cut_silences(&found);
+    app.close_sequence();
+    let p = app.editor.project();
+    let cut = found[0].1 - found[0].0;
+    let left = 11 * SECOND / 2 - cut;
+    assert_eq!(p.duration(), left);
+    let frames = (left * 48_000 / SECOND) as usize;
+    let heard = one_media::Mixer::new(48_000).mix(p, 0, frames).unwrap();
+    let quiet = heard.chunks(960).filter(|c| c.iter().all(|s| s.abs() < 0.01)).count();
+    let pause = ((3 * SECOND / 2 - cut) * 100 / SECOND) as usize;
+    assert!(
+        pause < 40 && quiet.abs_diff(pause) <= 1,
+        "{quiet} hundredths of a second, not {pause}"
+    );
+    app.editor.undo();
+    let back = app.editor.project();
+    assert_eq!((&back.tracks, &back.media), (&outside.tracks, &outside.media));
+}

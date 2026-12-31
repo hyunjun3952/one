@@ -1,12 +1,23 @@
 //! The timeline as OpenTimelineIO, which other editors open: <https://opentimelineio.readthedocs.io>.
 //! What the format has no place for stays behind: colour, framing, volume, fades and subtitles.
 use crate::{Clip, Generated, MarkerColor, NORMAL, Project, Rate, SECOND, Time, Track, TrackKind, TransitionKind};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
+
+/// About the most bytes written. The format has no way to say "the same again": a sequence is there once for each use.
+const MOST: usize = 200_000_000;
 
 impl Project {
     /// The whole timeline as the text of an `.otio` file.
-    pub fn otio(&self, name: &str) -> String {
+    pub fn otio(&self, name: &str) -> Result<String> {
+        ensure!(
+            self.written(TrackKind::Video)
+                .saturating_add(self.written(TrackKind::Audio))
+                <= MOST,
+            "타임라인이 너무 커서 OTIO로 내보낼 수 없습니다. 클립이나 중첩을 줄이고 다시 시도하세요"
+        );
         let timeline = json!({
             "OTIO_SCHEMA": "Timeline.1",
             "name": name,
@@ -14,7 +25,28 @@ impl Project {
             "metadata": {},
             "tracks": self.stack("tracks", None),
         });
-        format!("{timeline:#}")
+        Ok(format!("{timeline:#}"))
+    }
+
+    /// About how many bytes `stack` makes of the tracks of a kind, without making them. Counted like `unfolded`.
+    fn written(&self, kind: TrackKind) -> usize {
+        // A name is written more than once, and what is not a plain letter takes several bytes.
+        let text = |bytes: usize| bytes.saturating_mul(4);
+        let inside = self.media.iter().map(|m| {
+            let size = match &m.generated {
+                Some(Generated::Sequence(inner)) => inner.written(kind),
+                Some(Generated::Title(title)) => text(title.text.len()),
+                Some(Generated::Adjustment) | None => text(m.path.as_os_str().len()),
+            };
+            (m.id, size)
+        });
+        let inside: HashMap<u32, usize> = inside.collect();
+        let markers = self.markers.iter().map(|m| 1_000 + text(m.note.len())).sum();
+        let clips = self.tracks.iter().filter(|t| t.kind == kind).flat_map(|t| &t.clips);
+        clips.fold(markers, |sum: usize, c| {
+            sum.saturating_add(2_000)
+                .saturating_add(inside.get(&c.media).copied().unwrap_or(0))
+        })
     }
 
     /// The tracks on top of each other, bottom first. A nested sequence is one clip for its picture and one for its
