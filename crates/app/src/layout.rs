@@ -182,7 +182,9 @@ impl Default for Prefs {
             // What the interface was before there was a choice, and what pictures are judged on.
             theme: egui::ThemePreference::Dark,
             // The parts that are seldom needed, so that the ones that are need no scrolling to.
-            closed: ["속도", "전환", "화질·색", "움직임"].map(str::to_owned).to_vec(),
+            closed: ["속도", "불투명도", "전환", "화질·색", "움직임"]
+                .map(str::to_owned)
+                .to_vec(),
             // Until the user has used some, the ones that are easy to miss.
             recent: vec![
                 Action::Split,

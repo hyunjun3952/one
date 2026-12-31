@@ -1,5 +1,6 @@
 use crate::compound::{FILE_CLIPS, FILE_DEPTH, TITLE_LENGTH};
 use crate::effects::{FINE, PERCENT};
+use crate::keyframe::sound;
 use crate::subtitle::CUE_LIMIT;
 use crate::{Cue, Generated, Look, MAX_CLIP_VOLUME, Project, Shared, TrackKind};
 use anyhow::{Context, Result, ensure};
@@ -13,9 +14,10 @@ use std::{fs, io::BufReader, path::Path};
 /// and looks, 5 ramps, entrances, blend modes, keying, masks, wheels, curves, titles, adjustment layers and nested
 /// sequences, 7 track locks, heard word times and multicam angles, 8 the look of each multicam camera, 9 media tags,
 /// 10 transitions of sounds and kept pitch, 11 speeds finer than whole percents, 12 directions of wipes, more
-/// transitions, strengths of the sound effects and styles of single subtitles.
+/// transitions, strengths of the sound effects and styles of single subtitles, 13 opacity and keyframes of volume,
+/// opacity and colour.
 /// Older files still open; an older build refuses a newer file instead of dropping what it does not know.
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 /// The sides a canvas may have.
 pub(crate) const SIDES: std::ops::RangeInclusive<u32> = 2..=16384;
@@ -274,6 +276,7 @@ fn check(p: &Project) -> Result<()> {
                 "잘못된 클립"
             );
             ensure!((0.0..=MAX_CLIP_VOLUME).contains(&c.volume), "잘못된 클립 볼륨");
+            ensure!((0.0..=1.0).contains(&c.opacity), "잘못된 불투명도");
             ensure!(
                 (0..LIMIT).contains(&c.fade_in) && (0..LIMIT).contains(&c.fade_out),
                 "잘못된 페이드"
@@ -284,10 +287,10 @@ fn check(p: &Project) -> Result<()> {
                 "잘못된 전환 효과"
             );
             ensure!(
-                c.keys
-                    .iter()
-                    .all(|k| (-LIMIT..LIMIT).contains(&k.at) && k.transform == k.transform.clamped())
-                    && c.keys.is_sorted_by(|a, b| a.at < b.at),
+                sound(&c.keys, |v| *v == v.clamped())
+                    && sound(&c.opacity_keys, |v| (0.0..=1.0).contains(v))
+                    && sound(&c.look_keys, |v| **v == v.colour().clamped())
+                    && sound(&c.volume_keys, |v| (0.0..=MAX_CLIP_VOLUME).contains(v)),
                 "잘못된 키프레임"
             );
             ensure!(*c.look == Look::clone(&c.look).clamped(), "잘못된 클립 효과");
@@ -317,7 +320,8 @@ fn fresh(p: &Project, by: Option<&Project>) -> usize {
         .iter()
         .filter(|t| !by.is_some_and(|b| b.tracks.iter().any(|o| Shared::same(&o.clips, &t.clips))))
         .flat_map(|t| &t.clips)
-        .map(|c| 1 + c.keys.len() / 4)
+        // Four keyframes of a transform are one item.
+        .map(|c| 1 + c.keys_size() / 192)
         .sum();
     let media: usize = if by.is_some_and(|b| Shared::same(&b.media, &p.media)) {
         0

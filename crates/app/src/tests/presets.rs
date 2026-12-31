@@ -79,15 +79,15 @@ fn a_look_and_a_style_are_saved_applied_and_deleted_from_their_rows() {
     };
     app.preset_name = "  따뜻하게 ".to_owned();
     let mut probe = crate::tests::probe::Probe::default();
-    probe.click("저장", |ui| app.look_presets(ui, clip, &look));
+    probe.click("저장", |ui| app.look_presets(ui, (clip, 0), &look));
     assert_eq!(Presets::load(&data).looks, [("따뜻하게".to_owned(), look.clone())]);
-    probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
-    probe.click("따뜻하게", |ui| app.look_presets(ui, clip, &Look::default()));
+    probe.click("프리셋", |ui| app.look_presets(ui, (clip, 0), &Look::default()));
+    probe.click("따뜻하게", |ui| app.look_presets(ui, (clip, 0), &Look::default()));
     assert_eq!(*app.editor.project().tracks[0].clips[0].look, look);
-    probe.click("프리셋", |ui| app.look_presets(ui, clip, &Look::default()));
-    probe.click("삭제", |ui| app.look_presets(ui, clip, &Look::default()));
+    probe.click("프리셋", |ui| app.look_presets(ui, (clip, 0), &Look::default()));
+    probe.click("삭제", |ui| app.look_presets(ui, (clip, 0), &Look::default()));
     assert_eq!(Presets::load(&data).looks.len(), 1, "asked about first");
-    probe.click("삭제", |ui| app.look_presets(ui, clip, &Look::default()));
+    probe.click("삭제", |ui| app.look_presets(ui, (clip, 0), &Look::default()));
     assert!(Presets::load(&data).looks.is_empty());
 
     app.editor.edit(|p| p.style.size = 0.11);

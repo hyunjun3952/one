@@ -108,7 +108,7 @@ fn a_punch_between_keyframes_stores_only_what_a_file_may_hold() {
         }
         assert!(p.zoom(id, Zoom::Punch, (r() * 7.0 * SECOND as f32) as Time));
         let keys = &p.tracks[0].clips[0].keys;
-        assert!(keys.iter().all(|k| k.transform == k.transform.clamped()), "{keys:?}");
+        assert!(keys.iter().all(|k| k.value == k.value.clamped()), "{keys:?}");
     }
 }
 

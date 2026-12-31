@@ -182,7 +182,7 @@ fn dropping_the_keys_that_steady_a_clip_is_told_about() {
     let group = app.editor.project().clip(clip).unwrap().group;
     let key = one_core::Keyframe {
         at: 0,
-        transform: Default::default(),
+        value: Default::default(),
         ease: Default::default(),
     };
     app.editor.edit(|p| p.set_stabilized(clip, vec![key]));

@@ -12,6 +12,7 @@ mod compound;
 mod edit;
 mod effects;
 mod file;
+mod keyframe;
 mod marker;
 mod matte;
 mod multicam;
@@ -32,10 +33,10 @@ pub use clipboard::Copied;
 pub use compound::{FileLayer, Generated, Title};
 pub use edit::Edge;
 pub use effects::{
-    Anim, Blend, Direction, Ease, Heard, Key, Keyframe, Layer, Look, Mask, NORMAL, SPEEDS, Transition, TransitionKind,
-    percent, sped,
+    Anim, Blend, Direction, Heard, Key, Layer, Look, Mask, NORMAL, SPEEDS, Transition, TransitionKind, percent, sped,
 };
 pub use file::{History, beside, is_project, load, save};
+pub use keyframe::{Ease, Keyed, Keyframe};
 pub use marker::{Marker, MarkerColor};
 pub use matte::Matte;
 pub use multicam::{Angle, AngleView, Style};
@@ -272,7 +273,10 @@ pub struct Clip {
     pub start: Time,
     pub source_in: Time,
     pub duration: Time,
+    /// 1 as recorded. Without keyframes, like `transform`.
     pub volume: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_keys: Vec<Keyframe<f32>>,
     pub fade_in: Time,
     pub fade_out: Time,
     /// The picture without keyframes.
@@ -300,9 +304,17 @@ pub struct Clip {
     /// The keys undo the shake of the footage shown, so they do not go with the clip to another camera.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stabilized: bool,
+    /// 0 .. 1, without keyframes.
+    #[serde(default = "effects::opaque", skip_serializing_if = "effects::is_opaque")]
+    pub opacity: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_keys: Vec<Keyframe<f32>>,
     /// Shared, for it is most of a clip and few have one of their own: a drag copies every clip of a track.
     #[serde(default = "effects::plain_look", skip_serializing_if = "plain")]
     pub look: Shared<Look>,
+    /// These have only the [`Look::colour`], and replace that of `look`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub look_keys: Vec<Keyframe<Shared<Look>>>,
 }
 
 /// How a picture sits on the canvas. The default fills it, keeping the shape.
@@ -342,7 +354,7 @@ impl Clip {
 
     /// Volume with fades applied, at timeline time `t`. The mix also has the transitions: [`Heard::gain`].
     pub fn gain(&self, t: Time) -> f32 {
-        self.volume * self.fade(t)
+        self.volume_at(t - self.start) * self.fade(t)
     }
 }
 

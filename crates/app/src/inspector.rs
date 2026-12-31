@@ -2,8 +2,8 @@
 use crate::App;
 use eframe::egui;
 use one_core::{
-    Anim, Blend, Direction, Ease, Generated, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time, TrackKind, Transition,
-    TransitionKind, from_seconds,
+    Anim, Blend, Clip, Direction, Ease, Generated, Keyed, Look, MAX_CLIP_VOLUME, Project, Rate, SECOND, Time,
+    TrackKind, Transition, TransitionKind, from_seconds,
 };
 use one_media::Lut;
 use std::collections::HashSet;
@@ -54,6 +54,7 @@ fn pick<T: Copy + PartialEq>(
 pub enum Section {
     Speed,
     Picture,
+    Opacity,
     Sound,
     Transition,
     Colour,
@@ -118,8 +119,15 @@ impl App {
                     p.set_blend(id, Blend::Normal);
                 }
             }
+            Section::Opacity => {
+                if let Some(id) = video {
+                    p.clear_keys(id, Keyed::Opacity);
+                    p.set_opacity(id, 0, 1.0);
+                }
+            }
             Section::Sound => {
                 if let Some(id) = audio {
+                    p.clear_keys(id, Keyed::Volume);
                     p.set_sound(id, 1.0, 0, 0);
                 }
             }
@@ -135,6 +143,7 @@ impl App {
             }
             Section::Colour => {
                 if let Some(id) = video {
+                    p.clear_keys(id, Keyed::Colour);
                     p.set_look(id, Look::default());
                 }
             }
@@ -221,6 +230,7 @@ impl App {
             // An adjustment layer has no picture of its own to move, only a look.
             if self.selected_adjustment() {
                 self.area_controls(ui);
+                self.opacity_controls(ui);
                 self.look_controls(ui);
                 self.motion_controls(ui);
                 return;
@@ -228,6 +238,7 @@ impl App {
             self.camera_controls(ui);
             self.speed_controls(ui);
             self.picture_controls(ui);
+            self.opacity_controls(ui);
             self.motion_controls(ui);
             // Before the long colour section, so that the volume is not below the fold.
             self.sound_controls(ui);
@@ -462,27 +473,92 @@ impl App {
         });
     }
 
+    /// The frame of the playhead, where a value of `clip` is shown and changed, and whether it can be changed there: an
+    /// animated one only at a time inside its clip.
+    fn key_time(&self, clip: u32, of: Keyed) -> (Time, bool) {
+        let p = self.editor.project();
+        // On a frame: while playing the playhead lies between two.
+        let now = p.rate.snap(self.playhead);
+        let free = |c: &Clip| c.contains(now) || c.keyframes(of).is_empty();
+        (now, p.clip(clip).is_some_and(free))
+    }
+
+    /// The keyframes of one value of clip `id`: adds, removes and goes to them.
+    fn key_controls(&mut self, ui: &mut egui::Ui, id: u32, of: Keyed) {
+        let p = self.editor.project();
+        let now = p.rate.snap(self.playhead);
+        let clip = p.clip(id).unwrap();
+        let (keys, inside) = (clip.keyframes(of), clip.contains(now));
+        // A trim keeps the keys it cut off.
+        let shown = keys.iter().map(|k| clip.start + k.0);
+        let shown: Vec<Time> = shown.filter(|&at| clip.contains(at)).collect();
+        let (at_key, ease) = (p.key_at(id, now, of), p.ease_at(id, now, of));
+        if !keys.is_empty() && !inside {
+            ui.weak(OUTSIDE);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("키프레임 {}개", keys.len()));
+            let add = egui::Button::new("추가");
+            let why = if inside {
+                "이미 키프레임이 있습니다"
+            } else {
+                OUTSIDE
+            };
+            if ui
+                .add_enabled(inside && !at_key, add)
+                .on_disabled_hover_text(why)
+                .clicked()
+            {
+                self.editor.edit(|p| p.add_key(id, now, of));
+            }
+            let remove = ui.add_enabled(at_key, egui::Button::new("삭제"));
+            if remove.on_disabled_hover_text("키프레임 위치로 이동하세요").clicked() {
+                self.editor.edit(|p| p.remove_key(id, now, of));
+            }
+            if keys.is_empty() {
+                return;
+            }
+            for (name, forward, there, why) in [
+                (
+                    "이전",
+                    false,
+                    shown.iter().any(|&k| k < now),
+                    "앞에 키프레임이 없습니다",
+                ),
+                ("다음", true, shown.iter().any(|&k| k > now), "뒤에 키프레임이 없습니다"),
+            ] {
+                let button = ui.add_enabled(there, egui::Button::new(name));
+                if button.on_disabled_hover_text(why).clicked() {
+                    self.close_source();
+                    self.jump(shown.iter().copied(), forward);
+                }
+            }
+        });
+        if let Some(mut ease) = ease {
+            let before = ease;
+            ui.horizontal(|ui| {
+                ui.label("다음 키까지");
+                for (value, name) in [(Ease::Linear, "일정"), (Ease::Smooth, "부드럽게"), (Ease::Hold, "유지")]
+                {
+                    ui.selectable_value(&mut ease, value, name);
+                }
+            });
+            if ease != before {
+                self.editor.edit(|p| p.set_ease(id, now, of, ease));
+            }
+        }
+    }
+
     fn picture_controls(&mut self, ui: &mut egui::Ui) {
         let Some((id, number)) = self.linked(TrackKind::Video) else {
             return;
         };
-        // On a frame: while playing the playhead lies between two.
-        let now = self.editor.project().rate.snap(self.playhead);
+        let (now, reachable) = self.key_time(id, Keyed::Transform);
         let clip = self.editor.project().clip(id).unwrap();
-        // An animated picture can only be changed at a time inside its clip.
-        let (keys, inside) = (clip.keys.len(), clip.contains(now));
-        // A trim keeps the keys it cut off.
-        let shown = clip.keys.iter().map(|k| clip.start + k.at);
-        let shown: Vec<Time> = shown.filter(|&at| clip.contains(at)).collect();
         let mut t = clip.transform_at(now - clip.start);
-        let at_key = self.editor.project().key_at(id, now).is_some();
-        let ease = self.editor.project().ease_at(id, now);
         self.section(ui, "화면", &format!("화면 · V{number}"), |app, ui| {
             let mut responses = Vec::new();
-            if keys > 0 && !inside {
-                ui.weak(OUTSIDE);
-            }
-            ui.add_enabled_ui(keys == 0 || inside, |ui| {
+            ui.add_enabled_ui(reachable, |ui| {
                 let r = &mut responses;
                 slider(ui, r, &mut t.x, -1.0..=1.0, "가로 %", 100.0);
                 slider(ui, r, &mut t.y, -1.0..=1.0, "세로 %", 100.0);
@@ -498,61 +574,32 @@ impl App {
                 app.adjust(responses[0].id, |p| p.place_at(id, now, t));
             }
             app.settle(&responses);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("키프레임 {keys}개"));
-                let add = egui::Button::new("추가");
-                let why = if inside {
-                    "이미 키프레임이 있습니다"
-                } else {
-                    OUTSIDE
-                };
-                if ui
-                    .add_enabled(inside && !at_key, add)
-                    .on_disabled_hover_text(why)
-                    .clicked()
-                {
-                    app.editor.edit(|p| p.set_key(id, now, t));
-                }
-                let remove = ui.add_enabled(at_key, egui::Button::new("삭제"));
-                if remove.on_disabled_hover_text("키프레임 위치로 이동하세요").clicked() {
-                    app.editor.edit(|p| p.remove_key(id, now));
-                }
-                if keys == 0 {
-                    return;
-                }
-                for (name, forward, there, why) in [
-                    (
-                        "이전",
-                        false,
-                        shown.iter().any(|&k| k < now),
-                        "앞에 키프레임이 없습니다",
-                    ),
-                    ("다음", true, shown.iter().any(|&k| k > now), "뒤에 키프레임이 없습니다"),
-                ] {
-                    let button = ui.add_enabled(there, egui::Button::new(name));
-                    if button.on_disabled_hover_text(why).clicked() {
-                        app.close_source();
-                        app.jump(shown.iter().copied(), forward);
-                    }
-                }
-            });
-            if let Some(mut ease) = ease {
-                let before = ease;
-                ui.horizontal(|ui| {
-                    ui.label("다음 키까지");
-                    for (value, name) in [(Ease::Linear, "일정"), (Ease::Smooth, "부드럽게"), (Ease::Hold, "유지")]
-                    {
-                        ui.selectable_value(&mut ease, value, name);
-                    }
-                });
-                if ease != before {
-                    app.editor.edit(|p| p.set_ease(id, now, ease));
-                }
-            }
+            app.key_controls(ui, id, Keyed::Transform);
             app.layer_controls(ui);
             app.apply_button(ui, id, Project::copy_picture);
             app.defaults_button(ui, Section::Picture);
+        });
+    }
+
+    fn opacity_controls(&mut self, ui: &mut egui::Ui) {
+        let Some((id, _)) = self.linked(TrackKind::Video) else {
+            return;
+        };
+        let (now, reachable) = self.key_time(id, Keyed::Opacity);
+        let clip = self.editor.project().clip(id).unwrap();
+        let mut opacity = clip.opacity_at(now - clip.start);
+        self.section(ui, "불투명도", "불투명도", |app, ui| {
+            let mut responses = Vec::new();
+            ui.add_enabled_ui(reachable, |ui| {
+                slider(ui, &mut responses, &mut opacity, 0.0..=1.0, "불투명도 %", 100.0);
+            });
+            if responses.iter().any(|r| r.changed()) {
+                app.adjust(responses[0].id, |p| p.set_opacity(id, now, opacity));
+            }
+            app.settle(&responses);
+            app.key_controls(ui, id, Keyed::Opacity);
+            app.apply_button(ui, id, Project::copy_opacity);
+            app.defaults_button(ui, Section::Opacity);
         });
     }
 
@@ -643,24 +690,30 @@ impl App {
         let Some((id, _)) = self.linked(TrackKind::Video) else {
             return;
         };
-        let mut look = Look::clone(&self.editor.project().clip(id).unwrap().look);
+        let (now, reachable) = self.key_time(id, Keyed::Colour);
+        let clip = self.editor.project().clip(id).unwrap();
+        let mut look = clip.look_at(now - clip.start).into_inner();
         let lut = look.lut.clone();
         self.section(ui, "화질·색", "화질·색", |app, ui| {
             let mut responses = Vec::new();
-            app.look_presets(ui, id, &look);
-            let r = &mut responses;
-            slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명도", 100.0);
-            slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 0.01스톱", 100.0);
-            slider(ui, r, &mut look.contrast, -1.0..=1.0, "대비", 100.0);
-            slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
-            slider(ui, r, &mut look.highlights, -1.0..=1.0, "하이라이트", 100.0);
-            slider(ui, r, &mut look.shadows, -1.0..=1.0, "그림자", 100.0);
-            slider(ui, r, &mut look.vibrance, -1.0..=1.0, "생동감", 100.0);
-            slider(ui, r, &mut look.temperature, -1.0..=1.0, "색온도", 100.0);
-            slider(ui, r, &mut look.tint, -1.0..=1.0, "색조", 100.0);
-            slider(ui, r, &mut look.hue, -1.0..=1.0, "색상 회전", 180.0);
-            slider(ui, r, &mut look.vignette, 0.0..=1.0, "비네트", 100.0);
-            app.grading_controls(ui, r, &mut look);
+            // What the keyframes below change.
+            ui.add_enabled_ui(reachable, |ui| {
+                app.look_presets(ui, (id, now), &look);
+                let r = &mut responses;
+                slider(ui, r, &mut look.sharpen, 0.0..=1.0, "선명도", 100.0);
+                slider(ui, r, &mut look.exposure, -3.0..=3.0, "노출 0.01스톱", 100.0);
+                slider(ui, r, &mut look.contrast, -1.0..=1.0, "대비", 100.0);
+                slider(ui, r, &mut look.saturation, -1.0..=1.0, "채도", 100.0);
+                slider(ui, r, &mut look.highlights, -1.0..=1.0, "하이라이트", 100.0);
+                slider(ui, r, &mut look.shadows, -1.0..=1.0, "그림자", 100.0);
+                slider(ui, r, &mut look.vibrance, -1.0..=1.0, "생동감", 100.0);
+                slider(ui, r, &mut look.temperature, -1.0..=1.0, "색온도", 100.0);
+                slider(ui, r, &mut look.tint, -1.0..=1.0, "색조", 100.0);
+                slider(ui, r, &mut look.hue, -1.0..=1.0, "색상 회전", 180.0);
+                slider(ui, r, &mut look.vignette, 0.0..=1.0, "비네트", 100.0);
+                app.grading_controls(ui, r, &mut look);
+            });
+            app.key_controls(ui, id, Keyed::Colour);
             ui.horizontal(|ui| {
                 if ui.button("LUT 선택").clicked() {
                     app.ask_file(
@@ -699,8 +752,8 @@ impl App {
             });
             if responses.iter().any(|r| r.changed()) {
                 // The LUT is not a slider: take the one in the project now.
-                let now = app.editor.project().clip(id).unwrap().look.lut.clone();
-                app.adjust(responses[0].id, |p| p.set_look(id, Look { lut: now, ..look }));
+                let lut = app.editor.project().clip(id).unwrap().look.lut.clone();
+                app.adjust(responses[0].id, |p| p.set_look_at(id, now, Look { lut, ..look }));
             }
             app.settle(&responses);
             app.apply_button(ui, id, Project::copy_look);
@@ -728,25 +781,30 @@ impl App {
         let Some((id, number)) = self.linked(TrackKind::Audio) else {
             return;
         };
+        let (now, reachable) = self.key_time(id, Keyed::Volume);
         let c = self.editor.project().clip(id).unwrap();
-        let before = c.volume;
+        let still = c.volume;
         let (mut db, mut fade_in, mut fade_out) = (
-            decibels(before),
+            decibels(c.volume_at(now - c.start)),
             c.fade_in as f32 / SECOND as f32,
             c.fade_out as f32 / SECOND as f32,
         );
         let longest = c.duration as f32 / SECOND as f32;
         self.section(ui, "소리", &format!("소리 · A{number}"), |app, ui| {
             let loudest = decibels(MAX_CLIP_VOLUME);
-            let volume =
-                number_slider(ui, "클립 볼륨", &mut db, SILENT_DB..=loudest, 1, " dB").on_hover_text("이 클립만 조절");
-            let [first, second] = fades(ui, &mut fade_in, &mut fade_out, longest);
-            // The slider's number is rounded: only a change of it moves the volume.
-            let now = if volume.changed() { level(db) } else { before };
-            let responses = [volume, first, second];
+            let volume = ui.add_enabled_ui(reachable, |ui| {
+                number_slider(ui, "클립 볼륨", &mut db, SILENT_DB..=loudest, 1, " dB").on_hover_text("이 클립만 조절")
+            });
+            let volume = volume.inner;
+            if volume.changed() {
+                app.adjust(volume.id, |p| p.set_volume(id, now, level(db)));
+            }
+            app.settle(&[volume]);
+            app.key_controls(ui, id, Keyed::Volume);
+            let responses = fades(ui, &mut fade_in, &mut fade_out, longest);
             if responses.iter().any(|r| r.changed()) {
                 app.adjust(responses[0].id, |p| {
-                    p.set_sound(id, now, ticks(fade_in), ticks(fade_out));
+                    p.set_sound(id, still, ticks(fade_in), ticks(fade_out));
                 });
             }
             app.settle(&responses);

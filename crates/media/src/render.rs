@@ -91,7 +91,7 @@ impl Renderer {
                 Some(Generated::Adjustment) => {
                     // Its position, size and rotation say where the blur and mosaic go, which is what
                     // tracking animates.
-                    let mut look = layer.look.clone();
+                    let mut look = Look::clone(&layer.look);
                     let [l, t, r, b] = look.area;
                     let (x, y, scale) = (layer.transform.x, layer.transform.y, layer.transform.scale);
                     // How much each side of the area moves out as it grows around its middle.
@@ -151,7 +151,7 @@ impl Renderer {
                 }
                 None => frame,
             };
-            let mut frame = self.look(mine, frame, layer.look)?;
+            let mut frame = self.look(mine, frame, &layer.look)?;
             if layer.veil != 0.0 {
                 frame = Arc::new(self.grader.veiled(&frame, layer.veil)?);
             }

@@ -1,7 +1,7 @@
 //! Looks and subtitle styles the user saved under a name, kept in the data folder for every project.
 use crate::App;
 use eframe::egui;
-use one_core::{Look, SubtitleStyle};
+use one_core::{Look, SubtitleStyle, Time};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -133,7 +133,7 @@ impl App {
         saved.is_ok()
     }
 
-    pub(crate) fn look_presets(&mut self, ui: &mut egui::Ui, clip: u32, current: &Look) {
+    pub(crate) fn look_presets(&mut self, ui: &mut egui::Ui, (clip, at): (u32, Time), current: &Look) {
         let names: Vec<&str> = self.presets.looks.iter().map(|p| p.0.as_str()).collect();
         let mut name = std::mem::take(&mut self.preset_name);
         let choice = row(ui, "look presets", &names, &mut name);
@@ -143,7 +143,7 @@ impl App {
                 let look = self.presets.looks[i].1.clone();
                 let (files, project) = (Vec::from_iter(look.lut.clone()), self.editor.path.clone());
                 self.reach(&files, &project, move |app| {
-                    app.editor.edit(|p| p.set_look(clip, look));
+                    app.editor.edit(|p| p.set_look_at(clip, at, look));
                 });
             }
             Some(Choice::Delete(i)) => {

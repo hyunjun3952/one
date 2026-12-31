@@ -252,11 +252,11 @@ fn keyframes_ease_between_values_and_survive_cuts() {
     p.set_key(id, 6 * S, shifted(1.0));
     let x = |p: &Project, t| p.layers(t)[0].transform.x;
     assert_eq!((x(&p, 0), x(&p, 3 * S), x(&p, 9 * S)), (0.0, 0.25, 1.0));
-    p.set_ease(id, 3 * S, Ease::Smooth);
+    p.set_ease(id, 3 * S, Keyed::Transform, Ease::Smooth);
     assert_eq!(x(&p, 3 * S), 0.15625);
-    p.set_ease(id, 3 * S, Ease::Hold);
+    p.set_ease(id, 3 * S, Keyed::Transform, Ease::Hold);
     assert_eq!(x(&p, 5 * S), 0.0);
-    p.set_ease(id, 3 * S, Ease::Linear);
+    p.set_ease(id, 3 * S, Keyed::Transform, Ease::Linear);
     // Setting a key where one is replaces it.
     p.set_key(id, 2 * S, shifted(0.5));
     assert_eq!(clip(&p, 0).keys.len(), 2);
@@ -268,8 +268,8 @@ fn keyframes_ease_between_values_and_survive_cuts() {
     p.trim(right, Edge::Start, 5 * S);
     assert_eq!(x(&p, 5 * S), 0.75);
     assert_eq!(clip(&p, 1).keys.len(), 2, "no key is dropped");
-    p.remove_key(right, 6 * S);
-    p.remove_key(right, 2 * S);
+    p.remove_key(right, 6 * S, Keyed::Transform);
+    p.remove_key(right, 2 * S, Keyed::Transform);
     assert!(clip(&p, 1).keys.is_empty());
 }
 
@@ -368,9 +368,9 @@ fn the_ease_shown_is_the_ease_that_changes() {
     let near = S + p.rate.frame_time(1) / 4;
     p.set_key(video, 0, Transform::default());
     p.set_key(video, near, Transform::default());
-    p.set_ease(video, S, Ease::Hold);
-    assert_eq!(p.ease_at(video, S), Some(Ease::Hold));
-    assert_eq!(p.ease_at(video, S / 2), Some(Ease::Linear));
+    p.set_ease(video, S, Keyed::Transform, Ease::Hold);
+    assert_eq!(p.ease_at(video, S, Keyed::Transform), Some(Ease::Hold));
+    assert_eq!(p.ease_at(video, S / 2, Keyed::Transform), Some(Ease::Linear));
 }
 
 #[test]

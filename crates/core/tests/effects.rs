@@ -1,7 +1,7 @@
 //! Speed, freezing, overlays, zooms and mattes at their edges.
 mod common;
 use common::*;
-use one_core::{Edge, Keyframe, Project, SECOND, TrackKind, Transform, Transition, TransitionKind, Zoom};
+use one_core::{Edge, Keyed, Keyframe, Project, SECOND, TrackKind, Transform, Transition, TransitionKind, Zoom};
 
 const FRAME: i64 = SECOND / 60;
 
@@ -67,7 +67,7 @@ fn steadied() -> (Project, u32) {
     let clip = p.tracks[0].clips[0].id;
     let keys = (0..600).map(|n| Keyframe {
         at: n * FRAME,
-        transform: Transform {
+        value: Transform {
             x: if n % 2 == 0 { 0.02 } else { -0.02 },
             scale: 1.1,
             ..Default::default()
@@ -223,11 +223,11 @@ fn a_key_set_after_the_steadying_ones_were_removed_survives_a_slip() {
     assert!(p.trim(clip, Edge::End, 6 * S));
     let key = |at| Keyframe {
         at,
-        transform: Default::default(),
+        value: Default::default(),
         ease: Default::default(),
     };
     p.set_stabilized(clip, vec![key(0)]);
-    p.remove_key(clip, 0);
+    p.remove_key(clip, 0, Keyed::Transform);
     p.set_key(clip, S, Transform::default());
     assert!(p.slip(clip, S));
     assert_eq!(p.clip(clip).unwrap().keys.len(), 1);

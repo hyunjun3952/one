@@ -220,6 +220,20 @@ fn each_camera_keeps_its_own_look_and_framing() {
     assert_eq!(grade(&p, 9 * SECOND), (-1.0, 2.0));
 }
 
+/// The colour moved as the first camera needed it: another one shows its own.
+#[test]
+fn a_moving_colour_stays_with_its_camera() {
+    let mut p = made();
+    assert!(p.switch_angle(3 * SECOND, 1));
+    graded(&mut p, 3 * SECOND, -1.0, 1.0);
+    let first = p.multicam_at(0).unwrap().id;
+    p.add_key(first, 0, crate::Keyed::Colour);
+    assert!(p.switch_angle(2 * SECOND, 1));
+    assert_eq!(p.multicam_at(SECOND).unwrap().look_keys.len(), 1);
+    assert!(p.multicam_at(2 * SECOND).unwrap().look_keys.is_empty());
+    assert_eq!(p.layers(2 * SECOND)[0].look.exposure, -1.0);
+}
+
 #[test]
 fn a_cameras_look_is_remembered_when_no_part_shows_it_any_more() {
     let mut p = made();
@@ -256,7 +270,7 @@ fn stabilization_stays_with_the_footage_it_was_worked_out_for() {
     use crate::{Ease, Keyframe};
     let key = Keyframe {
         at: 0,
-        transform: Transform {
+        value: Transform {
             x: 0.02,
             scale: 1.1,
             ..Transform::default()

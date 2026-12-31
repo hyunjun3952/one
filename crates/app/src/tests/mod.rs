@@ -181,7 +181,10 @@ fn every_inspector_section_offers_its_defaults() {
     app.view.closed.clear();
     let drawn = texts(&egui::Context::default(), |ui| app.inspector(ui));
     let offered = drawn.iter().filter(|t| t.0 == "기본값으로").count();
-    assert_eq!(offered, 5, "speed, picture, sound, transition, colour: {drawn:?}");
+    assert_eq!(
+        offered, 6,
+        "speed, picture, opacity, sound, transition, colour: {drawn:?}"
+    );
 }
 
 #[test]
@@ -348,9 +351,11 @@ fn a_section_is_put_back_and_a_folded_one_stays_folded() {
     let mut app = with_a_clip("reset");
     let audio = app.editor.project().tracks[1].clips[0].id;
     app.editor.edit(|p| p.set_sound(audio, 0.5, SECOND, SECOND));
+    app.editor.edit(|p| p.add_key(audio, SECOND, one_core::Keyed::Volume));
     app.reset(inspector::Section::Sound);
     let c = app.editor.project().clip(audio).unwrap();
     assert_eq!((c.volume, c.fade_in, c.fade_out), (1.0, 0, 0));
+    assert!(c.volume_keys.is_empty());
     app.editor.undo();
     assert_eq!(app.editor.project().clip(audio).unwrap().volume, 0.5);
 
@@ -973,4 +978,88 @@ fn looking_at_values_between_the_steps_of_a_slider_changes_nothing() {
     app.timeline.selected = vec![audio];
     app.editor.edit(|p| p.set_sound(audio, 0.333, 0, 0));
     draws_the_inspector_and_changes_nothing(&mut app);
+
+    // Opacity, colour and volume between two keyframes, and past the end of the clip.
+    app.editor.edit(|p| {
+        for (t, v) in [(0, 0.111), (3 * SECOND, 0.777)] {
+            use one_core::Keyed::{Colour, Opacity, Volume};
+            p.add_key(video, t, Opacity);
+            p.set_opacity(video, t, v);
+            p.add_key(video, t, Colour);
+            let look = one_core::Look {
+                contrast: v,
+                ..Default::default()
+            };
+            p.set_look_at(video, t, look);
+            p.add_key(audio, t, Volume);
+            p.set_volume(audio, t, v);
+        }
+    });
+    for at in [SECOND, 20 * SECOND] {
+        app.playhead = at;
+        draws_the_inspector_and_changes_nothing(&mut app);
+    }
+}
+
+/// Each value gets and loses keyframes of its own with the buttons under its slider.
+#[test]
+fn volume_opacity_and_colour_are_keyed_in_their_own_sections() {
+    use one_core::Keyed::{Colour, Opacity, Transform, Volume};
+    let mut app = with_a_clip("own-keys");
+    let [video, audio] = [0, 1].map(|t| app.editor.project().tracks[t].clips[0].id);
+    app.playhead = 2 * SECOND;
+    for (section, id, of) in [
+        ("소리", audio, Volume),
+        ("불투명도", video, Opacity),
+        ("화질·색", video, Colour),
+        ("화면", video, Transform),
+    ] {
+        let all = ["속도", "화면", "불투명도", "소리", "전환", "화질·색"];
+        app.view.closed = all.iter().filter(|s| **s != section).map(|s| s.to_string()).collect();
+        let mut probe = probe::Probe::tall();
+        let keys = |app: &App| app.editor.project().clip(id).unwrap().keyframes(of).len();
+        probe.click("추가", |ui| app.inspector(ui));
+        assert_eq!(keys(&app), 1, "{section}");
+        assert!(probe.shows("키프레임 1개", |ui| app.inspector(ui)), "{section}");
+        probe.click("유지", |ui| app.inspector(ui));
+        assert_eq!(
+            app.editor.project().ease_at(id, 2 * SECOND, of),
+            Some(one_core::Ease::Hold),
+            "{section}"
+        );
+        probe.click("삭제", |ui| app.inspector(ui));
+        assert_eq!(keys(&app), 0, "{section}");
+        app.editor.undo();
+        assert_eq!(keys(&app), 1, "{section}");
+        app.editor.undo();
+        app.editor.undo();
+        assert_eq!(keys(&app), 0, "{section}");
+    }
+}
+
+#[test]
+fn dragging_the_volume_between_keyframes_adds_one_as_one_step() {
+    use one_core::Keyed::Volume;
+    let mut app = with_a_clip("volume-drag");
+    let audio = app.editor.project().tracks[1].clips[0].id;
+    app.view.closed.clear();
+    app.editor.edit(|p| {
+        for t in [0, 4 * SECOND] {
+            p.add_key(audio, t, Volume);
+        }
+    });
+    let before = app.editor.project().clone();
+    let mut probe = probe::Probe::tall();
+    let beside = egui::vec2(100.0, 0.0);
+    // Past the clip there is nothing to change.
+    app.playhead = 20 * SECOND;
+    probe.drag("클립 볼륨", beside, |ui| app.inspector(ui));
+    assert_eq!(*app.editor.project(), before);
+    app.playhead = 2 * SECOND;
+    probe.drag("클립 볼륨", beside, |ui| app.inspector(ui));
+    let c = app.editor.project().clip(audio).unwrap();
+    let values: Vec<_> = c.volume_keys.iter().map(|k| (k.at / SECOND, k.value == 1.0)).collect();
+    assert_eq!(values, [(0, true), (2, false), (4, true)]);
+    app.editor.undo();
+    assert_eq!(*app.editor.project(), before);
 }

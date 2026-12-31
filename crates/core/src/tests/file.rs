@@ -26,7 +26,7 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
     let mut keyed = small.clone();
     let key = crate::Keyframe {
         at: 0,
-        transform: Default::default(),
+        value: Default::default(),
         ease: Default::default(),
     };
     keyed
@@ -34,6 +34,17 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
         .iter_mut()
         .flat_map(|t| &mut t.clips)
         .for_each(|c| c.keys = vec![key; 20_000]);
+    let mut coloured = small.clone();
+    let key = crate::Keyframe {
+        at: 0,
+        value: crate::Shared::default(),
+        ease: Default::default(),
+    };
+    coloured
+        .tracks
+        .iter_mut()
+        .flat_map(|t| &mut t.clips)
+        .for_each(|c| c.look_keys = vec![key.clone(); 960_000 / (size_of_val(&key) + size_of::<crate::Look>())]);
     let mut wordy = small.clone();
     let text = "a".repeat(200 * 5000);
     wordy.add_title(
@@ -44,7 +55,14 @@ fn a_long_video_keeps_fewer_undo_steps_and_a_short_one_keeps_them_all() {
             ..Default::default()
         },
     );
-    for (mut p, want) in [(small, 500), (large, 99), (heavy, 99), (keyed, 99), (wordy, 99)] {
+    for (mut p, want) in [
+        (small, 500),
+        (large, 99),
+        (heavy, 99),
+        (keyed, 99),
+        (wordy, 99),
+        (coloured, 99),
+    ] {
         let mut history = History::default();
         for _ in 0..600 {
             history.record(p.clone());

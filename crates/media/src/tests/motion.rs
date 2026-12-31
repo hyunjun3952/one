@@ -43,7 +43,7 @@ fn a_moved_picture_is_found_to_a_tenth_of_a_pixel() {
 fn thinning_keeps_the_corners_of_a_path() {
     let key = |at: Time, x: f32| Keyframe {
         at,
-        transform: Transform {
+        value: Transform {
             x,
             ..Transform::default()
         },

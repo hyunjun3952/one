@@ -1,8 +1,8 @@
 //! Random edits must never break what every edit relies on: clips sorted, not overlapping, positive length,
 //! and a project that saves and loads back.
 use one_core::{
-    Direction, Edge, History, Keyframe, Project, Rate, SECOND, Time, Transform, Transition, TransitionKind, VideoInfo,
-    Zoom, load, save,
+    Direction, Ease, Edge, History, Keyed, Keyframe, Look, Project, Rate, SECOND, Time, Transform, Transition,
+    TransitionKind, VideoInfo, Zoom, load, save,
 };
 
 struct Rng(u64);
@@ -111,7 +111,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         let pick = |rng: &mut Rng| clips.get(rng.below(clips.len() as u64) as usize).copied();
         let edge = |rng: &mut Rng| if rng.below(2) == 0 { Edge::Start } else { Edge::End };
         let t = rng.time(40);
-        let op = rng.below(36);
+        let op = rng.below(38);
         let before = p.clone();
         let mut split_error = None;
         let what = match op {
@@ -337,12 +337,12 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                             (0..5)
                                 .map(|n| Keyframe {
                                     at: n * SECOND / 2,
-                                    transform,
+                                    value: transform,
                                     ease: Default::default(),
                                 })
                                 .collect(),
                         ),
-                        1 => p.remove_key(c, t),
+                        1 => p.remove_key(c, t, Keyed::Transform),
                         2 => p.place_at(c, t, transform),
                         _ => p.set_key(c, t, transform),
                     }
@@ -353,7 +353,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
             32 => {
                 let c = p.add_adjustment(t, 2 * SECOND);
                 let sides = std::array::from_fn(|_| rng.below(10) as f32 / 10.0);
-                let look = one_core::Look {
+                let look = Look {
                     area: sides,
                     ..Default::default()
                 };
@@ -373,7 +373,31 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
                     let to = pick(&mut rng).map_or(from, |c| c.0);
                     p.copy_picture(from, to);
                     p.copy_look(from, to);
+                    p.copy_opacity(from, to);
                     format!("copy the picture of {from} to {to}")
+                }
+                None => continue,
+            },
+            35 | 36 => match pick(&mut rng) {
+                Some((c, _)) => {
+                    let of = [Keyed::Opacity, Keyed::Colour, Keyed::Volume][rng.below(3) as usize];
+                    let (what, v) = (rng.below(5), rng.below(120) as f32 / 10.0 - 1.0);
+                    match what {
+                        0 => p.remove_key(c, t, of),
+                        1 => p.set_ease(c, t, of, Ease::Smooth),
+                        _ => {
+                            p.add_key(c, t, of);
+                            p.set_opacity(c, t, v);
+                            p.set_volume(c, t, v);
+                            let look = Look {
+                                exposure: v,
+                                blur: v,
+                                ..Default::default()
+                            };
+                            p.set_look_at(c, t, look);
+                        }
+                    }
+                    format!("{what} key of {of:?} {c} {t} {v}")
                 }
                 None => continue,
             },

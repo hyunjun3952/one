@@ -181,12 +181,12 @@ fn thin(keys: &[Keyframe]) -> Vec<Keyframe> {
     let mut kept = vec![first];
     let mut from = 0;
     for to in 2..keys.len() {
-        let (a, b) = (values(&keys[from].transform), values(&keys[to].transform));
+        let (a, b) = (values(&keys[from].value), values(&keys[to].value));
         let span = (keys[to].at - keys[from].at) as f32;
         let fits = to - from <= LONGEST
             && (from + 1..to).all(|m| {
                 let u = (keys[m].at - keys[from].at) as f32 / span;
-                let v = values(&keys[m].transform);
+                let v = values(&keys[m].value);
                 (0..8).all(|i| (a[i] + (b[i] - a[i]) * u - v[i]).abs() < CLOSE)
             });
         if !fits {
@@ -293,7 +293,7 @@ pub fn stabilize(project: &Project, clip: u32, progress: &mut dyn FnMut(f32) -> 
             };
             Keyframe {
                 at,
-                transform,
+                value: transform,
                 ease: Ease::Linear,
             }
         })
@@ -474,7 +474,7 @@ pub fn track(
                 let after = start - adjust.start + offset;
                 keys.push(Keyframe {
                     at: after,
-                    transform: Transform {
+                    value: Transform {
                         x,
                         y,
                         ..adjust.transform_at(after)

@@ -99,6 +99,10 @@ fn ripple_never_desyncs_or_overlaps() {
         keep_pitch: false,
         keys: Vec::new(),
         stabilized: false,
+        opacity: 1.0,
+        opacity_keys: Vec::new(),
+        volume_keys: Vec::new(),
+        look_keys: Vec::new(),
         look: Default::default(),
     };
     let late = Clip {

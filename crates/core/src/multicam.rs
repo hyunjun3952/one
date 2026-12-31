@@ -259,6 +259,8 @@ impl Project {
         c.unsteady();
         if let Some(style) = taken {
             (c.look, c.transform) = (style.look, style.transform);
+            // The colour of the camera left.
+            c.look_keys.clear();
         }
         let angles = self.multicams.iter_mut().flatten();
         for a in angles.filter(|a| a.media == old) {
@@ -274,7 +276,10 @@ impl Project {
             return 0;
         };
         let (media, look, transform) = (c.media, c.look.clone(), c.transform);
-        let differs = |o: &Clip| o.media == media && (&o.look, o.transform) != (&look, transform);
+        let differs = |o: &Clip| {
+            let same = (&o.look, o.transform) == (&look, transform) && o.look_keys.is_empty();
+            o.id != clip && o.media == media && !same
+        };
         let mut changed = 0;
         for track in &mut self.tracks {
             if track.kind != TrackKind::Video || track.locked || !track.clips.iter().any(differs) {
@@ -282,6 +287,7 @@ impl Project {
             }
             for other in track.clips.iter_mut().filter(|o| differs(o)) {
                 (other.look, other.transform) = (look.clone(), transform);
+                other.look_keys.clear();
                 changed += 1;
             }
         }

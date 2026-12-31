@@ -72,7 +72,7 @@ fn preferences_survive_a_restart_and_a_damaged_file_gives_the_defaults() {
 #[test]
 fn the_seldom_used_inspector_parts_start_folded() {
     let fresh = Prefs::default().closed;
-    for name in ["속도", "전환", "화질·색", "움직임"] {
+    for name in ["속도", "불투명도", "전환", "화질·색", "움직임"] {
         assert!(fresh.iter().any(|c| c == name), "{name} starts folded");
     }
     for name in ["화면", "소리"] {

@@ -2,8 +2,8 @@
 use one_core::{Direction, Generated, MarkerColor, Project, SECOND, TrackMix, TransitionKind, load, percent, save};
 
 /// Written by the builds of their time. v0.19.0 is version 8 of the format, v0.23.0 version 9. No tagged
-/// release wrote the formats 2 to 6, 10 and 11: those come from commits of their time.
-const FIXTURES: [(u32, &[u8]); 9] = [
+/// release wrote the formats 2 to 6 and 10 to 12: those come from commits of their time.
+const FIXTURES: [(u32, &[u8]); 10] = [
     (2, include_bytes!("fixtures/version2.json")),
     (3, include_bytes!("fixtures/version3.json")),
     (4, include_bytes!("fixtures/version4.json")),
@@ -13,6 +13,7 @@ const FIXTURES: [(u32, &[u8]); 9] = [
     (9, include_bytes!("fixtures/v0.23.0.json")),
     (10, include_bytes!("fixtures/version10.json")),
     (11, include_bytes!("fixtures/version11.json")),
+    (12, include_bytes!("fixtures/version12.json")),
 ];
 
 /// The project in a file, after a save and a load by this build, with the file untouched.
@@ -66,6 +67,9 @@ fn a_project_of_every_version_keeps_what_that_version_could_hold() {
                 (200, 2, 0.5),
                 "{version}"
             );
+            // Halfway from the first keyframe to the second, and nothing new is animated.
+            assert_eq!(c.transform_at(SECOND / 2).scale, 1.5, "{version}");
+            assert_eq!((c.opacity_at(0), c.volume_at(0)), (1.0, c.volume), "{version}");
             assert_eq!(c.look.lut.as_deref(), Some("luts/warm.cube".as_ref()), "{version}");
             assert_eq!(c.transition.unwrap().kind, TransitionKind::Dissolve, "{version}");
         }

@@ -157,8 +157,8 @@ fn a_moving_picture_gets_a_keyframe_where_it_is_dragged() {
     drag(&mut app, &ctx, pos2(480.0, 270.0), pos2(576.0, 270.0));
     let clip = app.editor.project().clip(id).unwrap();
     assert_eq!(clip.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [0, 2 * SECOND]);
-    near(clip.keys[0].transform.x, 0.0);
-    near(clip.keys[1].transform.x, 0.1);
+    near(clip.keys[0].value.x, 0.0);
+    near(clip.keys[1].value.x, 0.1);
 }
 
 #[test]

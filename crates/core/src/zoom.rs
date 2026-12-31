@@ -50,7 +50,7 @@ impl Project {
             _ => c
                 .keys
                 .iter()
-                .map(|k| k.transform)
+                .map(|k| k.value)
                 .min_by(|a, b| a.scale.total_cmp(&b.scale))
                 .unwrap_or(c.transform),
         };
@@ -83,7 +83,11 @@ impl Project {
             // A clip too short for the whole zoom ends it early.
             let at = at.min(end);
             if c.keys.iter().all(|k| k.at != at) {
-                c.keys.push(Keyframe { at, transform, ease });
+                c.keys.push(Keyframe {
+                    at,
+                    value: transform,
+                    ease,
+                });
             }
         }
         c.keys.sort_by_key(|k| k.at);
@@ -106,8 +110,8 @@ fn grow(t: &mut Transform, by: f32) {
 fn punch_steady(c: &mut Clip, from: Time, until: Time, frame: Time) {
     // Stabilizing zooms in by one amount, so what is larger is an earlier punch. One that reaches into this one
     // goes first.
-    let still = c.keys.iter().map(|k| k.transform.scale).fold(f32::INFINITY, f32::min);
-    let larger = |k: &Keyframe| k.transform.scale > still * 1.0001;
+    let still = c.keys.iter().map(|k| k.value.scale).fold(f32::INFINITY, f32::min);
+    let larger = |k: &Keyframe| k.value.scale > still * 1.0001;
     let (first, last) = (
         c.keys.partition_point(|k| k.at < from),
         c.keys.partition_point(|k| k.at <= until),
@@ -115,12 +119,12 @@ fn punch_steady(c: &mut Clip, from: Time, until: Time, frame: Time) {
     let start = c.keys[..first].iter().rposition(|k| !larger(k)).map_or(0, |i| i + 1);
     let more = c.keys[last..].iter().take_while(|k| larger(k)).count();
     let earlier = &mut c.keys[start..last + more];
-    let most = earlier.iter().map(|k| k.transform.scale).fold(still, f32::max);
+    let most = earlier.iter().map(|k| k.value.scale).fold(still, f32::max);
     // Another size is an animation of the user's, which the punch multiplies too.
     if (most / still - PUNCH).abs() < 0.01 {
         for k in earlier {
-            let by = still / k.transform.scale;
-            grow(&mut k.transform, by);
+            let by = still / k.value.scale;
+            grow(&mut k.value, by);
         }
     }
     let (closer, back) = (from + PUNCH_RAMP, until - PUNCH_RAMP);
@@ -130,7 +134,7 @@ fn punch_steady(c: &mut Clip, from: Time, until: Time, frame: Time) {
         .filter(|&at| at <= c.duration && c.keys.iter().all(|k| k.at != at))
         .map(|at| Keyframe {
             at,
-            transform: c.transform_at(at),
+            value: c.transform_at(at),
             ease: Ease::Linear,
         })
         .collect();
@@ -139,7 +143,7 @@ fn punch_steady(c: &mut Clip, from: Time, until: Time, frame: Time) {
     for k in c.keys.iter_mut().filter(|k| (from..=until).contains(&k.at)) {
         let near = (k.at - from).min(until - k.at).min(PUNCH_RAMP);
         let u = near as f32 / PUNCH_RAMP as f32;
-        grow(&mut k.transform, 1.0 + (PUNCH - 1.0) * u * u * (3.0 - 2.0 * u));
+        grow(&mut k.value, 1.0 + (PUNCH - 1.0) * u * u * (3.0 - 2.0 * u));
     }
 }
 
@@ -149,15 +153,15 @@ fn drop_punches(c: &mut Clip, from: Time, until: Time) {
         k[1].at - k[0].at == PUNCH_RAMP
             && k[2].at - k[1].at == PUNCH_HOLD
             && k[3].at - k[2].at == PUNCH_RAMP
-            && k[1].transform == k[2].transform
-            && k[1].transform.scale > k[0].transform.scale
+            && k[1].value == k[2].value
+            && k[1].value.scale > k[0].value.scale
     };
     let mut i = 0;
     while i + 4 <= c.keys.len() {
         let k = &c.keys[i..i + 4];
         if is_punch(k) && k[0].at < until && k[3].at > from {
             // What the clip shows once its last keyframe is gone.
-            c.transform = k[0].transform;
+            c.transform = k[0].value;
             c.keys.drain(i..i + 4);
         } else {
             i += 1;

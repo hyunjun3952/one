@@ -5,7 +5,7 @@ fn job(app: &App, kind: Kind) -> (Analysis, Vec<Keyframe>) {
     let clip = app.editor.project().clips().next().unwrap().clone();
     let keys = vec![Keyframe {
         at: 0,
-        transform: Transform {
+        value: Transform {
             x: 0.1,
             ..Transform::default()
         },

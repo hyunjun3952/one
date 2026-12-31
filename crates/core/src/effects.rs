@@ -1,6 +1,7 @@
-//! What a clip looks like over time: speed, transitions, keyframes, fades and colour.
+//! What a clip looks like over time: speed, transitions, fades and colour.
 //! [`Project::layers`] is the one place that turns these into a frame, so preview and export agree.
 use crate::compound::offset_of;
+use crate::keyframe::Keyed;
 use crate::ripple::Ripple;
 use crate::{Clip, Cue, Generated, Marker, Project, Rate, Shared, Time, Track, TrackKind, Transform, within};
 use serde::{Deserialize, Serialize};
@@ -35,24 +36,6 @@ pub enum TransitionKind {
 pub struct Transition {
     pub kind: TransitionKind,
     pub duration: Time,
-}
-
-/// How the value moves from a keyframe to the next one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum Ease {
-    #[default]
-    Linear,
-    Smooth,
-    Hold,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Keyframe {
-    /// Relative to the clip's start. Negative after the start was cut away.
-    pub at: Time,
-    pub transform: Transform,
-    #[serde(default)]
-    pub ease: Ease,
 }
 
 /// How a picture appears over the first moment of its clip.
@@ -192,6 +175,27 @@ impl Look {
         b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
     }
 
+    /// What keyframes change of it, the rest as in a plain look.
+    #[must_use]
+    pub fn colour(&self) -> Self {
+        Self::default().coloured(self)
+    }
+
+    /// This look with what keyframes change taken from `colour`.
+    #[must_use]
+    pub(crate) fn coloured(&self, colour: &Self) -> Self {
+        Self {
+            lut: self.lut.clone(),
+            key: self.key,
+            mask: self.mask,
+            blur: self.blur,
+            mosaic: self.mosaic,
+            area: self.area,
+            matte: self.matte,
+            ..colour.clone()
+        }
+    }
+
     #[must_use]
     pub fn clamped(self) -> Self {
         Self {
@@ -251,6 +255,14 @@ pub fn percent(speed: i32) -> i32 {
 pub(crate) fn plain_look() -> Shared<Look> {
     static PLAIN: LazyLock<Shared<Look>> = LazyLock::new(Shared::default);
     PLAIN.clone()
+}
+
+pub(crate) fn opaque() -> f32 {
+    1.0
+}
+
+pub(crate) fn is_opaque(opacity: &f32) -> bool {
+    *opacity == opaque()
 }
 
 pub(crate) fn normal_speed() -> i32 {
@@ -347,7 +359,11 @@ impl Clip {
             transition: None,
             keys: Vec::new(),
             stabilized: false,
+            opacity: opaque(),
+            opacity_keys: Vec::new(),
+            volume_keys: Vec::new(),
             look: plain_look(),
+            look_keys: Vec::new(),
         }
     }
 
@@ -444,9 +460,7 @@ impl Clip {
         }
         self.start += delta;
         self.duration -= delta;
-        for k in &mut self.keys {
-            k.at -= delta;
-        }
+        self.move_keys(|at| at - i128::from(delta));
         self.fit_ramps();
     }
 
@@ -483,10 +497,8 @@ impl Clip {
             self.unsteady();
         }
         // Keyframes follow the content.
-        for k in &mut self.keys {
-            k.at = (k.at as i128 * duration as i128 / self.duration as i128) as Time;
-        }
-        self.keys.dedup_by_key(|k| k.at);
+        let was = self.duration;
+        self.move_keys(|at| at * i128::from(duration) / i128::from(was));
         (self.speed, self.ramp, self.duration) = (speed, ramp, duration);
         self.fit_ramps();
     }
@@ -572,34 +584,10 @@ impl Clip {
     pub(crate) fn fade(&self, t: Time) -> f32 {
         ramp(t - self.start, self.fade_in) * ramp(self.end() - t, self.fade_out)
     }
-
-    /// The transform `offset` after the clip's start.
-    pub fn transform_at(&self, offset: Time) -> Transform {
-        let after = self.keys.partition_point(|k| k.at <= offset);
-        let (Some(a), Some(b)) = (after.checked_sub(1).map(|i| &self.keys[i]), self.keys.get(after)) else {
-            let nearest = self.keys.get(after).or(self.keys.last());
-            return nearest.map_or(self.transform, |k| k.transform);
-        };
-        let u = ((offset - a.at) as f64 / (b.at - a.at) as f64) as f32;
-        let u = match a.ease {
-            Ease::Linear => u,
-            Ease::Smooth => u * u * (3.0 - 2.0 * u),
-            Ease::Hold => 0.0,
-        };
-        let (a, b) = (a.transform, b.transform);
-        let mix = |a: f32, b: f32| a + (b - a) * u;
-        Transform {
-            x: mix(a.x, b.x),
-            y: mix(a.y, b.y),
-            scale: mix(a.scale, b.scale),
-            rotate: mix(a.rotate, b.rotate),
-            crop: std::array::from_fn(|i| mix(a.crop[i], b.crop[i])),
-        }
-    }
 }
 
 /// One picture of a frame, with everything about how to draw it already decided.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Layer<'a> {
     pub clip: &'a Clip,
     /// The source time to show: the frame due then.
@@ -608,7 +596,7 @@ pub struct Layer<'a> {
     pub opacity: f32,
     /// How far its colours have gone to black (-1) or white (1).
     pub veil: f32,
-    pub look: &'a Look,
+    pub look: Shared<Look>,
     pub blend: Blend,
 }
 
@@ -665,7 +653,7 @@ impl Heard<'_> {
             Some(cross) => cross.level(self.end - t),
             None => ramp(c.end() - t, c.fade_out),
         };
-        c.volume * ramp(t - c.start, c.fade_in) * rise * fall
+        c.volume_at(t - c.start) * ramp(t - c.start, c.fade_in) * rise * fall
     }
 }
 
@@ -752,7 +740,12 @@ impl Project {
         let layer = |clip: &'_ Clip, opacity| {
             let offset = t - clip.start;
             let source = clip.picture_at(offset, self.rate);
-            let (transform, opacity) = enter(clip.enter, offset, clip.transform_at(offset), opacity);
+            let (transform, opacity) = enter(
+                clip.enter,
+                offset,
+                clip.transform_at(offset),
+                opacity * clip.opacity_at(offset),
+            );
             (source, transform, opacity)
         };
         let mut layers = Vec::new();
@@ -764,7 +757,7 @@ impl Project {
                 transform,
                 opacity,
                 veil,
-                look: &clip.look,
+                look: clip.look_at(t - clip.start),
                 blend: clip.blend,
             });
         };
@@ -870,20 +863,10 @@ impl Project {
         }
     }
 
-    /// Moves the picture as seen at `t`: an animated one gets a keyframe there, a still one is just moved.
-    pub fn place_at(&mut self, clip: u32, t: Time, transform: Transform) {
-        match self.clip(clip) {
-            Some(c) if !c.keys.is_empty() => self.set_key(clip, t, transform),
-            _ => self.set_transform(clip, transform),
-        }
-    }
-
     /// Back to filling the canvas, without animation.
     pub fn reset_transform(&mut self, clip: u32) {
-        if let Some(c) = self.clip_mut(clip) {
-            (c.transform, c.keys) = (Transform::default(), Vec::new());
-            c.stabilized = false;
-        }
+        self.clear_keys(clip, Keyed::Transform);
+        self.set_transform(clip, Transform::default());
     }
 
     /// Gives the picture of `clip` the place, movement, entrance and blend mode that `from` has.
@@ -904,13 +887,22 @@ impl Project {
         }
     }
 
-    /// Gives `clip` the colour that `from` has. What hides or cuts out a part of its own picture stays: a blur over a
-    /// face must not go because another clip has none.
+    /// Gives `clip` the opacity that `from` has, with its keyframes.
+    pub fn copy_opacity(&mut self, from: u32, clip: u32) {
+        let Some(from) = self.clip(from).cloned() else { return };
+        if let Some(c) = self.clip_mut(clip) {
+            (c.opacity, c.opacity_keys) = (from.opacity, from.opacity_keys);
+        }
+    }
+
+    /// Gives `clip` the colour that `from` has, with its keyframes. What hides or cuts out a part of its own picture
+    /// stays: a blur over a face must not go because another clip has none.
     pub fn copy_look(&mut self, from: u32, clip: u32) {
-        let Some(from) = self.clip(from).map(|c| Look::clone(&c.look)) else {
+        let Some((from, keys)) = self.clip(from).map(|c| (Look::clone(&c.look), c.look_keys.clone())) else {
             return;
         };
         let Some(c) = self.clip_mut(clip) else { return };
+        c.look_keys = keys;
         c.look = Look {
             blur: c.look.blur,
             mosaic: c.look.mosaic,
@@ -919,51 +911,6 @@ impl Project {
             ..from
         }
         .into();
-    }
-
-    /// Replaces the animation with `keys`, whose times are after the clip's start. Nothing replaces none.
-    pub fn set_keys(&mut self, clip: u32, mut keys: Vec<Keyframe>) {
-        let Some(c) = self.clip_mut(clip) else { return };
-        if keys.is_empty() {
-            return;
-        }
-        keys.sort_by_key(|k| k.at);
-        keys.dedup_by_key(|k| k.at);
-        for k in &mut keys {
-            k.transform = k.transform.clamped();
-        }
-        (c.keys, c.stabilized) = (keys, false);
-    }
-
-    /// `set_keys` with keys that steady the footage of the clip.
-    pub fn set_stabilized(&mut self, clip: u32, keys: Vec<Keyframe>) {
-        let empty = keys.is_empty();
-        self.set_keys(clip, keys);
-        if let Some(c) = self.clip_mut(clip).filter(|_| !empty) {
-            c.stabilized = true;
-        }
-    }
-
-    /// The keyframe at timeline time `t`, within half a frame.
-    pub fn key_at(&self, clip: u32, t: Time) -> Option<usize> {
-        let (c, half) = (self.clip(clip)?, self.rate.frame_time(1) / 2);
-        c.keys.iter().position(|k| (c.start + k.at - t).abs() <= half)
-    }
-
-    /// Sets the transform at timeline time `t`, adding a keyframe there if there is none.
-    pub fn set_key(&mut self, clip: u32, t: Time, transform: Transform) {
-        let at = self.key_at(clip, t);
-        let Some(c) = self.clip_mut(clip) else { return };
-        let transform = transform.clamped();
-        match at {
-            Some(i) => c.keys[i].transform = transform,
-            None => {
-                let at = t - c.start;
-                let i = c.keys.partition_point(|k| k.at < at);
-                let ease = i.checked_sub(1).map_or(Ease::Linear, |i| c.keys[i].ease);
-                c.keys.insert(i, Keyframe { at, transform, ease });
-            }
-        }
     }
 
     /// Puts the blur and mosaic area of an adjustment layer around `centre` at `size`, both fractions of the
@@ -975,7 +922,7 @@ impl Project {
         // that nothing moves at any other time.
         let [l, top, r, b] = c.look.area;
         let shift = [(l - r) / 2.0, (top - b) / 2.0];
-        for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.transform)) {
+        for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.value)) {
             (t.x, t.y) = (t.x + shift[0], t.y + shift[1]);
             *t = t.clamped();
         }
@@ -990,38 +937,8 @@ impl Project {
     /// keyframe, so that a tracked area keeps its path.
     pub fn set_area_shape(&mut self, clip: u32, scale: f32, rotate: f32) {
         let Some(c) = self.clip_mut(clip) else { return };
-        for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.transform)) {
+        for t in std::iter::once(&mut c.transform).chain(c.keys.iter_mut().map(|k| &mut k.value)) {
             *t = Transform { scale, rotate, ..*t }.clamped();
-        }
-    }
-
-    /// The keyframe the picture is leaving at `t`: the last one at or before it, else the first.
-    fn leaving(&self, clip: u32, t: Time) -> Option<usize> {
-        let c = self.clip(clip)?;
-        let at = t - c.start + self.rate.frame_time(1) / 2;
-        Some(c.keys.partition_point(|k| k.at <= at).saturating_sub(1))
-    }
-
-    pub fn ease_at(&self, clip: u32, t: Time) -> Option<Ease> {
-        let i = self.leaving(clip, t)?;
-        self.clip(clip)?.keys.get(i).map(|k| k.ease)
-    }
-
-    /// Sets how the picture leaves the keyframe at `t`.
-    pub fn set_ease(&mut self, clip: u32, t: Time, ease: Ease) {
-        let Some(i) = self.leaving(clip, t) else { return };
-        if let Some(k) = self.clip_mut(clip).and_then(|c| c.keys.get_mut(i)) {
-            k.ease = ease;
-        }
-    }
-
-    /// Removes the keyframe at `t`. The last one leaves its transform behind.
-    pub fn remove_key(&mut self, clip: u32, t: Time) {
-        let Some(i) = self.key_at(clip, t) else { return };
-        let Some(c) = self.clip_mut(clip) else { return };
-        let key = c.keys.remove(i);
-        if c.keys.is_empty() {
-            (c.transform, c.stabilized) = (key.transform, false);
         }
     }
 
