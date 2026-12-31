@@ -15,8 +15,9 @@ pub(crate) const FULL: &str = "메모리가 부족합니다";
 pub fn leave_some(size: usize) -> Result<()> {
     const LARGE: usize = 64 << 20;
     const SPARE: usize = 512 << 20;
-    if size >= LARGE {
-        // Given back at once, and never touched. One at a time: the threads of a decoder ask together.
+    if size >= LARGE && !fits(size.saturating_add(SPARE)) {
+        // Windows may enlarge the page file for what does not fit yet: only taking it tells. Given back at once, and
+        // never touched. One at a time: the threads of a decoder ask together.
         static ASKING: Mutex<()> = Mutex::new(());
         let _asking = ASKING.lock().unwrap_or_else(PoisonError::into_inner);
         Vec::<u8>::new()
@@ -25,6 +26,42 @@ pub fn leave_some(size: usize) -> Result<()> {
             .context(FULL)?;
     }
     Ok(())
+}
+
+/// Whether Windows says that the program may take `size` bytes. Taking them to see counts as used meanwhile: opening a
+/// file showed 576 MB more than it needs, which a PC with little memory makes room for.
+#[cfg(windows)]
+fn fits(size: usize) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut [u64; 8]) -> i32;
+        fn QueryInformationJobObject(
+            job: *const c_void,
+            class: i32,
+            limits: *mut [u64; 18],
+            size: u32,
+            written: *mut u32,
+        ) -> i32;
+    }
+    // MEMORYSTATUSEX: its own length first, and `ullAvailPageFile` the fifth.
+    let mut status = [0; 8];
+    status[0] = size_of_val(&status) as u64;
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, which stays zero outside a job. The status does not count its limits.
+    let mut limits = [0; 18];
+    const MEMORY_LIMITS: u64 = 0x100 | 0x200;
+    // SAFETY: the arrays are as long as the structures, which hold only numbers, and no job stands for this program's.
+    let said = unsafe {
+        let long = size_of_val(&limits) as u32;
+        QueryInformationJobObject(std::ptr::null(), 9, &mut limits, long, std::ptr::null_mut());
+        GlobalMemoryStatusEx(&mut status) != 0
+    };
+    said && limits[2] & MEMORY_LIMITS == 0 && status[4] >= size as u64
+}
+
+/// Elsewhere memory that is never touched is not taken.
+#[cfg(not(windows))]
+fn fits(_: usize) -> bool {
+    false
 }
 
 /// Makes room in `bytes` for `size` of them in all. A `Vec` that grows by itself ends the program when it cannot, and

@@ -317,6 +317,9 @@ impl Demux {
                 Err(e) => Err(e),
             };
             if let Err(e) = sent {
+                // SAFETY: reads one pointer of the open decoder, which only `only_cuda` sets.
+                let refused = unsafe { !(*decoder.as_ptr()).opaque.is_null() };
+                ensure!(!refused, "not decoded on the GPU");
                 ensure!(e != ff::Error::Other { errno: ENOMEM }, FULL);
                 damaged += 1;
                 if damaged > DAMAGED {

@@ -63,6 +63,9 @@ pub(crate) fn unopened(
     v.set_format(pixel(name));
     v.set_time_base(time);
     v.set_frame_rate(Some(rate));
+    if name.ends_with("_nvenc") {
+        crate::video::share_cuda(&mut v);
+    }
     Ok((v, found))
 }
 

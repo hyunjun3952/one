@@ -90,3 +90,26 @@ fn av1_is_decoded_on_the_gpu() {
     drop(cursor);
     std::fs::remove_file(path).unwrap();
 }
+
+/// FFmpeg offers CUDA arrays once CUDA failed: 24 pictures of them, before it asks whether the GPU decodes the format.
+#[test]
+fn a_format_the_gpu_lacks_is_refused_before_memory_is_taken_for_it() {
+    use ff::ffi::AVPixelFormat::*;
+    let mut context = codec::context::Context::new();
+    let mut choose = |formats: &[ff::ffi::AVPixelFormat]| {
+        // SAFETY: a context of our own, and the lists end as FFmpeg's do.
+        unsafe {
+            let context = context.as_mut_ptr();
+            (gpu::only_cuda(context, formats.as_ptr()), (*context).opaque.is_null())
+        }
+    };
+    let all = [
+        AV_PIX_FMT_CUARRAY,
+        AV_PIX_FMT_CUDA,
+        AV_PIX_FMT_YUV420P10LE,
+        AV_PIX_FMT_NONE,
+    ];
+    assert_eq!(choose(&all), (AV_PIX_FMT_CUDA, true));
+    let left = [AV_PIX_FMT_CUARRAY, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_NONE];
+    assert_eq!(choose(&left), (AV_PIX_FMT_NONE, false));
+}

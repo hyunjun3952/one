@@ -10,7 +10,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use deinterlace::{keep_one_field, own};
 use ff::{codec, color, decoder, frame, software, util::format::Pixel};
 use ffmpeg_next as ff;
-use gpu::{cuda, download};
+use gpu::{cuda, download, only_cuda};
+pub(crate) use gpu::{cuda_refused, share_cuda};
 use one_core::{SECOND, Time, to_seconds};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -238,8 +239,13 @@ impl Cursor {
             && let Some(device) = cuda()
         {
             let mut context = demux.decoder()?;
-            // SAFETY: `device` is a live buffer that is never freed; the decoder takes a reference of its own.
-            unsafe { (*context.as_mut_ptr()).hw_device_ctx = ff::ffi::av_buffer_ref(device.0) };
+            // SAFETY: `device` is a live buffer that is never freed; the decoder, not open yet, takes a reference of its
+            // own.
+            unsafe {
+                let context = context.as_mut_ptr();
+                (*context).hw_device_ctx = ff::ffi::av_buffer_ref(device.0);
+                (*context).get_format = Some(only_cuda);
+            }
             let decoder = match id {
                 // Its pictures wait to be handed out in order. Waiting longer, more of them are in flight on the GPU,
                 // which needs room for them.
@@ -589,7 +595,7 @@ impl Source {
         }
         forget_unknown_colours(&mut raw);
         if self.hardware {
-            // FFmpeg falls back to the CPU on its own for a format NVDEC lacks, without threads: refuse it.
+            // `only_cuda` saw to it, and `download` relies on it.
             ensure!(raw.format() == Pixel::CUDA, "not decoded on the GPU");
         }
         let stamp = raw.timestamp().map(|ts| self.demux.time(ts));

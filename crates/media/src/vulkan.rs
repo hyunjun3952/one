@@ -4,22 +4,29 @@ use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
 use std::ffi::{c_char, c_void};
 
-/// A new device of a kind, or None where there is none.
-pub(crate) fn device(kind: ffi::AVHWDeviceType) -> Option<*mut ffi::AVBufferRef> {
+/// A new device of a kind, or why there is none.
+pub(crate) fn device(kind: ffi::AVHWDeviceType) -> Result<*mut ffi::AVBufferRef, ff::Error> {
     let mut device = std::ptr::null_mut();
     // SAFETY: `device` is an out parameter that the call fills, the other arguments are the defaults.
     let made = unsafe { ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) };
-    (made >= 0).then_some(device)
+    done(made).map(|()| device)
 }
 
-const VULKAN: ffi::AVHWDeviceType = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN;
+/// A new Vulkan device. None where NVIDIA's driver gives no CUDA: driver 610.88 then crashes making the device FFmpeg
+/// asks it for, also in the ffmpeg command.
+fn vulkan() -> Option<*mut ffi::AVBufferRef> {
+    if crate::video::cuda_refused() {
+        return None;
+    }
+    device(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN).ok()
+}
 
 /// Whether there is a GPU to make pictures on with Vulkan. A driver that draws on the processor (Mesa's
 /// llvmpipe) does not count: FFmpeg's ProRes encoder crashes on it.
 pub(crate) fn available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        device(VULKAN).is_some_and(|mut device| {
+        vulkan().is_some_and(|mut device| {
             // SAFETY: `device` is the live Vulkan device just made.
             let gpu = unsafe { properties(device) }.is_none_or(|p| !p.on_processor());
             // SAFETY: the only reference to the device just made.
@@ -80,7 +87,7 @@ impl Properties {
 pub(crate) fn name() -> Option<String> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        let mut device = device(VULKAN)?;
+        let mut device = vulkan()?;
         // SAFETY: `device` is the live Vulkan device just made, and the only reference to it.
         let found = unsafe { properties(device) }.map(|p| p.name());
         // SAFETY: as above.
@@ -100,7 +107,7 @@ impl Frames {
     /// Allocates a frame pool with the given size and software pixel format, on a device of its own: two exports
     /// encoding on one lose it (`VK_ERROR_DEVICE_LOST`), and a lost device never comes back.
     pub fn new(size: (u32, u32), sw_format: Pixel) -> Result<Self> {
-        let mut device = device(VULKAN).ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
+        let mut device = vulkan().ok_or_else(|| anyhow::anyhow!("no Vulkan device"))?;
         // SAFETY: `device` is our reference to a live device, given up once the frames context holds its own. The
         // frames context is fresh, filled in before it is initialised, and freed here if that fails or by `Drop`
         // otherwise.
