@@ -3,22 +3,66 @@ use anyhow::{Context as _, Result, ensure};
 use ff::{ffi, frame, util::format::Pixel};
 use ffmpeg_next as ff;
 use std::ffi::{c_char, c_void};
+use std::sync::{Mutex, PoisonError};
 
-/// A new device of a kind, or why there is none.
-pub(crate) fn device(kind: ffi::AVHWDeviceType) -> Result<*mut ffi::AVBufferRef, ff::Error> {
+#[derive(Clone, Copy)]
+pub(crate) struct Device(pub(crate) *mut ffi::AVBufferRef);
+// SAFETY: a reference counted FFmpeg buffer, never freed, whose counting is atomic.
+unsafe impl Send for Device {}
+// SAFETY: as above.
+unsafe impl Sync for Device {}
+
+/// A new device of a kind, which is never taken down, or why there is none.
+pub(crate) fn device(kind: ffi::AVHWDeviceType) -> Result<Device, ff::Error> {
     let mut device = std::ptr::null_mut();
     // SAFETY: `device` is an out parameter that the call fills, the other arguments are the defaults.
     let made = unsafe { ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) };
-    done(made).map(|()| device)
+    done(made).map(|()| Device(device))
 }
 
-/// A new Vulkan device. None where NVIDIA's driver gives no CUDA: driver 610.88 then crashes making the device FFmpeg
-/// asks it for, also in the ffmpeg command.
+/// A reference to a Vulkan device that nothing else uses. None where NVIDIA's driver gives no CUDA: driver 610.88 then
+/// crashes making the device FFmpeg asks it for, also in the ffmpeg command.
+///
+/// Devices are kept and used again. NVIDIA's driver (621.47) starts threads for each, and taking one down may free what
+/// a thread works with before the thread has begun: it reads whether the thread ended from memory it never cleared. The
+/// program then ends in `nvoglv64.dll`.
 fn vulkan() -> Option<*mut ffi::AVBufferRef> {
+    static KEPT: Mutex<Vec<Device>> = Mutex::new(Vec::new());
     if crate::video::cuda_refused() {
         return None;
     }
-    device(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN).ok()
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the devices are live. One with no reference but ours is used by nobody, nor will be while we hold the lock.
+    let idle = |d: &&Device| unsafe { ffi::av_buffer_get_ref_count(d.0) == 1 && !lost(d.0) };
+    let found = kept.iter().find(idle).copied();
+    let device = match found {
+        Some(device) => device,
+        None => {
+            let made = device(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN).ok()?;
+            kept.push(made);
+            made
+        }
+    };
+    // SAFETY: a live buffer; a new reference to it is counted atomically.
+    let shared = unsafe { ffi::av_buffer_ref(device.0) };
+    (!shared.is_null()).then_some(shared)
+}
+
+/// Whether the device stopped working for good (`VK_ERROR_DEVICE_LOST`), or cannot say.
+///
+/// # Safety
+/// `device` is a live Vulkan device of `av_hwdevice_ctx_create` that nothing else uses meanwhile.
+unsafe fn lost(device: *mut ffi::AVBufferRef) -> bool {
+    // SAFETY: as in `properties`. The function may not run beside another use of the device's queues, and there is none.
+    unsafe {
+        let context = (*device).data as *const ffi::AVHWDeviceContext;
+        let vulkan = &*((*context).hwctx as *const VulkanContext);
+        let Some(found) = (vulkan.get_proc_addr)(vulkan.instance, c"vkDeviceWaitIdle".as_ptr()) else {
+            return true;
+        };
+        let wait: unsafe extern "system" fn(*mut c_void) -> i32 = std::mem::transmute(found);
+        wait(vulkan.device) != 0
+    }
 }
 
 /// Whether there is a GPU to make pictures on with Vulkan. A driver that draws on the processor (Mesa's
@@ -27,9 +71,9 @@ pub(crate) fn available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         vulkan().is_some_and(|mut device| {
-            // SAFETY: `device` is the live Vulkan device just made.
+            // SAFETY: `device` is a live Vulkan device.
             let gpu = unsafe { properties(device) }.is_none_or(|p| !p.on_processor());
-            // SAFETY: the only reference to the device just made.
+            // SAFETY: our reference, given up once.
             unsafe { ffi::av_buffer_unref(&mut device) };
             gpu
         })
@@ -43,6 +87,7 @@ struct VulkanContext {
     get_proc_addr: unsafe extern "system" fn(*mut c_void, *const c_char) -> Option<unsafe extern "system" fn()>,
     instance: *mut c_void,
     physical_device: *mut c_void,
+    device: *mut c_void,
 }
 
 /// Room for `VkPhysicalDeviceProperties` (824 bytes), of which the fifth word is the type of the device.
@@ -82,15 +127,14 @@ impl Properties {
     }
 }
 
-/// What the Vulkan driver calls the GPU, for the encoder log. None where there is no device. The device it
-/// makes to ask is kept for no longer than the question.
+/// What the Vulkan driver calls the GPU, for the encoder log. None where there is no device.
 pub(crate) fn name() -> Option<String> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let mut device = vulkan()?;
-        // SAFETY: `device` is the live Vulkan device just made, and the only reference to it.
+        // SAFETY: `device` is a live Vulkan device.
         let found = unsafe { properties(device) }.map(|p| p.name());
-        // SAFETY: as above.
+        // SAFETY: our reference, given up once.
         unsafe { ffi::av_buffer_unref(&mut device) };
         found
     })
@@ -161,3 +205,7 @@ impl Drop for Frames {
         unsafe { ffi::av_buffer_unref(&mut self.0) }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/vulkan.rs"]
+mod tests;

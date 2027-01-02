@@ -1,6 +1,6 @@
 //! The GPU that decodes, and the copy of its pictures into system memory.
 use crate::pool::Pool;
-use crate::vulkan::device;
+use crate::vulkan::{Device, device};
 use anyhow::{Result, ensure};
 use ff::frame;
 use ffmpeg_next as ff;
@@ -8,7 +8,7 @@ use ffmpeg_next as ff;
 /// One CUDA device for every decoder and encoder: each of its own would cost a context and its memory.
 fn made() -> Result<Device, ff::Error> {
     static DEVICE: std::sync::OnceLock<Result<Device, ff::Error>> = std::sync::OnceLock::new();
-    *DEVICE.get_or_init(|| device(ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA).map(Device))
+    *DEVICE.get_or_init(|| device(ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA))
 }
 
 pub(super) fn cuda() -> Option<Device> {
@@ -29,13 +29,6 @@ pub(crate) fn share_cuda(encoder: &mut ff::encoder::video::Video) {
         unsafe { (*encoder.as_mut_ptr()).hw_device_ctx = ff::ffi::av_buffer_ref(device.0) };
     }
 }
-
-#[derive(Clone, Copy)]
-pub(super) struct Device(pub(super) *mut ff::ffi::AVBufferRef);
-// SAFETY: a reference counted FFmpeg buffer, never freed, whose counting is atomic.
-unsafe impl Send for Device {}
-// SAFETY: as above.
-unsafe impl Sync for Device {}
 
 /// Takes the format of pictures on the GPU, and once that failed (10-bit H.264) none. FFmpeg would go on by itself to
 /// CUDA arrays, 24 pictures of them before it asks whether the GPU can (600 MB in 4K), and then to the processor without

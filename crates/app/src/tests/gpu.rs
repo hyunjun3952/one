@@ -32,7 +32,11 @@ struct Gpu {
 impl Gpu {
     fn new() -> Self {
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-        let instance = wgpu::Instance::default();
+        // Those of the window. Others also make and drop Vulkan devices, which ends the program now and then inside
+        // NVIDIA's driver (see `vulkan` in `one_media`).
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = crate::startup::backends();
+        let instance = wgpu::Instance::new(descriptor);
         let adapter = wait(instance.request_adapter(&Default::default())).expect("a GPU");
         let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
         let nv12 = Nv12::new(&device, wgpu::TextureFormat::Rgba8Unorm);

@@ -110,17 +110,22 @@ pub(crate) fn use_font_folders() {
     // Nobody waits for it: the names are kept for whoever asks next.
     std::thread::spawn(|| drop(one_media::font_list()));
 }
-pub(crate) fn window_options() -> eframe::NativeOptions {
-    // Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
-    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+
+/// Vulkan and DirectX only. The default also tries OpenGL, which on Linux loads Mesa and LLVM: 130 MB of RSS.
+pub(crate) fn backends() -> eframe::wgpu::Backends {
     // Not Vulkan on Windows: NVIDIA's driver takes a window that fills the screen into exclusive full
     // screen, which blanks the display on the way in and out.
-    let backends = if cfg!(windows) {
+    let usual = if cfg!(windows) {
         eframe::wgpu::Backends::DX12
     } else {
         eframe::wgpu::Backends::PRIMARY
     };
-    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(backends);
+    eframe::wgpu::Backends::from_env().unwrap_or(usual)
+}
+
+pub(crate) fn window_options() -> eframe::NativeOptions {
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backends();
     // Textures as large as the GPU takes, up to 16384, so that a panorama keeps its pixels.
     let usual = setup.device_descriptor.clone();
     setup.device_descriptor = std::sync::Arc::new(move |adapter| {
